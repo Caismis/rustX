@@ -822,6 +822,13 @@ pub trait CanonicalStore: Send + Sync + 'static {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::NativeToolObservationPage, ConversationStoreError>;
+    fn code_mode_children(
+        &self,
+        cut: &crate::observation::ObservationReadCut,
+        locator: &rustx_types::observation::content::CanonicalContentLocator,
+        block: rustx_types::message::types::ContentBlockIndex,
+        window: std::ops::Range<usize>,
+    ) -> Result<crate::observation::code_mode::CodeModeObservation, ConversationStoreError>;
     fn message_append_revision_by_locator(
         &self,
         locator: &rustx_types::observation::content::CanonicalContentLocator,

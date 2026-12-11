@@ -6,7 +6,54 @@ use crate::observation::{
     NativeToolObservationHeader, NativeToolObservationPage, ObservationReadCut,
 };
 use crate::sqlite::statements::FixedStatements as _;
+use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::observation::content::CanonicalContentLocator;
+
+mod code_mode;
+
+const CODE_MODE_TOOL: &str = "tool-code_mode";
+
+pub fn programmatic_page(
+    connection: &Connection,
+    conversation: &ConversationId,
+    cut: &ObservationReadCut,
+    locator: &CanonicalContentLocator,
+    block: ContentBlockIndex,
+    window: std::ops::Range<usize>,
+) -> Result<crate::observation::code_mode::CodeModeObservation, ConversationStoreError> {
+    let page = super::observation::tools_by_locator(
+        connection,
+        conversation,
+        cut,
+        locator,
+        u64::from(block.get()),
+        1,
+    )?;
+    let CanonicalContentLocator::ByLedgerPosition { position } = page.locator else {
+        return Err(storage("Code Mode parent lacks canonical position"));
+    };
+    if !page
+        .headers
+        .first()
+        .is_some_and(|header| header.block_index == block)
+    {
+        return Err(storage("Code Mode parent occurrence unavailable"));
+    }
+    let owner = super::canonical::tools::assistant(connection, position)?;
+    let (_, call) = super::canonical::tools::call_at(&owner, block)?;
+    if call.tool_id.as_str() != CODE_MODE_TOOL {
+        return Err(storage("Tool occurrence is not a Code Mode parent"));
+    }
+    code_mode::children(
+        connection,
+        &owner.id,
+        block,
+        position,
+        cut.read.journal,
+        window.start,
+        window.len(),
+    )
+}
 
 pub const TOOL_WITNESS_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_phase IS NOT NULL AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=?3 AND (?3!=1 OR observation_kind='tool_execution_started') AND wire_sequence<=?4 ORDER BY wire_sequence DESC LIMIT 1";
 pub const TOOL_RESULT_SQL: &str =
@@ -116,11 +163,29 @@ fn page_at(
     };
     for mut association in page.headers {
         let block = association.block_index.get();
-        let name = super::canonical::tools::call_at(
-            owner.as_ref().expect("nonempty Tool page"),
-            association.block_index,
-        )
-        .map(|(_, call)| name_preview(&call.name).to_owned())?;
+        let owner = owner.as_ref().expect("nonempty Tool page");
+        let (_, call) = super::canonical::tools::call_at(owner, association.block_index)?;
+        let name = name_preview(&call.name).to_owned();
+        let code_mode = (call.tool_id.as_str() == CODE_MODE_TOOL)
+            .then(|| {
+                let mut view = code_mode::children(
+                    connection,
+                    &owner.id,
+                    association.block_index,
+                    ledger,
+                    cut.read.journal,
+                    0,
+                    crate::observation::code_mode::PAGE_SIZE,
+                )?;
+                for child in &mut view.children {
+                    if let Some(display) = &mut child.display {
+                        display.tool_icons.clear();
+                        display.source_icons.clear();
+                    }
+                }
+                Ok::<_, ConversationStoreError>(view)
+            })
+            .transpose()?;
         let argument_ref = argument_reference(connection, conversation, ledger, block)?;
         if let Some(reference) = &argument_ref
             && !association
@@ -140,6 +205,7 @@ fn page_at(
                 });
         }
         let header = NativeToolObservationHeader {
+            code_mode,
             name,
             arguments_json: arguments(connection, conversation, argument_ref.as_ref(), ledger)?,
             committed_result: association

@@ -123,6 +123,7 @@ export async function startHttpMcpPeer(
       };
       entered();
     } else if (message.method === 'tools/call') {
+      observed('C');
       reply({ content: [{ type: 'text', text: 'prepared echo' }] });
     } else if (message.method === 'ping') {
       reply({});

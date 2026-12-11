@@ -358,7 +358,29 @@ def mcp_startup() -> Scenario:
     ))
 
 
+def code_mode_observation() -> Scenario:
+    marker = "program-" + "finished"
+    first = """const target = {source: 'startup', tool: 'startup_echo'};
+for (let index = 0; index < 21; index += 4) {
+  await Promise.all(Array.from({length: Math.min(4, 21 - index)}, (_, n) =>
+    tools.call(target, {message: String(index + n)})));
+}
+return 'program-' + 'finished';"""
+    second = """await tools.call({source: 'startup', tool: 'startup_echo'}, {message: 'last'});
+throw new Error('program-' + 'error');"""
+    return Scenario(
+        "code_mode_observation",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("inspect program calls",), tools_include=("code_mode",)),
+             Stream(ToolCall("program-success", "code_mode", json.dumps({"code": first})), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=(marker,), body_excludes=("mcp-startup-startup_echo",)),
+             Stream(ToolCall("program-failure", "code_mode", json.dumps({"code": second})), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("program-error",)),
+             Stream(Text("Program calls verified."), Finish("stop"))),
+    )
+
+
 SCENARIOS = {
+    "code_mode_observation": code_mode_observation,
     "mcp_startup": mcp_startup,
     "mcp_startup_timeout": lambda: Scenario("mcp_startup_timeout", Step(
         Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",

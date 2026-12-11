@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use rustx_code_mode_protocol::{HostError, ToolRef};
+use rustx_types::tools::invocation::{McpIcon, ProgrammaticToolDisplay};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
@@ -145,7 +146,7 @@ impl Directory {
         &self,
         reference: &ToolRef,
         cancellation: &ExecutionCancellation,
-    ) -> Result<ToolRegistration, HostError> {
+    ) -> Result<(ToolRegistration, ProgrammaticToolDisplay), HostError> {
         let grant = self.source(&reference.source)?;
         let catalog = self.bind(grant, cancellation).await?;
         let tool = catalog.tool(&reference.tool)?;
@@ -167,7 +168,27 @@ impl Directory {
             .expect("one native MCP declaration");
             crate::tools::mcp::with_binding_permissions(definition, executor, &grant.binding)
         });
-        Ok(registration.clone())
+        let icons = |icons: &[McpIcon]| {
+            icons
+                .iter()
+                .filter(|icon| icon.src.len() <= 384)
+                .take(3)
+                .map(|icon| McpIcon {
+                    src: icon.src.clone(),
+                    theme: icon.theme,
+                    mime_type: None,
+                    sizes: None,
+                })
+                .collect()
+        };
+        Ok((
+            registration.clone(),
+            ProgrammaticToolDisplay {
+                source: reference.source.clone(),
+                tool_icons: icons(&tool.icons),
+                source_icons: icons(&catalog.snapshot.discovery.server.icons),
+            },
+        ))
     }
 
     async fn bind(

@@ -3767,6 +3767,12 @@ export type ToolInvocationId =
        */
       retry?: number;
       caller: 'workflow';
+    }
+  | {
+      attempt_id: AttemptId;
+      parent: ToolCallOccurrenceRef;
+      child_sequence: number;
+      caller: 'programmatic';
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4502,6 +4508,93 @@ export type RuntimeClientAttemptFailure =
             type: 'deferred_context_rejected';
           };
       type: 'runtime';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpIconTheme".
+ */
+export type McpIconTheme = 'light' | 'dark';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeModeChildState".
+ */
+export type CodeModeChildState =
+  | {
+      type: 'prepared';
+    }
+  | {
+      type: 'running';
+    }
+  | {
+      status: ToolExecutionStatus;
+      type: 'settled';
+    }
+  | {
+      reason: string;
+      type: 'control_failed';
+    };
+/**
+ * Typed execution status of a tool call.
+ *
+ * The terminal vocabulary is explicit about **outcome certainty**: a
+ * terminal status may claim only facts the owning runtime/executor can
+ * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
+ * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
+ * crossed the external-effect frontier but rustX cannot prove its final
+ * external result. An unknown outcome is never silently collapsed into
+ * success, generic failure, confirmed timeout, or confirmed cancellation,
+ * and every non-success status produces bounded model-facing feedback
+ * through `Self::feedback_text`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExecutionStatus".
+ */
+export type ToolExecutionStatus =
+  | {
+      type: 'success';
+    }
+  | {
+      /**
+       * Human-readable error message.
+       */
+      error: string;
+      type: 'failed';
+    }
+  | {
+      /**
+       * The policy or human-readable approval reason.
+       */
+      reason: string;
+      type: 'denied';
+    }
+  | {
+      /**
+       * Why the execution was cancelled.
+       */
+      reason:
+        | 'user_requested'
+        | 'runtime_shutdown'
+        | 'parent_cancelled'
+        | 'subagent_execution_deadline_exceeded';
+      /**
+       * Whether cancellation won before executor start or while execution
+       * was already in flight.
+       */
+      phase: 'before_start' | 'during_execution';
+      type: 'cancelled';
+    }
+  | {
+      type: 'timed_out';
+    }
+  | {
+      /**
+       * A producer-owned diagnostic describing why certainty is
+       * unavailable. It is rendered into the bounded model-facing
+       * projection and is never parsed to decide semantics; the typed
+       * variant itself is the certainty claim.
+       */
+      detail: string;
+      type: 'outcome_unknown';
     };
 /**
  * A content block inside a tool result.
@@ -6480,6 +6573,12 @@ export type RuntimeClientTranscriptItem =
                    */
                   retry?: number;
                   caller: 'workflow';
+                }
+              | {
+                  attempt_id: AttemptId;
+                  parent: ToolCallOccurrenceRef;
+                  child_sequence: number;
+                  caller: 'programmatic';
                 };
             /**
              * Identifies a tool definition in the capability set.
@@ -7019,11 +7118,6 @@ export type McpProbeOutcome =
   | 'settlement_failed';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "McpIconTheme".
- */
-export type McpIconTheme = 'light' | 'dark';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ProcessPolicyImpact".
  */
 export type ProcessPolicyImpact = 'hot' | 'restart';
@@ -7439,7 +7533,7 @@ export type Notification1 =
     }
   | {
       method: 'fs/changed';
-      params: Changed41;
+      params: Changed42;
     }
   | {
       method: 'thread/status/changed';
@@ -8588,6 +8682,12 @@ export type InteractionKind =
              */
             retry?: number;
             caller: 'workflow';
+          }
+        | {
+            attempt_id: AttemptId;
+            parent: ToolCallOccurrenceRef;
+            child_sequence: number;
+            caller: 'programmatic';
           };
       /**
        * Identifies a tool definition in the capability set.
@@ -9010,69 +9110,6 @@ export type RuntimeError =
       type: 'deferred_context_rejected';
     };
 /**
- * Typed execution status of a tool call.
- *
- * The terminal vocabulary is explicit about **outcome certainty**: a
- * terminal status may claim only facts the owning runtime/executor can
- * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
- * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
- * crossed the external-effect frontier but rustX cannot prove its final
- * external result. An unknown outcome is never silently collapsed into
- * success, generic failure, confirmed timeout, or confirmed cancellation,
- * and every non-success status produces bounded model-facing feedback
- * through `Self::feedback_text`.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExecutionStatus".
- */
-export type ToolExecutionStatus =
-  | {
-      type: 'success';
-    }
-  | {
-      /**
-       * Human-readable error message.
-       */
-      error: string;
-      type: 'failed';
-    }
-  | {
-      /**
-       * The policy or human-readable approval reason.
-       */
-      reason: string;
-      type: 'denied';
-    }
-  | {
-      /**
-       * Why the execution was cancelled.
-       */
-      reason:
-        | 'user_requested'
-        | 'runtime_shutdown'
-        | 'parent_cancelled'
-        | 'subagent_execution_deadline_exceeded';
-      /**
-       * Whether cancellation won before executor start or while execution
-       * was already in flight.
-       */
-      phase: 'before_start' | 'during_execution';
-      type: 'cancelled';
-    }
-  | {
-      type: 'timed_out';
-    }
-  | {
-      /**
-       * A producer-owned diagnostic describing why certainty is
-       * unavailable. It is rendered into the bounded model-facing
-       * projection and is never parsed to decide semantics; the typed
-       * variant itself is the certainty claim.
-       */
-      detail: string;
-      type: 'outcome_unknown';
-    };
-/**
  * Why an operation was cancelled.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9143,6 +9180,12 @@ export type InteractionSubject =
              */
             retry?: number;
             caller: 'workflow';
+          }
+        | {
+            attempt_id: AttemptId;
+            parent: ToolCallOccurrenceRef;
+            child_sequence: number;
+            caller: 'programmatic';
           };
       /**
        * Identifies a tool definition in the capability set.
@@ -12026,6 +12069,29 @@ export interface ScheduledWorkflowEffect {
   diagnostic?: string | null;
 }
 /**
+ * Exact rustX canonical ownership of a Tool call, independent of provider IDs.
+ * Message identity is remapped by lineage; the canonical content position stays fixed.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolCallOccurrenceRef".
+ */
+export interface ToolCallOccurrenceRef {
+  /**
+   * Identifies a committed canonical message block.
+   */
+  assistant_message_id: string;
+  /**
+   * A stable index identifying one content block within the ordered content
+   * list of the canonical message being assembled.
+   *
+   * Streaming facts (text deltas, reasoning deltas, provider continuation
+   * state, tool-call content) reference the block they belong to by this
+   * index, so interleaved and multiple blocks remain unambiguous without
+   * exposing any provider-specific block id type.
+   */
+  block_index: number;
+}
+/**
  * A finite catalog page. Failed sources remain explicit instead of becoming empty.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -13425,6 +13491,12 @@ export interface RuntimeClientTranscriptEntry {
                      */
                     retry?: number;
                     caller: 'workflow';
+                  }
+                | {
+                    attempt_id: AttemptId;
+                    parent: ToolCallOccurrenceRef;
+                    child_sequence: number;
+                    caller: 'programmatic';
                   };
               /**
                * Identifies a tool definition in the capability set.
@@ -13658,6 +13730,7 @@ export interface CompletedResponseTiming {
  * via the `definition` "ForegroundToolExecution".
  */
 export interface ForegroundToolExecution {
+  code_mode?: CodeModeObservation | null;
   occurrence: RuntimeClientToolOccurrence;
   /**
    * Exact inline Assistant identity when bounded; `occurrence` remains authoritative.
@@ -13732,6 +13805,45 @@ export interface ForegroundToolExecution {
       };
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeModeObservation".
+ */
+export interface CodeModeObservation {
+  total: number;
+  children: CodeModeChild[];
+  control_failure?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeModeChild".
+ */
+export interface CodeModeChild {
+  sequence: number;
+  name: string;
+  display?: ProgrammaticToolDisplay | null;
+  state: CodeModeChildState;
+  duration_ms?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProgrammaticToolDisplay".
+ */
+export interface ProgrammaticToolDisplay {
+  source: string;
+  tool_icons?: McpIcon[];
+  source_icons?: McpIcon[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpIcon".
+ */
+export interface McpIcon {
+  src: string;
+  mimeType?: string | null;
+  sizes?: string[] | null;
+  theme?: McpIconTheme | null;
+}
+/**
  * The normalized outcome of one tool execution.
  *
  * `ToolMessageBlock` composes this type instead of duplicating its fields,
@@ -13748,7 +13860,17 @@ export interface ToolExecutionResult {
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status, including unknown external outcomes.
+   * Typed execution status of a tool call.
+   *
+   * The terminal vocabulary is explicit about **outcome certainty**: a
+   * terminal status may claim only facts the owning runtime/executor can
+   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
+   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
+   * crossed the external-effect frontier but rustX cannot prove its final
+   * external result. An unknown outcome is never silently collapsed into
+   * success, generic failure, confirmed timeout, or confirmed cancellation,
+   * and every non-success status produces bounded model-facing feedback
+   * through `Self::feedback_text`.
    */
   status:
     | {
@@ -13938,7 +14060,17 @@ export interface ToolExecutionResult1 {
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status, including unknown external outcomes.
+   * Typed execution status of a tool call.
+   *
+   * The terminal vocabulary is explicit about **outcome certainty**: a
+   * terminal status may claim only facts the owning runtime/executor can
+   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
+   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
+   * crossed the external-effect frontier but rustX cannot prove its final
+   * external result. An unknown outcome is never silently collapsed into
+   * success, generic failure, confirmed timeout, or confirmed cancellation,
+   * and every non-success status produces bounded model-facing feedback
+   * through `Self::feedback_text`.
    */
   status:
     | {
@@ -14319,7 +14451,7 @@ export interface ToolMessageBlock {
    * Identifies a committed canonical message block.
    */
   id: string;
-  occurrence: ToolCallOccurrenceRef;
+  occurrence: ToolCallOccurrenceRef1;
   /**
    * Provider/model-issued opaque correlation string, scoped to a request/publication.
    * Not a rustX global identity: canonical ownership uses `ToolCallOccurrenceRef`.
@@ -14332,9 +14464,10 @@ export interface ToolMessageBlock {
   result: ToolExecutionResult2;
 }
 /**
- * Exact native canonical owner of this result.
+ * Exact rustX canonical ownership of a Tool call, independent of provider IDs.
+ * Message identity is remapped by lineage; the canonical content position stays fixed.
  */
-export interface ToolCallOccurrenceRef {
+export interface ToolCallOccurrenceRef1 {
   /**
    * Identifies a committed canonical message block.
    */
@@ -14364,7 +14497,17 @@ export interface ToolExecutionResult2 {
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status, including unknown external outcomes.
+   * Typed execution status of a tool call.
+   *
+   * The terminal vocabulary is explicit about **outcome certainty**: a
+   * terminal status may claim only facts the owning runtime/executor can
+   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
+   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
+   * crossed the external-effect frontier but rustX cannot prove its final
+   * external result. An unknown outcome is never silently collapsed into
+   * success, generic failure, confirmed timeout, or confirmed cancellation,
+   * and every non-success status produces bounded model-facing feedback
+   * through `Self::feedback_text`.
    */
   status:
     | {
@@ -16219,6 +16362,12 @@ export interface InteractionRequest {
                */
               retry?: number;
               caller: 'workflow';
+            }
+          | {
+              attempt_id: AttemptId;
+              parent: ToolCallOccurrenceRef;
+              child_sequence: number;
+              caller: 'programmatic';
             };
         /**
          * Identifies a tool definition in the capability set.
@@ -18781,9 +18930,10 @@ export interface ToolDelta {
   result_metadata_ref?: Changed17 | null;
   committed_result?: Changed19 | null;
   committed_result_deferred?: Changed7 | null;
-  tool_id?: Changed20 | null;
-  name?: Changed21 | null;
-  state?: Changed22 | null;
+  code_mode?: Changed20 | null;
+  tool_id?: Changed21 | null;
+  name?: Changed22 | null;
+  state?: Changed23 | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -18839,20 +18989,27 @@ export interface Changed19 {
  * via the `definition` "Changed20".
  */
 export interface Changed20 {
-  value?: ToolId | null;
+  value?: CodeModeObservation | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed21".
  */
 export interface Changed21 {
-  value: string;
+  value?: ToolId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed22".
  */
 export interface Changed22 {
+  value: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed23".
+ */
+export interface Changed23 {
   value: ForegroundToolState;
 }
 /**
@@ -18877,11 +19034,11 @@ export interface ListItemDelta6 {
  * via the `definition` "DescriptorDelta".
  */
 export interface DescriptorDelta {
-  deliveries?: Changed23 | null;
+  deliveries?: Changed24 | null;
   identity?: Changed14 | null;
-  locator?: Changed24 | null;
-  role?: Changed21 | null;
-  kind?: Changed21 | null;
+  locator?: Changed25 | null;
+  role?: Changed22 | null;
+  kind?: Changed22 | null;
   block_count?: Changed2 | null;
   tool_call_count?: Changed2 | null;
   turn_process?: Changed9 | null;
@@ -18892,16 +19049,16 @@ export interface DescriptorDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed23".
+ * via the `definition` "Changed24".
  */
-export interface Changed23 {
+export interface Changed24 {
   value?: RuntimeClientDeliveryHead | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed24".
+ * via the `definition` "Changed25".
  */
-export interface Changed24 {
+export interface Changed25 {
   value: CanonicalContentLocator;
 }
 /**
@@ -18920,23 +19077,23 @@ export interface CheckpointDelta {
  * via the `definition` "SnapshotDelta".
  */
 export interface SnapshotDelta {
-  settings_evidence?: Changed25 | null;
-  effective_plugins?: Changed26 | null;
-  workflows?: Changed27 | null;
-  conversation_id?: Changed28 | null;
+  settings_evidence?: Changed26 | null;
+  effective_plugins?: Changed27 | null;
+  workflows?: Changed28 | null;
+  conversation_id?: Changed29 | null;
   shutting_down?: Changed7 | null;
-  effective_approval_mode?: Changed29 | null;
-  durability_failure?: Changed30 | null;
-  trace?: Changed31 | null;
-  attempt?: Changed32 | null;
-  inbound?: Changed33 | null;
-  context?: Changed34 | null;
-  capabilities?: Changed35 | null;
-  resources?: Changed36 | null;
-  model?: Changed37 | null;
-  model_status?: Changed38 | null;
-  todos?: Changed39 | null;
-  goal?: Changed40 | null;
+  effective_approval_mode?: Changed30 | null;
+  durability_failure?: Changed31 | null;
+  trace?: Changed32 | null;
+  attempt?: Changed33 | null;
+  inbound?: Changed34 | null;
+  context?: Changed35 | null;
+  capabilities?: Changed36 | null;
+  resources?: Changed37 | null;
+  model?: Changed38 | null;
+  model_status?: Changed39 | null;
+  todos?: Changed40 | null;
+  goal?: Changed41 | null;
   messages?: ListDelta7 | null;
   message_descriptors?: ListDelta6 | null;
   trace_updates?: ListDelta8 | null;
@@ -18948,23 +19105,23 @@ export interface SnapshotDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed25".
- */
-export interface Changed25 {
-  value: SettingsEvidence;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed26".
  */
 export interface Changed26 {
-  value?: EffectivePlugins | null;
+  value: SettingsEvidence;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed27".
  */
 export interface Changed27 {
+  value?: EffectivePlugins | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed28".
+ */
+export interface Changed28 {
   value: WorkflowSnapshot1;
 }
 /**
@@ -18978,44 +19135,44 @@ export interface WorkflowSnapshot1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed28".
- */
-export interface Changed28 {
-  value: ConversationId;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed29".
  */
 export interface Changed29 {
-  value: ExecutionPermissionMode;
+  value: ConversationId;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed30".
  */
 export interface Changed30 {
-  value?: RuntimeDurabilityFailure | null;
+  value: ExecutionPermissionMode;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed31".
  */
 export interface Changed31 {
-  value: TracePage;
+  value?: RuntimeDurabilityFailure | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed32".
  */
 export interface Changed32 {
-  value?: RuntimeClientAttempt | null;
+  value: TracePage;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed33".
  */
 export interface Changed33 {
+  value?: RuntimeClientAttempt | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed34".
+ */
+export interface Changed34 {
   value: InboundDiagnostics1;
 }
 /**
@@ -19041,9 +19198,9 @@ export interface InboundDiagnostics1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed34".
+ * via the `definition` "Changed35".
  */
-export interface Changed34 {
+export interface Changed35 {
   value: RuntimeClientContextView1;
 }
 /**
@@ -19096,9 +19253,9 @@ export interface RuntimeClientContextView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed35".
+ * via the `definition` "Changed36".
  */
-export interface Changed35 {
+export interface Changed36 {
   value: CapabilityView1;
 }
 /**
@@ -19150,9 +19307,9 @@ export interface CapabilityView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed36".
+ * via the `definition` "Changed37".
  */
-export interface Changed36 {
+export interface Changed37 {
   value: RuntimeClientResourcesView1;
 }
 /**
@@ -19195,30 +19352,30 @@ export interface RuntimeClientResourcesView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed37".
- */
-export interface Changed37 {
-  value?: SessionModelView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed38".
  */
 export interface Changed38 {
-  value?: RuntimeClientModelStatus | null;
+  value?: SessionModelView | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed39".
  */
 export interface Changed39 {
-  value?: TodoSnapshot | null;
+  value?: RuntimeClientModelStatus | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed40".
  */
 export interface Changed40 {
+  value?: TodoSnapshot | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed41".
+ */
+export interface Changed41 {
   value?: RuntimeClientGoalView | null;
 }
 /**
@@ -19426,6 +19583,12 @@ export interface RuntimeClientTranscriptInteractionRequested {
                */
               retry?: number;
               caller: 'workflow';
+            }
+          | {
+              attempt_id: AttemptId;
+              parent: ToolCallOccurrenceRef;
+              child_sequence: number;
+              caller: 'programmatic';
             };
         /**
          * Identifies a tool definition in the capability set.
@@ -19802,7 +19965,17 @@ export interface ToolExecutionResult3 {
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status, including unknown external outcomes.
+   * Typed execution status of a tool call.
+   *
+   * The terminal vocabulary is explicit about **outcome certainty**: a
+   * terminal status may claim only facts the owning runtime/executor can
+   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
+   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
+   * crossed the external-effect frontier but rustX cannot prove its final
+   * external result. An unknown outcome is never silently collapsed into
+   * success, generic failure, confirmed timeout, or confirmed cancellation,
+   * and every non-success status produces bounded model-facing feedback
+   * through `Self::feedback_text`.
    */
   status:
     | {
@@ -21332,16 +21505,6 @@ export interface McpServerDisplay {
   icons?: McpIcon[];
 }
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "McpIcon".
- */
-export interface McpIcon {
-  src: string;
-  mimeType?: string | null;
-  sizes?: string[] | null;
-  theme?: McpIconTheme | null;
-}
-/**
  * A canonicalized MCP tool definition at the adapter boundary.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22117,9 +22280,9 @@ export interface OutputDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed41".
+ * via the `definition` "Changed42".
  */
-export interface Changed41 {
+export interface Changed42 {
   watchId: string;
   changedPaths: string[];
   resyncRequired: boolean;
@@ -23139,6 +23302,12 @@ export interface InteractionRequest1 {
                */
               retry?: number;
               caller: 'workflow';
+            }
+          | {
+              attempt_id: AttemptId;
+              parent: ToolCallOccurrenceRef;
+              child_sequence: number;
+              caller: 'programmatic';
             };
         /**
          * Identifies a tool definition in the capability set.
@@ -23408,29 +23577,6 @@ export interface ObservedResponseOrigin1 {
   closing_message_id?: MessageId | null;
 }
 /**
- * Exact rustX canonical ownership of a Tool call, independent of provider IDs.
- * Message identity is remapped by lineage; the canonical content position stays fixed.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolCallOccurrenceRef".
- */
-export interface ToolCallOccurrenceRef1 {
-  /**
-   * Identifies a committed canonical message block.
-   */
-  assistant_message_id: string;
-  /**
-   * A stable index identifying one content block within the ordered content
-   * list of the canonical message being assembled.
-   *
-   * Streaming facts (text deltas, reasoning deltas, provider continuation
-   * state, tool-call content) reference the block they belong to by this
-   * index, so interleaved and multiple blocks remain unambiguous without
-   * exposing any provider-specific block id type.
-   */
-  block_index: number;
-}
-/**
  * The semantic capability set of a model, an adapter/protocol, or the
  * runtime.
  *
@@ -23627,6 +23773,12 @@ export interface RuntimeClientTranscriptInteractionRequested1 {
                */
               retry?: number;
               caller: 'workflow';
+            }
+          | {
+              attempt_id: AttemptId;
+              parent: ToolCallOccurrenceRef;
+              child_sequence: number;
+              caller: 'programmatic';
             };
         /**
          * Identifies a tool definition in the capability set.

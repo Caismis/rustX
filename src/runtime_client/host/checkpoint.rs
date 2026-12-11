@@ -212,6 +212,7 @@ impl ClientInner {
         }
         if domain == "messages"
             || domain == "transcript.entries"
+            || super::super::history_observation::code_mode_selection(domain).is_some()
             || domain.rsplit_once('.').is_some_and(|(prefix, family)| {
                 prefix.starts_with("messages.") && matches!(family, "blocks" | "tools")
             })

@@ -8280,7 +8280,55 @@
             "caller",
             "node"
           ]
+        },
+        {
+          "description": "A leaf admitted by a program running inside one canonical Tool occurrence.",
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "parent": {
+              "$ref": "#/$defs/ToolCallOccurrenceRef"
+            },
+            "child_sequence": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "caller": {
+              "type": "string",
+              "const": "programmatic"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "caller",
+            "attempt_id",
+            "parent",
+            "child_sequence"
+          ]
         }
+      ]
+    },
+    "ToolCallOccurrenceRef": {
+      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
+      "type": "object",
+      "properties": {
+        "assistant_message_id": {
+          "description": "The canonical Assistant that issued the call.",
+          "$ref": "#/$defs/MessageId"
+        },
+        "block_index": {
+          "description": "The `ToolCall` block within that Assistant's content.",
+          "$ref": "#/$defs/ContentBlockIndex"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "assistant_message_id",
+        "block_index"
       ]
     },
     "ToolOrigin": {
@@ -16480,6 +16528,16 @@
       "description": "The foreground tool execution read model of one logical tool call.\n\nKeyed by the canonical logical tool-call identity, so parallel physical\ncompletion timing can never corrupt logical identities or canonical\nordering. Native, MCP, and Python foreground executions converge through\nthis one shape.",
       "type": "object",
       "properties": {
+        "code_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeModeObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "occurrence": {
           "$ref": "#/$defs/RuntimeClientToolOccurrence"
         },
@@ -16588,106 +16646,206 @@
         "state"
       ]
     },
-    "ToolExecutionResult": {
-      "description": "The normalized outcome of one tool execution.\n\n`ToolMessageBlock` composes this type instead of duplicating its fields,\nkeeping one source of truth for tool results.",
+    "CodeModeObservation": {
       "type": "object",
       "properties": {
-        "workflow": {
-          "description": "Immutable native Workflow identity on the existing outer result.\nHistorical identity only: no execution state or continuation authority.\nIts retention is exactly that of this result, never a separate registry.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WorkflowToolIdentity"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "total": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
-        "status": {
-          "description": "Typed execution status, including unknown external outcomes.",
-          "$ref": "#/$defs/ToolExecutionStatus"
-        },
-        "content": {
-          "description": "Tool-owned result content.\n\nThis content is TOOL-OWNED: [`ToolResultContent::Json`] is arbitrary\ntool-owned structured data, and the runtime never infers semantics\nfrom its property names. rustX reserves no ordinary JSON field names;\nruntime-owned facts live in the typed fields of this struct. A\nprovider-independent, bounded model-facing representation is produced\nby [`Self::model_facing_projection`]; producers do not append runtime\nstatus or managed-output continuation text here.",
+        "children": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ToolResultContent"
-          },
-          "default": []
-        },
-        "duration_ms": {
-          "description": "Execution duration in integer milliseconds (stable for persistence).",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "exit_code": {
-          "description": "Process exit code where the tool executed a process.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32",
-          "minimum": -2147483648,
-          "maximum": 2147483647
-        },
-        "artifacts": {
-          "description": "Immutable managed Artifact references produced by the execution.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/FileReference"
-          },
-          "default": []
-        },
-        "deliveries": {
-          "description": "Runtime-owned explicit declarations of mutable native Session files.\nOnly successful canonical Tool results authorize delivery cards.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/SessionFileReference"
+            "$ref": "#/$defs/CodeModeChild"
           }
         },
-        "truncation": {
-          "description": "Truncation metadata where output was truncated.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TruncationState"
-            },
-            {
-              "type": "null"
-            }
+        "control_failure": {
+          "type": [
+            "string",
+            "null"
           ]
-        },
-        "managed_output": {
-          "description": "Runtime-owned managed textual-output continuation metadata: where\nthe complete — or honestly partial — textual output of this result\nlives in the conversation's managed tool-output store (Issue #86).\nAbsent for results whose output fits the model-facing content.\n\nThis is the one typed source of truth for complete-vs-partial\nmanaged output; producers never encode these facts as magic\nproperties of tool-owned JSON, and generic runtime publication code\nconsumes only this typed field, never arbitrary JSON keys.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ManagedOutputContinuation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "status",
-        "duration_ms"
-      ]
-    },
-    "WorkflowToolIdentity": {
-      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
-      "type": "object",
-      "properties": {
-        "workflow_id": {
-          "$ref": "#/$defs/WorkflowId"
-        },
-        "program_digest": {
-          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "workflow_id",
-        "program_digest"
+        "total",
+        "children"
+      ]
+    },
+    "CodeModeChild": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgrammaticToolDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/CodeModeChildState"
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "name",
+        "state"
+      ]
+    },
+    "ProgrammaticToolDisplay": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "tool_icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        },
+        "source_icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "McpIcon": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpIconTheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "src"
+      ]
+    },
+    "McpIconTheme": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "CodeModeChildState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "prepared"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "running"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/ToolExecutionStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "settled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "control_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason"
+          ]
+        }
       ]
     },
     "ToolExecutionStatus": {
@@ -16836,6 +16994,108 @@
           "type": "string",
           "const": "during_execution"
         }
+      ]
+    },
+    "ToolExecutionResult": {
+      "description": "The normalized outcome of one tool execution.\n\n`ToolMessageBlock` composes this type instead of duplicating its fields,\nkeeping one source of truth for tool results.",
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "description": "Immutable native Workflow identity on the existing outer result.\nHistorical identity only: no execution state or continuation authority.\nIts retention is exactly that of this result, never a separate registry.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowToolIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "Typed execution status, including unknown external outcomes.",
+          "$ref": "#/$defs/ToolExecutionStatus"
+        },
+        "content": {
+          "description": "Tool-owned result content.\n\nThis content is TOOL-OWNED: [`ToolResultContent::Json`] is arbitrary\ntool-owned structured data, and the runtime never infers semantics\nfrom its property names. rustX reserves no ordinary JSON field names;\nruntime-owned facts live in the typed fields of this struct. A\nprovider-independent, bounded model-facing representation is produced\nby [`Self::model_facing_projection`]; producers do not append runtime\nstatus or managed-output continuation text here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolResultContent"
+          },
+          "default": []
+        },
+        "duration_ms": {
+          "description": "Execution duration in integer milliseconds (stable for persistence).",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "exit_code": {
+          "description": "Process exit code where the tool executed a process.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "artifacts": {
+          "description": "Immutable managed Artifact references produced by the execution.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileReference"
+          },
+          "default": []
+        },
+        "deliveries": {
+          "description": "Runtime-owned explicit declarations of mutable native Session files.\nOnly successful canonical Tool results authorize delivery cards.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionFileReference"
+          }
+        },
+        "truncation": {
+          "description": "Truncation metadata where output was truncated.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TruncationState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "managed_output": {
+          "description": "Runtime-owned managed textual-output continuation metadata: where\nthe complete — or honestly partial — textual output of this result\nlives in the conversation's managed tool-output store (Issue #86).\nAbsent for results whose output fits the model-facing content.\n\nThis is the one typed source of truth for complete-vs-partial\nmanaged output; producers never encode these facts as magic\nproperties of tool-owned JSON, and generic runtime publication code\nconsumes only this typed field, never arbitrary JSON keys.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedOutputContinuation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "duration_ms"
+      ]
+    },
+    "WorkflowToolIdentity": {
+      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
+      "type": "object",
+      "properties": {
+        "workflow_id": {
+          "$ref": "#/$defs/WorkflowId"
+        },
+        "program_digest": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workflow_id",
+        "program_digest"
       ]
     },
     "ToolResultContent": {
@@ -17900,25 +18160,6 @@
       "required": [
         "id",
         "content"
-      ]
-    },
-    "ToolCallOccurrenceRef": {
-      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
-      "type": "object",
-      "properties": {
-        "assistant_message_id": {
-          "description": "The canonical Assistant that issued the call.",
-          "$ref": "#/$defs/MessageId"
-        },
-        "block_index": {
-          "description": "The `ToolCall` block within that Assistant's content.",
-          "$ref": "#/$defs/ContentBlockIndex"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "assistant_message_id",
-        "block_index"
       ]
     },
     "ToolMessageBlock": {
@@ -26035,7 +26276,7 @@
             }
           ]
         },
-        "tool_id": {
+        "code_mode": {
           "anyOf": [
             {
               "$ref": "#/$defs/Changed20"
@@ -26045,7 +26286,7 @@
             }
           ]
         },
-        "name": {
+        "tool_id": {
           "anyOf": [
             {
               "$ref": "#/$defs/Changed21"
@@ -26055,10 +26296,20 @@
             }
           ]
         },
-        "state": {
+        "name": {
           "anyOf": [
             {
               "$ref": "#/$defs/Changed22"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed23"
             },
             {
               "type": "null"
@@ -26178,7 +26429,7 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ToolId"
+              "$ref": "#/$defs/CodeModeObservation"
             },
             {
               "type": "null"
@@ -26192,6 +26443,22 @@
       "type": "object",
       "properties": {
         "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Changed22": {
+      "type": "object",
+      "properties": {
+        "value": {
           "type": "string"
         }
       },
@@ -26200,7 +26467,7 @@
         "value"
       ]
     },
-    "Changed22": {
+    "Changed23": {
       "type": "object",
       "properties": {
         "value": {
@@ -26268,7 +26535,7 @@
         "deliveries": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed23"
+              "$ref": "#/$defs/Changed24"
             },
             {
               "type": "null"
@@ -26288,7 +26555,7 @@
         "locator": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed24"
+              "$ref": "#/$defs/Changed25"
             },
             {
               "type": "null"
@@ -26298,7 +26565,7 @@
         "role": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed21"
+              "$ref": "#/$defs/Changed22"
             },
             {
               "type": "null"
@@ -26308,7 +26575,7 @@
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed21"
+              "$ref": "#/$defs/Changed22"
             },
             {
               "type": "null"
@@ -26388,7 +26655,7 @@
       },
       "additionalProperties": false
     },
-    "Changed23": {
+    "Changed24": {
       "type": "object",
       "properties": {
         "value": {
@@ -26404,7 +26671,7 @@
       },
       "additionalProperties": false
     },
-    "Changed24": {
+    "Changed25": {
       "type": "object",
       "properties": {
         "value": {
@@ -26456,7 +26723,7 @@
         "settings_evidence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed25"
+              "$ref": "#/$defs/Changed26"
             },
             {
               "type": "null"
@@ -26466,7 +26733,7 @@
         "effective_plugins": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed26"
+              "$ref": "#/$defs/Changed27"
             },
             {
               "type": "null"
@@ -26476,7 +26743,7 @@
         "workflows": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed27"
+              "$ref": "#/$defs/Changed28"
             },
             {
               "type": "null"
@@ -26486,7 +26753,7 @@
         "conversation_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed28"
+              "$ref": "#/$defs/Changed29"
             },
             {
               "type": "null"
@@ -26506,7 +26773,7 @@
         "effective_approval_mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed29"
+              "$ref": "#/$defs/Changed30"
             },
             {
               "type": "null"
@@ -26516,7 +26783,7 @@
         "durability_failure": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed30"
+              "$ref": "#/$defs/Changed31"
             },
             {
               "type": "null"
@@ -26526,7 +26793,7 @@
         "trace": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed31"
+              "$ref": "#/$defs/Changed32"
             },
             {
               "type": "null"
@@ -26536,7 +26803,7 @@
         "attempt": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed32"
+              "$ref": "#/$defs/Changed33"
             },
             {
               "type": "null"
@@ -26546,7 +26813,7 @@
         "inbound": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed33"
+              "$ref": "#/$defs/Changed34"
             },
             {
               "type": "null"
@@ -26556,7 +26823,7 @@
         "context": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed34"
+              "$ref": "#/$defs/Changed35"
             },
             {
               "type": "null"
@@ -26566,7 +26833,7 @@
         "capabilities": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed35"
+              "$ref": "#/$defs/Changed36"
             },
             {
               "type": "null"
@@ -26576,7 +26843,7 @@
         "resources": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed36"
+              "$ref": "#/$defs/Changed37"
             },
             {
               "type": "null"
@@ -26586,7 +26853,7 @@
         "model": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed37"
+              "$ref": "#/$defs/Changed38"
             },
             {
               "type": "null"
@@ -26596,7 +26863,7 @@
         "model_status": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed38"
+              "$ref": "#/$defs/Changed39"
             },
             {
               "type": "null"
@@ -26606,7 +26873,7 @@
         "todos": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed39"
+              "$ref": "#/$defs/Changed40"
             },
             {
               "type": "null"
@@ -26616,7 +26883,7 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed40"
+              "$ref": "#/$defs/Changed41"
             },
             {
               "type": "null"
@@ -26706,7 +26973,7 @@
       },
       "additionalProperties": false
     },
-    "Changed25": {
+    "Changed26": {
       "type": "object",
       "properties": {
         "value": {
@@ -26718,7 +26985,7 @@
         "value"
       ]
     },
-    "Changed26": {
+    "Changed27": {
       "type": "object",
       "properties": {
         "value": {
@@ -26734,7 +27001,7 @@
       },
       "additionalProperties": false
     },
-    "Changed27": {
+    "Changed28": {
       "type": "object",
       "properties": {
         "value": {
@@ -26746,7 +27013,7 @@
         "value"
       ]
     },
-    "Changed28": {
+    "Changed29": {
       "type": "object",
       "properties": {
         "value": {
@@ -26758,7 +27025,7 @@
         "value"
       ]
     },
-    "Changed29": {
+    "Changed30": {
       "type": "object",
       "properties": {
         "value": {
@@ -26770,7 +27037,7 @@
         "value"
       ]
     },
-    "Changed30": {
+    "Changed31": {
       "type": "object",
       "properties": {
         "value": {
@@ -26786,7 +27053,7 @@
       },
       "additionalProperties": false
     },
-    "Changed31": {
+    "Changed32": {
       "type": "object",
       "properties": {
         "value": {
@@ -26798,7 +27065,7 @@
         "value"
       ]
     },
-    "Changed32": {
+    "Changed33": {
       "type": "object",
       "properties": {
         "value": {
@@ -26814,7 +27081,7 @@
       },
       "additionalProperties": false
     },
-    "Changed33": {
+    "Changed34": {
       "type": "object",
       "properties": {
         "value": {
@@ -26826,7 +27093,7 @@
         "value"
       ]
     },
-    "Changed34": {
+    "Changed35": {
       "type": "object",
       "properties": {
         "value": {
@@ -26838,7 +27105,7 @@
         "value"
       ]
     },
-    "Changed35": {
+    "Changed36": {
       "type": "object",
       "properties": {
         "value": {
@@ -26850,7 +27117,7 @@
         "value"
       ]
     },
-    "Changed36": {
+    "Changed37": {
       "type": "object",
       "properties": {
         "value": {
@@ -26862,7 +27129,7 @@
         "value"
       ]
     },
-    "Changed37": {
+    "Changed38": {
       "type": "object",
       "properties": {
         "value": {
@@ -26878,7 +27145,7 @@
       },
       "additionalProperties": false
     },
-    "Changed38": {
+    "Changed39": {
       "type": "object",
       "properties": {
         "value": {
@@ -26894,7 +27161,7 @@
       },
       "additionalProperties": false
     },
-    "Changed39": {
+    "Changed40": {
       "type": "object",
       "properties": {
         "value": {
@@ -26910,7 +27177,7 @@
       },
       "additionalProperties": false
     },
-    "Changed40": {
+    "Changed41": {
       "type": "object",
       "properties": {
         "value": {
@@ -32059,50 +32326,6 @@
         "name"
       ]
     },
-    "McpIcon": {
-      "type": "object",
-      "properties": {
-        "src": {
-          "type": "string"
-        },
-        "mimeType": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sizes": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "theme": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/McpIconTheme"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "src"
-      ]
-    },
-    "McpIconTheme": {
-      "type": "string",
-      "enum": [
-        "light",
-        "dark"
-      ]
-    },
     "CanonicalMcpTool": {
       "description": "A canonicalized MCP tool definition at the adapter boundary.",
       "type": "object",
@@ -36002,7 +36225,7 @@
               "const": "fs/changed"
             },
             "params": {
-              "$ref": "#/$defs/Changed41"
+              "$ref": "#/$defs/Changed42"
             }
           },
           "required": [
@@ -36413,7 +36636,7 @@
         "stderr"
       ]
     },
-    "Changed41": {
+    "Changed42": {
       "type": "object",
       "properties": {
         "watchId": {

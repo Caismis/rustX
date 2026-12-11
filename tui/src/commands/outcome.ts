@@ -75,6 +75,7 @@ export type PreferenceChange =
   | { type: "expand"; target: ExpandTarget }
   /** One foreground card, addressed by its `ToolCallId`. */
   | { type: "expand_call"; callId: ToolCallId }
+  | { type: "expand_code_mode_page"; domain: string }
   /** One background card, addressed by its `ToolExecutionId`. */
   | { type: "expand_background"; executionId: ToolExecutionId }
   /** One pending interaction card, addressed by its full routed identity. */
@@ -139,10 +140,9 @@ export function reasoningPreference(argument: string): CommandOutcome {
  * distinct rustX identities, so addressing a background execution or a pending
  * interaction says so.
  *
- * Expanding shows more of a call, a result, or a pending approval request the
- * client already holds. It never re-executes a tool, never re-reads anything,
- * never re-queries the runtime, and never undoes the runtime's own result
- * truncation, which is a separate fact the card always reports.
+ * Expansion reveals the call, result, or approval already in the projection.
+ * `/expand more` reads the next native Code Mode child page. The tool's
+ * execution and runtime truncation are independent of disclosure.
  */
 export function expandPreference(argument: string): CommandOutcome {
   if (argument === "" || argument === "latest") {
@@ -152,6 +152,10 @@ export function expandPreference(argument: string): CommandOutcome {
     return { kind: "preference", preference: { type: "expand", target: argument } };
   }
   const [head, ...rest] = argument.split(/\s+/);
+  if (head === "more") {
+    const domain = rest.join(" ");
+    return domain ? { kind: "preference", preference: { type: "expand_code_mode_page", domain } } : usage("/expand more <observation-domain>");
+  }
   if (head === "compaction") {
     return { kind: "preference", preference: { type: "expand_compaction", checkpointId: rest.join(" ") || undefined } };
   }

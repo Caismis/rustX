@@ -32,6 +32,144 @@ fn complete_tool_row_fixture(store: &SqliteConversationStore) {
 }
 
 #[test]
+fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
+    use crate::observation::code_mode::CodeModeChildState;
+    use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_types::observation::content::CanonicalContentLocator;
+    use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
+    use rustx_types::tools::types::{ToolExecutionStatus, ToolInvocationId};
+
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, "code-mode-owner");
+    let (mut proposal, mut call) = derived_enrichment_proposal();
+    call.tool_id = ToolId::new("tool-code_mode");
+    call.name = "code_mode".into();
+    let MessageBlock::Assistant(assistant) = &mut proposal else {
+        unreachable!()
+    };
+    assistant.content = vec![AssistantContentBlock::ToolCall(call.clone())];
+    let message = proposal.id().clone();
+    store
+        .append_canonical_with_event(
+            &proposal,
+            envelope(
+                store.conversation_id(),
+                "code-mode-proposal",
+                Some(attempt.clone()),
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: message.clone(),
+                },
+            ),
+        )
+        .unwrap();
+    let block = ContentBlockIndex::new(0);
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            "code-mode-start",
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionStarted {
+                tool_call_id: call.id.clone(),
+                tool_id: call.tool_id.clone(),
+            },
+        ))
+        .unwrap();
+    let append = |id, child_sequence, fact| {
+        store
+            .append_event(envelope(
+                store.conversation_id(),
+                id,
+                Some(attempt.clone()),
+                RuntimeEvent::NativeToolInvocation {
+                    invocation_id: ToolInvocationId::Programmatic {
+                        attempt_id: attempt.clone(),
+                        parent: ToolCallOccurrenceRef::new(message.clone(), block),
+                        child_sequence,
+                    },
+                    tool_id: ToolId::new("mcp-demo-lookup"),
+                    fact,
+                },
+            ))
+            .unwrap()
+    };
+    let prepared = || NativeInvocationFact::Prepared {
+        tool_name: "lookup".into(),
+        arguments_digest: "digest".into(),
+        display: None,
+    };
+    append("second-prepared", 2, prepared());
+    append("first-prepared", 1, prepared());
+    append("first-started", 1, NativeInvocationFact::Started);
+    let running = store.observation_read_cut().unwrap();
+    append(
+        "second-control-failed",
+        2,
+        NativeInvocationFact::Lifecycle {
+            fact: InvocationFact::SettlementControlFailed {
+                reason: "local process could not be reaped".into(),
+            },
+        },
+    );
+    append(
+        "first-outcome-unknown",
+        1,
+        NativeInvocationFact::Completed {
+            status: ToolExecutionStatus::OutcomeUnknown {
+                detail: "remote cancelled after dispatch".into(),
+            },
+        },
+    );
+    store
+        .append_event(envelope(
+            store.conversation_id(),
+            "code-mode-control-failed",
+            Some(attempt.clone()),
+            RuntimeEvent::ToolExecutionSettlementControlFailed {
+                tool_call_id: call.id.clone(),
+                tool_id: call.tool_id.clone(),
+                reason: "worker shutdown unconfirmed".into(),
+            },
+        ))
+        .unwrap();
+    let complete = store.observation_read_cut().unwrap();
+    let locator = CanonicalContentLocator::ByMessageId {
+        message_id: message,
+    };
+    let read = |cut, window| {
+        store
+            .code_mode_children(cut, &locator, block, window)
+            .unwrap()
+    };
+    assert_eq!(
+        read(&running, 0..2).children[0].state,
+        CodeModeChildState::Running
+    );
+    let first = read(&complete, 0..1);
+    let second = read(&complete, 1..2);
+    assert_eq!(first.total, 2);
+    assert_eq!(
+        first.control_failure.as_deref(),
+        Some("worker shutdown unconfirmed")
+    );
+    assert!(read(&running, 0..0).control_failure.is_none());
+    assert_eq!(first.children[0].sequence, 1);
+    assert!(
+        matches!(&first.children[0].state, CodeModeChildState::Settled { status: ToolExecutionStatus::OutcomeUnknown { detail } } if detail == "remote cancelled after dispatch")
+    );
+    assert_eq!(second.children[0].sequence, 2);
+    assert!(
+        matches!(&second.children[0].state, CodeModeChildState::ControlFailed { reason } if reason == "local process could not be reaped")
+    );
+    assert_eq!(running.ledger_through, complete.ledger_through);
+    assert_eq!(
+        read(&running, 1..2).children[0].state,
+        CodeModeChildState::Prepared
+    );
+}
+
+#[test]
 fn checkpoint_tool_and_result_rows_reuse_current_native_proofs_across_cuts() {
     let store = store();
     complete_tool_row_fixture(&store);

@@ -4,24 +4,7 @@ use super::{McpError, McpServerRuntime};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct McpIcon {
-    pub src: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sizes: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<McpIconTheme>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum McpIconTheme {
-    Light,
-    Dark,
-}
+pub use rustx_types::tools::invocation::{McpIcon, McpIconTheme};
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

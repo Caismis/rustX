@@ -63,6 +63,42 @@ pub(crate) fn page(
     if let Some(cursor) = super::response::identity_selection(domain) {
         return super::response::identity_page(store, cut, domain, cursor, offset, limit);
     }
+    if let Some((identity, block)) = code_mode_selection(domain) {
+        let child_offset = usize::try_from(offset.saturating_sub(1))
+            .unwrap_or(usize::MAX)
+            .min(256);
+        let children_limit = limit - usize::from(offset == 0);
+        let view = store
+            .code_mode_children(
+                native,
+                &locator(identity)?,
+                block,
+                child_offset..child_offset + children_limit,
+            )
+            .map_err(source_error)?;
+        let mut items = Vec::with_capacity(limit);
+        if offset == 0 {
+            items.push(code_mode_item(0, "code-mode".into(), &view.control_failure));
+        }
+        for (index, child) in view.children.iter().enumerate() {
+            items.push(code_mode_item(
+                (child_offset + index + 1) as u64,
+                child.sequence.to_string(),
+                child,
+            ));
+        }
+        let total = view.total as u64 + 1;
+        let next = offset + items.len() as u64;
+        return Ok(CheckpointPage {
+            read_cut: cut.clone(),
+            cursor: RuntimeClientCursor::new(cut.revision),
+            domain: domain.into(),
+            total,
+            items,
+            next_offset: (next < total).then_some(next),
+            collections: Vec::new(),
+        });
+    }
     let (total, items, next_offset, collections) = if domain == "messages" {
         message_page(store, native, offset, limit)?
     } else if domain == "transcript.entries" {
@@ -98,6 +134,32 @@ pub(crate) fn page(
         next_offset,
         collections,
     })
+}
+
+pub(crate) fn code_mode_selection(
+    domain: &str,
+) -> Option<(&str, rustx_types::message::types::ContentBlockIndex)> {
+    let (identity, block) = domain
+        .strip_prefix("messages.")?
+        .rsplit_once(".code-mode:")?;
+    let block = rustx_types::message::types::ContentBlockIndex::new(block.parse().ok()?);
+    Some((identity, block))
+}
+
+fn code_mode_item(
+    offset: u64,
+    identity: String,
+    value: &(impl serde::Serialize + schemars::JsonSchema),
+) -> CheckpointPageItem {
+    CheckpointPageItem {
+        offset,
+        identity,
+        value: crate::observation::bounded::structural_value(value),
+        content: Vec::new(),
+        deferred: false,
+        body_complete: None,
+        key: None,
+    }
 }
 
 type PageComponents = (

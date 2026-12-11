@@ -149,6 +149,7 @@ pub(super) async fn invoke(
     let mut emit = |event| observe(event).map_err(LeafInvocationError::Control);
     emit(LeafInvocationEvent::Fact(NativeInvocationFact::Prepared {
         tool_name: definition.name.clone(),
+        display: None,
         arguments_digest: crate::events::interaction::interaction_arguments_digest(
             &prepared.invocation.arguments,
         ),

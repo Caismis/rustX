@@ -61,6 +61,8 @@ import { SlashCommandAutocompleteProvider } from "../commands/autocomplete.ts";
 import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
+import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
+import type { CheckpointPage, CodeModeObservation } from '../../../protocol/app-server/v88.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -162,6 +164,7 @@ export class RustxTuiApp {
   readonly #tui: TUI;
   readonly #view: ConversationView;
   #compactionOwner?: AppServerSession;
+  readonly #codeModePages = new Map<string, { page: CheckpointPage; view: CodeModeObservation }>();
   #compactionConversation?: string;
   #compactionHeads = new Map<string, RuntimeClientProjectionHeadView>();
   readonly #transient = new TransientFeedbackSurface();
@@ -1414,6 +1417,9 @@ export class RustxTuiApp {
       case "expand_call":
         this.#preferences = withToggledToolCall(this.#preferences, change.callId);
         break;
+      case "expand_code_mode_page":
+        void this.#expandCodeModePage(change.domain);
+        return;
       case "expand_background":
         this.#preferences = withToggledBackgroundExecution(
           this.#preferences,
@@ -1446,6 +1452,42 @@ export class RustxTuiApp {
     const state = this.#session?.state;
     if (state !== undefined) {
       this.#renderState(state);
+    }
+  }
+
+  async #expandCodeModePage(domain: string): Promise<void> {
+    const session = this.#session;
+    if (!session) return;
+    const state = session.state;
+    const slots = state.transcript.flatMap(entry => entry.kind === 'committed' ? entry.toolCalls ?? [] : []);
+    const tool = [...slots, ...(state.attempt?.foreground ?? [])]
+      .find(slot => slot.code_mode && codeModeDomain(slot.occurrence) === domain);
+    if (!tool?.code_mode) {
+      this.#showTransient('info', 'No matching Code Mode call is loaded.');
+      return;
+    }
+    const receipt = this.#codeModePages.get(domain);
+    const run = receipt?.view ?? tool.code_mode;
+    if (run.children.length >= run.total) return;
+    const lease = this.#presentationLease();
+    const owns = () => this.#isCurrentPresentationLease(lease) && this.#codeModePages.get(domain) === receipt;
+    try {
+      const offset = run.children.length + 1;
+      const page = await session.observationPage(domain, offset, receipt?.page, owns, CODE_MODE_PAGE_SIZE);
+      if (!owns()) return;
+      const children = page.items.map(codeModeChild);
+      const next = offset + children.length;
+      const total = Number(page.total) - 1;
+      if (total !== run.total || children.length === 0 || children.some((child, index) =>
+        child.sequence <= (children[index - 1]?.sequence ?? run.children.at(-1)?.sequence ?? 0)
+        || page.items[index]?.offset !== String(offset + index))
+        || (page.next_offset ?? null) !== (next <= total ? String(next) : null)) {
+        throw new Error('The Code Mode observation changed. Expand the current call to see its latest state.');
+      }
+      this.#codeModePages.set(domain, { page, view: { ...run, children: [...run.children, ...children] } });
+      this.#renderState(session.state);
+    } catch (error) {
+      if (owns()) this.#showTransient('error', compactDiagnostic(error instanceof Error ? error.message : String(error)));
     }
   }
 
@@ -1564,6 +1606,7 @@ export class RustxTuiApp {
     // new projection: no stale overlay or dismissed marker may submit
     // against, or hide, an interaction the runtime owns now.
     this.#humanInput.reset();
+    this.#codeModePages.clear();
     this.#transient.clear();
     if (this.#started) {
       this.#tui.requestRender();
@@ -1622,6 +1665,7 @@ export class RustxTuiApp {
       selectedAgentId: this.#subagentListFocused ? this.#selectedAgentId : undefined,
       interactionFocus: this.#humanInput.focus,
       collections: this.#session?.checkpoint?.collections,
+      codeModePages: new Map([...this.#codeModePages].map(([domain, receipt]) => [domain, receipt.view])),
     });
     this.#humanInput.sync(state);
     this.#syncDeletionPresentation();

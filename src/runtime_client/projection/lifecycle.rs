@@ -420,6 +420,7 @@ impl RuntimeClientProjection {
                 break;
             }
             attempt.foreground.push(ForegroundToolExecution {
+                code_mode: None,
                 committed_result: None,
                 committed_result_deferred: false,
                 result_source: None,

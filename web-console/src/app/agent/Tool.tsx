@@ -18,6 +18,8 @@ import { DomainActivity, domainActivity } from './DomainActivity';
 import { GoalActivity, goalActivityLabel } from './GoalActivity';
 import { createContext, useContext } from 'react';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
+import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
+import { CodeModeTool } from './CodeModeTool';
 /** One conversation presentation owns disclosure across process-group reparenting. */
 export const ToolDisclosureContext = createContext<{ scope: string; open: (key: string) => boolean; toggle: (key: string) => void } | undefined>(undefined);
 export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecution; messageId?: string }) {
@@ -28,6 +30,8 @@ export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecut
   const open = disclosure?.open(key) ?? false;
   const input = useToolInput(original, open), tool = input.tool;
   const tx = useTranslation(), inspect = useToolInspection(tool), openFile = useContext(FileLinks);
+  if (tool.tool_id === CODE_MODE_TOOL_ID) return <CodeModeTool input={input} inspect={inspect}
+    disclosure={disclosure && { open, toggle: () => disclosure.toggle(key) }}/>;
   if (domainActivity(tool)) return <DomainActivity tool={tool}/>;
   const question = tool.tool_id === 'tool-ask-user' ? askUserRow(tool) : undefined;
   if (question) {

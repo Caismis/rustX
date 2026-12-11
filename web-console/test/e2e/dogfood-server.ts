@@ -227,16 +227,20 @@ timezone = "UTC"
       whileStopped?.();
       await startOnSameEndpoint();
     };
+    async function serveMcpPeer(catalog: (cursor: string | undefined) => unknown) {
+      const peer = await startHttpMcpPeer(mcpFixtureLifetime.signal, catalog);
+      mcpFixtures.push(peer);
+      return peer;
+    }
     return { automaticTitles: scenario.startsWith('web_session_title_'), hostConfigFile, fixtureHome, workspaceHost, workspaceHostUrl: workspaceHost.url, directory, endpoint, token, tokenFile, workspaceA, workspaceB, providerUrl, settings, writeSettings, control,
       gate: (name: string, timeoutMs = 30_000) => control(`observations/await?kind=gate_reached&name=${name}&timeoutMs=${timeoutMs}`),
       release: (name: string) => control(`gates/${name}/release`, 'POST'),
       diagnostics: () => ({ providerErrors, appErrors, native: nativeDiagnostics(appIdentity) }),
       restartApp,
       async serveMcpCatalog(catalog: (cursor: string | undefined) => unknown) {
-        const peer = await startHttpMcpPeer(mcpFixtureLifetime.signal, catalog);
-        mcpFixtures.push(peer);
-        return peer.url;
+        return (await serveMcpPeer(catalog)).url;
       },
+      serveMcpPeer,
       /** Model-tool fixtures enroll the exact Session through trusted startup. */
       async bindExecution(sessionId: string, workspace: string) {
         execution = { sessionId, workspace };

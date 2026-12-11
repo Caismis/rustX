@@ -30,7 +30,7 @@ pub(crate) use directory::Directory;
 use directory::diagnostic;
 
 pub(crate) const NAME: &str = "code_mode";
-const TOOL_ID: &str = "tool-code_mode";
+pub(crate) const TOOL_ID: &str = "tool-code_mode";
 
 pub(crate) fn is_wrapper(definition: &ToolDefinition) -> bool {
     definition.id.as_str() == TOOL_ID && definition.origin == ToolOrigin::Builtin
@@ -193,9 +193,22 @@ async fn handle_request(
             reference,
             arguments,
         } => {
-            let registration = match directory.resolve(&reference, cancellation).await {
-                Ok(registration) => registration,
+            let (registration, display) = match directory.resolve(&reference, cancellation).await {
+                Ok(resolved) => resolved,
                 Err(error) => return reject(error),
+            };
+            let emit = |id: &ToolInvocationId, tool_id: &ToolId, fact| {
+                let fact = match fact {
+                    NativeInvocationFact::Prepared {
+                        arguments_digest, ..
+                    } => NativeInvocationFact::Prepared {
+                        tool_name: reference.tool.clone(),
+                        arguments_digest,
+                        display: Some(Box::new(display.clone())),
+                    },
+                    other => other,
+                };
+                (authority.emit)(id, tool_id, fact)
             };
             let arguments = Value::Object(arguments);
             let result = program
@@ -203,7 +216,7 @@ async fn handle_request(
                     std::slice::from_ref(&registration),
                     &registration.definition,
                     &arguments,
-                    authority.emit,
+                    &emit,
                     control_failure,
                 )
                 .await;

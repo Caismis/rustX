@@ -55,6 +55,37 @@ pub enum InvocationFact {
     SettlementControlFailed { reason: String },
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgrammaticToolDisplay {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_icons: Vec<McpIcon>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_icons: Vec<McpIcon>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpIcon {
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<McpIconTheme>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum McpIconTheme {
+    Light,
+    Dark,
+}
+
 /// Native execution facts for callers without canonical `ToolCall` framing.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -62,6 +93,8 @@ pub enum NativeInvocationFact {
     Prepared {
         tool_name: String,
         arguments_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<Box<ProgrammaticToolDisplay>>,
     },
     Started,
     Progress {

@@ -1,3 +1,5 @@
+import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
+import type { CodeModeObservation } from '../../../../protocol/app-server/v88.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
 import { sameToolOccurrence, statusIdentity } from '../../../../protocol/app-server/projection.ts';
@@ -137,6 +139,7 @@ export interface TranscriptContext {
   /** Composed Agent Statuses grouped by the runtime fact that places them. */
   statuses: AgentStatusPlacement;
   foreground?: ForegroundToolExecution[];
+  codeModePages?: ReadonlyMap<string, CodeModeObservation>;
 }
 
 /** The whole transcript, including durable messages and historical audits. */
@@ -145,12 +148,14 @@ export function renderTranscript(
   preferences: PresentationPreferences,
   correlation?: ToolCorrelation,
   historicalCompactions: readonly NonNullable<PresentationState['context']['projection_head']>[] = [],
+  codeModePages?: ReadonlyMap<string, CodeModeObservation>,
 ): TranscriptBlock[] {
   const context: TranscriptContext = {
     preferences,
     correlation: correlation ?? correlateTools(state),
     statuses: agentStatusPlacement(state),
     foreground:state.attempt?.foreground,
+    codeModePages,
   };
   const blocks: TranscriptBlock[] = [];
   const known = new Map(historicalCompactions.map(head => [compactionKey(head), head]));
@@ -718,11 +723,16 @@ function toolBlock(
     // blocks. Kept total rather than throwing inside a render.
     return { kind: "text", key, text: role.meta(`◇ tool call ${callId}`) };
   }
+  const loaded = tool.occurrence && context.codeModePages?.get(codeModeDomain(tool.occurrence));
+  const sameRun = loaded && tool.codeMode && loaded.total === tool.codeMode.total
+    && loaded.control_failure === tool.codeMode.control_failure;
   return {
     kind: "text",
     key,
     text: renderToolCard(
-      tool,
+      sameRun ? { ...tool, codeMode: { ...loaded, children: [
+        ...tool.codeMode!.children, ...loaded.children.slice(tool.codeMode!.children.length),
+      ] } } : tool,
       {
         // One expansion state for the whole entity: expanding a split call
         // expands both of its parts, because they are one card.

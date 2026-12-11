@@ -81,6 +81,7 @@ import { unsignedQuantity } from '../../protocol/quantities.ts';
  */
 
 import type { ToolExecutionResult } from "../../protocol/app-server.ts";
+import { CODE_MODE_TOOL_ID, codeModeDomain, codeModeSource } from '../../../../protocol/app-server/code-mode.ts';
 import { workflowDetails, workflowStatus } from "./workflow-details.ts";
 import type { CorrelatedTool, ToolLifecycle } from "../../presentation/tools.ts";
 import {
@@ -129,6 +130,12 @@ export function renderToolCard(
   if (goal !== undefined) return goal;
   const args = sanitizeData(modelToolCall(parseArguments(tool.argumentsText))?.arguments);
   const renderer = rendererFor(tool.toolId);
+  if (tool.toolId === CODE_MODE_TOOL_ID && part !== "continuation") {
+    const code = codeModeSource(tool.argumentsText);
+    const lines = codeModeLines(tool, code === undefined ? undefined : sanitizeField(code, true), context, part);
+    if (part === "full") pushResult(lines, renderer, tool, args, context);
+    return drawable(lines);
+  }
   const call = presentCall(renderer.renderCall(args), tool, args);
   const lines: string[] = [];
   if (tool.workflow !== undefined && part !== "call") {
@@ -243,6 +250,8 @@ function drawableTool(tool: CorrelatedTool): CorrelatedTool {
     committed: tool.committed,
     resultCommitted: tool.resultCommitted,
     committedResultDeferred:tool.committedResultDeferred,
+    codeMode: sanitizeData(tool.codeMode) as CorrelatedTool["codeMode"],
+    occurrence: tool.occurrence,
     committedResult:tool.committedResult == null ? undefined : sanitizeData(tool.committedResult) as CorrelatedTool["committedResult"],
     workflow: sanitizeData(tool.workflow) as CorrelatedTool["workflow"],
   };
@@ -524,7 +533,40 @@ function settledParts(result: ToolExecutionResult): string[] {
  * `cancelled` keeps its reason because a `CancellationReason` and
  * `ToolCancellationPhase` are small typed enums, not prose.
  */
-export function statusLabel(result: ToolExecutionResult): string {
+function codeModeLines(tool: CorrelatedTool, code: string | undefined, context: ToolRenderContext, part: ToolCardPart): string[] {
+  const run = tool.codeMode;
+  const status = run?.control_failure ? role.warning("local shutdown unconfirmed") : statusSuffix(tool.lifecycle);
+  const childCount = run == null ? "" : ` · ${run.total} child ${run.total === 1 ? "call" : "calls"}`;
+  const lines = [`${statusGlyph(tool.lifecycle)} Code Mode${childCount}${run?.control_failure ? ` · ${status}` : status}`];
+  if (!context.expanded) return lines;
+  if (code !== undefined) lines.push(...toLines(code).map(line => `  ${line}`));
+  else lines.push("  Original source is unavailable.");
+  if (run?.control_failure) lines.push(`  ${run.control_failure}`);
+  for (const child of run?.children ?? []) {
+    const state = child.state;
+    const label = state.type === "settled" ? statusLabel(state)
+      : state.type === "control_failed" ? role.warning("local shutdown unconfirmed") : role.meta(state.type);
+    const name = child.display?.source ? `${child.display.source} / ${child.name}` : child.name;
+    const timing = child.duration_ms == null ? "" : ` · ${formatDuration(child.duration_ms)}`;
+    lines.push(`  ${child.sequence}. ${sanitizeLine(name)} · ${label}${timing}`);
+    const terminal = state.type === "settled" ? state.status : undefined;
+    const reason = state.type === "control_failed" ? state.reason
+      : terminal?.type === "failed" ? terminal.error
+      : terminal?.type === "outcome_unknown" ? terminal.detail
+      : terminal?.type === "denied" ? terminal.reason : undefined;
+    if (reason) lines.push(...toLines(reason).map(line => `    ${line}`));
+  }
+  if (tool.occurrence && run) {
+    const domain = codeModeDomain(tool.occurrence);
+    const remaining = run.total - run.children.length;
+    if (remaining > 0) lines.push(`  ${remaining} more ${remaining === 1 ? "call" : "calls"}. /expand more ${domain}`);
+    lines.push(`  /observation ${domain}`);
+  }
+  if (part === "call") lines.push("  Result below.");
+  return lines;
+}
+
+export function statusLabel(result: Pick<ToolExecutionResult, "status">): string {
   switch (result.status.type) {
     case "success":
       return role.success("ok");

@@ -32,4 +32,3 @@ export async function readToolCatalog(port: { toolCatalog: ToolCatalogPage }, so
   } while (cursor);
   return { sources };
 }
-

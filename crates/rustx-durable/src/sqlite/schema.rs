@@ -439,6 +439,14 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
         "(event_request_id, event_kind) WHERE event_request_id IS NOT NULL",
     ),
     (
+        "entries_journal_programmatic_control_idx",
+        "(observation_tool_ledger,observation_tool_block) WHERE event_kind='tool_execution_settlement_control_failed' AND observation_tool_ledger IS NOT NULL",
+    ),
+    (
+        "entries_journal_programmatic_parent_idx",
+        "(json_extract(event_json,'$.event.invocation_id.parent.assistant_message_id'),json_extract(event_json,'$.event.invocation_id.parent.block_index')) WHERE event_kind='native_tool_invocation' AND json_extract(event_json,'$.event.invocation_id.caller')='programmatic'",
+    ),
+    (
         "entries_journal_tool_call_scope_kind_idx",
         "(event_tool_call_id, attempt_key, turn_key, event_kind_key) WHERE event_tool_call_id IS NOT NULL",
     ),

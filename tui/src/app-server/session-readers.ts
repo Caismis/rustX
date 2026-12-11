@@ -416,12 +416,12 @@ export class SessionReaders {
       value:async(page,item,offset)=>(await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut:page.read_cut,domain:page.domain,item_offset:Number(item.offset),path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk};
   }
   /** Read a finite native domain page without loading deferred item bodies. */
-  async observationPage(domain:string,offset=0,previous?:import('../../../protocol/app-server/v88.ts').CheckpointPage,owned:()=>boolean=()=>true) {
+  async observationPage(domain:string,offset=0,previous?:import('../../../protocol/app-server/v88.ts').CheckpointPage,owned:()=>boolean=()=>true,limit=32) {
     const source=this.observationCollections.find(row=>row.frontier.domain===domain),inspection=source?.inspection;
     const cut=previous?.read_cut??source?.cut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch(),target=this.#port.target();
     if(!cut||!owned()||!Number.isSafeInteger(offset)||offset<0||previous&&previous.domain!==domain)throw new Error('Invalid observation page ownership.');
-    const {page}=await this.#port.call('conversation/checkpointPage',{target,agent_id:null,cut,domain,offset,limit:32},'checkpoint_page');
-    if(this.#port.released()||this.#port.serverClosed()||epoch!==this.#port.epoch()||!owned()||inspection&&this.#currentTraceInspection()!==inspection||page.domain!==domain||page.cursor!==cut.revision||readEvidence(page.read_cut)!==readEvidence(cut)||page.items.length>32)throw new Error('Observation page was replaced.');
+    const {page}=await this.#port.call('conversation/checkpointPage',{target,agent_id:null,cut,domain,offset,limit},'checkpoint_page');
+    if(this.#port.released()||this.#port.serverClosed()||epoch!==this.#port.epoch()||!owned()||inspection&&this.#currentTraceInspection()!==inspection||page.domain!==domain||page.cursor!==cut.revision||readEvidence(page.read_cut)!==readEvidence(cut)||page.items.length>limit)throw new Error('Observation page was replaced.');
     const selected=this.#currentTraceInspection(),content=selected?.head?.content;
     if(inspection&&selected&&source&&/^messages\..+\.(?:blocks|tools)$/.test(domain)){
       validateCanonicalInspectionPage(page,offset,source.frontier.total,previous?.domain===domain&&previous.next_offset===String(offset)||source.frontier.next_offset===String(offset));selected.collection=page;

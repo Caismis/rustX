@@ -65,6 +65,11 @@ const NATIVE_SOURCE_CONTRACTS: &[NativeSourceContract] = &[
         language: Some("shell"),
     },
     NativeSourceContract {
+        tool_id: crate::tools::code_mode::TOOL_ID,
+        field: "code",
+        language: Some("javascript"),
+    },
+    NativeSourceContract {
         tool_id: "tool-write",
         field: "content",
         language: None,
@@ -78,11 +83,12 @@ pub(super) fn native_source(call: &ToolCall) -> Option<TraceToolSource> {
     let contract = NATIVE_SOURCE_CONTRACTS
         .iter()
         .find(|contract| contract.tool_id == call.tool_id.as_str())?;
-    let text = call
-        .arguments
-        .get("arguments")?
-        .get(contract.field)?
-        .as_str()?;
+    let arguments = if call.tool_id.as_str() == crate::tools::code_mode::TOOL_ID {
+        &call.arguments
+    } else {
+        call.arguments.get("arguments")?
+    };
+    let text = arguments.get(contract.field)?.as_str()?;
     Some(TraceToolSource {
         field: contract.field.to_owned(),
         text: TraceText::detail(text),

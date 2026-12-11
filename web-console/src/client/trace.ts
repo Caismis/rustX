@@ -54,7 +54,7 @@ export interface TraceFieldReader {
  readonly scope?:string;
  value(cut:CheckpointReadCut,field:TraceValueSelector,offset:number,current:()=>boolean):Promise<CheckpointValueChunk>;
  content(cut:CheckpointReadCut,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
- page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean):Promise<CheckpointPage>;
+ page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean,limit?:number):Promise<CheckpointPage>;
  workflowNode?(cut:CheckpointReadCut,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
 }
 const readerScopes = new WeakMap<TraceFieldReader, string>();
@@ -163,7 +163,7 @@ export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPag
  return {
   scope:traceReaderScope(reader),
   value:async(cut,field,offset,owned)=>{valid(cut,owned);const chunk=await reader.value(cut,field,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
-  page:async(cut,domain,offset,owned)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned());valid(cut,owned);return result;},
+  page:async(cut,domain,offset,owned,limit)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned(),limit);valid(cut,owned);return result;},
   content:async(cut,ref,offset,owned)=>{valid(cut,owned);const chunk=await reader.content(cut,ref,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
   ...(reader.workflowNode?{workflowNode:async(cut,instance,owned)=>{valid(cut,owned);const node=await reader.workflowNode!(cut,instance,()=>current()&&owned());valid(cut,owned);return node;}}:{}),
  };
