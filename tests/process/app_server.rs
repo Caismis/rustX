@@ -32,10 +32,10 @@ mod app_server_conformance;
 mod case_insensitive_volume;
 #[path = "../support/app_server_driver.rs"]
 mod driver;
-#[path = "../support/workspace_http.rs"]
-mod workspace_http;
 #[cfg(feature = "mcp-fixture")]
 mod installed_code_mode;
+#[path = "../support/workspace_http.rs"]
+mod workspace_http;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -1453,7 +1453,11 @@ pub(super) fn assert_standalone_product_files(bin: &std::path::Path) {
 pub(super) fn isolated_server_bin() -> (tempfile::TempDir, PathBuf) {
     let bin = staged_bin_dir();
     if let Some(artifact) = installed_binary("rustx-server", "rustx-server") {
-        for name in ["workflow-renderer", "interactive-supervisor", CODE_MODE_WORKER] {
+        for name in [
+            "workflow-renderer",
+            "interactive-supervisor",
+            CODE_MODE_WORKER,
+        ] {
             let companion = installed_binary("rustx-server", name).unwrap();
             stage_binary(bin.path(), name, &companion);
         }
