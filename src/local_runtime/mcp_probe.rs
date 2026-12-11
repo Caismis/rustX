@@ -106,28 +106,25 @@ impl McpProbeRegistry {
         if let Some(outcome) = stop() {
             return Ok(Err(outcome));
         }
-        let publication = read.key.and_then(CatalogPublication::capture);
+        let publication = read.key.and_then(if read.refresh {
+            CatalogPublication::capture_refresh
+        } else {
+            CatalogPublication::capture
+        });
         let mut acquisition = None;
         let mut cached = read.key.and_then(catalog_store::get);
-        if let Some(key) = read.key.filter(|_| cached.is_none() || read.refresh) {
-            let previous_version = cached.as_ref().map(|snapshot| snapshot.version);
+        if let Some(key) = read.key.filter(|_| cached.is_none()) {
             acquisition = Some(tokio::select! {
                 biased;
                 outcome = &mut cancelled => return Ok(Err(outcome)),
                 guard = catalog_store::acquire(key) => guard.map_err(|_| SettingsError::ExecutionUnavailable)?,
             });
-            cached = catalog_store::get(key)
-                .filter(|snapshot| !read.refresh || Some(snapshot.version) != previous_version);
+            cached = catalog_store::get(key);
         }
         let _acquisition = acquisition;
         if let Some(snapshot) = cached {
             verify().await?;
             return Ok(stop().map_or(Ok(snapshot), Err));
-        }
-        if read.refresh
-            && let Some(publication) = &publication
-        {
-            publication.invalidate();
         }
         let permit = tokio::select! {
             biased;
@@ -843,6 +840,109 @@ mod tests {
             Err(McpProbeOutcome::Cancelled)
         ));
         assert!(catalog_store::get(key).is_none());
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_refresh_revokes_before_wait_and_cancel_keeps_the_catalog_revoked() {
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("queued-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |refresh| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close: None,
+        };
+        let old = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        let gate = catalog_store::acquire(key).await.unwrap();
+        let late = CatalogPublication::capture(key).unwrap().begin().unwrap();
+        let refresh = registry.tool_catalog(
+            read(true),
+            async { panic!("refresh must queue behind the held gate") },
+            || ready(Ok(())),
+        );
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        assert!(catalog_store::get(key).is_none());
+        late.publish(old, || false);
+        assert!(catalog_store::get(key).is_none());
+        cancellation.cancel();
+        assert!(matches!(
+            refresh.await.unwrap(),
+            Err(McpProbeOutcome::Cancelled)
+        ));
+        assert!(catalog_store::get(key).is_none());
+        drop(gate);
+        assert_eq!(fixture.control.catalog_reads(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_refreshes_share_only_observations_started_after_revocation() {
+        use crate::tools::mcp::test_sync::CloseProbe;
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("concurrent-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |close| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh: true,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close,
+        };
+        let close = Arc::new(CloseProbe::parking());
+        let first =
+            registry.tool_catalog(read(Some(close.clone())), ready(Ok(())), || ready(Ok(())));
+        tokio::pin!(first);
+        tokio::select! {
+            () = close.wait_entered() => {}
+            _ = &mut first => panic!("first refresh must still own the gate"),
+        }
+        let second = registry.tool_catalog(read(None), ready(Ok(())), || ready(Ok(())));
+        let third = registry.tool_catalog(
+            read(None),
+            async { panic!("queued refreshes can share a newer discovery") },
+            || ready(Ok(())),
+        );
+        tokio::pin!(second, third);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert!(futures_util::poll!(&mut third).is_pending());
+        close.release();
+        let before_revocation = first.await.unwrap().unwrap();
+        assert!(catalog_store::get(key).is_none());
+        let after_revocation = second.await.unwrap().unwrap();
+        assert_ne!(before_revocation.version, after_revocation.version);
+        assert!(Arc::ptr_eq(
+            &after_revocation,
+            &third.await.unwrap().unwrap()
+        ));
+        assert_eq!(fixture.control.catalog_reads(), 2);
         fixture.shutdown().await;
     }
 

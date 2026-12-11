@@ -296,7 +296,19 @@ pub(crate) struct CatalogPublication {
 
 impl CatalogPublication {
     pub(crate) fn capture(key: CatalogKey) -> Option<Self> {
+        Self::capture_locked(key, &mut store().lock().expect("MCP catalog store"))
+    }
+
+    /// Accept a refresh before it queues for discovery. Only observations
+    /// started after this revocation can supply the replacement snapshot.
+    pub(crate) fn capture_refresh(key: CatalogKey) -> Option<Self> {
         let mut store = store().lock().expect("MCP catalog store");
+        store.remove(key);
+        store.tickets.remove(&key);
+        Self::capture_locked(key, &mut store)
+    }
+
+    fn capture_locked(key: CatalogKey, store: &mut McpCatalogStore) -> Option<Self> {
         if let Some(revoked) = store.authorities.get(&key.source).and_then(Weak::upgrade) {
             return Some(Self { key, revoked });
         }
