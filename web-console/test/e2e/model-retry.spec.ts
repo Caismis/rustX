@@ -44,6 +44,8 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await fixture.gate('timeout-partial');
       await expect(page.getByText(partial, { exact: true })).toBeVisible();
       await fixture.gate('retry-started');
+      // The timed-out attempt's client has gone; unpark its response so that step settles.
+      await fixture.release('timeout-partial');
       await expect(notices).toHaveCount(1);
       await expect(active.locator('summary')).toHaveText(copy('Retrying model request (attempt 1/3)', '正在重试模型请求（第 1/3 次）'));
       await expect(active).not.toHaveAttribute('open');
