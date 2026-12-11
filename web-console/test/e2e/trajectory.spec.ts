@@ -324,7 +324,7 @@ for (const dimension of ['prompt', 'tools']) {
     await expect(page).toHaveTitle('Trajectory presentation contracts');
     const cell = page.locator('[data-display-type="SystemPromptCell"]');
     await expect(cell).toContainText(dimension === 'prompt' ? 'System Prompt Updated' : 'Tools Updated');
-    await expect(cell).toContainText(dimension === 'prompt' ? 'Previous Tool catalog unavailable' : 'Previous System Prompt unavailable');
+    await expect(cell).not.toContainText(dimension === 'prompt' ? 'Previous Tool catalog unavailable' : 'Previous System Prompt unavailable');
     await expect(page.locator('[data-detail-reads]')).toHaveAttribute('data-detail-reads', '0');
     await cell.click();
     // Harness opens a changed request header on Diff for either dimension.

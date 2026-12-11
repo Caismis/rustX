@@ -41,6 +41,8 @@ test('one native multi-call compaction survives fallback, inspection, and reconn
     expect(summaries.slice(1).every(request => request.body.response_format === undefined)).toBe(true);
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     const rows = page.locator('[data-display-type="RecordRow"][data-kind="compaction"]');
+    await expect(rows).toHaveCount(0);
+    await page.getByRole('searchbox', { name: 'Search trajectory' }).fill(compactionSummary);
     await expect(rows).toHaveCount(1); await rows.click();
     const inspector = page.getByRole('complementary', { name: 'Event details', exact: true });
     await expect(inspector.locator('[data-inspected-checkpoint]')).toHaveAttribute('data-inspected-checkpoint', checkpoint!);

@@ -122,7 +122,7 @@ it('finds a prompt-only change and opens Diff and Tools on its System row', () =
   expect(screen.getByRole('tab', { name: 'Diff' }).getAttribute('aria-selected')).toBe('true');
   expect(screen.getByRole('tab', { name: 'Tools' })).toBeTruthy();
   fireEvent.click(row('RequestBoundary', request.id));
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Options', 'Usage', 'Timing']);
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Request input', 'Options', 'Usage', 'Timing']);
 });
 
 it('places committed instruction changes and emitted Context at their journal records', () => {
@@ -192,19 +192,19 @@ const inputMatrix = [
   ['initial', 'initial', 'Initial System Prompt', 'System Prompt'],
   ['initial', 'changed', 'Initial System Prompt · Tools Updated', 'Diff'],
   ['initial', 'unchanged', 'Initial System Prompt', 'System Prompt'],
-  ['initial', 'previous_unavailable', 'Initial System Prompt · Previous Tool catalog unavailable', 'System Prompt'],
+  ['initial', 'previous_unavailable', 'Initial System Prompt', 'System Prompt'],
   ['changed', 'initial', 'System Prompt Updated · Initial Tools', 'Diff'],
   ['changed', 'changed', 'System Prompt and Tools Updated', 'Diff'],
   ['changed', 'unchanged', 'System Prompt Updated', 'Diff'],
-  ['changed', 'previous_unavailable', 'System Prompt Updated · Previous Tool catalog unavailable', 'Diff'],
+  ['changed', 'previous_unavailable', 'System Prompt Updated', 'Diff'],
   ['unchanged', 'initial', 'Initial Tools', 'Tools'],
   ['unchanged', 'changed', 'Tools Updated', 'Diff'],
   ['unchanged', 'unchanged', undefined, 'Summary'],
-  ['unchanged', 'previous_unavailable', 'Previous Tool catalog unavailable', 'System Prompt'],
-  ['previous_unavailable', 'initial', 'Previous System Prompt unavailable · Initial Tools', 'Tools'],
-  ['previous_unavailable', 'changed', 'Previous System Prompt unavailable · Tools Updated', 'Diff'],
-  ['previous_unavailable', 'unchanged', 'Previous System Prompt unavailable', 'System Prompt'],
-  ['previous_unavailable', 'previous_unavailable', 'Previous System Prompt unavailable · Previous Tool catalog unavailable', 'System Prompt'],
+  ['unchanged', 'previous_unavailable', 'Tools', 'Tools'],
+  ['previous_unavailable', 'initial', 'Initial Tools', 'Tools'],
+  ['previous_unavailable', 'changed', 'Tools Updated', 'Diff'],
+  ['previous_unavailable', 'unchanged', 'System Prompt', 'System Prompt'],
+  ['previous_unavailable', 'previous_unavailable', 'System Prompt', 'System Prompt'],
 ] as const;
 
 it.each(inputMatrix)('T1-01 preserves native %s + %s without classification reads', (prompt, tools, label, facet) => {
@@ -229,7 +229,7 @@ it.each(inputMatrix)('T1-01 preserves native %s + %s without classification read
   expect(Boolean(screen.queryByRole('tab', { name: 'Tools' }))).toBe(Boolean(label));
   expect(load.mock.calls).toEqual([[record.id]]); // only the selected immutable owner
   fireEvent.click(row('RequestBoundary'));
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Options', 'Usage', 'Timing']);
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Request input', 'Options', 'Usage', 'Timing']);
 });
 
 it.each([
@@ -483,7 +483,8 @@ it.each(['ready', 'superseded', 'no_effect'] as const)('compaction Inspector pre
     compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: null,
       waiting_attempt_id: null, phase, accepted_fragments: 1, diagnostic: null }, outcome: ready ? null : phase } });
   show(cacheOf([record]));
-  fireEvent.click(row('RecordRow', record.id));
+  expect(row('RecordRow', record.id)).toBeNull();
+  pressSpan(record.id);
   const status = within(screen.getByRole('tabpanel')).getByText('Status').nextElementSibling;
   expect(status?.textContent).toBe(recordLabel(translator('en'), record));
 });
@@ -744,7 +745,7 @@ it('407: System Prompt cells expose semantic tabs and preserve unknown historica
   view.rerender(<Trajectory cache={completeTraceDetail(cacheOf([unknown]), unknown.id, 1, detail)} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
   fireEvent.click(row('SystemPromptCell'));
   expect(screen.queryByRole('tab', { name: 'Diff' })).toBeNull();
-  expect(row('SystemPromptCell').textContent).toContain('Previous System Prompt unavailable');
+  expect(row('SystemPromptCell').textContent).not.toContain('Previous System Prompt unavailable');
   expect(screen.getByRole('tabpanel').textContent).toContain('You are the historical agent.');
   expect(screen.getByRole('tabpanel').textContent).not.toMatch(/unchanged|No changes/);
 });
@@ -1919,12 +1920,15 @@ it('a proactive waiting link is a live relation: commit settles it and a reload 
   cleanup();
   // The runtime clears waiting_attempt_id when it settles the operation.
   show(cacheOf([...turns, compaction(3, 'committed', null)]));
+  expect(row('RecordRow', 'trace:3')).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trace:3' } });
   const settled = row('RecordRow', 'trace:3');
   expect(settled.textContent).toContain('Triggered by Turn 1');
   expect(settled.textContent).not.toContain('Blocking now');
   // A stale waiter on a settled status is not a relation either.
   cleanup();
   show(cacheOf([...turns, compaction(3, 'committed', 'turn-b')]));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trace:3' } });
   expect(row('RecordRow', 'trace:3').textContent).not.toContain('Blocking now');
 });
 
@@ -1948,10 +1952,11 @@ it('a blocking compaction folds inside its Turn while a manual summary stays bet
   ];
   const projection = projectTrajectory(tx, records);
   const rows = ledgerRows(tx, projection, flattenTrajectory(tx, projection), new Set(), false);
-  const owned = rows.find(row => row.item?.record.id === 'trace:3')!;
-  expect(owned.betweenTurns).toBe(false);
-  expect(owned.turn?.ownerKey).toBe(traceAttemptKey(records[0]!.location));
+  expect(rows.find(row => row.item?.record.id === 'trace:3')).toBeUndefined();
   expect(rows.find(row => row.item?.record.id === 'trace:4')!.betweenTurns).toBe(true);
+  const all = ledgerRows(tx, projection, flattenTrajectory(tx, projection), new Set(), true);
+  const owned = all.find(row => row.item?.record.id === 'trace:3')!;
+  expect(owned.turn?.ownerKey).toBe(traceAttemptKey(records[0]!.location));
   const folded = ledgerRows(tx, projection, flattenTrajectory(tx, projection), new Set([owned.turn!.ownerKey]), false);
   expect(folded.some(row => row.item?.record.id === 'trace:3')).toBe(false);
   expect(folded.some(row => row.item?.record.id === 'trace:4')).toBe(true);
@@ -1964,6 +1969,8 @@ it('a proactive compaction row names its triggering Turn and its Inspector navig
     traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
+  expect(row('RecordRow', 'trace:3')).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trace:3' } });
   const compaction = row('RecordRow', 'trace:3');
   expect(within(compaction).queryByRole('button', { name: /Triggered by/ })).toBeNull();
   expect(compaction.textContent).toContain('Triggered by Turn 1');
@@ -1980,7 +1987,7 @@ it('a proactive compaction Span Link activates from the keyboard', () => {
     traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  fireEvent.click(row('RecordRow', 'trace:3'));
+  pressSpan('trace:3');
   const link = within(screen.getByRole('complementary', { name: 'Event details' })).getByRole('button', { name: 'Triggered by Turn 1' });
   fireEvent.keyDown(link, { key: 'Enter' });
   expect(row('RecordRow', 'trace:1').getAttribute('aria-selected')).toBe('true');
@@ -1991,7 +1998,7 @@ it('an unresolvable proactive Span Link id stays plain text without a fake link'
     traceRecord(1, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'not-loaded', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  fireEvent.click(row('RecordRow', 'trace:1'));
+  pressSpan('trace:1');
   const inspector = within(screen.getByRole('complementary', { name: 'Event details' }));
   expect(inspector.queryByRole('button', { name: /Triggered by/ })).toBeNull();
   expect(inspector.getByText('not-loaded')).toBeTruthy();
@@ -2004,7 +2011,7 @@ it('compaction Inspector names the owning Turn, or Between turns for a manual su
     traceRecord(3, { kind: 'compaction', request: null, location: {}, has_detail: false, compaction: { mode: 'manual', status: null, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  fireEvent.click(row('RecordRow', 'trace:2'));
+  pressSpan('trace:2');
   let inspector = within(screen.getByRole('complementary', { name: 'Event details' }));
   expect(inspector.getAllByText('Turn 1').length).toBeGreaterThan(0);
   expect(inspector.queryByText('Between turns')).toBeNull();

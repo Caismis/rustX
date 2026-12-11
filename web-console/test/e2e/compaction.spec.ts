@@ -19,6 +19,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     const draft = 'Draft survives native maintenance ' + 'Keep these additional historical facts. '.repeat(512);
     let holdCompact = false;
+    let failInput: 'messages' | 'block' | undefined;
     let releaseCompact: (() => void) | undefined;
     await page.routeWebSocket(/ws:\/\//, socket => {
       const server = socket.connectToServer();
@@ -26,7 +27,12 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       socket.onMessage(message => {
         const request = JSON.parse(String(message));
         methods.set(request.id, request.method);
-        if (holdCompact && request.method === 'context/compact') {
+        const domain = request.params?.domain ?? '';
+        if (failInput === 'messages' && request.method === 'conversation/checkpointPage' && domain.endsWith('.detail.request.messages')
+          || failInput === 'block' && request.method === 'conversation/checkpointValueRead' && /\.detail\.request\.messages\.\d+\.blocks$/.test(domain)) {
+          failInput = undefined;
+          socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Fixture input range unavailable' } }));
+        } else if (holdCompact && request.method === 'context/compact') {
           holdCompact = false; releaseCompact = () => server.send(message);
         } else server.send(message);
       });
@@ -181,6 +187,25 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await expect(page.locator('[data-projection-history]')).toHaveCount(0);
       await page.screenshot({ path: `/tmp/rustx-compaction-${locale}-${theme}.png` });
       await page.getByRole('tab', { name: copy('Trajectory', '轨迹'), exact: true }).click();
+      const inputChanges = page.getByRole('button', { name: copy('Using compacted context · View input', '已使用压缩上下文 · 查看输入'), exact: true });
+      await expect(inputChanges).toHaveCount(2);
+      const owner = await inputChanges.last().getAttribute('data-input-owner');
+      failInput = 'messages';
+      await inputChanges.last().focus();
+      await page.keyboard.press('Enter');
+      const frozenInput = traceInspector.locator(`[data-request-input="${owner}"]`);
+      const retryInput = frozenInput.getByRole('button', { name: copy('Retry loading details', '重新加载详情') });
+      await expect(frozenInput).toContainText(copy('Request input unavailable', '无法读取本次输入'));
+      failInput = 'block';
+      await retryInput.click();
+      await expect(frozenInput).toContainText(copy('Some input is unavailable', '部分输入暂不可用'));
+      await expect(frozenInput).toContainText("Preserve compaction-evidence-435 and the user's instruction to continue.");
+      await retryInput.click();
+      await expect(retryInput).toHaveCount(0);
+      await expect(frozenInput.getByText(copy('CONTEXT · Content after compaction', '上下文 · 压缩之后的内容'), { exact: false })).toBeVisible();
+      await expect(frozenInput).toContainText("Preserve compaction-evidence-435 and the user's instruction to continue.");
+      await traceInspector.getByRole('button', { name: copy('Close details', '关闭详情'), exact: true }).click();
+      await page.getByRole('searchbox', { name: copy('Search trajectory', '搜索轨迹') }).fill("Preserve compaction-evidence-435 and the user's instruction to continue.");
       await compactionRow.click();
       await expect(traceInspector.getByText("Preserve compaction-evidence-435 and the user's instruction to continue.", { exact: true })).toBeVisible();
       await traceInspector.getByRole('button', { name: copy('Close details', '关闭详情'), exact: true }).click();
