@@ -124,6 +124,11 @@ impl McpProbeRegistry {
             verify().await?;
             return Ok(stop().map_or(Ok(snapshot), Err));
         }
+        if read.refresh
+            && let Some(publication) = &publication
+        {
+            publication.invalidate();
+        }
         let permit = tokio::select! {
             biased;
             outcome = &mut cancelled => return Ok(Err(outcome)),
@@ -837,7 +842,58 @@ mod tests {
             refresh.await.unwrap(),
             Err(McpProbeOutcome::Cancelled)
         ));
-        assert!(Arc::ptr_eq(&snapshot, &catalog_store::get(key).unwrap()));
+        assert!(catalog_store::get(key).is_none());
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_revokes_the_cached_catalog() {
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("failed-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |refresh| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close: None,
+        };
+        let old = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        let late = CatalogPublication::capture(key).unwrap().begin().unwrap();
+        assert!(matches!(
+            registry
+                .tool_catalog(
+                    read(true),
+                    ready(Err(McpProbeOutcome::PreparationFailed)),
+                    || ready(Ok(()))
+                )
+                .await
+                .unwrap(),
+            Err(McpProbeOutcome::PreparationFailed)
+        ));
+        late.publish(old.clone(), || false);
+        assert!(catalog_store::get(key).is_none());
+        let replacement = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(old.version, replacement.version);
+        assert_eq!(fixture.control.catalog_reads(), 2);
         fixture.shutdown().await;
     }
 
