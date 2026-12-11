@@ -4,6 +4,7 @@ import { contentRefKey } from '../../../protocol/app-server/content-identity.ts'
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
+import { editSourcePolicy, sourcePolicyUsage } from './source-policy.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
 import { renderRepairInspection, type SourceRepairObservation } from "../presentation/source-repairs.ts";
@@ -567,20 +568,29 @@ export class CommandDispatcher {
 
   async #settings(argument: string): Promise<CommandOutcome> {
     const words = argument.match(/"(?:[^"\\]|\\.)*"|\S+/g)?.map(word => word.startsWith('"') ? JSON.parse(word) as string : word) ?? [];
-    const usage = transient("error", 'usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit]');
+    const usage = transient("error", `usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit | ${sourcePolicyUsage}]`);
     if (words.length === 1 && words[0] === "repairs") return this.#repairs("current");
     const owner = words.shift() ?? "user";
+    const { host, session } = this.#context;
+    const client = host.client;
     let target: import("../../../protocol/app-server/v88.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
-    else if (owner === "workspace" && words[0]) target = { kind: "workspace", directory: words.shift()! };
+    else if (owner === "workspace" && words[0] === "source-policy") {
+      if (!session) return transient("error", 'No Session is focused. Specify a canonical Workspace path for the source policy.');
+      const { summary } = await client.call("session/summary", { session_id: session.sessionId }, "session_summary");
+      target = { kind: "workspace", directory: summary.cwd };
+    } else if (owner === "workspace" && words[0]) target = { kind: "workspace", directory: words.shift()! };
     else return usage;
     if (words[0] === "repairs") return words.length === 1 ? this.#repairs(target) : usage;
     const action = words.shift();
-    const client = this.#context.host.client;
     const readSource = async () => materializeSource((await client.call('configuration/sourcesRead', { target }, 'source_settings')).projection,
       async (reference, offset) => (await client.call('configuration/sourceValueRead', { target, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk,
       () => true);
+    if (action === 'source-policy') return editSourcePolicy({ words, target, read: readSource, write: async (expected_revision, mutation) => {
+      const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
+      return result.revision;
+    } });
     let source = await readSource();
     if (action === "rescan") await client.call("configuration/reconcile", { target }, "configuration_receipt");
     else if (action === "approval") {

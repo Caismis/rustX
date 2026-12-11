@@ -539,6 +539,8 @@ export function describeRpcError(error: RpcError): string {
     case "content_source_unavailable": return "the retained content source is unavailable";
     case "invalid_range": return "the requested range is outside the retained source";
     case "read_cut_expired": return "the read cut expired; reload authoritative state";
+    case "catalog_expired": return "the tool catalog expired; reopen it to read a fresh listing";
+    case "catalog_item_too_large": return "a tool cannot fit in a catalog page";
     case "observation_capacity_exceeded": return "observation capacity reached";
     case "observation_in_use": return "this Child already has an active observation wait";
     case "response_too_large": return "the response exceeds the encoded record budget";

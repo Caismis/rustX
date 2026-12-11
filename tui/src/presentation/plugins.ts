@@ -34,7 +34,10 @@ export function diagnosticLabel(item: PluginDiagnostic): string {
 
 function componentLines(item: PluginComponent): string[] {
   if (item.kind === 'mcp') {
-    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · selection ${item.selection_mode ?? 'unknown'} · ${item.tool_count} tools`;
+    const policy = item.selection;
+    const selection = policy ? `${policy.exposure} / ${policy.selection === 'all' ? 'all tools' : policy.selection.join(', ')}`
+      : item.selection_mode == null ? 'unavailable' : 'no source policy';
+    const summary = `${item.id} · ${item.transport} on ${item.runs_on} · ${item.preparation} · Root Agent ${selection} · ${item.tool_count} tools`;
     return item.preparation_diagnostic ? [summary, item.preparation_diagnostic] : [summary];
   }
   const name = item.kind === 'skill' ? item.name : `${item.exposed_name} (${item.id}/${item.raw_tool})`;
