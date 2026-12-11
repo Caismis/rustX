@@ -138,6 +138,13 @@ if (mode === 'retry-active' || mode === 'retry-settled') {
    recovery: 'transient_backoff', state: running ? 'started' : 'closed', started_request_id: 'request:9:attempt-a:6:step-1:1',
   }] }],
  };
+ // The outline describes the transcript's cut, as the native owner does; the
+ // empty default would claim the running Turn is missing and re-read forever.
+ const total = String(s.transcript.entries.length);
+ server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
+  cut: { conversation_id: step.conversation_id, through: total, journal: total, transcript: total, mutation_revision: '0', ledger_through: total, surface_revision: '1', transcript_total: total, pending_through: '0', pending_total: '0' },
+  total: '1', offset: 0, turns: [{ id: { conversation_id: step.conversation_id, attempt_id: step.attempt_id, attempt_id_source: null }, ordinal: 1, cursor: '1', prompt: '', response: running ? '' : 'Recovered after timeout.' }],
+ } }));
  s.attempt = running
   ? { attempt_id: step.attempt_id, phase: { type: 'running' }, turn: 1, in_flight: { message_id: recovered.id, blocks: [] }, execution_settings: { resource_revision: '1', approval_mode: 'plan' } }
   : { attempt_id: step.attempt_id, phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } }, turn: 1 };
