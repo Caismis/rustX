@@ -37,7 +37,7 @@ pub struct McpNegotiatedCapabilities {
 }
 
 /// A validated discovery observation from one actual transport generation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct McpDiscoveryOutcome {
     /// Negotiated server capabilities, never inferred from catalog contents.
     pub capabilities: McpNegotiatedCapabilities,

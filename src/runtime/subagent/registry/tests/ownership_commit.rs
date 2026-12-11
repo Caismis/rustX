@@ -328,6 +328,9 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
             Some(ParentFrame::InteractionPublicationAdmissionResult(_)) => {
                 panic!("the driver test did not offer an admission result")
             }
+            Some(ParentFrame::CatalogReply(_)) => {
+                panic!("the driver test did not request a catalog")
+            }
             None => break,
         }
     }

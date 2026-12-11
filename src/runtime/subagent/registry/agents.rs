@@ -37,6 +37,56 @@ pub(super) struct AgentRecord {
     pub conversation_id: ConversationId,
     pub latest_activation: SubagentId,
     pub resuming: Option<ResumeReservation>,
+    pub code_catalogs: std::collections::BTreeMap<
+        crate::capabilities::ToolSourceId,
+        super::super::catalog_binding::BoundCatalog,
+    >,
+}
+
+impl SubagentRegistry {
+    pub(super) fn child_code_catalog(
+        &self,
+        activation: &SubagentId,
+        request: super::super::catalog_binding::CatalogRequest,
+    ) -> super::super::catalog_binding::CatalogReply {
+        use super::super::catalog_binding::CatalogReply;
+        use crate::capabilities::selection::AgentToolSelection;
+
+        let catalog = (|| {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let record = &state.records[*state
+                .index
+                .get(activation)
+                .ok_or("unknown child activation")?];
+            if !record.lifecycle.is_active()
+                || record.cancel_reason.is_some()
+                || record.publication_abandoned
+            {
+                return Err("child activation cannot bind a catalog");
+            }
+            let agent_id = record.child_agent_id.clone();
+            let agent = state
+                .agents
+                .get_mut(&agent_id)
+                .ok_or("unknown Named Agent")?;
+            if &agent.latest_activation != activation || !agent.authority.resolved.selection.tools.iter().any(|selector| {
+                matches!(selector, AgentToolSelection::CodeMode { source_id, .. } if source_id == &request.source)
+            }) {
+                return Err("source is outside the Named Agent's active Code Mode grant");
+            }
+            if let Some(candidate) = request.candidate {
+                agent
+                    .code_catalogs
+                    .entry(request.source.clone())
+                    .or_insert(candidate);
+            }
+            Ok(agent.code_catalogs.get(&request.source).cloned())
+        })();
+        CatalogReply {
+            request_id: request.request_id,
+            catalog: catalog.map_err(str::to_owned),
+        }
+    }
 }
 
 impl AgentRecord {
@@ -1320,6 +1370,7 @@ impl SubagentRegistry {
                                 conversation_id: child_conversation_id.clone(),
                                 latest_activation: subagent_id.clone(),
                                 resuming: None,
+                                code_catalogs: Default::default(),
                             },
                         );
                     }

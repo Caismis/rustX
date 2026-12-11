@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustx_code_mode_protocol::{HostError, ToolRef};
 use rustx_types::tools::invocation::{McpIcon, ProgrammaticToolDisplay};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::capabilities::ToolSourceId;
 use crate::capabilities::selection::SourceToolSelection;
+use crate::local_runtime::dispatcher::ChildControlHandle;
 use crate::runtime::cancellation::ExecutionCancellation;
+use crate::runtime::subagent::catalog_binding::BoundCatalog;
 use crate::tools::executor::ToolRegistration;
 use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{McpRuntimeBinding, McpServerBinding, source_server_id};
@@ -21,6 +23,7 @@ pub(crate) struct Directory {
     sources: BTreeMap<String, Source>,
     slots: Arc<Semaphore>,
     version: u64,
+    parent: OnceLock<ChildControlHandle>,
 }
 
 struct Source {
@@ -30,11 +33,13 @@ struct Source {
     runtime: McpRuntimeBinding,
     publication: Option<CatalogPublication>,
     catalog_key: Option<CatalogKey>,
-    bound: AsyncMutex<Option<Arc<Bound>>>,
+    binding_gate: Semaphore,
+    bound: OnceLock<Arc<Bound>>,
 }
 
 struct Bound {
     snapshot: Arc<McpCatalogSnapshot>,
+    cursor_version: String,
     allowed: Option<BTreeSet<String>>,
     registrations: Mutex<BTreeMap<String, ToolRegistration>>,
 }
@@ -57,6 +62,7 @@ impl Directory {
         Self {
             version: VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             slots,
+            parent: OnceLock::new(),
             sources: grants
                 .into_iter()
                 .map(|(id, selection, binding, runtime)| {
@@ -76,7 +82,8 @@ impl Directory {
                             runtime,
                             publication,
                             catalog_key: key,
-                            bound: AsyncMutex::new(None),
+                            binding_gate: Semaphore::new(1),
+                            bound: OnceLock::new(),
                         },
                     )
                 })
@@ -84,17 +91,21 @@ impl Directory {
         }
     }
 
+    pub(crate) fn attach_parent(&self, parent: ChildControlHandle) {
+        self.parent.get_or_init(|| parent);
+    }
+
     pub(crate) fn sources(&self, cursor: Option<&str>) -> Result<Value, HostError> {
         page(&format!("sources:{}", self.version), cursor, self.sources.iter().map(|(id, source)| {
-            let bound = source.bound.try_lock().ok();
-            let catalog = bound.as_deref().and_then(Option::as_deref);
+            let binding = source.binding_gate.available_permits() == 0;
+            let catalog = source.bound.get();
             json!({
                 "source": id,
                 "description": catalog.and_then(|value| value.snapshot.discovery.server.title.as_deref()).unwrap_or(id),
-                "state": match bound {
-                    None => "binding",
-                    Some(_) if catalog.is_some() => "bound",
-                    Some(_) => "unbound",
+                "state": match (catalog, binding) {
+                    (Some(_), _) => "bound",
+                    (None, true) => "binding",
+                    (None, false) => "unbound",
                 },
             })
         }))
@@ -116,10 +127,7 @@ impl Directory {
         let grant = self.source(source)?;
         let catalog = self.bind(grant, cancellation).await?;
         let query = query.unwrap_or_default().to_lowercase();
-        let domain = format!(
-            "tools:{}:{}:{}:{query}",
-            self.version, catalog.snapshot.version, source
-        );
+        let domain = format!("tools:{}:{source}:{query}", catalog.cursor_version);
         page(&domain, cursor, catalog.snapshot.discovery.tools.iter().filter(|tool| {
             catalog.allows(&tool.name) && (tool.name.to_lowercase().contains(&query) || tool.description.to_lowercase().contains(&query))
         }).map(|tool| {
@@ -197,14 +205,90 @@ impl Directory {
         cancellation: &ExecutionCancellation,
     ) -> Result<Arc<Bound>, HostError> {
         let cancelled = || diagnostic("cancelled", "MCP catalog binding cancelled");
-        let mut state = tokio::select! {
+        let _binding = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(cancelled()),
-            guard = source.bound.lock() => guard,
+            guard = source.binding_gate.acquire() => guard.map_err(|_| cancelled())?,
         };
-        if let Some(bound) = &*state {
+        if let Some(bound) = source.bound.get() {
             return Ok(bound.clone());
         }
+        let parent = self.parent.get();
+        let retained = match parent {
+            Some(parent) => Self::parent_catalog(parent, source, None, cancellation).await?,
+            None => None,
+        };
+        let (snapshot, cursor_version) = match retained {
+            Some(retained) => (
+                McpCatalogSnapshot::new(retained.discovery),
+                retained.version.to_string(),
+            ),
+            None => {
+                let snapshot = self.discover(source, cancellation).await?;
+                if let Some(parent) = parent {
+                    source.validate_selection(&snapshot)?;
+                    let candidate = BoundCatalog {
+                        version: uuid::Uuid::now_v7(),
+                        discovery: snapshot.discovery.clone(),
+                    };
+                    let retained =
+                        Self::parent_catalog(parent, source, Some(candidate.clone()), cancellation)
+                            .await?
+                            .ok_or_else(|| {
+                                diagnostic(
+                                    "catalog_unavailable",
+                                    "parent did not retain the Named Agent catalog",
+                                )
+                            })?;
+                    let snapshot = if retained.version == candidate.version {
+                        snapshot
+                    } else {
+                        McpCatalogSnapshot::new(retained.discovery)
+                    };
+                    (snapshot, retained.version.to_string())
+                } else {
+                    let cursor_version = format!("{}:{}", self.version, snapshot.version);
+                    (snapshot, cursor_version)
+                }
+            }
+        };
+        let allowed = source.validate_selection(&snapshot)?;
+        let catalog = Arc::new(Bound {
+            snapshot,
+            cursor_version,
+            allowed,
+            registrations: Mutex::new(BTreeMap::new()),
+        });
+        cancellation
+            .with_active(|| source.bound.get_or_init(|| catalog).clone())
+            .ok_or_else(cancelled)
+    }
+
+    async fn parent_catalog(
+        parent: &ChildControlHandle,
+        source: &Source,
+        candidate: Option<BoundCatalog>,
+        cancellation: &ExecutionCancellation,
+    ) -> Result<Option<BoundCatalog>, HostError> {
+        parent
+            .code_catalog(source.id.clone(), candidate, cancellation)
+            .await
+            .map_err(|error| {
+                let code = if cancellation.is_cancelled() {
+                    "cancelled"
+                } else {
+                    "catalog_unavailable"
+                };
+                diagnostic(code, error)
+            })
+    }
+
+    async fn discover(
+        &self,
+        source: &Source,
+        cancellation: &ExecutionCancellation,
+    ) -> Result<Arc<McpCatalogSnapshot>, HostError> {
+        let cancelled = || diagnostic("cancelled", "MCP catalog binding cancelled");
         let key = source.catalog_key;
         // A frozen instance whose source revision changed can still bind its
         // own transport. Shared metadata must still belong to its captured authority.
@@ -225,7 +309,7 @@ impl Directory {
             });
             snapshot = publication.and_then(CatalogPublication::get);
         }
-        let snapshot = match snapshot {
+        Ok(match snapshot {
             Some(snapshot) => snapshot,
             None => {
                 let _acquisition = acquisition;
@@ -252,8 +336,16 @@ impl Directory {
                     .filter(|published| Arc::ptr_eq(&published.discovery, &discovery))
                     .unwrap_or_else(|| McpCatalogSnapshot::new(discovery))
             }
-        };
-        let allowed = match &source.selection {
+        })
+    }
+}
+
+impl Source {
+    fn validate_selection(
+        &self,
+        snapshot: &McpCatalogSnapshot,
+    ) -> Result<Option<BTreeSet<String>>, HostError> {
+        Ok(match &self.selection {
             SourceToolSelection::All => None,
             SourceToolSelection::Exact(names) => {
                 for name in names.as_slice() {
@@ -265,22 +357,13 @@ impl Directory {
                     {
                         return Err(diagnostic(
                             "exact_tool_absent",
-                            format!("source {} is missing selected tool {name:?}", source.id),
+                            format!("source {} is missing selected tool {name:?}", self.id),
                         ));
                     }
                 }
                 Some(names.as_slice().iter().cloned().collect())
             }
-        };
-        let catalog = Arc::new(Bound {
-            snapshot,
-            allowed,
-            registrations: Mutex::new(BTreeMap::new()),
-        });
-        cancellation
-            .with_active(|| *state = Some(catalog.clone()))
-            .ok_or_else(cancelled)?;
-        Ok(catalog)
+        })
     }
 }
 

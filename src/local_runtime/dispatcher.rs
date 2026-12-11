@@ -74,6 +74,7 @@ use crate::runtime::interaction::{
     InteractionAdmissionError, InteractionPublicationPermit, InteractionRef,
 };
 use crate::runtime::subagent::activity::SubagentObservation;
+use crate::runtime::subagent::catalog_binding::{BoundCatalog, CatalogReply, CatalogRequest};
 use crate::runtime::subagent::ipc::{
     ActivityFrame, ChildFrame, DelegationFrame, ParentFrame, ProcessUnitAnchorFrame,
     read_parent_frame, write_activity_frame, write_child_frame,
@@ -169,6 +170,7 @@ struct DispatcherInner {
     /// still owns the interaction and consumes the resulting permit.
     interaction_admissions: Mutex<HashMap<u64, InteractionAdmissionWaiter>>,
     next_interaction_admission_id: std::sync::atomic::AtomicU64,
+    catalog_replies: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<CatalogReply>>>,
     parent_lost: tokio::sync::watch::Sender<bool>,
 }
 
@@ -187,6 +189,21 @@ impl ReliableFrame {
             frame,
             completion: None,
         }
+    }
+}
+
+struct CatalogWaiter<'a> {
+    inner: &'a DispatcherInner,
+    request_id: u64,
+}
+
+impl Drop for CatalogWaiter<'_> {
+    fn drop(&mut self) {
+        self.inner
+            .catalog_replies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.request_id);
     }
 }
 
@@ -296,6 +313,53 @@ impl ChildControlHandle {
                 .await
                 .unwrap_or(Err(InteractionAdmissionError::ControlLost))
         })
+    }
+
+    pub(crate) async fn code_catalog(
+        &self,
+        source: crate::capabilities::ToolSourceId,
+        candidate: Option<BoundCatalog>,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    ) -> Result<Option<BoundCatalog>, String> {
+        let cancelled = || "Named Agent catalog request cancelled".to_owned();
+        let parent_lost = || AnchorError::ParentLost.to_string();
+        let permit = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(cancelled()),
+            () = self.parent_lost_signal() => return Err(parent_lost()),
+            permit = self.inner.outbound.reserve() => permit.map_err(|_| parent_lost())?,
+        };
+        let request_id = self
+            .inner
+            .next_interaction_admission_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.inner
+            .catalog_replies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request_id, sender);
+        let _waiter = CatalogWaiter {
+            inner: &self.inner,
+            request_id,
+        };
+        cancellation
+            .with_active(|| {
+                permit.send(ReliableFrame::queued(ChildFrame::CatalogRequest(
+                    CatalogRequest {
+                        request_id,
+                        source,
+                        candidate,
+                    },
+                )));
+            })
+            .ok_or_else(cancelled)?;
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(cancelled()),
+            () = self.parent_lost_signal() => Err(parent_lost()),
+            reply = receiver => reply.map_err(|_| parent_lost())?.catalog,
+        }
     }
 
     /// Attempts to enqueue one reliable frame without waiting. `Full` is
@@ -530,6 +594,7 @@ impl ChildControlDispatcher {
             pending: Mutex::new(HashMap::new()),
             interaction_admissions: Mutex::new(HashMap::new()),
             next_interaction_admission_id: std::sync::atomic::AtomicU64::new(1),
+            catalog_replies: Mutex::default(),
             parent_lost: lost_tx,
         });
 
@@ -628,6 +693,16 @@ impl ChildControlDispatcher {
                             .is_err()
                         {
                             break;
+                        }
+                    }
+                    Ok(Some(ParentFrame::CatalogReply(reply))) => {
+                        let waiter = reader_inner
+                            .catalog_replies
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(&reply.request_id);
+                        if let Some(waiter) = waiter {
+                            let _ = waiter.send(reply);
                         }
                     }
                     Ok(Some(ParentFrame::InteractionPublicationAdmissionResult(result))) => {

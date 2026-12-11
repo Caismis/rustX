@@ -51,6 +51,12 @@ pub(crate) struct SubagentInteractionSink {
 }
 
 impl SubagentInteractionSink {
+    pub(crate) fn code_catalog(
+        &self,
+        request: super::super::catalog_binding::CatalogRequest,
+    ) -> super::super::catalog_binding::CatalogReply {
+        self.registry.child_code_catalog(&self.subagent_id, request)
+    }
     /// The start gate already resolved start-vs-cancel under the registry
     /// mutex. Record the actual write attempt without introducing a second
     /// cancellation arbiter: a released gate sends Delegate before queued Cancel.

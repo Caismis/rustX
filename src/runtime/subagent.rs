@@ -31,6 +31,7 @@ pub(crate) enum SubagentTranscriptError {
 
 pub mod activity;
 pub mod catalog;
+pub(crate) mod catalog_binding;
 pub mod invocation;
 mod registry;
 pub mod resolver;

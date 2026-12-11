@@ -888,6 +888,11 @@ impl LocalConversationCore {
                 },
             })?;
 
+            if workflow_terminal.is_none()
+                && let Some(parent) = &preparation.parent_lost
+            {
+                runtime.install_code_catalog_parent(parent.clone());
+            }
             runtime.retain_execution_lease(execution_lease);
             Ok(Self {
                 runtime,
