@@ -804,7 +804,6 @@ impl LocalConversationCore {
                 .map_err(|error| LocalRuntimeError::Capability {
                     detail: format!("{error:?}"),
                 })?;
-            capability.freeze_code_directory_for_instance();
             // The child's project instructions and Skill catalog are the
             // parent-frozen values, by value. `load_project_context_files` is
             // deliberately never called on this path: the child observes only

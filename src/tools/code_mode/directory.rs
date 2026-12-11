@@ -84,7 +84,7 @@ impl Directory {
         }
     }
 
-    pub(super) fn sources(&self, cursor: Option<&str>) -> Result<Value, HostError> {
+    pub(crate) fn sources(&self, cursor: Option<&str>) -> Result<Value, HostError> {
         page(&format!("sources:{}", self.version), cursor, self.sources.iter().map(|(id, source)| {
             let bound = source.bound.try_lock().ok();
             let catalog = bound.as_deref().and_then(Option::as_deref);
@@ -106,7 +106,7 @@ impl Directory {
             .ok_or_else(|| diagnostic("source_not_allowed", "source is not granted in Code Mode"))
     }
 
-    pub(super) async fn search(
+    pub(crate) async fn search(
         &self,
         source: &str,
         query: Option<&str>,

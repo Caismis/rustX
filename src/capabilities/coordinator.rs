@@ -198,7 +198,6 @@ struct CoordinatorInner {
     /// Keep retirement supervision alive while published generations in
     /// `state` retire during field destruction.
     mcp_owner: mcp_preparation::McpPreparationOwner,
-    instance_code_directory: std::sync::OnceLock<crate::tools::code_mode::Directory>,
     /// The read-only state observer, installed by the owning runtime client
     /// boundary (Issue #37). It fires while the coordinator lock is held.
     observer: Mutex<Option<Arc<dyn CapabilityObserver>>>,
@@ -827,7 +826,6 @@ impl CapabilityCoordinator {
                     base_environment: config.base_environment.clone(),
                 }),
                 mcp_owner: mcp_preparation::McpPreparationOwner::new(config.workspace.clone()),
-                instance_code_directory: std::sync::OnceLock::new(),
                 python_store_root,
                 #[cfg(test)]
                 python_store: Mutex::new(None),
@@ -1776,14 +1774,7 @@ impl CapabilityCoordinator {
         Ok(store)
     }
 
-    pub(crate) fn freeze_code_directory_for_instance(&self) {
-        let snapshot = self.current_snapshot();
-        self.inner
-            .instance_code_directory
-            .get_or_init(|| self.build_code_directory(&snapshot));
-    }
-
-    fn build_code_directory(
+    pub(crate) fn build_code_directory(
         &self,
         snapshot: &CapabilitySnapshot,
     ) -> crate::tools::code_mode::Directory {
@@ -2791,6 +2782,7 @@ impl CapabilityCoordinator {
         AttemptCapabilityLease {
             inner: self.inner.clone(),
             code_directory: std::sync::OnceLock::new(),
+            instance_code_directory: None,
             mcp_leases: snapshot
                 .acquire_mcp_leases()
                 .expect("a current MCP generation must accept an attempt lease"),
@@ -2821,6 +2813,7 @@ impl CapabilityCoordinator {
             snapshot,
             mcp_leases,
             code_directory: std::sync::OnceLock::new(),
+            instance_code_directory: None,
         }
     }
 
@@ -3133,6 +3126,8 @@ fn candidate_is_noop(
         && candidate.skills.publication_equivalent(current.skills())
         && candidate.candidate_registry.definitions() == current.tool_registry().definitions()
         && candidate.available_tools.as_ref() == current.available_tools()
+        && candidate.resolved_profile.as_ref().map(|profile| &profile.tool_selection)
+            == current.resolved_profile().map(|profile| &profile.tool_selection)
         // The three generic schemas intentionally do not encode each source.
         // A changed frozen read entitlement must replace their executors even
         // when the same three model declarations remain byte-identical.
@@ -3163,6 +3158,7 @@ pub struct AttemptCapabilityLease {
     snapshot: Arc<CapabilitySnapshot>,
     mcp_leases: McpRuntimeLeaseSet,
     code_directory: std::sync::OnceLock<crate::tools::code_mode::Directory>,
+    instance_code_directory: Option<Arc<crate::tools::code_mode::Directory>>,
 }
 
 impl AttemptCapabilityLease {
@@ -3178,8 +3174,16 @@ impl AttemptCapabilityLease {
         self.snapshot.revision()
     }
 
+    pub(crate) fn with_instance_code_directory(
+        mut self,
+        directory: Option<&Arc<crate::tools::code_mode::Directory>>,
+    ) -> Self {
+        self.instance_code_directory = directory.cloned();
+        self
+    }
+
     pub(crate) fn code_directory(&self) -> &crate::tools::code_mode::Directory {
-        self.inner.instance_code_directory.get().unwrap_or_else(|| {
+        self.instance_code_directory.as_deref().unwrap_or_else(|| {
             self.code_directory.get_or_init(|| {
                 CapabilityCoordinator {
                     inner: self.inner.clone(),
@@ -4087,6 +4091,97 @@ mod mcp_race_tests {
     use crate::tools::mcp::fixture::{FixtureServer, fixture_spawn_args, serve_if_fixture_mode};
     use crate::tools::mcp::{McpInvalidationState, McpRuntimeGeneration, McpTransportConfig};
     use crate::tools::workspace::Workspace;
+
+    #[tokio::test]
+    async fn root_attempt_uses_latest_grants_and_frozen_instance_reuses_first_binding() {
+        use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
+        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use crate::runtime::types::CancellationReason;
+
+        let (_dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(2).await;
+        inputs.source_demand.sources.clear();
+        let policies = &mut inputs.agent_activation.profile.tools.sources;
+        let first = policies.keys().next().unwrap().clone();
+        let second = policies.keys().last().unwrap().clone();
+        policies.clear();
+        let code_mode = SourcePolicyDocument {
+            exposure: SourceExposure::CodeMode,
+            selection: crate::capabilities::selection::SourceToolSelection::All,
+        };
+        policies.insert(first.clone(), code_mode.clone());
+        let candidate = coordinator
+            .prepare_candidate_with_inputs(inputs.clone())
+            .await
+            .unwrap();
+        let frozen = coordinator.commit(candidate).unwrap();
+        let instance = Arc::new(coordinator.build_code_directory(&frozen));
+        let cancellation = ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            CancellationReason::UserRequested,
+        );
+        let activation = coordinator
+            .acquire_attempt_lease_for(frozen.clone())
+            .with_instance_code_directory(Some(&instance));
+        let before = activation
+            .code_directory()
+            .search(&first.to_string(), None, None, &cancellation)
+            .await
+            .unwrap();
+        drop(activation);
+
+        let policies = &mut inputs.agent_activation.profile.tools.sources;
+        policies.clear();
+        policies.insert(second.clone(), code_mode);
+        let candidate = coordinator
+            .prepare_candidate_with_inputs(inputs)
+            .await
+            .unwrap();
+        let updated = coordinator.commit(candidate).unwrap();
+        let root = coordinator.acquire_attempt_lease_for(updated);
+        assert!(
+            root.code_directory()
+                .search(&first.to_string(), None, None, &cancellation)
+                .await
+                .is_err()
+        );
+        assert!(
+            root.code_directory()
+                .search(&second.to_string(), None, None, &cancellation)
+                .await
+                .is_ok()
+        );
+        drop(root);
+
+        let resumed = coordinator
+            .acquire_attempt_lease()
+            .with_instance_code_directory(Some(&instance));
+        assert!(std::ptr::eq(
+            resumed.code_directory(),
+            Arc::as_ref(&instance)
+        ));
+        assert_eq!(
+            resumed
+                .code_directory()
+                .search(&first.to_string(), None, None, &cancellation)
+                .await
+                .unwrap(),
+            before
+        );
+        assert!(
+            resumed
+                .code_directory()
+                .search(&second.to_string(), None, None, &cancellation)
+                .await
+                .is_err()
+        );
+        drop(resumed);
+        drop(instance);
+        drop(frozen);
+        coordinator.drain_conversation_owned().await.unwrap();
+        for fixture in fixtures {
+            fixture.shutdown().await;
+        }
+    }
 
     async fn http_preparation_fixture(
         count: usize,

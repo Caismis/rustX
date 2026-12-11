@@ -1084,7 +1084,10 @@ impl RuntimeInner {
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
         let capability = resources.capability().clone();
-        let lease = self.capability.acquire_attempt_lease_for(capability);
+        let lease = self
+            .capability
+            .acquire_attempt_lease_for(capability)
+            .with_instance_code_directory(self.instance_code_directory.as_ref());
         self.observe(ConversationObservation::AttemptAdmitted {
             read_image_active: resources
                 .capability()

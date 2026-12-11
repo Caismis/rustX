@@ -1026,6 +1026,7 @@ pub(crate) struct RuntimeInner {
     subagents: Option<crate::runtime::subagent::SubagentRegistry>,
     /// The explicit conversation role declared at composition (Issue #606).
     role: ConversationRole,
+    instance_code_directory: Option<Arc<crate::tools::code_mode::Directory>>,
     /// It owns pending identity/state and terminal response coordination, but
     /// never owns Agent Loop execution or canonical history.
     interaction: Arc<InteractionCoordinator>,

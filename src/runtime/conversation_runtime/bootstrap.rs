@@ -995,6 +995,13 @@ impl ConversationRuntime {
         )
         .map_err(|error| ConversationRuntimeError::Storage(error.message))?;
         let catalog_revision = config.capability.catalog_revision();
+        let instance_code_directory = config.role.is_child().then(|| {
+            Arc::new(
+                config
+                    .capability
+                    .build_code_directory(config.resources.capability()),
+            )
+        });
         let state = Arc::new(Mutex::new(CoordinatorState {
             foreground: super::ForegroundState {
                 slot: super::foreground::ForegroundSlot::Idle(
@@ -1108,6 +1115,7 @@ impl ConversationRuntime {
             capability_publication,
             subagents: config.subagents,
             role: config.role,
+            instance_code_directory,
             interaction,
             lifecycle,
             clock,
