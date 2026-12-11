@@ -80,25 +80,25 @@ impl SupervisedProcessRunner for PreparationRunner {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fastmcp4_availability_selection_request_and_invocation_share_one_authority() {
+    use rustx::capabilities::selection::{
+        SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    };
+
     // CI's boundary jobs provide uv; absence must not make this acceptance green.
+    let exact = SourceToolSelection::exact(vec!["ping".into()]).unwrap();
     for (source_selection, admitted) in [
+        (SourcePolicyDocument::DIRECT_ALL, true),
+        (SourcePolicyDocument::direct(exact.clone()), true),
         (
-            rustx::capabilities::selection::SourceToolSelection::All,
-            true,
-        ),
-        (
-            rustx::capabilities::selection::SourceToolSelection::Exact(vec!["ping".into()]),
-            true,
-        ),
-        (
-            rustx::capabilities::selection::SourceToolSelection::Exact(vec![]),
+            SourcePolicyDocument {
+                exposure: SourceExposure::Disabled,
+                selection: exact,
+            },
             false,
         ),
     ] {
-        let source_wide = matches!(
-            source_selection,
-            rustx::capabilities::selection::SourceToolSelection::All
-        );
+        let source_wide =
+            source_selection.is_enabled() && source_selection.selection == SourceToolSelection::All;
         let mut selection = AgentActivation::default();
         selection.profile.tools.sources.insert(
             ToolSourceId::ManagedPython("healthy".into()),

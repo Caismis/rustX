@@ -6509,8 +6509,9 @@ output_modalities = ["text"]
 [agent.model]
 model = "local/a"
 
-[agent.tools.sources]
-selected = "all"
+[agent.tools.sources.selected]
+exposure = 'direct'
+selection = "all"
 "#,
         )
         .unwrap();

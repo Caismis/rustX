@@ -15,34 +15,15 @@ use crate::tools::types::{ToolDefinition, ToolOrigin};
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
-#[serde(
-    from = "crate::capabilities::selection::SourceToolSelection",
-    into = "crate::capabilities::selection::SourceToolSelection"
-)]
-#[schemars(with = "crate::capabilities::selection::SourceToolSelection")]
+#[serde(rename_all = "snake_case")]
 pub enum AgentSkillSelection {
     All,
+    #[serde(untagged)]
     Exact(Vec<String>),
 }
 impl Default for AgentSkillSelection {
     fn default() -> Self {
         Self::Exact(Vec::new())
-    }
-}
-impl From<crate::capabilities::selection::SourceToolSelection> for AgentSkillSelection {
-    fn from(value: crate::capabilities::selection::SourceToolSelection) -> Self {
-        match value {
-            crate::capabilities::selection::SourceToolSelection::All => Self::All,
-            crate::capabilities::selection::SourceToolSelection::Exact(names) => Self::Exact(names),
-        }
-    }
-}
-impl From<AgentSkillSelection> for crate::capabilities::selection::SourceToolSelection {
-    fn from(value: AgentSkillSelection) -> Self {
-        match value {
-            AgentSkillSelection::All => Self::All,
-            AgentSkillSelection::Exact(names) => Self::Exact(names),
-        }
     }
 }
 impl AgentSkillSelection {
@@ -298,18 +279,15 @@ fn select_resource_sources(
 ) -> BTreeSet<crate::capabilities::ToolSourceId> {
     selections
         .iter()
-        .filter_map(|selection| match selection {
-            AgentToolSelection::All { source_id }
-                if authority.tools.resource_sources().contains(source_id)
-                    && matches!(
-                        authority.availability.get(source_id),
-                        Some(crate::capabilities::CapabilitySourceState::Ready)
-                    ) =>
-            {
-                Some(source_id.clone())
-            }
-            _ => None,
+        .filter_map(AgentToolSelection::resource_source)
+        .filter(|source| {
+            authority.tools.resource_sources().contains(*source)
+                && matches!(
+                    authority.availability.get(*source),
+                    Some(crate::capabilities::CapabilitySourceState::Ready)
+                )
         })
+        .cloned()
         .collect()
 }
 
@@ -419,6 +397,8 @@ mod tests {
 
     #[test]
     fn resource_authority_requires_source_wide_selection_and_ready_negotiated_facts() {
+        use crate::capabilities::selection::SourceToolSelection;
+
         let all = ToolSourceId::Mcp(McpServerId::new("all"));
         let exact = ToolSourceId::Mcp(McpServerId::new("exact"));
         let unselected = ToolSourceId::Mcp(McpServerId::new("workflow-only"));
@@ -453,18 +433,25 @@ mod tests {
         ]
         .into();
         let mut root = profile(&[]);
-        root.tools = [&all, &tools_only, &unavailable, &unprepared, &python]
+        root.tools = [&all, &tools_only, &unavailable, &unprepared]
             .into_iter()
             .map(|source_id| AgentToolSelection::All {
                 source_id: source_id.clone(),
             })
-            .chain([AgentToolSelection::Source {
-                source_id: exact,
-                name: "missing".into(),
-            }])
+            .chain([
+                AgentToolSelection::CodeMode {
+                    source_id: exact.clone(),
+                    selection: SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
+                },
+                AgentToolSelection::CodeMode {
+                    source_id: python.clone(),
+                    selection: SourceToolSelection::All,
+                },
+            ])
             .collect();
         let resolved = resolve(&root, &catalog, &availability, AgentScope::Root);
         assert_eq!(resolved.resource_sources, [all, python].into());
+        assert!(resolved.frozen_selection().tools.iter().any(|selector| matches!(selector, AgentToolSelection::CodeMode { source_id, .. } if source_id == &exact)));
         assert!(
             resolved.tools.is_empty(),
             "resources do not fabricate remote tools"

@@ -504,7 +504,7 @@ mod tests {
     fn cfg275_online_reason_and_redaction_are_owned_before_inspection() {
         let source = ToolSourceId::Mcp(McpServerId::new("optional"));
         let document = crate::toml_authoring::parse::<crate::local_runtime::config::NamedAgentProfileDocument>(
-            b"description = 'SECRET_DESCRIPTION'\ninstructions = 'SECRET_INSTRUCTIONS'\n[tools.sources]\noptional = ['inspect']\n",
+            b"description = 'SECRET_DESCRIPTION'\ninstructions = 'SECRET_INSTRUCTIONS'\n[tools.sources.optional]\nexposure = 'direct'\nselection = ['inspect']\n",
         ).unwrap();
         let profile = document.lower().unwrap();
         let tools = crate::capabilities::AvailableToolCatalog::metadata([]);

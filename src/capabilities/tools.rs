@@ -577,18 +577,45 @@ mod tests {
     }
 
     #[test]
-    fn source_all_exact_and_empty_are_distinct_from_discovery() {
-        use crate::capabilities::selection::SourceToolSelection;
+    fn source_policy_grants_direct_tools_only_for_direct_exposure() {
+        use crate::capabilities::selection::{
+            SourceExposure, SourcePolicyDocument, SourceToolSelection,
+        };
         let source = crate::capabilities::ToolSourceId::Mcp(
             crate::runtime::identity::McpServerId::new("search"),
         );
+        let exact = SourceToolSelection::exact(vec!["search".into()]).unwrap();
         for (selection, expected) in [
-            (SourceToolSelection::All, vec!["search"]),
+            (SourcePolicyDocument::DIRECT_ALL, vec!["search"]),
+            (SourcePolicyDocument::direct(exact.clone()), vec!["search"]),
             (
-                SourceToolSelection::Exact(vec!["search".into()]),
-                vec!["search"],
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: exact.clone(),
+                },
+                vec![],
             ),
-            (SourceToolSelection::Exact(vec![]), vec![]),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: SourceToolSelection::All,
+                },
+                vec![],
+            ),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::Disabled,
+                    selection: exact,
+                },
+                vec![],
+            ),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::Disabled,
+                    selection: SourceToolSelection::All,
+                },
+                vec![],
+            ),
         ] {
             let mut intent = profile(&[]);
             intent
@@ -600,11 +627,12 @@ mod tests {
             assert_eq!(names(&active), expected);
         }
         let mut intent = profile(&[]);
-        intent
-            .profile
-            .tools
-            .sources
-            .insert(source, SourceToolSelection::Exact(vec!["missing".into()]));
+        intent.profile.tools.sources.insert(
+            source,
+            SourcePolicyDocument::direct(
+                SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
+            ),
+        );
         assert!(select_tools(&registrations(), &[], &intent).is_err());
     }
 
@@ -644,7 +672,7 @@ mod tests {
             if selected {
                 intent.profile.tools.sources.insert(
                     crate::capabilities::ToolSourceId::Mcp(server_id),
-                    crate::capabilities::selection::SourceToolSelection::All,
+                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 );
             }
             let uri = url::Url::from_file_path(&path).unwrap().to_string();

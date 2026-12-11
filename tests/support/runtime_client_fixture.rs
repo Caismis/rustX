@@ -334,7 +334,7 @@ impl RuntimeClientFixtureBuilder {
                 .tools
                 .sources
                 .entry(source.clone())
-                .or_insert(rustx::capabilities::selection::SourceToolSelection::All);
+                .or_insert(rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL);
         }
         for definition in base_tools.definitions() {
             if let Some(source) = definition.origin.source() {
@@ -343,7 +343,7 @@ impl RuntimeClientFixtureBuilder {
                     .tools
                     .sources
                     .entry(source)
-                    .or_insert(rustx::capabilities::selection::SourceToolSelection::All);
+                    .or_insert(rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL);
             }
         }
         for id in self.mcp_servers.keys() {
@@ -352,13 +352,17 @@ impl RuntimeClientFixtureBuilder {
                 .tools
                 .sources
                 .entry(rustx::capabilities::ToolSourceId::Mcp(id.clone()))
-                .or_insert(rustx::capabilities::selection::SourceToolSelection::All);
+                .or_insert(rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL);
         }
         let coordinator = rustx::capabilities::CapabilityCoordinator::new(
             rustx::capabilities::CapabilityCoordinatorConfig {
                 source_demand: rustx::capabilities::source::ToolSourceDemand::new(
-                    agent_activation.profile.tools.sources.iter()
-                        .filter(|(_, selection)| !matches!(selection, rustx::capabilities::selection::SourceToolSelection::Exact(names) if names.is_empty()))
+                    agent_activation
+                        .profile
+                        .tools
+                        .sources
+                        .iter()
+                        .filter(|(_, policy)| policy.is_enabled())
                         .map(|(source, _)| source.clone()),
                     python,
                 ),

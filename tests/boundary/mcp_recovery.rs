@@ -117,7 +117,7 @@ async fn recovery_capability(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },
@@ -1925,7 +1925,7 @@ async fn http_capability(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },
@@ -2275,7 +2275,7 @@ fn reload_inputs(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },

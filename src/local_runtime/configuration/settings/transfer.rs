@@ -1,7 +1,7 @@
 use super::{
     SettingsError, SourceDirectory, SourceScope, SourceTarget, UserConfigManager, revision,
 };
-use crate::capabilities::{ToolSourceId, selection::SourceToolSelection};
+use crate::capabilities::{ToolSourceId, selection::SourcePolicyDocument};
 use crate::local_runtime::{
     agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
     plugin_management::directory, resource_directory, resource_directory::BoundDefinitions,
@@ -123,10 +123,7 @@ impl ResourceTransfer {
                     .as_ref()
                     .and_then(|tools| tools.sources.as_ref())
                     .and_then(|sources| sources.get(&id))
-                    .is_some_and(|selection| match selection {
-                        SourceToolSelection::All => true,
-                        SourceToolSelection::Exact(names) => !names.is_empty(),
-                    })
+                    .is_some_and(SourcePolicyDocument::is_enabled)
             }
             Self::Skill { .. } => unreachable!(),
         }
@@ -994,7 +991,7 @@ block:
         fs::create_dir_all(reviewer.parent().unwrap()).unwrap();
         fs::write(
             &reviewer,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources]\nreview-copy = ['inspect']\n",
+            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources.review-copy]\nexposure = 'direct'\nselection = ['inspect']\n",
         )
         .unwrap();
         fs::write(
@@ -1341,7 +1338,7 @@ block:
         fs::create_dir_all(override_profile.parent().unwrap()).unwrap();
         fs::write(
             &override_profile,
-            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources]\nreview-copy = ['inspect']\n",
+            "description = 'Review'\ninstructions = 'Review input'\n[tools.sources.review-copy]\nexposure = 'direct'\nselection = ['inspect']\n",
         )
         .unwrap();
         let destination = workspace_dir.join(".agents/mcp.toml");

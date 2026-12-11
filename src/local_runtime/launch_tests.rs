@@ -1071,7 +1071,9 @@ async fn cfg235_probe_verifies_mcp_without_business_calls_and_respects_inert_sou
             "unconfigured":{"command":"must-never-execute"}
         }),
     );
-    f.project(json!({"agent":{"tools":{"sources":{"enabled":"all"}}}}));
+    f.project(
+        json!({"agent":{"tools":{"sources":{"enabled":{"exposure":"direct","selection":"all"}}}}}),
+    );
     std::fs::create_dir_all(f.host.launch_directory.join(".agents/tools/optional")).unwrap();
     let (report, launch) = super::diagnostics::inspect("doctor", &f.request, &f.host);
     assert_eq!(report.validity, super::diagnostics::Validity::Valid);
@@ -1109,7 +1111,7 @@ async fn doctor_refuses_replaced_workspace_before_preparation() {
     fixture.mcp(false, json!({
         "local": {"command": "/bin/sh", "args": ["-c", format!("touch -- {}", marker.display())]}
     }));
-    fixture.project(json!({"agent": {"tools": {"sources": {"local": "all"}}}}));
+    fixture.project(json!({"agent": {"tools": {"sources": {"local": {"exposure":"direct","selection":"all"}}}}}));
     let launch = analyze(&fixture.request, &fixture.host).unwrap();
     let prepared = plan(&launch, false);
     assert!(
@@ -1196,7 +1198,7 @@ with socket.socket(socket.AF_UNIX) as witness:
             }}),
         );
         f.user(
-            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":"all"}}}}),
+            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
         );
         let launch = analyze(&f.request, &f.host).unwrap();
         let mut plan = plan(&launch, false);
@@ -1270,7 +1272,9 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     let fixture = HttpFixture::start_workspace(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(false, json!({"owned":{"url":fixture.endpoint}}));
-    f.project(json!({"agent":{"tools":{"sources":{"owned":"all"}}}}));
+    f.project(
+        json!({"agent":{"tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
+    );
     let launch = analyze(&f.request, &f.host).unwrap();
     let mut plan = plan(&launch, false);
     let close = Arc::new(crate::tools::mcp::test_sync::CloseProbe::parking());
@@ -1419,7 +1423,7 @@ async fn cfg235_probe_credential_use_and_failures_never_leak_values() {
     let f = Fixture::new();
     f.mcp(true, json!({"secret":{"url":fixture.endpoint,"sensitive_headers":{"Authorization":"$CFG235_TOKEN"}}}));
     f.user(
-        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":"all"}}}}),
+        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":{"exposure":"direct","selection":"all"}}}}}),
     );
     let launch = analyze(&f.request, &f.host).unwrap();
     for present in [false, true] {
@@ -1736,7 +1740,9 @@ async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unus
             "connection":{"command":"/does/not/exist"},
             "unused":{"command":"must-never-spawn","sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
         }));
-        f.project(json!({"agent":{"tools":{"sources":{source:"all"}}}}));
+        f.project(
+            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":"all"}}}}}),
+        );
         let product = compose_admitted(&f.resolve()).await.unwrap();
         let availability = product.capability().availability();
         let selected = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(source));
@@ -1851,7 +1857,7 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
         socket.write_all(format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     });
     f.mcp(true, json!({"authenticated":{"url":format!("http://{endpoint}/mcp"),"sensitive_headers":{"Authorization":"$AUTH"}}}));
-    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":"all"}}}}));
+    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":{"exposure":"direct","selection":"all"}}}}}));
     let launch = f.resolve();
     let product = compose_admitted(&launch).await.unwrap();
     peer.await.unwrap();
@@ -2592,9 +2598,9 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
     f.project(json!({
-        "agent": {"tools": {"builtin": ["read"], "sources": {"optional": ["inspect"]}}, "skills": "all", "workflows": ["example"]}
+        "agent": {"tools": {"builtin": ["read"], "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
     }));
-    f.role(false, "reviewer", json!({"description":"Review", "tools":{"builtin":["read"],"sources":{"absent":["inspect"]}}, "skills":["review"]}), "SECRET_AGENT_BODY");
+    f.role(false, "reviewer", json!({"description":"Review", "tools":{"builtin":["read"],"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
     for root in [
         &f.host.home_directory.join("rustx"),
         &f.host.launch_directory,

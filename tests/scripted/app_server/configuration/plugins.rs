@@ -414,20 +414,28 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         })).await;
         let server = &mcp["page"]["data"][0]["item"];
         assert_eq!(server["selection_mode"], "absent");
-        let edit_tools = |edit| json!({
-            "kind":"config","mutation":{"unit":"plugin_tool_selection","id":server["id"],"edit":edit}
+        let edit_tools = |authored| json!({
+            "kind":"config","mutation":{"unit":"source_tools","id":server["id"],"authored":authored}
         });
         let page = list(&connection, &target).await;
-        let all = write(&connection, &target, &page["document_revision"], edit_tools(json!({"kind":"all"}))).await;
+        let direct = json!({"exposure":"direct","selection":"all"});
+        let all = write(&connection, &target, &page["document_revision"], edit_tools(direct.clone())).await;
         assert!(all.get("error").is_none(), "{all}");
         let all_revision = &all["result"]["revision"];
-        let same = write(&connection, &target, all_revision, edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":true}))).await;
+        let same = write(&connection, &target, all_revision, edit_tools(direct)).await;
         assert_eq!(same["result"]["revision"], *all_revision, "{same}");
-        let refused = write(&connection, &target, all_revision, edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":false}))).await;
-        assert_eq!(refused["error"]["data"]["kind"], "invalid_params");
-        let cleared = write(&connection, &target, all_revision, edit_tools(json!({"kind":"inherit"}))).await;
+        let disabled_policy = json!({"exposure":"disabled","selection":"all"});
+        let disabled = write(&connection, &target, all_revision, edit_tools(disabled_policy.clone())).await;
+        assert!(disabled.get("error").is_none(), "{disabled}");
+        let mcp = result(&connection, "plugin/list", json!({
+            "target":target,"limit":32,"binding":"demo","section":"mcp"
+        })).await;
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], disabled_policy);
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection_mode"], "disabled");
+        let cleared = write(&connection, &target, &disabled["result"]["revision"], edit_tools(json!(null))).await;
         assert!(cleared.get("error").is_none(), "{cleared}");
-        let reply = write(&connection, &target, &cleared["result"]["revision"], edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":true}))).await;
+        let exact = json!({"exposure":"code_mode","selection":["measure"]});
+        let reply = write(&connection, &target, &cleared["result"]["revision"], edit_tools(exact.clone())).await;
         assert!(reply.get("error").is_none(), "{reply}");
         let page = list(&connection, &target).await;
         let permissions = json!({"plan":"deny","automatic":"ask","full_access":"allow"});
@@ -441,7 +449,7 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         let mcp = result(&connection, "plugin/list", json!({
             "target":target,"limit":32,"binding":"demo","section":"mcp"
         })).await;
-        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], json!(["measure"]));
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], exact);
         assert_eq!(mcp["page"]["data"][0]["item"]["selection_mode"], "exact");
         fixture.close().await;
     }))
@@ -456,14 +464,14 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         plugin(&workspace.join(".agents/plugins"), "demo");
         let user_path = &fixture.manager.configuration.source_bindings().config_path;
         let user = std::fs::read_to_string(user_path).unwrap()
-            + "\n[agent.tools.sources]\n'plugin:demo:fixture' = ['retired-tool', 'keep-tool']\n";
+            + "\n[agent.tools.sources.'plugin:demo:fixture']\nexposure = 'direct'\nselection = ['retired-tool', 'keep-tool']\n";
         std::fs::write(user_path, &user).unwrap();
         let path = workspace.join("rustx.toml");
         let mut authored: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         authored.as_table_mut().unwrap().extend(
             toml::Table::try_from(json!({
-                "agent": {"skills":["retired:keep", "demo:check"],"tools":{"sources":{"other":["keep"]}}},
+                "agent": {"skills":["retired:keep", "demo:check"],"tools":{"sources":{"other":{"exposure":"direct","selection":["keep"]}}}},
                 "plugin_packages":{"demo":{"enabled":true}}
             }))
             .unwrap(),
@@ -502,17 +510,17 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         assert_eq!(refused["error"]["data"]["kind"], "source_conflict");
         let saved = edit(&page["document_revision"], unselect).await;
         assert!(saved.get("error").is_none(), "{saved}");
-        let add = json!({"unit":"plugin_tool_selection","id":"plugin:demo:fixture",
-            "edit":{"kind":"tool","raw_tool":"add-tool","selected":true}});
-        let stale = edit(&page["document_revision"], add.clone()).await;
+        let replace = json!({"unit":"source_tools","id":"plugin:demo:fixture",
+            "authored":{"exposure":"code_mode","selection":["retired-tool","keep-tool","add-tool"]}});
+        let stale = edit(&page["document_revision"], replace.clone()).await;
         assert_eq!(stale["error"]["data"]["kind"], "source_conflict");
-        let saved = edit(&saved["result"]["revision"], add).await;
+        let saved = edit(&saved["result"]["revision"], replace).await;
         assert!(saved.get("error").is_none(), "{saved}");
         let saved = edit(
             &saved["result"]["revision"],
             json!({
-                "unit":"plugin_tool_selection","id":"plugin:demo:fixture",
-                "edit":{"kind":"tool","raw_tool":"keep-tool","selected":false}
+                "unit":"source_tools","id":"plugin:demo:fixture",
+                "authored":{"exposure":"code_mode","selection":["retired-tool","add-tool"]}
             }),
         )
         .await;
@@ -524,7 +532,8 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         assert_eq!(
             agent["tools"]["sources"],
             json!({
-                "plugin:demo:fixture":["retired-tool","add-tool"],"other":["keep"]
+                "plugin:demo:fixture":{"exposure":"code_mode","selection":["retired-tool","add-tool"]},
+                "other":{"exposure":"direct","selection":["keep"]}
             })
         );
         assert_eq!(std::fs::read_to_string(user_path).unwrap(), user);
@@ -926,7 +935,7 @@ async fn plug641_review_inventory_explains_missing_client_dependencies() {
         }).to_string()).unwrap();
         let config = fixture.workspaces[0].join("rustx.toml");
         let mut authored = std::fs::read_to_string(&config).unwrap();
-        authored.push_str("\n[agent.tools.sources]\n'plugin:demo:missing-bare' = 'all'\n'plugin:demo:missing-relative' = 'all'\n");
+        authored.push_str("\n[agent.tools.sources.'plugin:demo:missing-bare']\nexposure = 'direct'\nselection = 'all'\n[agent.tools.sources.'plugin:demo:missing-relative']\nexposure = 'direct'\nselection = 'all'\n");
         std::fs::write(config, authored).unwrap();
         binding(&connection, &json!({"kind":"user"}), "demo", json!({"enabled":true})).await;
         let mut client = fixture.start_execution(0).await;

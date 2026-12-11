@@ -151,7 +151,11 @@ impl ProspectiveSessionConfig {
                 .collect::<std::collections::BTreeSet<_>>();
             config.mcp_servers.retain(|id, _| {
                 let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
-                demand.sources.contains(&id) || lazy.contains(&id)
+                demand.sources.contains(&id)
+                    || lazy.contains(&id)
+                    || config.agent.tools.sources.get(&id).is_some_and(
+                        crate::capabilities::selection::SourcePolicyDocument::is_enabled,
+                    )
             });
             (config, demand.sources)
         };

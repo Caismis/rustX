@@ -3649,7 +3649,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         std::fs::write(overlay.join(".agents/mcp.toml"), &source_document).unwrap();
         let config_path = overlay.join("rustx.toml");
         let mut config = std::fs::read_to_string(&config_path).unwrap();
-        config.push_str("\n[agent.tools.sources]\ninventory = 'all'\n");
+        config.push_str("\n[agent.tools.sources.inventory]\nexposure = 'direct'\nselection = 'all'\n");
         std::fs::write(config_path, config).unwrap();
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();

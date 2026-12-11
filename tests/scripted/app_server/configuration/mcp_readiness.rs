@@ -408,9 +408,12 @@ fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     std::fs::write(workspace.join(".agents/mcp.toml"), servers).unwrap();
     let config = workspace.join("rustx.toml");
     let mut document = std::fs::read_to_string(&config).unwrap();
-    document.push_str("\n[agent.tools.sources]\n");
     for (id, _) in sources {
-        writeln!(document, "{id} = \"all\"").unwrap();
+        writeln!(
+            document,
+            "\n[agent.tools.sources.{id}]\nexposure = \"direct\"\nselection = \"all\""
+        )
+        .unwrap();
     }
     std::fs::write(config, document).unwrap();
 }
@@ -1503,7 +1506,8 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
             .unwrap()
             .parse()
             .unwrap();
-        config["agent"]["tools"]["sources"]["late"] = toml::Value::Array(vec![TOOL.into()]);
+        config["agent"]["tools"]["sources"]["late"]["selection"] =
+            toml::Value::Array(vec![TOOL.into()]);
         // The test's outer liveness bound, rather than elapsed startup policy,
         // determines whether this controlled wrong-name result completes.
         config.as_table_mut().unwrap().insert(
@@ -2757,7 +2761,7 @@ fn reviewer(fixture: &Fixture, skills: &str) {
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("reviewer.toml"),
-        format!("description='Review'\ninstructions='Review'\nskills={skills}\n[tools.sources]\nmoved='all'\n"),
+        format!("description='Review'\ninstructions='Review'\nskills={skills}\n[tools.sources.moved]\nexposure='direct'\nselection='all'\n"),
     )
     .unwrap();
 }

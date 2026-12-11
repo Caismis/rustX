@@ -522,7 +522,7 @@ impl NativeExecutionContext {
         let sources = intent
             .effective_tools(definition)
             .iter()
-            .filter_map(|selector| selector.source().cloned())
+            .filter_map(|selector| selector.preparation_source().cloned())
             .collect();
         let candidate = self
             .inner

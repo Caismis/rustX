@@ -1,6 +1,6 @@
 //! Submission deadlines exercised through actual MCP negotiation and pagination.
 use super::*;
-use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourceToolSelection};
+use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourcePolicyDocument};
 use crate::runtime::identity::McpServerId;
 use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
@@ -214,7 +214,7 @@ async fn terminal_deadline(phase: HeldPhase) {
             .insert(ToolSourceId::Mcp(healthy_id.clone()));
         inputs.agent_activation.profile.tools.sources.insert(
             ToolSourceId::Mcp(healthy_id.clone()),
-            SourceToolSelection::All,
+            SourcePolicyDocument::DIRECT_ALL,
         );
     }
     let (completed, mut completions) = tokio::sync::mpsc::unbounded_channel();
@@ -483,7 +483,7 @@ async fn submission_deadline_bounds_eight_sources_including_unstarted_queue() {
                 .profile
                 .tools
                 .sources
-                .insert(source, SourceToolSelection::All);
+                .insert(source, SourcePolicyDocument::DIRECT_ALL);
         }
     }
     let deadline = McpStartupDeadline::default();

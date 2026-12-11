@@ -568,6 +568,10 @@ impl<'s> Walker<'s> {
     }
 
     fn walk_table(&mut self, schema: &'s Value, table: &mut dyn TableLike) {
+        // Removing an unknown policy field could turn a rejected policy into a grant.
+        if self.path == ["agent", "tools", "sources", "*"] {
+            return;
+        }
         let Some(schema) = self.select(schema, &Shape::Table(table)) else {
             return;
         };

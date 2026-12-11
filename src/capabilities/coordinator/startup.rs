@@ -633,7 +633,7 @@ mod tests {
                 .insert(ToolSourceId::Mcp(failed.clone()));
             inputs.agent_activation.profile.tools.sources.insert(
                 ToolSourceId::Mcp(failed.clone()),
-                crate::capabilities::selection::SourceToolSelection::All,
+                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             );
         }
         let candidate = coordinator

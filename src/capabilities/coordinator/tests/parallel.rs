@@ -256,7 +256,7 @@ fn coordinator(
         .map(|fixture| {
             (
                 ToolSourceId::Mcp(fixture.id.clone()),
-                crate::capabilities::selection::SourceToolSelection::All,
+                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();

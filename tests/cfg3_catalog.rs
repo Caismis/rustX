@@ -191,7 +191,7 @@ async fn python_shadowing_is_inert_and_a_malformed_higher_file_blocks_selected_a
     drop(inert);
     std::fs::write(
         host.launch_directory.join("rustx.toml"),
-        "[agent.tools.sources]\n'python:helper' = 'all'\n",
+        "[agent.tools.sources.'python:helper']\nexposure = 'direct'\nselection = 'all'\n",
     )
     .unwrap();
     let selected = analyze(&request, &host)
@@ -950,7 +950,7 @@ async fn malformed_workspace_mcp_reserves_shadow_and_unused_definition_warns() {
         core.shutdown().await.unwrap();
         std::fs::write(
             request.workspace.as_ref().unwrap().join("rustx.toml"),
-            "[agent.tools.sources]\nservice = 'all'\n",
+            "[agent.tools.sources.service]\nexposure = 'direct'\nselection = 'all'\n",
         )
         .unwrap();
         assert!(
@@ -962,6 +962,9 @@ async fn malformed_workspace_mcp_reserves_shadow_and_unused_definition_warns() {
 
 #[test]
 fn named_agent_save_validates_complete_definition_before_committing() {
+    use rustx::capabilities::selection::{
+        SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    };
     use rustx::local_runtime::configuration::settings::{SettingsError, SourceMutation};
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
@@ -993,6 +996,8 @@ fn named_agent_save_validates_complete_definition_before_committing() {
         "invalid profile never becomes authored authority"
     );
     profile.instructions = "Read the change and report concrete findings.".into();
+    let tools = serde_json::json!({"docs": {"exposure":"code_mode","selection":["fetch"]}, "archive": {"exposure":"disabled","selection":"all"}});
+    profile.tools.sources = serde_json::from_value(tools.clone()).unwrap();
     let saved = owner
         .write_source_settings(
             &rustx_target(&input.cwd),
@@ -1004,6 +1009,29 @@ fn named_agent_save_validates_complete_definition_before_committing() {
     let saved = owner
         .read_source_settings(&rustx_target(&input.cwd))
         .unwrap();
+    let authored = saved
+        .agents
+        .iter()
+        .find(|view| view.name == name)
+        .unwrap()
+        .source
+        .authored
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&authored.tools.sources).unwrap(),
+        tools
+    );
+    let stored: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let policy: SourcePolicyDocument = stored["tools"]["sources"]["docs"]
+        .clone()
+        .try_into()
+        .unwrap();
+    assert_eq!(policy.exposure, SourceExposure::CodeMode);
+    assert_eq!(
+        policy.selection,
+        SourceToolSelection::exact(vec!["fetch".into()]).unwrap()
+    );
     let inventory = saved.prospective_resources.unwrap();
     assert!(
         inventory

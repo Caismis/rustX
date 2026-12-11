@@ -1463,7 +1463,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
                         .map(|source| {
                             (
                                 source,
-                                rustx::capabilities::selection::SourceToolSelection::All,
+                                rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                             )
                         })
                         .collect(),

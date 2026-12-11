@@ -442,7 +442,7 @@ pub(super) async fn headless_runtime_with_options(
         .map(|source| {
             (
                 source,
-                crate::capabilities::selection::SourceToolSelection::All,
+                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();

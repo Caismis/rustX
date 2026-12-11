@@ -32,7 +32,7 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     activation.profile.tools.builtin.clear();
     activation.profile.tools.sources.insert(
         source.clone(),
-        crate::capabilities::selection::SourceToolSelection::All,
+        crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
     );
     let binding = McpServerBinding {
         credentials: crate::credentials::SourceCredentials::default(),

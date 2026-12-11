@@ -83,7 +83,7 @@ fn configure_other(fixture: &Fixture, mcp: &McpFixture) {
     .unwrap();
     let path = workspace.join("rustx.toml");
     let mut document = std::fs::read_to_string(&path).unwrap();
-    document.push_str("\n[agent.tools.sources]\nlate = 'all'\n");
+    document.push_str("\n[agent.tools.sources.late]\nexposure = 'direct'\nselection = 'all'\n");
     std::fs::write(path, document).unwrap();
 }
 fn only_mcp(fixture: &Fixture, workspace: usize) {
@@ -663,7 +663,8 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         only_mcp(&fixture, 0);
         let path = fixture.workspaces[0].join("rustx.toml");
         let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-        document["agent"]["tools"]["sources"]["late"] = toml::Value::Array(vec![TOOL.into()]);
+        document["agent"]["tools"]["sources"]["late"]["selection"] =
+            toml::Value::Array(vec![TOOL.into()]);
         std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
         let scope = fixture.manager.mcp_draft_scope();
         select(&fixture, &scope, 1, 0);
@@ -768,7 +769,8 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
         only_mcp(&fixture, 0);
         let path = fixture.workspaces[0].join("rustx.toml");
         let mut document: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
-        document["agent"]["tools"]["sources"]["late"] = toml::Value::Array(vec![TOOL.into()]);
+        document["agent"]["tools"]["sources"]["late"]["selection"] =
+            toml::Value::Array(vec![TOOL.into()]);
         std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
         let scope = fixture.manager.mcp_draft_scope();
         select(&fixture, &scope, 1, 0);
@@ -928,7 +930,8 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
             let config = fixture.workspaces[0].join("rustx.toml");
             let mut document: toml::Value =
                 std::fs::read_to_string(&config).unwrap().parse().unwrap();
-            document["agent"]["tools"]["sources"]["late"] = toml::Value::Array(vec![TOOL.into()]);
+            document["agent"]["tools"]["sources"]["late"]["selection"] =
+                toml::Value::Array(vec![TOOL.into()]);
             std::fs::write(config, toml::to_string(&document).unwrap()).unwrap();
             let scope = fixture.manager.mcp_draft_scope();
             select(&fixture, &scope, 1, 0);
@@ -1241,7 +1244,8 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
             let path = fixture.workspaces[0].join("rustx.toml");
             let mut document: toml::Value =
                 std::fs::read_to_string(&path).unwrap().parse().unwrap();
-            document["agent"]["tools"]["sources"]["late"] = toml::Value::Array(vec![TOOL.into()]);
+            document["agent"]["tools"]["sources"]["late"]["selection"] =
+                toml::Value::Array(vec![TOOL.into()]);
             std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
             let scope = fixture.manager.mcp_draft_scope();
             select(&fixture, &scope, 1, 0);
@@ -1527,7 +1531,11 @@ async fn a_draft_with_client_stdio_defers_the_complete_batch_to_session_admissio
     config["agent"]["tools"]["sources"]
         .as_table_mut()
         .unwrap()
-        .insert("client".into(), toml::Value::String("all".into()));
+        .insert(
+            "client".into(),
+            toml::Value::try_from(crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL)
+                .unwrap(),
+        );
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     let scope = fixture.manager.mcp_draft_scope();
     select(&fixture, &scope, 1, 0);

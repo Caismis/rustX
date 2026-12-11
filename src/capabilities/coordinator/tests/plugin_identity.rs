@@ -235,7 +235,7 @@ fn inputs(
         .map(|(id, _)| {
             (
                 ToolSourceId::Mcp(id.clone()),
-                crate::capabilities::selection::SourceToolSelection::All,
+                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();

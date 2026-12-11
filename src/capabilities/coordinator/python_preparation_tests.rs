@@ -193,7 +193,7 @@ impl PreparationFixture {
             .map(|source| {
                 (
                     source,
-                    crate::capabilities::selection::SourceToolSelection::All,
+                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 )
             })
             .collect();

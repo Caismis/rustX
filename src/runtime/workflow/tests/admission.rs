@@ -80,7 +80,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
         )
     ));
     let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\n[tools.sources]\ngithub=['missing']",
+        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection=['missing']",
     );
     let ready = [(
         crate::capabilities::ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(
@@ -129,7 +129,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
 #[test]
 fn cfg274_missing_defaults_and_known_goal_disable_child() {
     let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\nskills=['missing']\n[tools.sources]\ngithub=['missing']\n[plugins.goal]\nenabled=true",
+        "description='Review'\ninstructions='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[plugins.goal]\nenabled=true",
     );
     let available = crate::capabilities::AvailableToolCatalog::default();
     let skills = SkillSnapshot::new(Vec::new());
@@ -154,8 +154,9 @@ fn cfg274_missing_defaults_and_known_goal_disable_child() {
 fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() {
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
-    let agents =
-        cfg274_agents("description='Review'\ninstructions='Review'\n[tools.sources]\ngithub='all'");
+    let agents = cfg274_agents(
+        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
+    );
     let source = crate::capabilities::ToolSourceId::Mcp(
         crate::runtime::identity::McpServerId::new("github"),
     );
@@ -768,8 +769,9 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     ]
     .into();
     let skills = SkillSnapshot::new(Vec::new());
-    let agents =
-        cfg274_agents("description='Review'\ninstructions='Review'\n[tools.sources]\ngithub='all'");
+    let agents = cfg274_agents(
+        "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
+    );
     let bind = |catalog: &WorkflowCatalog| {
         context
             .bind_workflow_agent(
@@ -827,7 +829,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     let exact = cfg274_admit_child(
         cfg274_agent_source(),
         &cfg274_agents(
-            "description='Review'\ninstructions='Review'\n[tools.sources]\ngithub=['lookup']",
+            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection=['lookup']",
         ),
         &with_tool,
         &availability,

@@ -219,7 +219,10 @@ fn committed_example_skill_is_found_by_project_agents_discovery() {
 
 #[test]
 fn plug641_p7_documented_example_loads_and_routes() {
-    use rustx::capabilities::{ToolSourceId, selection::SourceToolSelection};
+    use rustx::capabilities::{
+        ToolSourceId,
+        selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection},
+    };
     use rustx::local_runtime::configuration::{
         SessionConfigInput, UserConfigManager, UserConfigSources,
     };
@@ -280,12 +283,18 @@ fn plug641_p7_documented_example_loads_and_routes() {
 
     let selectors = &resolved.config().agent.tools.sources;
     assert_eq!(selectors.len(), 1);
-    let Some((ToolSourceId::Mcp(registration), SourceToolSelection::Exact(tools))) =
-        selectors.first_key_value()
+    let Some((
+        ToolSourceId::Mcp(registration),
+        SourcePolicyDocument {
+            exposure: SourceExposure::Direct,
+            selection: SourceToolSelection::Exact(tools),
+        },
+    )) = selectors.first_key_value()
     else {
         panic!("expected one exact MCP selection, got {selectors:?}");
     };
     assert_eq!(registration.as_str(), servers[1]);
+    let tools = tools.as_slice();
     assert_eq!(tools, &["search"]);
     let identity = PluginToolIdentity {
         registration: registration.clone(),

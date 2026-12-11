@@ -3302,7 +3302,7 @@ body
                 .sources
                 .insert(
                     source.clone(),
-                    crate::capabilities::selection::SourceToolSelection::All,
+                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 );
             candidate.availability.insert(
                 source.clone(),
@@ -3919,7 +3919,7 @@ body
             let new = publish.await.unwrap();
             assert_eq!(names(&new, &SourceToolSelection::All), ["a", "b", "c"]);
             assert_eq!(names(&old, &SourceToolSelection::All), ["a", "b"]);
-            let exact = SourceToolSelection::Exact(vec!["a".into()]);
+            let exact = SourceToolSelection::exact(vec!["a".into()]).unwrap();
             assert_eq!(names(&old, &exact), ["a"]);
             assert_eq!(names(&new, &exact), ["a"]);
         }
@@ -3955,7 +3955,7 @@ mod mcp_race_tests {
         Vec<crate::tools::mcp::fixture::streamable_http::HttpFixture>,
         super::CapabilityResourceInputs,
     ) {
-        use crate::capabilities::{ToolSourceId, selection::SourceToolSelection};
+        use crate::capabilities::{ToolSourceId, selection::SourcePolicyDocument};
         use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
 
         let dir = tempfile::tempdir().unwrap();
@@ -3976,7 +3976,7 @@ mod mcp_race_tests {
                 .profile
                 .tools
                 .sources
-                .insert(source, SourceToolSelection::All);
+                .insert(source, SourcePolicyDocument::DIRECT_ALL);
             servers.push(server);
         }
         (dir, coordinator, servers, inputs)
@@ -4127,7 +4127,7 @@ mod mcp_race_tests {
         inputs.source_demand.sources = [source.clone(), source.clone(), source.clone()].into();
         inputs.agent_activation.profile.tools.sources.insert(
             source.clone(),
-            crate::capabilities::selection::SourceToolSelection::All,
+            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
         );
         let candidate = coordinator
             .prepare_candidate_with_inputs(inputs)
@@ -4400,7 +4400,7 @@ mod mcp_race_tests {
                             .builtin,
                         sources: [(
                             crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                            crate::capabilities::selection::SourceToolSelection::All,
+                            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                         )]
                         .into(),
                     },
@@ -4506,7 +4506,7 @@ mod mcp_race_tests {
                             .map(|id| {
                                 (
                                     crate::capabilities::ToolSourceId::Mcp(id),
-                                    crate::capabilities::selection::SourceToolSelection::All,
+                                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .collect(),
