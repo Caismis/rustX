@@ -776,34 +776,32 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
         KIND_DELEGATE_ACCEPTED if payload.is_empty() => ChildFrame::DelegateAccepted,
         KIND_SEAL_OPEN if payload.is_empty() => ChildFrame::SealOpen,
         KIND_SEAL_REQUESTED if payload.is_empty() => ChildFrame::SealRequested,
-        KIND_READY => ChildFrame::Ready(decode(&payload)?),
-        KIND_STARTUP_ERROR => ChildFrame::StartupError(decode(&payload)?),
-        KIND_RESULT => ChildFrame::Result(decode(&payload)?),
-        KIND_DIAGNOSTIC => ChildFrame::Diagnostic(decode(&payload)?),
-        KIND_ANCHOR_OFFERED => ChildFrame::AnchorOffered(decode(&payload)?),
-        KIND_ANCHOR_RELEASED => ChildFrame::AnchorReleased(decode(&payload)?),
-        KIND_INTERACTION_REQUESTED => ChildFrame::InteractionRequested(decode(&payload)?),
+        KIND_READY => ChildFrame::Ready(decode(payload)?),
+        KIND_STARTUP_ERROR => ChildFrame::StartupError(decode(payload)?),
+        KIND_RESULT => ChildFrame::Result(decode(payload)?),
+        KIND_DIAGNOSTIC => ChildFrame::Diagnostic(decode(payload)?),
+        KIND_ANCHOR_OFFERED => ChildFrame::AnchorOffered(decode(payload)?),
+        KIND_ANCHOR_RELEASED => ChildFrame::AnchorReleased(decode(payload)?),
+        KIND_INTERACTION_REQUESTED => ChildFrame::InteractionRequested(decode(payload)?),
         KIND_INTERACTION_REMOVED => ChildFrame::InteractionRemoved {
-            interaction: decode(&payload)?,
+            interaction: decode(payload)?,
         },
         KIND_INTERACTION_SETTLED => {
             let (interaction, outcome): (
                 crate::runtime::interaction::InteractionRef,
                 crate::runtime::interaction::InteractionOutcome,
-            ) = decode(&payload)?;
+            ) = decode(payload)?;
             ChildFrame::InteractionSettled {
                 interaction,
                 outcome,
             }
         }
-        KIND_INTERACTION_RESPONSE_RESULT => {
-            ChildFrame::InteractionResponseResult(decode(&payload)?)
-        }
+        KIND_INTERACTION_RESPONSE_RESULT => ChildFrame::InteractionResponseResult(decode(payload)?),
         KIND_INTERACTION_ADMISSION_REQUESTED => {
-            ChildFrame::InteractionPublicationAdmissionRequested(decode(&payload)?)
+            ChildFrame::InteractionPublicationAdmissionRequested(decode(payload)?)
         }
-        KIND_GUIDANCE_RESULT => ChildFrame::GuidanceResult(decode(&payload)?),
-        KIND_CATALOG_REQUEST => ChildFrame::CatalogRequest(decode(&payload)?),
+        KIND_GUIDANCE_RESULT => ChildFrame::GuidanceResult(decode(payload)?),
+        KIND_CATALOG_REQUEST => ChildFrame::CatalogRequest(decode(payload)?),
         other => return Err(ProtocolError::UnknownKind { kind: other }),
     };
     Ok(frame)
