@@ -464,16 +464,10 @@
       "upstream_sha256": "c9e3bffd724e93ffe7fcb3566d02d2300ae6ab55678bd094f26e4e58d6c24713",
       "retained_dependencies": [
         "../../../../protocol/app-server/attempt-identity",
-        "../../../../protocol/app-server/trace-field",
-        "../../../../protocol/app-server/trace-identity",
         "../../../../protocol/app-server/v88",
         "../../bindings/model-retry",
-        "../../client/app-server",
-        "../../client/contracts",
-        "../../client/selectors",
         "../../locale/react",
         "../../presentation/primitives/TextShimmer",
-        "../trajectory/TraceFields",
         "./AgentTranscript",
         "react"
       ],
@@ -482,7 +476,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "882fcac575a70eba48824588defbb1748e2c37f8854b931d728605d3c2d0fc56",
+      "local_sha256": "618fb66a7d30f1338f2aff4044c6c6125a0556b4135f313e26183edf80b377cc",
       "classification": "A"
     },
     {
@@ -3259,7 +3253,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "077c37793b99e156eaa8dcde5462dfd384f3a5eb93fb9a954f67a32c031fd5b5"
+      "local_sha256": "ed264fd0628e36b0b6edd071733f040fc4b035afbc21a32293cdb54c8cd34e68"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3925,6 +3919,8 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes. Issue #406: Turn-local clock, duration and terminal vocabulary adapted to native Attempt timestamps and outcomes. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Repair: immutable incomplete-at-cut historical process has no live timer.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../../protocol/app-server/v88",
+        "../../bindings/model-retry",
         "../../locale/react",
         "../primitives/icons"
       ],
@@ -3933,7 +3929,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "17acb70c823c7a16604c05cb4f483139b34c91ef2d932792f439bd83d70c0b7c",
+      "local_sha256": "a671792f09958e8b967a3e933b42eb6736aaaa239d87ce79f9c4770b17916ad0",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
