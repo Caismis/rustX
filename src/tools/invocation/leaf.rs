@@ -134,7 +134,12 @@ pub(super) async fn invoke(
     };
     // Even a queued call may not prepare or authorize after its owner closes.
     if cancellation.is_cancelled() {
-        return Ok(confirmed(cancelled()));
+        let result = cancelled();
+        observe(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
+            status: result.status.clone(),
+        }))
+        .map_err(LeafInvocationError::Control)?;
+        return Ok(confirmed(result));
     }
     let mut prepared = match registration
         .prepare_fixed(id, definition, arguments)

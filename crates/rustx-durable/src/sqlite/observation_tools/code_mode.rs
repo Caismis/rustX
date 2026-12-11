@@ -58,6 +58,7 @@ pub(super) fn children(
                     parent,
                     child_sequence,
                 },
+            tool_id,
             fact,
             ..
         } = envelope.event
@@ -119,6 +120,27 @@ pub(super) fn children(
                 }
                 _ => {}
             }
+        } else if let NativeInvocationFact::Completed {
+            status:
+                status @ ToolExecutionStatus::Cancelled {
+                    phase: rustx_types::tools::types::ToolCancellationPhase::BeforeStart,
+                    ..
+                },
+        } = fact
+        {
+            children.insert(
+                child_sequence,
+                (
+                    CodeModeChild {
+                        sequence: child_sequence,
+                        name: preview(tool_id.as_str()),
+                        display: None,
+                        state: CodeModeChildState::Settled { status },
+                        duration_ms: None,
+                    },
+                    None,
+                ),
+            );
         }
     }
     let control_failure = connection.query_row_cached(

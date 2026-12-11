@@ -37,7 +37,8 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
     use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use rustx_types::observation::content::CanonicalContentLocator;
     use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
-    use rustx_types::tools::types::{ToolExecutionStatus, ToolInvocationId};
+    use rustx_types::runtime::types::CancellationReason;
+    use rustx_types::tools::types::{ToolCancellationPhase, ToolExecutionStatus, ToolInvocationId};
 
     let store = store();
     store.initialize(&[]).unwrap();
@@ -103,6 +104,17 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
     append("first-prepared", 1, prepared());
     append("first-started", 1, NativeInvocationFact::Started);
     let running = store.observation_read_cut().unwrap();
+    let cancelled = ToolExecutionStatus::Cancelled {
+        reason: CancellationReason::UserRequested,
+        phase: ToolCancellationPhase::BeforeStart,
+    };
+    append(
+        "third-cancelled-before-preparation",
+        3,
+        NativeInvocationFact::Completed {
+            status: cancelled.clone(),
+        },
+    );
     append(
         "second-control-failed",
         2,
@@ -148,7 +160,14 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
     );
     let first = read(&complete, 0..1);
     let second = read(&complete, 1..2);
-    assert_eq!(first.total, 2);
+    assert_eq!(first.total, 3);
+    let third = read(&complete, 2..3);
+    assert_eq!(third.children[0].sequence, 3);
+    assert_eq!(
+        third.children[0].state,
+        CodeModeChildState::Settled { status: cancelled }
+    );
+    assert_eq!(read(&running, 0..3).total, 2);
     assert_eq!(
         first.control_failure.as_deref(),
         Some("worker shutdown unconfirmed")
