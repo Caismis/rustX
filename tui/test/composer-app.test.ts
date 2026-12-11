@@ -10,7 +10,11 @@ import { ComposerDraft } from "../src/ui/composer-draft.ts";
 import { PopupFrame } from "../src/ui/components/popup-frame.ts";
 import { TransientFeedbackSurface } from "../src/ui/components/transient-feedback.ts";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
-import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction } from "./support/fixtures.ts";
+import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
+import { CODE_MODE_PAGE_SIZE, CODE_MODE_TOOL_ID, codeModeDomain } from "../../protocol/app-server/code-mode.ts";
+import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v89.ts";
+import { ConversationView } from "../src/ui/conversation-view.ts";
+import { plainText } from "../src/ui/theme.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import type { RuntimeClientSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
 
@@ -85,6 +89,141 @@ async function appHarness(t: TestContext, initial: RuntimeClientSnapshot = snaps
   t.after(async () => { await app.quit(); await running; h.client.close(); });
   return { ...h, session, completeInitialReceipt, app, notices, get editor() { return editor; }, get focus() { return focus; }, input(data: string) { if (!listener(data)?.consume) focus?.handleInput?.(data); } };
 }
+
+const codeModeCall = foreground("code-mode-call", CODE_MODE_TOOL_ID, "code_mode", {
+  type: "running", arguments: JSON.stringify({ code: "return await tools.example.lookup({});" }),
+});
+const codeModeCollection = codeModeDomain(codeModeCall.occurrence);
+
+function codeModeChildren(total: number, lastState: CodeModeChild["state"]): CodeModeChild[] {
+  return Array.from({ length: total }, (_, index) => ({
+    sequence: index + 1, name: `lookup-${index + 1}`,
+    state: index === total - 1 ? lastState : { type: 'settled', status: { type: 'success' } },
+  }));
+}
+
+function codeModeSnapshot(children: CodeModeChild[]): RuntimeClientSnapshot {
+  const tool = { ...codeModeCall, code_mode: { total: children.length, children: children.slice(0, CODE_MODE_PAGE_SIZE) } };
+  const message = assistantBlocks('assistant-1', [toolCallBlock('code-mode-call', CODE_MODE_TOOL_ID, 'code_mode', { code: 'return await tools.example.lookup({});' })]);
+  return snapshot({ transcript: { entries: [{ cursor: '1', item: { type: 'message', message }, tool_calls: [tool] }] } });
+}
+
+function codeModeReply(cut: CheckpointReadCut, children: CodeModeChild[], offset: number, limit: number): MethodResult {
+  const rows = [{ identity: 'code-mode', value: null }, ...children.map(child => ({ identity: String(child.sequence), value: child }))];
+  const items = rows.slice(offset, offset + limit).map((row, index) => ({ ...row, offset: String(offset + index), deferred: false, content: [] }));
+  return { type: 'checkpoint_page', page: { domain: codeModeCollection, cursor: cut.revision, read_cut: cut,
+    total: String(rows.length), items, next_offset: offset + items.length < rows.length ? String(offset + items.length) : null } };
+}
+
+function captureCodeModeTranscript(t: TestContext): () => string {
+  const render = ConversationView.prototype.render;
+  let text = '';
+  t.mock.method(ConversationView.prototype, 'render', function (this: ConversationView, ...args: Parameters<typeof render>) {
+    render.call(this, ...args);
+    text = this.transcript.render(160).map(plainText).join('\n');
+  });
+  return () => text;
+}
+
+function codeModeCommand(h: Awaited<ReturnType<typeof appHarness>>, target: string): Promise<void> {
+  h.editor.setText(`/expand ${target}`);
+  h.input('\r');
+  return continuation();
+}
+
+test('actual /expand more refreshes a settled child at the same total and loads a newly appended child in order', async t => {
+  const running = codeModeChildren(21, { type: 'running' });
+  const firstChild = running[0];
+  assert.ok(firstChild);
+  firstChild.state = { type: 'running' };
+  const settled = codeModeChildren(21, { type: 'settled', status: { type: 'success' } });
+  const appended = codeModeChildren(22, { type: 'running' });
+  const transcript = captureCodeModeTranscript(t);
+  const h = await appHarness(t, codeModeSnapshot(running));
+  const rows = new Map([['0', running], ['1', settled], ['2', appended]]);
+  const cuts = new Map([...rows.keys()].map(revision => [revision, checkpoint(codeModeSnapshot(running), revision)]));
+  const requestStart = h.transport.log.requests.length;
+  h.transport.scriptedReply = request => {
+    if (request.method !== 'conversation/checkpointPage') return;
+    const { cut, offset, limit } = request.params;
+    const children = rows.get(cut.revision);
+    assert.ok(children);
+    return codeModeReply(cut, children, offset, limit);
+  };
+  await codeModeCommand(h, 'all');
+  await codeModeCommand(h, `more ${codeModeCollection}`);
+  assert.match(transcript(), /1\. lookup-1 · running/);
+  assert.match(transcript(), /21\. lookup-21 · running/);
+
+  for (const revision of ['1', '2']) {
+    const next = cuts.get(revision);
+    assert.ok(next);
+    h.transport.emit(h.target, revision, { type: 'projection_transition',
+      metadata: { read_cut: next.read_cut, collections: next.collections, content: next.content },
+      events: [{ type: 'read_domains_updated', trace: next.snapshot.trace, transcript: next.snapshot.transcript, occupancy: null, todos: null }],
+    });
+    await continuation();
+    assert.match(transcript(), /1\. lookup-1 · ok/);
+    assert.match(transcript(), /21\. lookup-21 · ok/);
+    assert.doesNotMatch(transcript(), /21\. lookup-21 · running/);
+  }
+  assert.match(transcript(), /Code Mode · 22 child calls/);
+  assert.match(transcript(), /1 more call\. \/expand more/);
+  await codeModeCommand(h, `more ${codeModeCollection}`);
+  assert.match(transcript(), /22\. lookup-22 · running/);
+  assert.deepEqual([...transcript().matchAll(/(\d+)\. lookup-\d+/g)].map(match => Number(match[1])), appended.map(child => child.sequence));
+  const reads = h.transport.log.requests.slice(requestStart);
+  assert.ok(reads.length > 0);
+  for (const read of reads) {
+    assert.equal(read.method, 'conversation/checkpointPage');
+    assert.deepEqual(read.params.cut, cuts.get(read.params.cut.revision)?.read_cut);
+  }
+});
+
+test('Code Mode paging drops late replies across an observation advance and a history resync', { timeout: 5000 }, async t => {
+  const running = codeModeChildren(21, { type: 'running' });
+  const settled = codeModeChildren(21, { type: 'settled', status: { type: 'success' } });
+  const initial = codeModeSnapshot(running);
+  const transcript = captureCodeModeTranscript(t);
+  const h = await appHarness(t, initial);
+  const answer = async (request: Awaited<ReturnType<typeof nextRequest>>, cut: CheckpointReadCut, children: CodeModeChild[], offset: number) => {
+    assert.equal(request.method, 'conversation/checkpointPage');
+    assert.deepEqual(request.params.cut, cut);
+    assert.equal(request.params.offset, offset);
+    h.transport.respond(request.id, codeModeReply(cut, children, offset, request.params.limit));
+    await continuation();
+  };
+
+  await codeModeCommand(h, 'all');
+  await codeModeCommand(h, `more ${codeModeCollection}`);
+  const first = await nextRequest(h, 'conversation/checkpointPage');
+  await answer(first, checkpoint(initial).read_cut, running, 0);
+  const oldContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const advanced = checkpoint(initial, '1');
+  h.transport.emit(h.target, '1', { type: 'checkpoint_advanced', checkpoint: advanced, transition: 'Code Mode child observation' });
+  await answer(oldContinuation, checkpoint(initial).read_cut, running, 21);
+  assert.doesNotMatch(transcript(), /21\. lookup-21/);
+
+  const refresh = await nextRequest(h, 'conversation/checkpointPage');
+  await answer(refresh, advanced.read_cut, settled, 0);
+  const preResyncContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const repairing = h.session.resync();
+  const repair = await nextRequest(h, 'session/checkpoint');
+  const resynced = checkpoint(initial, '2');
+  h.transport.respond(repair.id, { type: 'checkpoint', checkpoint: resynced });
+  const subscribe = await nextRequest(h, 'session/subscribe');
+  h.transport.respond(subscribe.id, { type: 'subscribed', registration_id: 'code-mode-resync', after_cursor: '2', target: h.target });
+  await repairing;
+
+  const fresh = await nextRequest(h, 'conversation/checkpointPage', 4);
+  await answer(fresh, resynced.read_cut, settled, 0);
+  const freshContinuation = await nextRequest(h, 'conversation/checkpointPage', 4);
+  await answer(freshContinuation, resynced.read_cut, settled, 21);
+  assert.match(transcript(), /21\. lookup-21 · ok/);
+  await answer(preResyncContinuation, advanced.read_cut, running, 21);
+  assert.match(transcript(), /21\. lookup-21 · ok/);
+  assert.deepEqual(h.notices, []);
+});
 
 for (const boundary of ['prepared subscription', 'repair checkpoint'] as const) test(`actual composer preserves its draft before ${boundary} readiness`, async t => {
   const h = await appHarness(t, snapshot(), boundary === 'prepared subscription');

@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointPage, CodeModeObservation } from '../../../protocol/app-server/v89.ts';
+import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v89.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -149,6 +149,13 @@ type PendingSessionConnection = ConnectingSession & {
   intent?: Promise<void>;
 };
 
+type CodeModePageRead = {
+  cut: CheckpointReadCut;
+  depth: number;
+  view?: CodeModeObservation;
+};
+type CodeModePages = { kind: 'unread'; depth: number } | (CodeModePageRead & { kind: 'loading' | 'finished' });
+
 export class RustxTuiApp {
   #host: AppServerHost;
   readonly #reconnect: (() => Promise<AppServerHost>) | undefined;
@@ -164,7 +171,7 @@ export class RustxTuiApp {
   readonly #tui: TUI;
   readonly #view: ConversationView;
   #compactionOwner?: AppServerSession;
-  readonly #codeModePages = new Map<string, { page: CheckpointPage; view: CodeModeObservation }>();
+  readonly #codeModePages = new Map<string, CodeModePages>();
   #compactionConversation?: string;
   #compactionHeads = new Map<string, RuntimeClientProjectionHeadView>();
   readonly #transient = new TransientFeedbackSurface();
@@ -472,7 +479,7 @@ export class RustxTuiApp {
       // the subsequent state publication still renders the new projection.
       if (this.#session !== session || this.#finished) return;
       const child = this.#childInspection?.reader.selected;
-      this.#invalidatePresentation();
+      this.#invalidatePresentation({ preserveCodeModeDepth: true });
       if (child !== undefined) this.#openChildTranscript(child);
     });
     let configurationNotice:string|undefined;
@@ -1400,12 +1407,7 @@ export class RustxTuiApp {
     this.#tui.requestRender();
   }
 
-  /**
-   * Applies one presentation preference and redraws.
-   *
-   * Nothing here touches `PresentationState`, sends a request, or changes what
-   * rustX was asked to do.
-   */
+  /** Applies a presentation preference against the current observation. */
   #applyPreference(change: PreferenceChange): void {
     switch (change.type) {
       case "reasoning":
@@ -1455,39 +1457,99 @@ export class RustxTuiApp {
     }
   }
 
-  async #expandCodeModePage(domain: string): Promise<void> {
-    const session = this.#session;
-    if (!session) return;
-    const state = session.state;
+  #codeModeRuns(state: PresentationState): ReadonlyMap<string, CodeModeObservation> {
+    const runs = new Map<string, CodeModeObservation>();
     const slots = state.transcript.flatMap(entry => entry.kind === 'committed' ? entry.toolCalls ?? [] : []);
-    const tool = [...slots, ...(state.attempt?.foreground ?? [])]
-      .find(slot => slot.code_mode && codeModeDomain(slot.occurrence) === domain);
-    if (!tool?.code_mode) {
+    for (const slot of [...(state.attempt?.foreground ?? []), ...slots]) {
+      if (slot.code_mode) runs.set(codeModeDomain(slot.occurrence), slot.code_mode);
+    }
+    return runs;
+  }
+
+  #expandCodeModePage(domain: string): void {
+    const session = this.#session;
+    const cut = session?.checkpoint?.read_cut;
+    if (!session || !cut) return;
+    const preview = this.#codeModeRuns(session.state).get(domain);
+    if (!preview) {
       this.#showTransient('info', 'No matching Code Mode call is loaded.');
       return;
     }
-    const receipt = this.#codeModePages.get(domain);
-    const run = receipt?.view ?? tool.code_mode;
-    if (run.children.length >= run.total) return;
-    const lease = this.#presentationLease();
-    const owns = () => this.#isCurrentPresentationLease(lease) && this.#codeModePages.get(domain) === receipt;
-    try {
-      const offset = run.children.length + 1;
-      const page = await session.observationPage(domain, offset, receipt?.page, owns, CODE_MODE_PAGE_SIZE);
-      if (!owns()) return;
-      const children = page.items.map(codeModeChild);
-      const next = offset + children.length;
-      const total = Number(page.total) - 1;
-      if (total !== run.total || children.length === 0 || children.some((child, index) =>
-        child.sequence <= (children[index - 1]?.sequence ?? run.children.at(-1)?.sequence ?? 0)
-        || page.items[index]?.offset !== String(offset + index))
-        || (page.next_offset ?? null) !== (next <= total ? String(next) : null)) {
-        throw new Error('The Code Mode observation changed. Expand the current call to see its latest state.');
+    const cached = this.#codeModePages.get(domain);
+    if (cached?.kind === 'loading') return;
+    const view = cached?.kind === 'finished' && cached.cut === cut ? cached.view : undefined;
+    if (view && view.children.length >= view.total) return;
+    const depth = (view ?? preview).children.length + CODE_MODE_PAGE_SIZE;
+    void this.#readCodeModePages(session, domain, { cut, depth, view });
+  }
+
+  #currentCodeModePages(state: PresentationState): ReadonlyMap<string, CodeModeObservation> {
+    const views = new Map<string, CodeModeObservation>();
+    const session = this.#session;
+    const cut = session?.checkpoint?.read_cut;
+    if (!session || !cut || !this.#codeModePages.size) return views;
+    const runs = this.#codeModeRuns(state);
+    for (const [domain, cached] of this.#codeModePages) {
+      if (!runs.has(domain)) {
+        this.#codeModePages.delete(domain);
+      } else if (cached.kind !== 'unread' && cached.cut === cut) {
+        if (cached.view) views.set(domain, cached.view);
+      } else if (cached.kind !== 'loading' && session.controlReady) {
+        // A read already in flight yields to the latest cut when it returns.
+        void this.#readCodeModePages(session, domain, { cut, depth: cached.depth });
       }
-      this.#codeModePages.set(domain, { page, view: { ...run, children: [...run.children, ...children] } });
-      this.#renderState(session.state);
+    }
+    return views;
+  }
+
+  async #readCodeModePages(session: AppServerSession, domain: string, request: CodeModePageRead): Promise<void> {
+    const read = { ...request, kind: 'loading' } satisfies CodeModePages;
+    this.#codeModePages.set(domain, read);
+    const { cut, depth } = read;
+    const lease = this.#presentationLease();
+    const active = () => this.#isCurrentPresentationLease(lease) && this.#codeModePages.get(domain) === read;
+    const owns = () => active() && session.checkpoint?.read_cut === cut;
+    let view = read.view;
+    let loaded: CodeModeObservation | undefined;
+    try {
+      do {
+        // Offset zero carries the control failure before the ordered children.
+        const offset = view ? view.children.length + 1 : 0;
+        const limit = Math.min(CODE_MODE_PAGE_SIZE, depth - (view?.children.length ?? 0)) + (offset === 0 ? 1 : 0);
+        const page = await session.observationPage(domain, offset, cut, owns, limit);
+        if (!owns()) return;
+        const total = Number(page.total) - 1;
+        const next = offset + page.items.length;
+        if (!Number.isSafeInteger(total) || total < 0 || page.total !== String(total + 1)
+          || (view && view.total !== total) || !page.items.length || next > total + 1
+          || page.items.some((item, index) => item.offset !== String(offset + index))
+          || (page.next_offset ?? null) !== (next <= total ? String(next) : null)) {
+          throw new Error('Invalid Code Mode observation page.');
+        }
+        const header = offset === 0 ? page.items[0] : undefined;
+        const controlFailure = header ? header.value : view?.control_failure;
+        if ((header && (header.identity !== 'code-mode' || header.deferred))
+          || (controlFailure != null && typeof controlFailure !== 'string')) {
+          throw new Error('Invalid Code Mode observation header.');
+        }
+        const children = view?.children.slice() ?? [];
+        for (const item of header ? page.items.slice(1) : page.items) {
+          const child = codeModeChild(item);
+          if (child.sequence <= (children.at(-1)?.sequence ?? 0)) throw new Error('Invalid Code Mode child order.');
+          children.push(child);
+        }
+        view = { total, control_failure: controlFailure, children };
+      } while (view.children.length < Math.min(depth, view.total));
+      loaded = view;
     } catch (error) {
-      if (owns()) this.#showTransient('error', compactDiagnostic(error instanceof Error ? error.message : String(error)));
+      if (owns() && session.controlReady) {
+        this.#showTransient('error', compactDiagnostic(error instanceof Error ? error.message : String(error)));
+      }
+    } finally {
+      if (active()) {
+        this.#codeModePages.set(domain, { kind: 'finished', cut, view: loaded ?? read.view, depth: loaded?.children.length ?? depth });
+        this.#renderState(session.state);
+      }
     }
   }
 
@@ -1552,10 +1614,15 @@ export class RustxTuiApp {
   }
 
   /** Invalidates attachment-local presentation work at one central boundary. */
-  #invalidatePresentation(): void {
+  #invalidatePresentation({ preserveCodeModeDepth = false } = {}): void {
     // Submitted approval requests retain their tokens until completion. The
     // old lease becomes stale; it neither blocks nor clears a new owner's work.
     this.#presentationEpoch += 1;
+    if (preserveCodeModeDepth) {
+      for (const [domain, { depth }] of this.#codeModePages) this.#codeModePages.set(domain, { kind: 'unread', depth });
+    } else {
+      this.#codeModePages.clear();
+    }
     this.#resetLocalSurfaces();
   }
 
@@ -1606,7 +1673,6 @@ export class RustxTuiApp {
     // new projection: no stale overlay or dismissed marker may submit
     // against, or hide, an interaction the runtime owns now.
     this.#humanInput.reset();
-    this.#codeModePages.clear();
     this.#transient.clear();
     if (this.#started) {
       this.#tui.requestRender();
@@ -1665,7 +1731,7 @@ export class RustxTuiApp {
       selectedAgentId: this.#subagentListFocused ? this.#selectedAgentId : undefined,
       interactionFocus: this.#humanInput.focus,
       collections: this.#session?.checkpoint?.collections,
-      codeModePages: new Map([...this.#codeModePages].map(([domain, receipt]) => [domain, receipt.view])),
+      codeModePages: this.#currentCodeModePages(state),
     });
     this.#humanInput.sync(state);
     this.#syncDeletionPresentation();
