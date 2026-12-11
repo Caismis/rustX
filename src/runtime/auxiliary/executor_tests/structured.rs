@@ -10,6 +10,10 @@ use crate::scripted_suites::support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_catalog_document,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "summary_capture.rs"]
+mod summary_capture;
+
 struct StructuredAdapter {
     attempts: Vec<Vec<ModelStreamItem>>,
     requests: Mutex<Vec<ModelRequest>>,
