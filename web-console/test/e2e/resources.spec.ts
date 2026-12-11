@@ -633,9 +633,13 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await naming.getByRole('checkbox', { name: 'read', exact: true }).check();
   const draftMcp = naming.getByRole('group', { name: 'MCP tools', exact: true });
   await expect(naming.getByRole('group', { name: 'Workflows', exact: true })).toHaveCount(0);
-  await expect(draftMcp.getByRole('region', { name: 'Global' }).getByRole('checkbox', { name: 'render_image' })).toBeVisible();
+  expect(catalogReads).toEqual([]);
+  const globalTools = draftMcp.getByRole('region', { name: 'Global' });
+  await globalTools.getByRole('button', { name: 'Load tool catalog for global-server' }).click();
+  await expect(globalTools.getByRole('checkbox', { name: 'render_image' })).toBeVisible();
   expect(catalogReads).toContain('global-server');
   const localTools = draftMcp.getByRole('region', { name: 'Workspace' });
+  await localTools.getByRole('button', { name: 'Load tool catalog for local-server' }).click();
   await localTools.getByRole('checkbox', { name: 'render_image' }).check();
   const serverCard = localTools.getByRole('region', { name: 'local-server', exact: true });
   await expect(serverCard).toContainText('1 of 2 selected');
@@ -658,6 +662,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await serverCard.getByRole('checkbox', { name: 'describe_image' }).uncheck();
   await expect(allTools).not.toBeChecked();
   await expect(serverCard).toContainText('1 of 2 selected');
+  await localTools.getByRole('button', { name: 'Load tool catalog for offline-server' }).click();
   await expect(localTools.getByRole('button', { name: 'Retry discovering tools from offline-server' })).toBeVisible();
   await captureEvidence(naming.getByRole('region', { name: 'Available tools', exact: true }), `subagent-tools-${width}`);
   await captureEvidence(draftMcp, `subagent-mcp-${width}`);
@@ -672,6 +677,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await capabilityTab.click();
   await expect(naming.getByRole('checkbox', { name: 'read', exact: true })).toBeChecked();
   await expect(draftMcp.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
+  await draftMcp.getByRole('button', { name: 'Load tool catalog for global-server' }).click();
   await draftMcp.getByRole('checkbox', { name: 'render_image' }).check();
   await expect(draftSkills.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   const filter = draftSkills.getByRole('searchbox', { name: 'Filter options in Global' });

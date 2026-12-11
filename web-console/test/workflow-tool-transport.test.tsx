@@ -144,7 +144,7 @@ it('uses one Host request and native connection for eight sources and retires th
   });
 });
 
-it('serializes Workspace and inherited MCP tool reads and cancels them when the Subagent editor closes', async () => {
+it('opens the Agent tool list without discovery and cancels an explicit read when the editor closes', async () => {
   const sources = toolSources(index => index === 0 ? 'workspace' : 'user');
   await withToolTransport(sources, async ({ root, endpoint, authorityId, http, rtl, listings, requests, active, peak }) => {
     const { fireEvent, render, waitFor, within } = rtl;
@@ -171,11 +171,15 @@ it('serializes Workspace and inherited MCP tool reads and cancels them when the 
     const form = within(await resources.findByRole('form', { name: 'New subagent' }));
     fireEvent.click(form.getByRole('tab', { name: 'Tools & skills' }));
     expect(await form.findByText('source-7')).toBeDefined();
+    expect(requests).toEqual([]);
+    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog for source-0' }));
     await waitFor(() => expect(listings.has('source-0')).toBe(true));
     expect(active()).toEqual([1, 1]);
     await expect(http.listWorkspaces()).resolves.toMatchObject({ authorityId: catalog.authorityId });
     listings.get('source-0')!();
     await form.findByText('This server returned no tools.');
+    expect(requests.map(request => request.source)).toEqual(['source-0']);
+    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog for source-1' }));
     await waitFor(() => expect(listings.has('source-1')).toBe(true));
     fireEvent.click(resources.getByRole('button', { name: 'Subagents' }));
     expect(resources.queryByRole('form', { name: 'New subagent' })).toBeNull();

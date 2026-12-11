@@ -289,7 +289,6 @@ export class Server {
         break;
       }
       case 'server/info': result = { type: 'server_info', capabilities: this.capabilities }; break;
-      case 'mcp/draftPrepare': case 'mcp/draftCancel': result = { type: 'mcp_draft_accepted' }; break;
       case 'workflow/toolCatalog': result = { type: 'workflow_tool_catalog', catalog: { sources: request.params.source ? [{
         source_id: request.params.source, kind: 'mcp', scope: request.params.expected_scope ?? 'user', state: 'listed', tools: [],
       }] : [] } }; break;

@@ -76,6 +76,5 @@ pub use snapshot::CapabilitySnapshot;
 pub use tools::{AgentActivation, AvailableTool, AvailableToolCatalog, extension_provided_tool};
 
 pub(crate) use coordinator::{
-    McpPreparation, McpPreparationState, McpStartupDeadline, RuntimeCapabilityPublication,
-    RuntimeRefreshAuthority,
+    McpStartupDeadline, RuntimeCapabilityPublication, RuntimeRefreshAuthority,
 };

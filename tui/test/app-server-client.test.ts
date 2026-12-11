@@ -1103,7 +1103,6 @@ it('the shared method policy has exactly the native admission special lanes', ()
     'agent/interrupt': 'control',
     'job/cancel': 'control',
     'session/detach': 'control',
-    'mcp/draftCancel': 'control',
     'session/submissionIntent': 'control',
     'session/retryInitialization': 'control',
   } satisfies Partial<Record<MethodName, ReturnType<typeof requestLane>>>;

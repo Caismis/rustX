@@ -853,61 +853,36 @@ disabled with diagnostics. Frozen child contracts remain strict.
 
 Preparation without accepted executable intent has no elapsed-time startup deadline.
 Native captures the first submission intent's monotonic receipt before any
-MCP-dependent load, attach, claim or wait. That receipt arms one absolute deadline
+MCP-dependent load, attach or readiness wait. That receipt arms one absolute deadline
 for the batch: receipt plus the resolved `mcp_startup_policy.wait_timeout_ms`
 (default 15,000 ms). Queueing, protocol negotiation, all discovery pages and
-validation consume that same budget. Additional waiters, reconnection and
-ownership handoff never extend it. Expiry fences success and initiates cancellation
+validation consume that same budget. Additional waiters and reconnection share
+the same deadline. Expiry fences success and initiates cancellation
 and retirement; physical owners retain their permits and lifecycle counts until
 settlement is established. Later messages sharing that initialization do not
 rearm the wait. A cold Conversation load after unload owns a new physical
 initialization and its first accepted submission needing preparation; it does
 not impose an artificial full-budget delay on ordinary messages.
 
-Web Workspace selection can start that physical MCP ownership before a Session
-exists (Issue #504). `McpDraftRegistry` is a process-local, finite preparation
-inventory beside runtime residency. Each native connection owns one current
-unsent draft and one coalesced latest replacement. A single scope supervisor
-settles superseded work before preparing the latest unsent selection. The shared
-32-source reservation admits complete batches before effects and counts initializing,
-live ready and retiring resources; an unproven close retains capacity and failure evidence.
-There is no active-Workspace singleton, transport pool or prewarm age deadline.
+Workspace selection reads configuration without starting physical MCP discovery.
+Explicit management discovery and connection probes use their own observation
+context. Automatic preparation belongs to the admitted Session, with the
+Conversation coordinator owning discovery, cancellation and retirement for both
+HTTP and stdio sources.
 
-`McpPreparationOwner` is the physical source owner shared by draft startup and
-ordinary capability preparation: cancellation root, inactive lifecycle admissions,
-source slots, immutable transport bindings, invalidation epochs and retirement
-supervision travel together. Draft preparation resolves only selected configured
-MCP demand from Root and enabled Workflows. It creates no durable Session, Python
-build, provider request, upload receipt or executable capability.
-
-An actual Web Send carries its draft target in `thread/start`. Synchronous
-native connection admission records the monotonic receipt and seals one exact
-selection before any asynchronous configuration, capacity, create or attach wait.
-Creation acknowledges the durable identity independently of runtime readiness.
-The Web keeps the exact submitted Session/binding in its application-lifetime
-first-submission owner through the selected `session-draft` route. Creation ACK,
-Settings and same-Session selection cannot revoke preparation before transfer;
-actual route departure still retires untransferred resources. Discarding retained
-input for a known Session never starts another draft preparation. If Settings
-retires navigation before the creation ACK, an admitted submission still permits
-New Conversation. Admission or discarded input with a known Session gives the
-next draft a fresh binding, including Workspace selection and the composer picker.
-The loading owner validates the actual admitted Workspace and selected captured
-MCP bindings before taking the scope's transfer lock. Cancellation, disconnect,
-supersession and transfer arbitrate there; only a winning transfer removes the
-reserved slot and installs its physical owner in the Conversation coordinator.
-Physical Workspace device/inode identity is rechecked after capacity queueing and
-again after the preparation wait, immediately before transfer. Mismatch or revoked
-preparation settles before normal initialization resumes under
-the original absolute deadline. Failure after transfer settles under the native
-loading/coordinator owner and never returns resources to a reusable draft slot.
+An actual Web Send sets `submission: true` in `thread/start`. Product Host
+admission authorizes the exact Workspace before dispatch. Native admission
+captures the monotonic receipt and starts submitted creation. Creation
+acknowledges the durable identity independently of runtime readiness. Web's
+first-submission owner retains that Session and its input through attachment and
+navigation, and preserves uncertain outcomes across reconnect.
 
 Submitted creation registers its unique loading flight while the Session catalog
 publication lock is still held, before list/attach observers can resolve its identity.
 The creation reservation becomes that residency slot under the same registry cut;
 no post-publication insertion can overwrite another client or a deletion fence.
 A failed submitted initialization retains its terminal result per Conversation
-in `failed_submissions`, after releasing unused physical preparation. The physical
+in `failed_submissions` once the loading owner has settled. The physical
 registry and its per-Session ownership index contain only Loading, Loaded and
 Unloading owners. Ordinary attach/reconnect observes the retained error without
 reinitialization; a cold branch can load its newly selected Conversation. Explicit
@@ -928,23 +903,6 @@ Loading, loaded and unproven unloading owners remain counted, including pending
 creation reservations. Explicit retry, submission intent and replacement reserve
 capacity again under the registry lock before replacing a retained failure with
 Loading; capacity refusal preserves the same failure for automatic attachment.
-
-Transfer does not commit tools. The complete candidate, Workflow/child contracts,
-registration collision checks, stable catalog epochs and ordinary capability
-commit still govern publication. The same initialization and deadline continue
-through handoff. Stale draft cancellation cannot reach a transferred owner.
-App Server drain joins both ephemeral preparation settlement and resident runtime
-settlement; disconnected draft owners are retired through native connection close.
-
-The Web application-lifetime `DraftPreparations` owner follows XState navigation
-and Product Host authority. React renders state and emits gestures; mount cleanup
-is not physical ownership. Final Product Host authorization precedes prepare and
-submitted-create dispatch. Workspace switches retain text, ordered File objects
-and valid model intent under the same draft binding. Native receipt seals the
-captured first-submission destination; no uncertain creation or input is replayed.
-A definite creation rejection or explicit discard returns the draft to editable
-preparation ownership; unknown outcomes remain sealed across reconnect. Prewarming
-adds no visible status, spinner, toast or new setting control.
 
 Durable Pending Inbox or a safe `ContinueAdoptedTurn` already supplies accepted
 executable intent. Native load/headless entry captures a prospective monotonic

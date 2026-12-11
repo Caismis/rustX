@@ -1431,7 +1431,6 @@ impl TerminalGuard {
 
     fn publish(&self, result: Result<(), RuntimeManagerError>) {
         if result.is_err() {
-            self.flight.startup.release_preparation();
             self.flight.initialization.retire();
         }
         let mut registry = self.registry.0.lock().expect("registry mutex");

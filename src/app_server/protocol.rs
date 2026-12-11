@@ -659,7 +659,8 @@ pub enum Method {
         offset: usize,
         limit: usize,
     },
-    /// Commit Session identity and validated initial settings without composing a runtime.
+    /// Commit Session identity and validated initial settings. With `submission`,
+    /// start the initial loading flight and acknowledge creation before it completes.
     /// An acknowledged identity remains committed when `durability_diagnostic` is present.
     #[serde(rename = "thread/start")]
     SessionCreate {
@@ -668,19 +669,8 @@ pub enum Method {
         settings: SessionPersistentState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_references: Option<crate::local_runtime::session_inputs::SessionInputReferences>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        submission: Option<crate::local_runtime::mcp_drafts::McpDraftTarget>,
-    },
-    /// Start or replace this connection's silent, ephemeral Workspace draft.
-    #[serde(rename = "mcp/draftPrepare")]
-    McpDraftPrepare {
-        target: crate::local_runtime::mcp_drafts::McpDraftTarget,
-        cwd: std::path::PathBuf,
-    },
-    /// Revoke only an exact untransferred draft generation.
-    #[serde(rename = "mcp/draftCancel")]
-    McpDraftCancel {
-        target: crate::local_runtime::mcp_drafts::McpDraftTarget,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        submission: bool,
     },
     #[serde(rename = "session/read")]
     SessionRead { session_id: SessionId },
@@ -1477,8 +1467,6 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
-            | Self::McpDraftPrepare { .. }
-            | Self::McpDraftCancel { .. }
             | Self::SessionCreate { .. }
             | Self::WorkflowScheduledCancel { .. }
             | Self::WorkflowScheduledReconcile { .. }
@@ -1827,7 +1815,6 @@ pub enum MethodResult {
     ScheduleStorageRecovered { generation: u64 },
     WorkspaceChanges { summary: Option<crate::workspace_changes::ChangesSummary> },
     WorkspaceChangeDiff { comparison: Option<crate::workspace_changes::FileComparison> },
-    McpDraftAccepted {},
     AuxiliarySubmitted { receipt: crate::runtime::auxiliary::external::AuxiliarySubmissionReceipt },
     AuxiliaryStatus { status: crate::runtime::auxiliary::external::AuxiliaryStatus },
     AuxiliaryResult { result: Option<crate::runtime::auxiliary::delivery::AuxiliaryResult> },

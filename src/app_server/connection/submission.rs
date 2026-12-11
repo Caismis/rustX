@@ -1,5 +1,5 @@
-//! Native draft requests linearize at synchronous connection admission. The
-//! caller's future never owns discovery, durable creation or the submission clock.
+//! Native first submission and initialization retry linearize at connection
+//! admission. The reply waiter never owns durable creation or the submission clock.
 use super::{
     AppServerConnection, ErrorData, JsonRpcVersion, Method, MethodResult, Prepared, Reply, Request,
     Response, Success, catalog, domain, failure, host_error,
@@ -75,66 +75,14 @@ impl AppServerConnection {
         })))
     }
 
-    pub(super) fn prepare_mcp_draft(
-        &self,
-        request: &Request,
-        association: &super::super::admission::Association,
-    ) -> Option<Prepared> {
-        if !matches!(
-            &request.call,
-            Method::McpDraftPrepare { .. } | Method::McpDraftCancel { .. }
-        ) {
-            return None;
-        }
-        let id = &request.id;
-        if let Err(error) = self.admitted() {
-            return Some(Prepared::ready(Reply::plain(failure(
-                Some(id.clone()),
-                error,
-            ))));
-        }
-        let result = self
-            .host
-            .admit_request(
-                RequestLane::for_method(&request.call),
-                |_owner| match &request.call {
-                    Method::McpDraftPrepare { target, cwd } => self
-                        .mcp_draft
-                        .select(target.clone(), cwd.clone())
-                        .map_err(|_| domain(ErrorData::InvalidParams)),
-                    Method::McpDraftCancel { target } if target.validate() => {
-                        self.mcp_draft.cancel(target);
-                        Ok(())
-                    }
-                    _ => Err(domain(ErrorData::InvalidParams)),
-                },
-            )
-            .map_err(host_error)
-            .and_then(std::convert::identity);
-        let response = match result {
-            Ok(()) => Response::Success(Box::new(Success {
-                jsonrpc: JsonRpcVersion::V2,
-                id: id.clone(),
-                result: MethodResult::McpDraftAccepted {},
-            })),
-            Err(error) => failure(Some(id.clone()), error),
-        };
-        Some(Prepared::ready(Reply {
-            response,
-            publication: None,
-            association: Some(association.clone()),
-            may_have_committed: true,
-            registration: None,
-        }))
-    }
-    pub(super) fn prepare_draft_submission(
+    pub(super) fn prepare_submitted_creation(
         &self,
         request: &Request,
         association: &super::super::admission::Association,
     ) -> Option<Prepared> {
         let Method::SessionCreate {
             settings,
-            submission: Some(target),
+            submission: true,
             input_references,
             dynamic_tools,
         } = &request.call
@@ -148,19 +96,12 @@ impl AppServerConnection {
                 error,
             ))));
         }
-        if !target.validate() {
-            return Some(Prepared::ready(Reply::plain(failure(
-                Some(id.clone()),
-                domain(ErrorData::InvalidParams),
-            ))));
-        }
         let receipt = crate::local_runtime::composition::SubmissionIntent::now();
         let manager = self.host.manager().clone();
         let settings = settings.clone();
         let input_references = input_references.clone();
         let dynamic_tools = dynamic_tools.clone();
         let admitted = self.host.admit_request(RequestLane::Metadata, |owner| {
-            let claim = self.mcp_draft.claim(target, receipt);
             let sessions = self.sessions.clone();
             let connection = self.clone();
             let (send, receive) = tokio::sync::oneshot::channel();
@@ -176,7 +117,7 @@ impl AppServerConnection {
                         .await
                         .map_err(super::super::rpc_error::session_input_error)?;
                     let result = manager
-                        .create_session_submitted(settings, dynamic_tools, claim)
+                        .create_session_submitted(settings, dynamic_tools, receipt)
                         .await
                         .map_err(session_error)?;
                     catalog::transition(result, &sessions, &manager).await

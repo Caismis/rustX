@@ -6,10 +6,10 @@ import { startupToolSchema, startupWait } from '../../../tui/test/support/mcp-st
 import { mcpHttpStartupGate } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
-import { chooseWorkspace, connectRemote, connectionAction } from './shell-actions';
+import { chooseWorkspace, connectRemote, connectionAction, newSubagent, openResourceModule } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
-test('Workspace selection prepares live MCP and first Send joins the same discovery and the first provider request has the exact tools', async ({ page }) => {
+test('first Send acknowledges creation during Session-owned MCP discovery and sends the exact tools', async ({ page }) => {
   const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
   page.once('close', () => cancellation.abort(new Error('Browser test retired')));
@@ -23,21 +23,28 @@ test('Workspace selection prepares live MCP and first Send joins the same discov
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
+    await chooseWorkspace(page, 'Workspace B');
     await chooseWorkspace(page, 'Workspace A');
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup from the Web');
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeEnabled();
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(0);
+    expect(gate.counts).toMatchObject({ sessions: 0, initializations: 0, lists: 0 });
+    expect((await fixture.control('requests')).requests).toHaveLength(0);
+    await send.click();
+    await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
     await startupWait(() => gate.reached, cancellation.signal);
     expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1 });
-    expect((await fixture.control('requests')).requests).toHaveLength(0);
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
+    expect(wire.requests.find(row => row.method === 'thread/start')?.params.submission).toBe(true);
     // Naming this test Session prevents a separate Title model request.
     const native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
-    try { await native.renameSession(wire.responses.find(row => row.method === 'thread/start')!.result.session.id, 'MCP startup'); }
-    finally { await native.shutdown(); }
+    try {
+      const { loaded, loading } = (await native.client.call('server/diagnostics', {}, 'diagnostics')).snapshot;
+      expect({ loaded, loading }).toEqual({ loaded: 0, loading: 1 });
+      await native.renameSession(wire.responses.find(row => row.method === 'thread/start')!.result.session.id, 'MCP startup');
+    } finally { await native.shutdown(); }
     wire.releaseHeld();
-    await startupWait(() => gate.reached, cancellation.signal);
     await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume').length).toBe(1);
     const preparation = wire.requests.filter(row => ['thread/start', 'session/submissionIntent', 'thread/resume'].includes(row.method));
     expect(preparation.map(row => row.method)).toEqual(['thread/start', 'thread/resume']);
@@ -67,6 +74,43 @@ test('Workspace selection prepares live MCP and first Send joins the same discov
   }
 });
 
+test('MCP and Agent catalogs open without a Session or discovery until a source is requested', async ({ page }) => {
+  const fixture = await startDogfood('mcp_submission_refused');
+  const cancellation = new AbortController();
+  let peer: Awaited<ReturnType<typeof mcpHttpStartupGate>> | undefined;
+  let passed = false;
+  try {
+    const gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    peer = gate;
+    const wire = await wireProbe(page);
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
+    await expect(mcp.getByRole('listitem', { name: 'startup', exact: true })).toBeVisible();
+    const agents = await openResourceModule(page, 'subagents', 'Workspace A');
+    const form = await newSubagent(agents, 'catalog-reader');
+    await form.getByRole('tab', { name: 'Tools & skills' }).click();
+    const load = form.getByRole('button', { name: 'Load tool catalog for startup', exact: true });
+    await expect(load).toBeVisible();
+    expect(gate.counts).toMatchObject({ sessions: 0, initializations: 0, lists: 0 });
+    expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
+
+    await load.click();
+    await startupWait(() => gate.reached, cancellation.signal);
+    gate.release();
+    await expect(form.getByRole('checkbox', { name: 'startup_echo', exact: true })).toBeVisible();
+    expect(gate.counts).toMatchObject({ initializations: 1, lists: 1 });
+    expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
+    expect((await fixture.control('requests')).requests).toEqual([]);
+    passed = true;
+  } finally {
+    cancellation.abort(new Error('Browser test settled'));
+    try { await peer?.close(); }
+    finally { await fixture.stop(passed); }
+  }
+});
+
 test('Workspace revocation after the first-Send receipt preserves creation and refuses attachment and input', async ({ page }) => {
   const fixture = await startDogfood('mcp_submission_refused');
   const cancellation = new AbortController();
@@ -85,17 +129,11 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
     await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token);
     await chooseWorkspace(page, 'Workspace A');
-    await startupWait(() => gate.reached, cancellation.signal);
-    expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1 });
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('refused submission');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => wire.held()).toBe(1);
-    // The creation receipt can arrive before native claims the prepared
-    // source. Wait for the draft slot to transfer its still-held permit.
-    // Revocation then tests browser admission after the startup owner transfers.
-    await expect.poll(async () =>
-      (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.mcp_drafts,
-    ).toMatchObject({ pending: 0, prepared: 0, failed: 0, cancelling: 0, source_capacity_used: 1 });
+    await startupWait(() => gate.reached, cancellation.signal);
+    expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1 });
     const catalog = await fixture.workspaceHost.host.listWorkspaces();
     const registration = catalog.workspaces.find(workspace => workspace.displayPath === fixture.workspaceA);
     expect(registration).toBeDefined();

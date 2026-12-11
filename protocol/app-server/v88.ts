@@ -739,20 +739,7 @@ export type Request1 =
         dynamicTools?: HostToolDefinition[];
         settings: SessionPersistentState;
         input_references?: SessionInputReferences | null;
-        submission?: McpDraftTarget | null;
-      };
-    }
-  | {
-      method: 'mcp/draftPrepare';
-      params: {
-        target: McpDraftTarget;
-        cwd: string;
-      };
-    }
-  | {
-      method: 'mcp/draftCancel';
-      params: {
-        target: McpDraftTarget;
+        submission?: boolean;
       };
     }
   | {
@@ -1418,7 +1405,7 @@ export type Request1 =
       };
     }
   | {
-      method: 'workflow/toolCatalog';
+      method: 'tools/catalog';
       params: {
         target: SourceTarget;
         /**
@@ -1427,6 +1414,7 @@ export type Request1 =
         execution_session?: SessionId | null;
         source?: string | null;
         cursor?: WorkflowToolCatalogCursor | null;
+        refresh?: boolean;
         expected_scope?: SourceScope | null;
       };
     }
@@ -2491,7 +2479,7 @@ export type ConfigMutation =
     }
   | {
       id: ToolSourceId;
-      authored?: SourceToolSelection | null;
+      authored?: SourcePolicyDocument | null;
       unit: 'source_tools';
     }
   | {
@@ -2503,11 +2491,6 @@ export type ConfigMutation =
       name: string;
       selected: boolean;
       unit: 'plugin_skill_selected';
-    }
-  | {
-      id: McpServerId;
-      edit: PluginToolSelectionEdit;
-      unit: 'plugin_tool_selection';
     }
   | {
       binding: PluginBindingKey;
@@ -2720,46 +2703,29 @@ export type AuxiliaryProfileAuthoring =
  */
 export type ToolSourceId = string;
 /**
- * Exactly two trust granularities for one source. This is also the authoring
- * boundary: only the literal "all" or an exact array is accepted. `All`
- * grants source-wide Tools and negotiated Resources; `Exact` grants only
- * the named ordinary Tools and never source-wide Resources access.
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceExposure".
+ */
+export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
+/**
+ * Source-wide authority or a nonempty set of original tool names.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceToolSelection".
  */
-export type SourceToolSelection = AllTools | string[];
+export type SourceToolSelection = AllTools | [string, ...string[]];
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AllTools".
  */
 export type AllTools = 'all';
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PluginToolSelectionEdit".
- */
-export type PluginToolSelectionEdit =
-  | {
-      raw_tool: string;
-      selected: boolean;
-      kind: 'tool';
-    }
-  | {
-      kind: 'all';
-    }
-  | {
-      kind: 'none';
-    }
-  | {
-      kind: 'inherit';
-    };
-/**
  * Prompt visibility within a frozen Skill catalog; never filesystem authority.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentSkillSelection".
  */
-export type AgentSkillSelection = AllTools | string[];
+export type AgentSkillSelection = 'all' | string[];
 /**
  * The canonical typed name of one admitted subagent definition.
  *
@@ -3061,9 +3027,6 @@ export type MethodResult =
   | {
       comparison?: FileComparison | null;
       type: 'workspace_change_diff';
-    }
-  | {
-      type: 'mcp_draft_accepted';
     }
   | {
       receipt: AuxiliarySubmissionReceipt;
@@ -5425,6 +5388,11 @@ export type AgentToolSelection =
   | {
       source_id: ToolSourceId;
       origin: 'all';
+    }
+  | {
+      source_id: ToolSourceId;
+      selection: SourceToolSelection;
+      origin: 'code_mode';
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6795,7 +6763,7 @@ export type UnitApplication =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginSelectionMode".
  */
-export type PluginSelectionMode = 'absent' | 'all' | 'exact';
+export type PluginSelectionMode = 'absent' | 'disabled' | 'all' | 'exact';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginBoundary".
@@ -6902,7 +6870,7 @@ export type PluginComponent =
       raw_server: string;
       transport: PluginTransport;
       runs_on: PluginMachine;
-      selection?: SourceToolSelection | null;
+      selection?: SourcePolicyDocument | null;
       selection_mode?: PluginSelectionMode | null;
       preparation: PluginPreparation;
       preparation_diagnostic?: string | null;
@@ -7043,11 +7011,17 @@ export type CatalogStatus =
  */
 export type McpProbeOutcome =
   | 'reachable'
+  | 'preparation_failed'
   | 'connection_failed'
   | 'list_failed'
   | 'timed_out'
   | 'cancelled'
   | 'settlement_failed';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpIconTheme".
+ */
+export type McpIconTheme = 'light' | 'dark';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ProcessPolicyImpact".
@@ -7137,30 +7111,26 @@ export type WorkflowModelChoices =
       type: 'profiles';
     };
 /**
- * Preparing a Python environment may install its requirements first.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowToolSourceKind".
  */
 export type WorkflowToolSourceKind = 'mcp' | 'python';
 /**
- * Why a source lists no Tools, or that it listed them.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowToolSourceState".
  */
 export type WorkflowToolSourceState =
-  | (
-      | 'listed'
-      | 'invalid'
-      | 'preparation_failed'
-      | 'execution_unavailable'
-      | 'connection_failed'
-      | 'list_failed'
-      | 'timed_out'
-      | 'cancelled'
-    )
-  | 'pending';
+  | 'pending'
+  | 'listed'
+  | 'unsupported'
+  | 'invalid'
+  | 'preparation_failed'
+  | 'execution_unavailable'
+  | 'connection_failed'
+  | 'list_failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'settlement_failed';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowReferenceAvailability".
@@ -7270,6 +7240,12 @@ export type ErrorData =
     }
   | {
       kind: 'read_cut_expired';
+    }
+  | {
+      kind: 'catalog_expired';
+    }
+  | {
+      kind: 'catalog_item_too_large';
     }
   | {
       kind: 'observation_capacity_exceeded';
@@ -10685,18 +10661,6 @@ export interface SessionInputReference {
   revision: number;
 }
 /**
- * An opaque draft identity and monotonically increasing selection generation.
- * Native connection identity supplies tab and endpoint isolation.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "McpDraftTarget".
- */
-export interface McpDraftTarget {
-  draft_id: string;
-  generation: number;
-  host_authority: string;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CheckpointReadCut".
  */
@@ -10897,14 +10861,13 @@ export interface WorkflowCheckReportRef {
   sha256: string;
 }
 /**
- * A continuation is accepted only against the same complete catalog.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowToolCatalogCursor".
  */
 export interface WorkflowToolCatalogCursor {
   offset: number;
-  digest: string;
+  version: string;
+  domain: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11123,6 +11086,16 @@ export interface ModelLayer {
   request_params?: RequestParams | null;
   max_output_tokens?: ModelOutput | null;
   auxiliary?: AuxiliaryModelAuthoring | null;
+}
+/**
+ * One authored Agent policy. A higher layer replaces this value as a unit.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourcePolicyDocument".
+ */
+export interface SourcePolicyDocument {
+  exposure: SourceExposure;
+  selection: SourceToolSelection;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11351,7 +11324,7 @@ export interface NamedAgentProfileDocument {
 export interface ToolSelectionDocument {
   builtin?: string[];
   sources?: {
-    [k: string]: SourceToolSelection;
+    [k: string]: SourcePolicyDocument;
   };
 }
 /**
@@ -12435,7 +12408,6 @@ export interface UploadedFileRef {
  * via the `definition` "ServerDiagnostics".
  */
 export interface ServerDiagnostics {
-  mcp_drafts: McpDraftDiagnostics;
   lifecycle: ServerLifecycle;
   policy: AppServerPolicy;
   loaded: number;
@@ -12451,22 +12423,6 @@ export interface ServerDiagnostics {
   shutdown_timeouts: string;
   unload_failures: string;
   transport: TransportDiagnostics;
-}
-/**
- * Operational preparation facts only; a prepared batch grants no executable
- * capability authority until the Conversation's ordinary candidate commits.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "McpDraftDiagnostics".
- */
-export interface McpDraftDiagnostics {
-  pending: number;
-  prepared: number;
-  failed: number;
-  cancelling: number;
-  source_capacity_used: number;
-  source_capacity_limit: number;
-  cleanup_failures: string[];
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21032,7 +20988,7 @@ export interface AgentProfileLayer {
 export interface ToolsLayer {
   builtin?: string[] | null;
   sources?: {
-    [k: string]: SourceToolSelection;
+    [k: string]: SourcePolicyDocument;
   } | null;
 }
 /**
@@ -21097,7 +21053,7 @@ export interface AgentProfileDocument {
 export interface ToolSelectionDocument1 {
   builtin?: string[];
   sources?: {
-    [k: string]: SourceToolSelection;
+    [k: string]: SourcePolicyDocument;
   };
 }
 /**
@@ -21345,6 +21301,7 @@ export interface McpProbeResult {
 export interface CatalogPage {
   capabilities: McpNegotiatedCapabilities;
   kind: CatalogKind;
+  server?: McpServerDisplay | null;
   tools: CanonicalMcpTool[];
   resources: ResourceDescriptor[];
   templates: TemplateDescriptor[];
@@ -21366,6 +21323,25 @@ export interface McpNegotiatedCapabilities {
   resources: boolean;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpServerDisplay".
+ */
+export interface McpServerDisplay {
+  name: string;
+  title?: string | null;
+  icons?: McpIcon[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpIcon".
+ */
+export interface McpIcon {
+  src: string;
+  mimeType?: string | null;
+  sizes?: string[] | null;
+  theme?: McpIconTheme | null;
+}
+/**
  * A canonicalized MCP tool definition at the adapter boundary.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21380,6 +21356,14 @@ export interface CanonicalMcpTool {
    * Remote description, normalized to a string.
    */
   description: string;
+  /**
+   * Display title supplied by the peer.
+   */
+  title?: string | null;
+  /**
+   * Bounded display metadata supplied by the peer.
+   */
+  icons?: McpIcon[];
   /**
    * Canonical JSON schema.
    */
@@ -21927,6 +21911,8 @@ export interface WorkflowVocabulary {
 export interface WorkflowToolChoice {
   name: string;
   description: string;
+  title?: string | null;
+  icons?: McpIcon[];
   input_schema: unknown;
   /**
    * The fixed result a node of this Tool commits.
@@ -21949,19 +21935,16 @@ export interface WorkflowToolCatalog {
   next?: WorkflowToolCatalogCursor | null;
 }
 /**
- * One MCP server or Managed Python package and the Tools it lists.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowToolSource".
  */
 export interface WorkflowToolSource {
-  /**
-   * The selector's `source_id`: an MCP server ID or `python:<package>`.
-   */
   source_id: string;
   kind: WorkflowToolSourceKind;
   scope: SourceScope;
   state: WorkflowToolSourceState;
+  server?: McpServerDisplay | null;
+  capabilities?: McpNegotiatedCapabilities | null;
   tools: WorkflowToolChoice[];
 }
 /**
@@ -23816,7 +23799,7 @@ export interface BackgroundStatusConfig1 {
 export interface ToolSelectionDocument2 {
   builtin?: string[];
   sources?: {
-    [k: string]: SourceToolSelection;
+    [k: string]: SourcePolicyDocument;
   };
 }
 /**

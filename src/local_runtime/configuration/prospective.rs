@@ -595,7 +595,6 @@ impl ProspectiveSessionConfig {
     }
 
     /// An explicit Doctor plan is authorized for the directory it inspected.
-    /// A Session draft has a separate physical ownership check at transfer.
     pub(crate) fn validate_probe_authority(&self) -> Result<(), String> {
         if let super::WorkspaceResourceAuthority::Authored(identity) = self.workspace_resources
             && super::capture::authored_workspace_identity(&self.workspace).ok() != Some(identity)

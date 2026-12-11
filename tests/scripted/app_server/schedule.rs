@@ -178,15 +178,7 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
                 parked.send(()).unwrap();
                 waiting.recv().unwrap();
             });
-        let scope = f.manager.mcp_draft_scope();
-        let claim = scope.claim(
-            &crate::local_runtime::mcp_drafts::McpDraftTarget {
-                draft_id: "capacity-with-storage".into(),
-                generation: 1,
-                host_authority: "authorized-host".into(),
-            },
-            crate::local_runtime::composition::SubmissionIntent::now(),
-        );
+        let submission = crate::local_runtime::composition::SubmissionIntent::now();
         let manager = f.manager.clone();
         let settings = SessionPersistentState {
             session_config: None,
@@ -196,7 +188,7 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
         };
         let creation = tokio::spawn(async move {
             manager
-                .create_session_submitted(settings, Vec::new(), claim)
+                .create_session_submitted(settings, Vec::new(), submission)
                 .await
         });
         entered.await.unwrap();

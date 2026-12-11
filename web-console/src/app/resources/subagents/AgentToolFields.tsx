@@ -78,7 +78,7 @@ function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: 
   const discovered = current?.tools;
   const failed = current !== undefined && !discovered;
   useLayoutEffect(() => {
-    if (!loadMcpTools || current) return;
+    if (!loadMcpTools || attempt === 0 || current) return;
     const controller = new AbortController();
     const { signal } = controller;
     void loadMcpTools(scope, name, owner, signal).then(
@@ -118,6 +118,9 @@ function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: 
       <p role="status" className="m-0">{tx('resources:subagents.mcp-tools-failed')}</p>
       <Button size="coss-sm" variant="outline" disabled={!loadMcpTools} aria-label={tx('resources:subagents.retry-mcp-tools-for', { p0: name })}
         onClick={() => setAttempt(value => value + 1)}>{tx('resources:subagents.retry-mcp-tools')}</Button>
+    </div> : attempt === 0 && loadMcpTools ? <div className={subagentsCss.toolStatus}>
+      <Button type="button" size="coss-sm" variant="outline" aria-label={tx('resources:subagents.load-mcp-tools-for', { p0: name })}
+        onClick={() => setAttempt(1)}>{tx('resources:plugins.load-tools')}</Button>
     </div> : !current && loadMcpTools ? <div className={subagentsCss.toolStatus}><p role="status" className="m-0">{tx('resources:subagents.loading-mcp-tools')}</p></div>
       : discovered?.length === 0 && <div className={subagentsCss.toolStatus}><p className="m-0">{tx('resources:subagents.mcp-empty')}</p></div>}
   </section>;

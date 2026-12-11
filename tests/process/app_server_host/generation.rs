@@ -646,7 +646,7 @@ async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &
                 session_resources: None,
             },
             input_references: None,
-            submission: None,
+            submission: false,
             dynamic_tools: Vec::new(),
         })
         .await
@@ -821,7 +821,7 @@ async fn create_host_session(
         .rpc(Method::SessionCreate {
             input_references: None,
             dynamic_tools: dynamic_tools.to_vec(),
-            submission: None,
+            submission: false,
             settings: SessionPersistentState {
                 session_config: None,
                 session_resources: None,

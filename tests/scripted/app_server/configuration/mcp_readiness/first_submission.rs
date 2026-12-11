@@ -1,29 +1,8 @@
-//! Draft ownership crosses the real native composition and loopback MCP/provider
-//! boundaries. Gates and controlled time establish order, never elapsed sleeps.
+//! Submitted creation owns the native loading flight and its receipt clock.
 use super::*;
 use crate::local_runtime::composition::SubmissionIntent;
-use crate::local_runtime::config::McpStartupPolicyDocument;
-use crate::local_runtime::mcp_drafts::{McpDraftScope, McpDraftTarget};
 
-fn target(generation: u32) -> McpDraftTarget {
-    McpDraftTarget {
-        draft_id: "tab-one".into(),
-        generation,
-        host_authority: "authorized-host".into(),
-    }
-}
-fn select(fixture: &Fixture, scope: &McpDraftScope, generation: u32, workspace: usize) {
-    scope
-        .select(target(generation), fixture.workspaces[workspace].clone())
-        .unwrap();
-}
-async fn submit(
-    fixture: &mut Fixture,
-    scope: &McpDraftScope,
-    generation: u32,
-    workspace: usize,
-) -> SessionSnapshot {
-    let claim = scope.claim(&target(generation), SubmissionIntent::now());
+async fn submit(fixture: &mut Fixture, workspace: usize) -> SessionSnapshot {
     let created = fixture
         .manager
         .create_session_submitted(
@@ -34,14 +13,14 @@ async fn submit(
                 model: None,
             },
             Vec::new(),
-            claim,
+            SubmissionIntent::now(),
         )
         .await
         .unwrap();
     let session = fixture
         .manager
         .sessions
-        .rename_session(&created.session.id, "Draft prewarm fixture")
+        .rename_session(&created.session.id, "First submission fixture")
         .await
         .unwrap();
     fixture.sessions.push(session.clone());
@@ -73,19 +52,6 @@ async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &
     }
     fixture.gates[0].release();
 }
-fn configure_other(fixture: &Fixture, mcp: &McpFixture) {
-    let workspace = &fixture.workspaces[1];
-    std::fs::create_dir_all(workspace.join(".agents")).unwrap();
-    std::fs::write(
-        workspace.join(".agents/mcp.toml"),
-        format!("[mcp_servers.late]\nurl = {:?}\n", mcp.endpoint),
-    )
-    .unwrap();
-    let path = workspace.join("rustx.toml");
-    let mut document = std::fs::read_to_string(&path).unwrap();
-    document.push_str("\n[agent.tools.sources.late]\nexposure = 'direct'\nselection = 'all'\n");
-    std::fs::write(path, document).unwrap();
-}
 fn only_mcp(fixture: &Fixture, workspace: usize) {
     let path = fixture.workspaces[workspace].join("rustx.toml");
     let mut document: toml::Value =
@@ -98,560 +64,98 @@ fn only_mcp(fixture: &Fixture, workspace: usize) {
 }
 
 #[tokio::test]
-async fn unsent_ready_draft_has_no_session_or_deadline_and_transfers_one_live_catalog() {
-    let mcp = McpFixture::start().await;
-    let mut fixture = Fixture::with_session_count(None, 0).await;
-    configure(&fixture, &[("late", &mcp)]);
-    only_mcp(&fixture, 0);
-    let scope = fixture.manager.mcp_draft_scope();
-    select(&fixture, &scope, 1, 0);
-    let startup = scope.prepared_for_test().await;
-    assert_eq!(
-        fixture
-            .manager
-            .sessions
-            .list_sessions(None, 0, 32)
-            .await
-            .unwrap()
-            .sessions,
-        [] as [crate::local_runtime::session::SessionSummary; 0]
-    );
-    assert_eq!(
-        fixture.provider.request_bodies(),
-        [] as [std::string::String; 0]
-    );
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
-    assert!(startup.deadline().deadline().is_none());
-    select(&fixture, &scope, 1, 0); // Same identity is idempotent.
-    tokio::time::resume();
-    let session = submit(&mut fixture, &scope, 1, 0).await;
-    fixture.manager.load(&session.id, None).await.unwrap();
-    scope.cancel(&target(1));
-    scope.close(); // Transfer already won.
-    first_request(&fixture, &session, &[TOOL]).await;
-    assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-    assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
-    fixture.close().await;
-    mcp.close().await;
-}
+async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_receipt_deadline() {
+    use super::super::super::protocol::initialize;
+    use crate::app_server::connection::AppServerConnection;
+    use crate::app_server::protocol::{
+        JsonRpcVersion, Method, MethodResult, Request, RequestId, Response,
+    };
+    use crate::local_runtime::config::McpStartupPolicyDocument;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn create_ack_precedes_validated_transfer_without_releasing_the_reserved_generation() {
-    bounded(async {
+    // Launch real Client supervisors before advancing the virtual MCP clock.
+    // Supervisor setup measures its timeout against the system clock.
+    for cancel in [true, false] {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
         only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        let mut transferred = scope.transfer_for_test();
-        let manager = fixture.manager.clone();
-        let (parked, probe) = tokio::sync::oneshot::channel();
-        fixture
-            .manager
-            .configuration
-            .test_hooks
-            .insert("create_before_load", move || {
-                let id = manager
-                    .registry
-                    .0
-                    .lock()
-                    .unwrap()
-                    .entries
-                    .keys()
-                    .next()
-                    .unwrap()
-                    .clone();
-                let probe = manager.probe(&id);
-                probe.before_compose.arm();
-                parked.send(probe).unwrap();
-            });
-        let created = fixture
-            .manager
-            .create_session_submitted(
-                SessionPersistentState {
+        mcp.control.gate.arm();
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+
+        tokio::time::pause();
+        let received = tokio::time::Instant::now();
+        let reply = connection.admitted_request_for_test(Request {
+            jsonrpc: JsonRpcVersion::V2,
+            id: RequestId::Integer(61),
+            call: Method::SessionCreate {
+                input_references: None,
+                dynamic_tools: Vec::new(),
+                settings: SessionPersistentState {
                     session_config: None,
                     session_resources: None,
                     cwd: fixture.workspaces[0].clone(),
                     model: None,
                 },
-                Vec::new(),
-                scope.claim(&target(1), SubmissionIntent::now()),
-            )
+                submission: true,
+            },
+        });
+        tokio::time::resume();
+        let response = bounded(reply).await;
+        let Response::Success(reply) = response.produced() else {
+            panic!("expected successful creation");
+        };
+        let MethodResult::SessionTransition { session, .. } = &reply.result else {
+            panic!("expected durable Session identity");
+        };
+        let session = fixture
+            .manager
+            .sessions
+            .rename_session(&session.id, "Submitted before MCP readiness")
             .await
             .unwrap();
-        let probe = probe.await.unwrap();
-        probe.before_compose.entered().await;
-        assert!(!*transferred.borrow(), "the ACK does not imply transfer");
+        fixture.sessions.push(session.clone());
+        bounded(mcp.control.gate.entered()).await;
+        let flight = {
+            let registry = fixture.manager.registry.0.lock().unwrap();
+            assert_eq!(registry.pending_creations, 0);
+            let Entry::Loading(flight) = &registry.entries[&session.active_conversation_id] else {
+                panic!("expected one loading flight after the ACK");
+            };
+            flight.clone()
+        };
         assert_eq!(fixture.manager.diagnostics().loading, 1);
-        assert_eq!(
-            fixture.provider.request_bodies(),
-            [] as [std::string::String; 0]
-        );
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
-        probe.before_compose.release();
-        transferred
-            .wait_for(|transferred| *transferred)
-            .await
-            .unwrap();
-        let session = fixture
-            .manager
-            .sessions
-            .rename_session(&created.session.id, "ACK before native transfer")
-            .await
-            .unwrap();
-        fixture.sessions.push(session.clone());
-        first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
-        fixture.close().await;
-        mcp.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn sixty_seconds_preparation_then_submission_has_the_full_budget_on_the_same_task() {
-    let mcp = McpFixture::start().await;
-    mcp.control.gate.arm();
-    let mut fixture = Fixture::with_session_count(None, 0).await;
-    configure(&fixture, &[("late", &mcp)]);
-    only_mcp(&fixture, 0);
-    let scope = fixture.manager.mcp_draft_scope();
-    select(&fixture, &scope, 1, 0);
-    mcp.control.gate.entered().await;
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
-    let received = tokio::time::Instant::now();
-    let claim = scope.claim(&target(1), SubmissionIntent::now());
-    claim
-        .startup
-        .bind_policy(McpStartupPolicyDocument::default())
-        .unwrap();
-    let startup = claim.startup.clone();
-    assert_eq!(
-        startup.deadline().deadline(),
-        Some(received + std::time::Duration::from_secs(15))
-    );
-    tokio::time::advance(std::time::Duration::from_secs(10)).await;
-    assert!(!startup.deadline().has_expired());
-    assert_eq!(
-        fixture.provider.request_bodies(),
-        [] as [std::string::String; 0]
-    );
-    mcp.control.gate.release();
-    tokio::time::resume();
-    let created = fixture
-        .manager
-        .create_session_submitted(
-            SessionPersistentState {
-                session_config: None,
-                session_resources: None,
-                cwd: fixture.workspaces[0].clone(),
-                model: None,
-            },
-            Vec::new(),
-            claim,
-        )
-        .await
-        .unwrap();
-    let session = fixture
-        .manager
-        .sessions
-        .rename_session(&created.session.id, "One shared deadline")
-        .await
-        .unwrap();
-    fixture.sessions.push(session.clone());
-    first_request(&fixture, &session, &[TOOL]).await;
-    assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-    assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        startup.deadline().deadline(),
-        Some(received + std::time::Duration::from_secs(15))
-    );
-    fixture.close().await;
-    mcp.close().await;
-}
-
-#[tokio::test]
-async fn submission_timeout_survives_handoff_and_cannot_resurrect_late_ready() {
-    let mcp = McpFixture::start().await;
-    mcp.control.gate.arm();
-    let mut fixture = Fixture::with_session_count(None, 0).await;
-    configure(&fixture, &[("late", &mcp)]);
-    only_mcp(&fixture, 0);
-    let scope = fixture.manager.mcp_draft_scope();
-    select(&fixture, &scope, 1, 0);
-    mcp.control.gate.entered().await;
-    let mut transferred = scope.transfer_for_test();
-    let claim = scope.claim(&target(1), SubmissionIntent::now());
-    let startup = claim.startup.clone();
-    let created = fixture
-        .manager
-        .create_session_submitted(
-            SessionPersistentState {
-                session_config: None,
-                session_resources: None,
-                cwd: fixture.workspaces[0].clone(),
-                model: None,
-            },
-            Vec::new(),
-            claim,
-        )
-        .await
-        .unwrap();
-    let session = fixture
-        .manager
-        .sessions
-        .rename_session(&created.session.id, "Timed out draft")
-        .await
-        .unwrap();
-    fixture.sessions.push(session.clone());
-    let deadline = startup.deadline().deadline().unwrap();
-    transferred
-        .wait_for(|transferred| *transferred)
-        .await
-        .unwrap();
-    scope.close();
-    scope.cancel(&target(1));
-    tokio::time::pause();
-    tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
-    assert!(startup.deadline().has_expired());
-    // Release after expiry, before requiring the timeout worker to have polled.
-    // The native terminal fence must reject this ordering too.
-    mcp.control.gate.release();
-    tokio::time::resume();
-    first_request(&fixture, &session, &[]).await;
-    let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-    assert!(matches!(
-        runtime
-            .capability()
-            .availability()
-            .get(&crate::capabilities::ToolSourceId::Mcp(McpServerId::new(
-                "late"
-            ))),
-        Some(crate::capabilities::CapabilitySourceState::Unavailable { .. })
-    ));
-    assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-    fixture.close().await;
-    mcp.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn latest_workspace_wins_and_ready_unclaimed_resources_retire_before_replacement() {
-    bounded(async {
-        let a = McpFixture::start().await;
-        let b = McpFixture::named("workspace_b_tool").await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &a)]);
-        configure_other(&fixture, &b);
-        only_mcp(&fixture, 0);
-        only_mcp(&fixture, 1);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        select(&fixture, &scope, 2, 1);
-        scope.prepared_for_test().await;
-        select(&fixture, &scope, 3, 0);
-        scope.prepared_for_test().await;
-        assert!(
-            scope
-                .select(target(1), fixture.workspaces[0].clone())
-                .is_err()
-        );
-        scope.cancel(&target(2));
-        let session = submit(&mut fixture, &scope, 3, 0).await;
-        first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(a.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(a.control.lists.load(Ordering::SeqCst), 2);
-        assert_eq!(b.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(b.control.lists.load(Ordering::SeqCst), 1);
-        fixture.close().await;
-        a.close().await;
-        b.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancelled_preparation_uses_normal_initialization_and_tabs_cannot_claim_each_other() {
-    bounded(async {
-        let mcp = McpFixture::start().await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let first = fixture.manager.mcp_draft_scope();
-        let other = fixture.manager.mcp_draft_scope();
-        select(&fixture, &first, 1, 0);
-        first.prepared_for_test().await;
-        // Same target bytes on another native connection carry no ownership.
-        let session = submit(&mut fixture, &other, 1, 0).await;
-        first_request(&fixture, &session, &[TOOL]).await;
-        first.cancel(&target(1));
-        first.close();
-        other.close();
-        fixture.manager.mcp_drafts.settle().await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
-        fixture.close().await;
-        mcp.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn changed_binding_retires_stale_draft_and_initializes_the_actual_session_inputs() {
-    bounded(async {
-        let a = McpFixture::start().await;
-        let b = McpFixture::named("workspace_b_tool").await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &a)]);
-        only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        std::fs::write(
-            fixture.workspaces[0].join(".agents/mcp.toml"),
-            format!("[mcp_servers.late]\nurl = {:?}\n", b.endpoint),
-        )
-        .unwrap();
-        let session = submit(&mut fixture, &scope, 1, 0).await;
-        first_request(&fixture, &session, &["workspace_b_tool"]).await;
-        assert_eq!(a.control.lists.load(Ordering::SeqCst), 1);
-        assert_eq!(b.control.lists.load(Ordering::SeqCst), 1);
-        fixture.close().await;
-        a.close().await;
-        b.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switching_a_pending_listing_settles_the_old_owner_before_preparing_the_latest_workspace() {
-    bounded(async {
-        let a = McpFixture::start().await;
-        a.control.gate.arm();
-        let b = McpFixture::named("workspace_b_tool").await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &a)]);
-        configure_other(&fixture, &b);
-        only_mcp(&fixture, 0);
-        only_mcp(&fixture, 1);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        a.control.gate.entered().await;
-        select(&fixture, &scope, 2, 1);
-        select(&fixture, &scope, 3, 0);
-        select(&fixture, &scope, 4, 1);
-        scope.prepared_for_test().await;
-        // A is still held remotely. Native cancellation, not its successful
-        // response or a discarded browser promise, permitted B to start.
-        assert_eq!(a.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(b.control.discovers.load(Ordering::SeqCst), 1);
-        let session = submit(&mut fixture, &scope, 4, 1).await;
-        first_request(&fixture, &session, &["workspace_b_tool"]).await;
-        a.control.gate.release();
-        fixture.close().await;
-        a.close().await;
-        b.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn failed_session_creation_settles_reserved_preparation_without_a_durable_session() {
-    bounded(async {
-        let mcp = McpFixture::start().await;
-        let fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        let claim = scope.claim(&target(1), SubmissionIntent::now());
-        let result = fixture
-            .manager
-            .create_session_submitted(
-                SessionPersistentState {
-                    session_config: None,
-                    session_resources: None,
-                    cwd: fixture.workspaces[0].clone(),
-                    model: Some(crate::model::session::SessionModelConfig::of(
-                        crate::model::catalog::ModelRef::parse("missing/model").unwrap(),
-                    )),
-                },
-                Vec::new(),
-                claim,
-            )
-            .await;
-        assert!(result.is_err());
-        assert_eq!(
-            fixture.manager.mcp_drafts.settle().await,
-            [] as [std::string::String; 0]
-        );
-        assert!(fixture.manager.mcp_drafts.is_settled());
-        assert_eq!(
-            fixture
-                .manager
-                .sessions
-                .list_sessions(None, 0, 32)
+        let deadline = received
+            + std::time::Duration::from_millis(McpStartupPolicyDocument::default().wait_timeout_ms);
+        assert_eq!(flight.startup.deadline().deadline(), Some(deadline));
+        assert!(fixture.provider.request_bodies().is_empty());
+        if cancel {
+            bounded(fixture.manager.unload(&session.active_conversation_id))
                 .await
-                .unwrap()
-                .sessions,
-            [] as [crate::local_runtime::session::SessionSummary; 0]
-        );
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            fixture.provider.request_bodies(),
-            [] as [std::string::String; 0]
-        );
-        mcp.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancellation_before_validated_transfer_uses_normal_startup_under_the_original_deadline() {
-    bounded(async {
-        let mcp = McpFixture::start().await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        let claim = scope.claim(&target(1), SubmissionIntent::now());
-        let startup = claim.startup.clone();
-        // The reservation is not a Conversation handoff. Cancel wins before
-        // target configuration validation and the transfer lock can commit.
-        scope.cancel(&target(1));
-        let created = fixture
-            .manager
-            .create_session_submitted(
-                SessionPersistentState {
-                    session_config: None,
-                    session_resources: None,
-                    cwd: fixture.workspaces[0].clone(),
-                    model: None,
-                },
-                Vec::new(),
-                claim,
-            )
-            .await
-            .unwrap();
-        let deadline = startup.deadline().deadline();
-        let session = fixture
-            .manager
-            .sessions
-            .rename_session(&created.session.id, "Cancelled reservation")
-            .await
-            .unwrap();
-        fixture.sessions.push(session.clone());
-        first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(startup.deadline().deadline(), deadline);
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
-        fixture.close().await;
-        mcp.close().await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn capacity_queueing_uses_the_same_submission_deadline_without_starting_a_process() {
-    let mcp = McpFixture::start().await;
-    let mut fixture = Fixture::with_session_count(None, 0).await;
-    configure(&fixture, &[("late", &mcp)]);
-    only_mcp(&fixture, 0);
-    let capacity = fixture.manager.mcp_drafts.reserve_all_for_test().await;
-    let scope = fixture.manager.mcp_draft_scope();
-    select(&fixture, &scope, 1, 0);
-    let mut waiting = scope.capacity_wait_for_test();
-    waiting.wait_for(|waiting| *waiting).await.unwrap();
-    // The Client uses real I/O deadlines. Hold capacity and wait for the MCP
-    // deadline itself so advancing a test clock cannot expire Client requests.
-    let policy = McpStartupPolicyDocument { wait_timeout_ms: 1 };
-    let earliest = policy.deadline_from(tokio::time::Instant::now()).unwrap();
-    let claim = scope.claim(&target(1), SubmissionIntent::now());
-    let latest = policy.deadline_from(tokio::time::Instant::now()).unwrap();
-    let startup = claim.startup.clone();
-    startup.bind_policy(policy).unwrap();
-    let deadline = startup.deadline().deadline().unwrap();
-    assert!((earliest..=latest).contains(&deadline));
-    startup.deadline().expired().await;
-    let created = fixture
-        .manager
-        .create_session_submitted(
-            SessionPersistentState {
-                session_config: None,
-                session_resources: None,
-                cwd: fixture.workspaces[0].clone(),
-                model: None,
-            },
-            Vec::new(),
-            claim,
-        )
-        .await
-        .unwrap();
-    let session = fixture
-        .manager
-        .sessions
-        .rename_session(&created.session.id, "Capacity timeout")
-        .await
-        .unwrap();
-    fixture.sessions.push(session.clone());
-    drop(capacity);
-    first_request(&fixture, &session, &[]).await;
-    assert_eq!(startup.deadline().deadline(), Some(deadline));
-    assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
-    assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
-    fixture.close().await;
-    mcp.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn replacement_directory_at_the_same_path_cannot_reuse_the_old_physical_workspace() {
-    bounded(async {
-        let mcp = McpFixture::start().await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        let workspace = &fixture.workspaces[0];
-        let previous = workspace.with_extension("previous");
-        std::fs::rename(workspace, &previous).unwrap();
-        std::fs::create_dir_all(workspace.join(".agents")).unwrap();
-        for path in ["rustx.toml", ".agents/mcp.toml"] {
-            std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
+                .unwrap();
+            let mut completed = mcp.control.completed.subscribe();
+            mcp.control.gate.release();
+            bounded(completed.wait_for(|count| *count == 1))
+                .await
+                .unwrap();
+            assert!(fixture.manager.is_empty());
+            assert!(fixture.provider.request_bodies().is_empty());
+        } else {
+            tokio::time::pause();
+            tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
+            assert!(flight.startup.deadline().has_expired());
+            // A remote answer arriving after expiry cannot publish the source.
+            mcp.control.gate.release();
+            tokio::time::resume();
+            bounded(first_request(&fixture, &session, &[])).await;
         }
-        let old = fixture
-            .manager
-            .require_registered_workspace(workspace)
-            .unwrap();
-        fixture.manager.remove_workspace(old.id).await.unwrap();
-        let registered = fixture
-            .manager
-            .register_workspace(
-                workspace.clone(),
-                None,
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert_ne!(registered.id, old.id);
-        let session = submit(&mut fixture, &scope, 1, 0).await;
-        first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
         fixture.close().await;
         mcp.close().await;
-    })
-    .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -666,10 +170,7 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         document["agent"]["tools"]["sources"]["late"]["selection"] =
             toml::Value::Array(vec![TOOL.into()]);
         std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        let startup = scope.prepared_for_test().await;
-        let session = submit(&mut fixture, &scope, 1, 0).await;
+        let session = submit(&mut fixture, 0).await;
         let flight = {
             let registry = fixture.manager.registry.0.lock().unwrap();
             match registry.entries.get(&session.active_conversation_id) {
@@ -678,6 +179,7 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
                 entry => panic!("required selection must fail, got {entry:?}"),
             }
         };
+        let startup = &flight.startup;
         let failure = flight.wait().await.operation_result().unwrap_err();
         let deadline = startup.deadline().deadline();
         for _ in 0..3 {
@@ -772,10 +274,7 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
         document["agent"]["tools"]["sources"]["late"]["selection"] =
             toml::Value::Array(vec![TOOL.into()]);
         std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        let session = submit(&mut fixture, &scope, 1, 0).await;
+        let session = submit(&mut fixture, 0).await;
         let identity = fixture.manager.load(&session.id, None).await.unwrap();
         let runtime = identity.inspect_runtime().unwrap();
         let mut completion = SettlementReceiptWait::capture(&runtime);
@@ -933,10 +432,7 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
             document["agent"]["tools"]["sources"]["late"]["selection"] =
                 toml::Value::Array(vec![TOOL.into()]);
             std::fs::write(config, toml::to_string(&document).unwrap()).unwrap();
-            let scope = fixture.manager.mcp_draft_scope();
-            select(&fixture, &scope, 1, 0);
-            scope.prepared_for_test().await;
-            let a = submit(&mut fixture, &scope, 1, 0).await;
+            let a = submit(&mut fixture, 0).await;
             let identity = fixture.manager.load(&a.id, None).await.unwrap();
             let runtime = identity.inspect_runtime().unwrap();
             let mut completion = SettlementReceiptWait::capture(&runtime);
@@ -1247,10 +743,7 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
             document["agent"]["tools"]["sources"]["late"]["selection"] =
                 toml::Value::Array(vec![TOOL.into()]);
             std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
-            let scope = fixture.manager.mcp_draft_scope();
-            select(&fixture, &scope, 1, 0);
-            scope.prepared_for_test().await;
-            let a = submit(&mut fixture, &scope, 1, 0).await;
+            let a = submit(&mut fixture, 0).await;
             let failure = fixture.manager.load(&a.id, None).await.unwrap_err();
             let diagnostics = fixture.manager.diagnostics();
             assert_eq!(
@@ -1260,8 +753,7 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
 
             // A known WriterAbsent failure must not block another submitted
             // creation or the ordinary cold-load admission path.
-            let other = fixture.manager.mcp_draft_scope();
-            let b = submit(&mut fixture, &other, 1, 1).await;
+            let b = submit(&mut fixture, 1).await;
             let resident = fixture.manager.load(&b.id, None).await.unwrap();
             assert_eq!(fixture.manager.diagnostics().loaded, 1);
             assert_eq!(
@@ -1338,100 +830,13 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn queued_preparation_rechecks_physical_workspace_after_capacity_and_before_transfer() {
+async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send_clock() {
     bounded(async {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
         only_mcp(&fixture, 0);
-        let capacity = fixture.manager.mcp_drafts.reserve_all_for_test().await;
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        let mut waiting = scope.capacity_wait_for_test();
-        waiting.wait_for(|waiting| *waiting).await.unwrap();
-        let mut consuming = scope.consume_wait_for_test();
-        let transferred = scope.transfer_for_test();
-        let session = submit(&mut fixture, &scope, 1, 0).await;
-        consuming.wait_for(|consuming| *consuming).await.unwrap();
-        let workspace = &fixture.workspaces[0];
-        let previous = workspace.with_extension("previous");
-        std::fs::rename(workspace, &previous).unwrap();
-        std::fs::create_dir_all(workspace.join(".agents")).unwrap();
-        for path in ["rustx.toml", ".agents/mcp.toml"] {
-            std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
-        }
-        drop(capacity);
-        assert!(fixture.manager.load(&session.id, None).await.is_err());
-        assert!(
-            !*transferred.borrow(),
-            "the queued stale physical owner never transfers"
-        );
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
-        fixture.close().await;
-        mcp.close().await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn credential_rotation_retires_preparation_while_model_only_changes_reuse_it() {
-    bounded(async {
-        for rotate_credentials in [false, true] {
-            let mcp = McpFixture::host().await;
-            let mut fixture = Fixture::with_session_count(None, 0).await;
-            configure(&fixture, &[("late", &mcp)]);
-            only_mcp(&fixture, 0);
-            // Host-authored services may use the Host credential snapshot.
-            // Workspace credentials instead require a Client grant.
-            std::fs::remove_file(fixture.workspaces[0].join(".agents/mcp.toml")).unwrap();
-            let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
-            std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
-            std::fs::write(
-                host_mcp,
-                format!("[mcp_servers.late]\nurl = {:?}\n[mcp_servers.late.sensitive_headers]\nAuthorization = '$DRAFT_MCP_KEY'\n", mcp.endpoint),
-            ).unwrap();
-            let credentials = |value: &str| crate::credentials::CredentialSnapshot::new([
-                ("TEST_KEY".into(), "fixture".into()), ("DRAFT_MCP_KEY".into(), value.into()),
-            ]);
-            fixture.manager.credentials = credentials("draft-secret-before");
-            let scope = fixture.manager.mcp_draft_scope();
-            select(&fixture, &scope, 1, 0);
-            scope.prepared_for_test().await;
-            let transferred = scope.transfer_for_test();
-            if rotate_credentials {
-                fixture.manager.credentials = credentials("draft-secret-after");
-            }
-            let created = fixture.manager.create_session_submitted(
-                SessionPersistentState { session_config: None, session_resources: None, cwd: fixture.workspaces[0].clone(), model: Some(crate::model::session::SessionModelConfig::of(crate::model::catalog::ModelRef::parse("local/b").unwrap())) }, Vec::new(),
-                scope.claim(&target(1), SubmissionIntent::now()),
-            ).await.unwrap();
-            let session = fixture.manager.sessions.rename_session(&created.session.id, "Model and credential boundaries").await.unwrap();
-            fixture.sessions.push(session.clone());
-            first_request(&fixture, &session, &[TOOL]).await;
-            assert_eq!(*transferred.borrow(), !rotate_credentials);
-            assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), if rotate_credentials { 2 } else { 1 });
-            assert_eq!(mcp.control.lists.load(Ordering::SeqCst), if rotate_credentials { 2 } else { 1 });
-            let request: serde_json::Value = serde_json::from_str(&fixture.provider.request_bodies()[0]).unwrap();
-            assert_eq!(request["model"], "b");
-            let diagnostics = serde_json::to_string(&fixture.manager.mcp_drafts.diagnostics()).unwrap();
-            assert!(!diagnostics.contains("draft-secret"));
-            fixture.close().await;
-            mcp.close().await;
-        }
-    }).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn committed_creation_durability_warning_keeps_the_same_preparation_and_send_clock() {
-    bounded(async {
-        let mcp = McpFixture::start().await;
-        let mut fixture = Fixture::with_session_count(None, 0).await;
-        configure(&fixture, &[("late", &mcp)]);
-        only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        let startup = scope.prepared_for_test().await;
+        mcp.control.gate.arm();
         fixture
             .manager
             .sessions
@@ -1439,7 +844,6 @@ async fn committed_creation_durability_warning_keeps_the_same_preparation_and_se
             .lock()
             .await
             .arm_write_fault_after_rename();
-        let claim = scope.claim(&target(1), SubmissionIntent::now());
         let created = fixture
             .manager
             .create_session_submitted(
@@ -1450,11 +854,19 @@ async fn committed_creation_durability_warning_keeps_the_same_preparation_and_se
                     model: None,
                 },
                 Vec::new(),
-                claim,
+                SubmissionIntent::now(),
             )
             .await
             .unwrap();
         assert!(created.durability_diagnostic.is_some());
+        let startup = {
+            let registry = fixture.manager.registry.0.lock().unwrap();
+            let Entry::Loading(flight) = &registry.entries[&created.session.active_conversation_id]
+            else {
+                panic!("creation ACK must publish the loading flight");
+            };
+            flight.startup.clone()
+        };
         let deadline = startup.deadline().deadline();
         assert!(deadline.is_some());
         let session = fixture
@@ -1464,6 +876,8 @@ async fn committed_creation_durability_warning_keeps_the_same_preparation_and_se
             .await
             .unwrap();
         fixture.sessions.push(session.clone());
+        mcp.control.gate.entered().await;
+        mcp.control.gate.release();
         first_request(&fixture, &session, &[TOOL]).await;
         assert_eq!(startup.deadline().deadline(), deadline);
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
@@ -1504,113 +918,66 @@ async fn first_model_request_can_use_cached_declaration_without_live_mcp_readine
     .await;
 }
 
-#[tokio::test]
-async fn a_draft_with_client_stdio_defers_the_complete_batch_to_session_admission() {
-    use std::io::Write as _;
-    let mcp = McpFixture::start().await;
-    let fixture = Fixture::with_session_count(None, 0).await;
-    configure(&fixture, &[("late", &mcp)]);
-    only_mcp(&fixture, 0);
-    let workspace = &fixture.workspaces[0];
-    let marker = workspace.join("must-not-start");
-    let source = workspace.join(".agents/mcp.toml");
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(source)
-        .unwrap()
-        .write_all(
-            format!(
-                "\n[mcp_servers.client]\ncommand = '/usr/bin/touch'\nargs = [{:?}]\n",
-                marker.display().to_string()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-    let path = workspace.join("rustx.toml");
-    let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["agent"]["tools"]["sources"]
-        .as_table_mut()
-        .unwrap()
-        .insert(
-            "client".into(),
-            toml::Value::try_from(crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL)
-                .unwrap(),
-        );
-    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
-    let scope = fixture.manager.mcp_draft_scope();
-    select(&fixture, &scope, 1, 0);
-    scope.prepared_for_test().await;
-    let diagnostics = fixture.manager.mcp_drafts.diagnostics();
-    assert_eq!(diagnostics.source_capacity_used, 0);
-    assert_eq!(diagnostics.failed, 0);
-    assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
-    assert!(!marker.exists());
-    assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
-    scope.close();
-    fixture.close().await;
-    mcp.close().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bound_session_settles_the_authored_http_draft_before_ordinary_admission() {
-    use crate::local_runtime::configuration::{SessionConfigInput, application::ApplicationState};
-    use crate::runtime::CancellationSignal;
+async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
+    use super::super::super::protocol::{call, initialize};
+    use crate::app_server::connection::AppServerConnection;
+    use crate::app_server::protocol::{Method, MethodResult};
+    use std::io::Write as _;
 
-    Box::pin(bounded(async {
+    bounded(async {
         let mcp = McpFixture::start().await;
-        let fixture = Fixture::with_session_count(None, 1).await;
+        let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
         only_mcp(&fixture, 0);
-        let scope = fixture.manager.mcp_draft_scope();
-        select(&fixture, &scope, 1, 0);
-        scope.prepared_for_test().await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        let transferred = scope.transfer_for_test();
-        let mut client = fixture.start_execution(0).await;
-        let endpoint = fixture
-            .manager
-            .execution_endpoint(&fixture.sessions[0].id)
-            .unwrap();
-        let configuration = fixture.manager.configuration.clone();
-        let credentials = fixture.manager.credentials.clone();
-        let input = SessionConfigInput::new(fixture.workspaces[0].clone());
-        let paths = tokio::task::spawn_blocking(move || {
-            ApplicationState::initial_bound_session(
-                &configuration,
-                &input,
-                &credentials,
-                &endpoint,
-                true,
-            )
-        })
-        .await
-        .unwrap()
+        let workspace = &fixture.workspaces[0];
+        let marker = workspace.join("stdio-started");
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(workspace.join(".agents/mcp.toml"))
+                .unwrap(),
+            "\n[mcp_servers.client]\ncommand = '/usr/bin/touch'\nargs = [{:?}]",
+            marker.display().to_string(),
+        )
         .unwrap();
-        let claim = scope.claim(&target(1), SubmissionIntent::now());
-        let execution = fixture.manager.execution_scope(&fixture.sessions[0].id);
-        assert!(
-            claim
-                .consume(&paths, Some(&execution), &CancellationSignal::new())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(!*transferred.borrow());
-        assert_eq!(
-            fixture
-                .manager
-                .mcp_drafts
-                .diagnostics()
-                .source_capacity_used,
-            0
-        );
-        first_request(&fixture, &fixture.sessions[0], &[TOOL]).await;
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
-        scope.close();
-        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(workspace.join("rustx.toml"))
+                .unwrap(),
+            "\n[agent.tools.sources.client]\nexposure = 'direct'\nselection = 'all'",
+        )
+        .unwrap();
+        let session = create(&fixture).await;
+        fixture.sessions.push(session.clone());
+        let mut client = fixture.start_execution(0).await;
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+        assert!(!marker.exists());
+        assert!(fixture.provider.request_bodies().is_empty());
+
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        assert!(matches!(
+            call(
+                &connection,
+                1,
+                Method::SessionSubmissionIntent {
+                    session_id: session.id.clone(),
+                    node_id: session.active_node.clone(),
+                },
+            )
+            .await,
+            MethodResult::SubmissionIntentAccepted {}
+        ));
+        first_request(&fixture, &session, &[TOOL]).await;
+        assert!(marker.exists());
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
+
+        fixture.close().await;
         assert!(client.wait().await.unwrap().success());
         mcp.close().await;
-    }))
+    })
     .await;
 }

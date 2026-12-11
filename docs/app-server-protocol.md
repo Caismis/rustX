@@ -107,7 +107,7 @@ model requests.
 | Method | Request and result |
 | --- | --- |
 | `plugin/list` | Read User, Workspace or Session inventory. Use `binding` and `section` (`references`, `skills`, `mcp`, `diagnostics`) for details. Return `next_cursor` with the same query. Limits are 1–32. On `source_conflict`, restart the read. Listing never launches an MCP server. |
-| `configuration/sourceWrite` | Use `document_revision` for scoped config mutations (`plugin_package`, `plugin_skill_selected`, `plugin_tool_selection`, `plugin_mcp_policy`). Use `directory_revision` for `plugin_directory` import or removal, and `expected_installation` for removal. Import from an authorized Server directory or a path relative to the selected Client Workspace. An import receipt includes diagnostics for skipped links, when present. |
+| `configuration/sourceWrite` | Use `document_revision` for scoped config mutations (`plugin_package`, `plugin_skill_selected`, `source_tools`, `plugin_mcp_policy`). Use `directory_revision` for `plugin_directory` import or removal, and `expected_installation` for removal. Import from an authorized Server directory or a path relative to the selected Client Workspace. An import receipt includes diagnostics for skipped links, when present. |
 | `session/inputsWrite` | Send one `plugin_edit` with the durable Session ID and expected settings revision. `bind` takes the inventory reference’s source, name and release. `disabled` shadows inheritance, and a null value restores inheritance. |
 | `plugin/refresh` | Send the target, binding, row refresh revision as `expected_revision`, and `force`. Check version with `false` or request a fresh generation with `true`. Force reload advances the installation’s live release generation for every Session using it. An explicit version check reloads an unversioned package. |
 
@@ -813,52 +813,24 @@ no response and cannot invoke request-only mutations. Batch requests are not
 supported in the current protocol; pipeline individual requests instead. This limitation is
 explicitly rejected as an invalid request before any action occurs.
 
-## Silent Workspace draft MCP preparation
+## Submitted Session creation
 
-- `mcp/draftPrepare { target, cwd }` starts or replaces this connection's unsent
-  draft. `target` contains a bounded opaque `draft_id`, positive `generation` and
-  Product Host `host_authority`. Generations increase across this connection's
-  selections. Exact repeated selection is idempotent; stale, consumed and
-  conflicting reserved targets are refused. `cwd` is an absolute Host-authorized
-  path, resolved and freshly classified by the existing Web Product Host route.
-- `mcp/draftCancel { target }` revokes only the exact untransferred selection or
-  reservation. It is idempotent and cannot cancel a Conversation after transfer.
-- Both return `mcp_draft_accepted {}`. This acknowledges intent, never readiness
-  or physical settlement. They are connection-local operations in shared method
-  policy; losing a reply creates no durable Session or uncertain user input.
-- `thread/start { settings, submission: target }` is the actual Web first Send.
-  The native connection captures its monotonic receipt synchronously before the
-  returned request future can be left unpolled, configuration resolution, capacity
-  queueing or MCP-dependent loading. It seals the exact draft once. This field is
-  absent for inert identity creation used by other clients; those calls continue
-  to create no runtime and arm no readiness clock.
-- The normal `session_transition` creation acknowledgement remains authoritative
-  independently of claim validation, attachment, uploads and first-message
-  acceptance. Creation failure settles the reserved draft. A committed Session
-  starts the ordinary native loading flight without delaying the acknowledgement
-  for discovery. Uncertain creation is never replayed. Web then attaches, uploads
-  and sends through the existing Session operations. The exact first-submission
-  Session/binding retains its preparation across that acknowledgement, Settings
-  and same-Session selection until transfer or actual departure. Discarding input
-  after creation does not create another draft preparation.
+`thread/start { settings, submission: true }` is the Web first Send. The
+App Server captures its monotonic receipt at admission, before asynchronous
+configuration resolution, capacity reservation or runtime loading. Under the
+Session catalog publication lock, the creation reservation becomes one loading
+flight. Its deadline is derived from the original receipt and the admitted
+startup policy. Session-owned MCP discovery runs as part of that flight.
 
-The loading owner compares actual admitted Workspace/source demand, transport,
-command/arguments/cwd/environment, captured credentials and policy before the
-scope's one transfer lock. A missing, revoked or invalid preparation follows normal
-initialization under the same captured submission clock. Transfer moves the actual
-pending discovery or ready live generations, invalidation synchronization,
-lifecycle admissions and cleanup registry. It is not a catalog-only hint.
-Capability selection and commit remain separate and validate the full candidate.
+`session_transition` acknowledges the durable Session identity while runtime
+loading may still be pending. Web attaches to that Session, uploads files and
+sends input through the existing operations. It retains the exact Session and
+input across the creation ACK, and preserves the outcome across navigation or
+disconnect. Ordinary `thread/start` with `submission` omitted or `false` creates
+the identity without starting the runtime or arming a readiness clock.
 
-Draft ownership is native connection-local, including same-Workspace tabs.
-Connection close cancels untransferred resources; App Server drain supervises
-physical settlement. A finite 32-source process reservation includes live ready
-and retiring draft resources. Replacement intent is coalesced to the latest
-selection. No draft has an elapsed prewarm cutoff while it remains owned.
-`server/diagnostics.mcp_drafts` exposes pending/prepared/failed/cancelling counts,
-source reservation usage and retained cleanup failures. Prepared is a complete
-physical batch outcome, not executable capability authority. The Web adds no
-prewarm-specific presentation or notices.
+Workspace selection and catalog navigation can read configuration. A user can
+request an MCP tool listing or probe explicitly before creating a Session.
 
 ## Submission-triggered MCP initialization
 
@@ -873,7 +845,7 @@ reads before attachment, and use that same node for intent and attachment.
 
 Because intent can initialize native resources, Web routes it through the same
 existing `admitSessionOperation` proof and reserved-dispatch-slot validation as
-attachment, for both new and existing Sessions. A missing or canonically replaced
+attachment for existing Sessions. A missing or canonically replaced
 Workspace root refuses dispatch before intent reaches Native. Removing a
 registration does not revoke configured-root authorization; the existing
 [exact-root policy](open-workspace.md) is unchanged.
@@ -954,9 +926,7 @@ opening an existing Session. TUI preserves its early attachment and editable
 surface; submitting while attachment is pending records intent independently of
 that wait. Prompt content remains locally owned until ordinary inbound admission.
 Withdrawing a queued prompt does not restart the native clock. Submission failure
-uses existing status/error surfaces. This protocol adds no prewarm presentation,
-Workspace-selection work, draft lease or connection-transfer contract; those are
-separate [Issue #504](https://github.com/Caismis/rustX/issues/504) work.
+uses existing status and error surfaces.
 
 Successful later runtime catalog/recovery results use native capability validation
 and the same lock as next-Attempt admission. When publication wins first, the next

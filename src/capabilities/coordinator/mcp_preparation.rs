@@ -1,5 +1,4 @@
-//! Transferable physical MCP preparation. No Session, model, Skill or capability
-//! authority exists here. The coordinator still validates and commits a complete candidate.
+//! Session-owned MCP discovery and candidate preparation.
 use super::{McpPreparationOutcome, SOURCE_PREPARATION_CONCURRENCY};
 use crate::capabilities::CapabilityPreparationError;
 use crate::capabilities::ToolSourceId;
@@ -9,8 +8,7 @@ use crate::runtime::types::ConversationLifecycle;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{
-    McpInvalidationState, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpServerBindings,
-    McpServerRuntime,
+    McpInvalidationState, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpServerRuntime,
 };
 use futures_util::{StreamExt, stream};
 use std::future::Future;
@@ -18,7 +16,6 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone)]
 pub(super) struct McpPreparationOwner {
     inner: Arc<McpPreparationResources>,
 }
@@ -67,12 +64,6 @@ pub(super) struct McpPreparationResources {
 }
 impl McpPreparationOwner {
     pub(super) fn new(workspace: crate::tools::workspace::Workspace) -> Self {
-        Self::with_cancellation(workspace, CancellationSignal::new())
-    }
-    fn with_cancellation(
-        workspace: crate::tools::workspace::Workspace,
-        cancellation: CancellationSignal,
-    ) -> Self {
         Self {
             inner: Arc::new(McpPreparationResources {
                 workspace,
@@ -84,7 +75,7 @@ impl McpPreparationOwner {
                 source_waiting: Mutex::new(None),
                 #[cfg(test)]
                 connect_ownership_pause: Mutex::new(None),
-                preparation_cancellation: cancellation,
+                preparation_cancellation: CancellationSignal::new(),
                 source_preparation_slots: tokio::sync::Semaphore::new(
                     SOURCE_PREPARATION_CONCURRENCY,
                 ),
@@ -603,208 +594,4 @@ impl McpPreparationOwner {
             permit = acquire => Some(permit.expect("source preparation semaphore is never closed")),
         }
     }
-}
-
-/// The finite server reservation survives every initializer and retired generation.
-/// Unknown settlement intentionally consumes capacity until the process exits.
-struct BatchCapacity {
-    permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    settled: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
-}
-impl BatchCapacity {
-    fn finish(&mut self, failures: Vec<String>) {
-        if let Some(permit) = self.permit.take() {
-            if failures.is_empty() {
-                drop(permit);
-            } else {
-                permit.forget();
-            }
-        }
-        if let Some(settled) = self.settled.take() {
-            settled(failures);
-        }
-    }
-    fn release(&mut self) {
-        self.finish(Vec::new());
-    }
-}
-impl Drop for BatchCapacity {
-    fn drop(&mut self) {
-        if self.permit.is_some() {
-            self.finish(vec![
-                "MCP preparation terminated without physical settlement evidence".into(),
-            ]);
-        }
-    }
-}
-struct PreparedBatch {
-    outcomes: Vec<(McpServerId, McpPreparationOutcome)>,
-    capacity: BatchCapacity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum McpPreparationState {
-    Pending,
-    Prepared,
-    Failed,
-}
-
-/// Unique draft/claim ownership of the actual running discovery task. Dropping
-/// a waiter cancels and supervises settlement; it never drops an initializer.
-pub(crate) struct McpPreparation {
-    pub(super) owner: McpPreparationOwner,
-    result: Option<tokio::sync::oneshot::Receiver<PreparedBatch>>,
-    complete: tokio::sync::watch::Receiver<McpPreparationState>,
-}
-impl std::fmt::Debug for McpPreparation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpPreparation").finish_non_exhaustive()
-    }
-}
-impl McpPreparation {
-    pub(crate) fn start(
-        workspace: crate::tools::workspace::Workspace,
-        bindings: McpServerBindings,
-        deadline: super::McpStartupDeadline,
-        capacity: tokio::sync::OwnedSemaphorePermit,
-        cancellation: CancellationSignal,
-        settled: Arc<dyn Fn(Vec<String>) + Send + Sync>,
-    ) -> Self {
-        let owner = McpPreparationOwner::with_cancellation(workspace, cancellation);
-        *owner
-            .preparation_lifecycle
-            .lock()
-            .expect("preparation lifecycle") = Some(ConversationLifecycle::new());
-        let worker = owner.clone();
-        let (send, result) = tokio::sync::oneshot::channel();
-        let (completed, complete) = tokio::sync::watch::channel(McpPreparationState::Pending);
-        // Registration and finite reservation precede this spawn. This task
-        // retains both even if the browser or native reply waiter disappears.
-        let capacity = BatchCapacity {
-            permit: Some(capacity),
-            settled: Some(settled),
-        };
-        tokio::spawn(async move {
-            let batch_cancellation = worker.preparation_cancellation.child();
-            let cancellation = &batch_cancellation;
-            let preparation = worker.prepare_sources(bindings, cancellation, |(id, binding)| {
-                let deadline = &deadline;
-                let worker = &worker;
-                async move {
-                    let outcome = worker
-                        .prepare_mcp_server(&id, &binding, Some(cancellation), None)
-                        .await;
-                    let outcome =
-                        super::startup::finish_source_before_deadline(outcome, deadline).await;
-                    (id, outcome)
-                }
-            });
-            let outcomes: Vec<_> =
-                super::startup::settle_by_deadline(preparation, &deadline, cancellation)
-                    .await
-                    .into_iter()
-                    .map(|result| {
-                        result.unwrap_or_else(|(id, _)| {
-                            let reason = if deadline.has_expired() {
-                                super::startup::MCP_PREPARATION_TIMEOUT
-                            } else {
-                                "MCP preparation cancelled before source admission"
-                            };
-                            (id, Err(reason.to_owned()))
-                        })
-                    })
-                    .collect();
-            let state = if outcomes.iter().all(|(_, result)| result.is_ok()) {
-                McpPreparationState::Prepared
-            } else {
-                McpPreparationState::Failed
-            };
-            let result = PreparedBatch { outcomes, capacity };
-            if let Err(result) = send.send(result) {
-                let _ = settle_batch(&worker, result).await;
-            }
-            completed.send_replace(state);
-        });
-        Self {
-            owner,
-            result: Some(result),
-            complete,
-        }
-    }
-    #[cfg(all(test, feature = "mcp-fixture"))]
-    pub(crate) fn completion(&self) -> tokio::sync::watch::Receiver<McpPreparationState> {
-        self.complete.clone()
-    }
-    pub(crate) fn state(&self) -> McpPreparationState {
-        *self.complete.borrow()
-    }
-    pub(crate) fn cancel(&self) {
-        self.owner.preparation_cancellation.cancel();
-        self.owner.mcp_retirements.retire_all();
-    }
-    pub(crate) async fn settle(mut self) -> Vec<String> {
-        self.cancel();
-        let result = self.result.take().expect("unique MCP preparation");
-        match result.await {
-            Ok(result) => settle_batch(&self.owner, result).await,
-            Err(_) => vec!["MCP preparation owner terminated without settlement evidence".into()],
-        }
-    }
-    pub(super) async fn receive(
-        mut self,
-        cancellation: Option<&CancellationSignal>,
-    ) -> Vec<(McpServerId, McpPreparationOutcome)> {
-        let result = self.result.take().expect("unique MCP preparation");
-        tokio::pin!(result);
-        let outcome = match cancellation {
-            Some(cancellation) => tokio::select! {
-                outcome = &mut result => outcome,
-                () = cancellation.cancelled() => { self.cancel(); result.await },
-            },
-            None => result.await,
-        };
-        if let Ok(mut result) = outcome {
-            // Physical ownership is already installed in the Conversation's
-            // coordinator. Only its prewarm reservation is released here.
-            result.capacity.release();
-            std::mem::take(&mut result.outcomes)
-        } else {
-            self.owner.mcp_retirements.record_failure(
-                &McpServerId::new("initial-preparation"),
-                "MCP preparation owner terminated without an outcome",
-            );
-            Vec::new()
-        }
-    }
-}
-impl Drop for McpPreparation {
-    fn drop(&mut self) {
-        let Some(result) = self.result.take() else {
-            return;
-        };
-        self.cancel();
-        let owner = self.owner.clone();
-        tokio::spawn(async move {
-            if let Ok(result) = result.await {
-                let failures = settle_batch(&owner, result).await;
-                if !failures.is_empty() {
-                    tracing::error!(
-                        "draft MCP physical settlement failed: {}",
-                        failures.join("; ")
-                    );
-                }
-            }
-        });
-    }
-}
-async fn settle_batch(owner: &McpPreparationOwner, mut result: PreparedBatch) -> Vec<String> {
-    owner.preparation_cancellation.cancel();
-    owner.mcp_retirements.retire_all();
-    result.outcomes.clear();
-    if let Some(lifecycle) = owner.preparation_lifecycle() {
-        lifecycle.wait_for_no_admissions().await;
-    }
-    let failures = owner.mcp_retirements.settle_all().await;
-    result.capacity.finish(failures.clone());
-    failures
 }

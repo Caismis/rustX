@@ -704,7 +704,6 @@ pub struct SessionRuntimeManager {
     pub(in crate::local_runtime) credentials: CredentialSnapshot,
     pub(super) process_policy: Arc<std::sync::RwLock<super::app_server_policy::AppServerPolicy>>,
     pub(super) applications: super::configuration::application::ConfigurationApplications,
-    pub(crate) mcp_drafts: Arc<super::mcp_drafts::McpDraftRegistry>,
     pub(crate) mcp_probes: Arc<super::mcp_probe::McpProbeRegistry>,
     dependencies: Arc<LocalRuntimeDependencies>,
     clock: Arc<dyn MonotonicClock>,
@@ -741,9 +740,6 @@ impl SessionRuntimeManager {
         self.dependencies.host_tools.bind(dispatcher);
     }
 
-    pub(crate) fn mcp_draft_scope(&self) -> super::mcp_drafts::McpDraftScope {
-        self.mcp_drafts.open(self.clone())
-    }
     #[must_use]
     /// # Panics
     /// Panics if an internal ownership mutex is poisoned.
@@ -947,7 +943,6 @@ impl SessionRuntimeManager {
             configuration,
             credentials,
             applications: super::configuration::application::ConfigurationApplications::default(),
-            mcp_drafts: Arc::default(),
             mcp_probes: Arc::default(),
             dependencies: Arc::new(dependencies),
             interaction_lifecycle: Arc::default(),

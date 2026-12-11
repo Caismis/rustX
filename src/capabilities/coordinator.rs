@@ -33,7 +33,6 @@ const SOURCE_PREPARATION_CONCURRENCY: usize = 4;
 
 mod mcp_preparation;
 mod startup;
-pub(crate) use mcp_preparation::{McpPreparation, McpPreparationState};
 pub(crate) use startup::McpStartupDeadline;
 
 #[cfg(all(test, feature = "mcp-fixture"))]
@@ -161,7 +160,6 @@ struct CoordinatorInner {
     conversation_id: ConversationId,
     workspace: Workspace,
     resource_inputs: Mutex<CapabilityResourceInputs>,
-    initial_mcp: Mutex<Option<McpPreparation>>,
     /// The configured location of the managed Python package store
     /// (`<environment store>/python-tools`).
     ///
@@ -747,15 +745,8 @@ impl CapabilityCoordinator {
     ///
     /// Returns [`CapabilityPreparationError`] when the environment store
     /// root overlaps the Workspace or cannot be established.
-    pub fn new(config: CapabilityCoordinatorConfig) -> Result<Self, CapabilityPreparationError> {
-        Self::new_with_mcp_preparation(config, None)
-    }
-
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn new_with_mcp_preparation(
-        config: CapabilityCoordinatorConfig,
-        preparation: Option<McpPreparation>,
-    ) -> Result<Self, CapabilityPreparationError> {
+    pub fn new(config: CapabilityCoordinatorConfig) -> Result<Self, CapabilityPreparationError> {
         let store_root = establish_environment_store_root(&config)?;
         // Uniqueness and ordering are structural: `McpServerBindings` is a
         // `BTreeMap` keyed by identity. Only emptiness stays checkable.
@@ -833,11 +824,7 @@ impl CapabilityCoordinator {
                     mcp_servers,
                     base_environment: config.base_environment.clone(),
                 }),
-                mcp_owner: preparation.as_ref().map_or_else(
-                    || mcp_preparation::McpPreparationOwner::new(config.workspace.clone()),
-                    |preparation| preparation.owner.clone(),
-                ),
-                initial_mcp: Mutex::new(preparation),
+                mcp_owner: mcp_preparation::McpPreparationOwner::new(config.workspace.clone()),
                 python_store_root,
                 #[cfg(test)]
                 python_store: Mutex::new(None),
@@ -1746,10 +1733,6 @@ impl CapabilityCoordinator {
         deadline: Option<&startup::McpStartupDeadline>,
         startup_live_mcp: Option<&std::collections::BTreeSet<ToolSourceId>>,
     ) -> Vec<(McpServerId, McpPreparationOutcome)> {
-        let initial = self.inner.initial_mcp.lock().expect("initial MCP").take();
-        if let Some(initial) = initial {
-            return initial.receive(cancellation).await;
-        }
         let parent = cancellation.unwrap_or(&self.inner.preparation_cancellation);
         let cancellation = parent.child();
         let isolation = self.mcp_catalog_isolation();

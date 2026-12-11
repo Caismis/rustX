@@ -110,8 +110,8 @@ async fn a_draining_host_refuses_attach_before_waiting_for_the_session_catalog()
         connection.close();
         connection.close();
         drop(connection);
-        // Close and Drop cannot restart an empty draft supervisor after the
-        // drain already proved settlement; finish needs no scheduler yield.
+        // Repeated close and drop preserve the drain's proven settlement.
+        // Finishing requires no scheduler yield.
         f.host.finish_drain().unwrap();
         f.close().await;
     })
@@ -520,7 +520,7 @@ async fn session_creation_uses_bounded_metadata_while_cold_attachments_remain_ow
         let create = || Method::SessionCreate {
             input_references: None,
             dynamic_tools: Vec::new(),
-            submission: None,
+            submission: false,
             settings: crate::local_runtime::session::SessionPersistentState {
                 session_config: None,
                 session_resources: None,

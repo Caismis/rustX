@@ -9544,19 +9544,6 @@
         {
           "type": "object",
           "properties": {
-            "type": {
-              "type": "string",
-              "const": "mcp_draft_accepted"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
             "receipt": {
               "$ref": "#/$defs/AuxiliarySubmissionReceipt"
             },
@@ -14664,9 +14651,6 @@
     "ServerDiagnostics": {
       "type": "object",
       "properties": {
-        "mcp_drafts": {
-          "$ref": "#/$defs/McpDraftDiagnostics"
-        },
         "lifecycle": {
           "$ref": "#/$defs/ServerLifecycle"
         },
@@ -14733,7 +14717,6 @@
         }
       },
       "required": [
-        "mcp_drafts",
         "lifecycle",
         "policy",
         "loaded",
@@ -14747,63 +14730,6 @@
         "shutdown_timeouts",
         "unload_failures",
         "transport"
-      ]
-    },
-    "McpDraftDiagnostics": {
-      "description": "Operational preparation facts only; a prepared batch grants no executable\ncapability authority until the Conversation's ordinary candidate commits.",
-      "type": "object",
-      "properties": {
-        "pending": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "prepared": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "failed": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "cancelling": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "source_capacity_used": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "source_capacity_limit": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "cleanup_failures": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "pending",
-        "prepared",
-        "failed",
-        "cancelling",
-        "source_capacity_used",
-        "source_capacity_limit",
-        "cleanup_failures"
       ]
     },
     "ServerLifecycle": {
@@ -22055,12 +21981,55 @@
             "origin",
             "source_id"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source_id": {
+              "$ref": "#/$defs/ToolSourceId"
+            },
+            "selection": {
+              "$ref": "#/$defs/SourceToolSelection"
+            },
+            "origin": {
+              "type": "string",
+              "const": "code_mode"
+            }
+          },
+          "required": [
+            "origin",
+            "source_id",
+            "selection"
+          ]
         }
       ]
     },
     "ToolSourceId": {
       "description": "A configured MCP source or a canonical Managed Python package.\nNamespace parsing happens only at the authoring boundary; runtime dispatch\nmatches these variants, never display strings.",
       "type": "string"
+    },
+    "SourceToolSelection": {
+      "description": "Source-wide authority or a nonempty set of original tool names.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllTools"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      ]
+    },
+    "AllTools": {
+      "type": "string",
+      "enum": [
+        "all"
+      ]
     },
     "ExtensionInspection": {
       "type": "object",
@@ -28991,6 +28960,7 @@
       "type": "string",
       "enum": [
         "absent",
+        "disabled",
         "all",
         "exact"
       ]
@@ -29617,7 +29587,7 @@
             "selection": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/SourceToolSelection"
+                  "$ref": "#/$defs/SourcePolicyDocument"
                 },
                 {
                   "type": "null"
@@ -29722,24 +29692,29 @@
         "execution_client"
       ]
     },
-    "SourceToolSelection": {
-      "description": "Exactly two trust granularities for one source. This is also the authoring\nboundary: only the literal \"all\" or an exact array is accepted. `All`\ngrants source-wide Tools and negotiated Resources; `Exact` grants only\nthe named ordinary Tools and never source-wide Resources access.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
+    "SourcePolicyDocument": {
+      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
+      "type": "object",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
         },
-        {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "selection": {
+          "$ref": "#/$defs/SourceToolSelection"
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exposure",
+        "selection"
       ]
     },
-    "AllTools": {
+    "SourceExposure": {
       "type": "string",
       "enum": [
-        "all"
+        "disabled",
+        "direct",
+        "code_mode"
       ]
     },
     "PluginPreparation": {
@@ -30994,7 +30969,7 @@
             "null"
           ],
           "additionalProperties": {
-            "$ref": "#/$defs/SourceToolSelection"
+            "$ref": "#/$defs/SourcePolicyDocument"
           }
         }
       },
@@ -31004,7 +30979,10 @@
       "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority.",
       "anyOf": [
         {
-          "$ref": "#/$defs/AllTools"
+          "type": "string",
+          "enum": [
+            "all"
+          ]
         },
         {
           "type": "array",
@@ -31367,7 +31345,7 @@
         "sources": {
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/SourceToolSelection"
+            "$ref": "#/$defs/SourcePolicyDocument"
           },
           "default": {}
         }
@@ -31976,6 +31954,7 @@
       "type": "string",
       "enum": [
         "reachable",
+        "preparation_failed",
         "connection_failed",
         "list_failed",
         "timed_out",
@@ -31991,6 +31970,16 @@
         },
         "kind": {
           "$ref": "#/$defs/CatalogKind"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpServerDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tools": {
           "type": "array",
@@ -32046,6 +32035,74 @@
         "templates"
       ]
     },
+    "McpServerDisplay": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "McpIcon": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpIconTheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "src"
+      ]
+    },
+    "McpIconTheme": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
     "CanonicalMcpTool": {
       "description": "A canonicalized MCP tool definition at the adapter boundary.",
       "type": "object",
@@ -32057,6 +32114,20 @@
         "description": {
           "description": "Remote description, normalized to a string.",
           "type": "string"
+        },
+        "title": {
+          "description": "Display title supplied by the peer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icons": {
+          "description": "Bounded display metadata supplied by the peer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
         },
         "input_schema": {
           "description": "Canonical JSON schema."
@@ -33480,6 +33551,18 @@
         "description": {
           "type": "string"
         },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        },
         "input_schema": true,
         "result": {
           "description": "The fixed result a node of this Tool commits.",
@@ -33595,11 +33678,9 @@
       ]
     },
     "WorkflowToolSource": {
-      "description": "One MCP server or Managed Python package and the Tools it lists.",
       "type": "object",
       "properties": {
         "source_id": {
-          "description": "The selector's `source_id`: an MCP server ID or `python:<package>`.",
           "type": "string"
         },
         "kind": {
@@ -33610,6 +33691,26 @@
         },
         "state": {
           "$ref": "#/$defs/WorkflowToolSourceState"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpServerDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpNegotiatedCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tools": {
           "type": "array",
@@ -33628,7 +33729,6 @@
       ]
     },
     "WorkflowToolSourceKind": {
-      "description": "Preparing a Python environment may install its requirements first.",
       "type": "string",
       "enum": [
         "mcp",
@@ -33636,30 +33736,22 @@
       ]
     },
     "WorkflowToolSourceState": {
-      "description": "Why a source lists no Tools, or that it listed them.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "listed",
-            "invalid",
-            "preparation_failed",
-            "execution_unavailable",
-            "connection_failed",
-            "list_failed",
-            "timed_out",
-            "cancelled"
-          ]
-        },
-        {
-          "description": "Not listed yet: list it by its `source_id`.",
-          "type": "string",
-          "const": "pending"
-        }
+      "type": "string",
+      "enum": [
+        "pending",
+        "listed",
+        "unsupported",
+        "invalid",
+        "preparation_failed",
+        "execution_unavailable",
+        "connection_failed",
+        "list_failed",
+        "timed_out",
+        "cancelled",
+        "settlement_failed"
       ]
     },
     "WorkflowToolCatalogCursor": {
-      "description": "A continuation is accepted only against the same complete catalog.",
       "type": "object",
       "properties": {
         "offset": {
@@ -33668,14 +33760,19 @@
           "minimum": 0,
           "maximum": 4294967295
         },
-        "digest": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "domain": {
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "offset",
-        "digest"
+        "version",
+        "domain"
       ]
     },
     "WorkflowCheckReportRef": {
@@ -35222,6 +35319,32 @@
             "kind": {
               "type": "string",
               "const": "read_cut_expired"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "catalog_expired"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "catalog_item_too_large"
             }
           },
           "required": [
@@ -39479,7 +39602,7 @@
           ]
         },
         {
-          "description": "Commit Session identity and validated initial settings without composing a runtime.\nAn acknowledged identity remains committed when `durability_diagnostic` is present.",
+          "description": "Commit Session identity and validated initial settings. With `submission`,\nstart the initial loading flight and acknowledge creation before it completes.\nAn acknowledged identity remains committed when `durability_diagnostic` is present.",
           "type": "object",
           "properties": {
             "method": {
@@ -39510,75 +39633,12 @@
                   ]
                 },
                 "submission": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/McpDraftTarget"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false,
               "required": [
                 "settings"
-              ]
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ]
-        },
-        {
-          "description": "Start or replace this connection's silent, ephemeral Workspace draft.",
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
-              "const": "mcp/draftPrepare"
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "target": {
-                  "$ref": "#/$defs/McpDraftTarget"
-                },
-                "cwd": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "target",
-                "cwd"
-              ]
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ]
-        },
-        {
-          "description": "Revoke only an exact untransferred draft generation.",
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
-              "const": "mcp/draftCancel"
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "target": {
-                  "$ref": "#/$defs/McpDraftTarget"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "target"
               ]
             }
           },
@@ -42531,12 +42591,12 @@
           ]
         },
         {
-          "description": "The MCP servers and Managed Python packages a Workflow of this scope\ncan choose Tools from, unlisted; or one `source` connected once,\nlisted and closed. Executes no Tool.",
+          "description": "Enumerate sources, read a source snapshot, continue it, or refresh it.\nThis request never executes a Tool.",
           "type": "object",
           "properties": {
             "method": {
               "type": "string",
-              "const": "workflow/toolCatalog"
+              "const": "tools/catalog"
             },
             "params": {
               "type": "object",
@@ -42572,6 +42632,9 @@
                     }
                   ],
                   "default": null
+                },
+                "refresh": {
+                  "type": "boolean"
                 },
                 "expected_scope": {
                   "anyOf": [
@@ -44057,30 +44120,6 @@
         "revision"
       ]
     },
-    "McpDraftTarget": {
-      "description": "An opaque draft identity and monotonically increasing selection generation.\nNative connection identity supplies tab and endpoint isolation.",
-      "type": "object",
-      "properties": {
-        "draft_id": {
-          "type": "string"
-        },
-        "generation": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "maximum": 4294967295
-        },
-        "host_authority": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "draft_id",
-        "generation",
-        "host_authority"
-      ]
-    },
     "EntryReadCut": {
       "description": "An immutable read ends at the final entry of the published transaction.",
       "type": "object",
@@ -44733,7 +44772,7 @@
             "authored": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/SourceToolSelection"
+                  "$ref": "#/$defs/SourcePolicyDocument"
                 },
                 {
                   "type": "null"
@@ -44797,27 +44836,6 @@
             "unit",
             "name",
             "selected"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/McpServerId"
-            },
-            "edit": {
-              "$ref": "#/$defs/PluginToolSelectionEdit"
-            },
-            "unit": {
-              "type": "string",
-              "const": "plugin_tool_selection"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "unit",
-            "id",
-            "edit"
           ]
         },
         {
@@ -45283,70 +45301,6 @@
             "kind",
             "value"
           ]
-        }
-      ]
-    },
-    "PluginToolSelectionEdit": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "raw_tool": {
-              "type": "string"
-            },
-            "selected": {
-              "type": "boolean"
-            },
-            "kind": {
-              "type": "string",
-              "const": "tool"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "raw_tool",
-            "selected"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "all"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "none"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "inherit"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
         }
       ]
     },

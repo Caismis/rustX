@@ -120,7 +120,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-initial-model".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -134,7 +134,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-native-default".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -163,32 +163,14 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         }))),
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("prepare-workspace-draft".into()),
-            call: Method::McpDraftPrepare {
-                target: crate::local_runtime::mcp_drafts::McpDraftTarget { draft_id: "draft-tab-1".into(), generation: 1, host_authority: "host-1".into() },
-                cwd: "/workspace".into(),
-            },
-        })),
-        ProtocolMessage::Request(Box::new(Request {
-            jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("cancel-workspace-draft".into()),
-            call: Method::McpDraftCancel { target: crate::local_runtime::mcp_drafts::McpDraftTarget { draft_id: "draft-tab-1".into(), generation: 1, host_authority: "host-1".into() } },
-        })),
-        ProtocolMessage::Request(Box::new(Request {
-            jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("submit-workspace-draft".into()),
+            id: RequestId::String("first-submission-create".into()),
             call: Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: Vec::new(),
                 settings: crate::local_runtime::session::SessionPersistentState { session_config: None, session_resources: None, cwd: "/workspace".into(), model: None },
-                submission: Some(crate::local_runtime::mcp_drafts::McpDraftTarget { draft_id: "draft-tab-1".into(), generation: 1, host_authority: "host-1".into() }),
+                submission: true,
             },
         })),
-        ProtocolMessage::Response(Response::Success(Box::new(Success {
-            jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("prepare-workspace-draft".into()),
-            result: MethodResult::McpDraftAccepted {},
-        }))),
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("explicit-initialization-retry".into()),
@@ -251,7 +233,6 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             id: RequestId::Integer(291),
             result: MethodResult::Diagnostics {
                 snapshot: crate::app_server::host::ServerDiagnostics {
-                    mcp_drafts: crate::local_runtime::mcp_drafts::McpDraftDiagnostics::default(),
                     lifecycle: crate::app_server::host::ServerLifecycle::Accepting,
                     policy: crate::local_runtime::app_server_policy::AppServerPolicy::default(),
                     loaded: 0,

@@ -184,7 +184,7 @@ export async function startHttpMcpPeer(
   };
 }
 
-/** Workspace drafts have no Session Client. Their live peer is Server-side HTTP. */
+/** A Workspace-authored HTTP source with a gate on catalog discovery. */
 export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal, toolName = 'startup_echo') {
   const peer = await startHttpMcpPeer(signal, undefined, toolName);
   try {

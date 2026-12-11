@@ -1000,13 +1000,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     Method::SessionCreate {
                         input_references: None,
                         dynamic_tools: Vec::new(),
-                        submission: submitted.then(|| {
-                            crate::local_runtime::mcp_drafts::McpDraftTarget {
-                                draft_id: "visibility-regression".into(),
-                                generation: 1,
-                                host_authority: "fixture-host".into(),
-                            }
-                        }),
+                        submission: submitted,
                         settings: SessionPersistentState {
                             cwd,
                             model: None,
@@ -2209,7 +2203,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                 input_references: Some(SessionInputReferences {
                     session_config: Some(source.clone()), session_resources: Some(source.clone()),
                 }),
-                submission: None,
+                submission: false,
                 dynamic_tools: Vec::new(),
             },
         ).await else { panic!("created from exact saved Session inputs"); };

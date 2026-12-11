@@ -56,7 +56,6 @@
   "locale.spec.ts": 11.5,
   "mcp-cold-navigation.spec.ts": 35.2,
   "mcp-editor.spec.ts": 26,
-  "mcp-prewarm.spec.ts": 36,
   "mcp-scope.spec.ts": 8.7,
   "mcp-startup.spec.ts": 30,
   "message-attachments.spec.ts": 14.7,

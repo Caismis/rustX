@@ -159,13 +159,6 @@ impl CapabilityCoordinator {
 
     pub(crate) async fn settle_failed_startup(&self) -> Vec<String> {
         self.cancel_conversation_preparation();
-        let initial = self.inner.initial_mcp.lock().expect("initial MCP").take();
-        if let Some(initial) = initial {
-            let failures = initial.settle().await;
-            if !failures.is_empty() {
-                return failures;
-            }
-        }
         self.retire_current_mcp_runtimes();
         if let Some(lifecycle) = self.preparation_lifecycle() {
             lifecycle.wait_for_no_admissions().await;
