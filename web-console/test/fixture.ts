@@ -1,6 +1,6 @@
 import {credentialSubprotocol} from '../../protocol/app-server/auth';
 import { selectedRevision, revisionSelector } from '../src/app/settings/projection';
-import type { ProductHostWorkspaces } from '../src/workspaces/host';
+import type { ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { TraceDetail } from '../../protocol/app-server/v88';
 import type { AttachmentTarget, MethodResult, Notification, Request, Response, RoutedInteraction, RuntimeClientSnapshot, SessionSummary, ServerCapabilities, ClientReply, ServerMessage } from '../../protocol/app-server/v88';
 import { fixtures } from '../../protocol/app-server/test-support/fixtures';

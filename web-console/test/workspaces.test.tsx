@@ -16,7 +16,7 @@ import { sessionObservation, WorkspaceNavigation } from '../src/workspaces/Works
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { selectShell } from '../src/client/selectors';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, type WorkspaceAuthorityScope } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, type WorkspaceAuthorityScope } from '../shared/workspaces/host';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { Server, endpoint, snapshot, boundedSettings } from './fixture';
 import { cfg3Source } from './cfg3-data';

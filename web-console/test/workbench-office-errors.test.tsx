@@ -1,7 +1,7 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceFile, fileTabView, type WorkbenchCall } from '../src/app/components/WorkbenchFiles';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 import { localeController } from '../src/locale/controller';
 
 afterEach(cleanup);

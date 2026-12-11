@@ -80,7 +80,7 @@ export function appServerArchive(nativeEndpoint: string) {
 
   return (request: IncomingMessage, response: ServerResponse, next: () => void): void => {
     const path = request.url ?? '';
-    if (!ARCHIVE_PATH.test(path) || request.method !== 'GET') return next();
+    if (!ARCHIVE_PATH.test(path) || request.method !== 'GET') { next(); return; }
     if (!requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress)) {
       response.writeHead(403, { Connection: 'close' }).end();
       return;

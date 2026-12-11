@@ -2,7 +2,7 @@ import { useClientSelector, transportSelection, sameValue } from '../../../clien
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import type { AppServerClient } from '../../../client/app-server';
-import type { ProductHostWorkspaces } from '../../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { settingsTargetKey, type SettingsTarget } from '../projection';
 import { configurationSystem, type SessionConfigurationActor, type SettingsTargetActor } from './system';
 import type { UnitTransactionRef } from './settings-target';

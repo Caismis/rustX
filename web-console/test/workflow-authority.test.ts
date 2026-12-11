@@ -17,7 +17,7 @@ import type { AppServerClient } from '../src/client/app-server';
 import { createWorkflowPort, readToolCatalog, WorkflowOperationError } from '../src/app/workflows/port';
 import { createConfigurationPort } from '../src/app/settings/machines/port';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowHostOperation } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowHostOperation } from '../shared/workspaces/host';
 
 interface ObservedRequest { id: string | number; method: string; params: Record<string, unknown> }
 const native = vi.hoisted(() => {

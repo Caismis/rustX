@@ -5,7 +5,7 @@ import { statusSource } from './workflow-fixtures';
 import type { WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary } from '../../protocol/app-server/v88';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { RpcFailure } from '../src/client/errors';
-import { WorkspaceHostError, type WorkflowCommit } from '../src/workspaces/host';
+import { WorkspaceHostError, type WorkflowCommit } from '../shared/workspaces/host';
 import { addNode, deleteNodes, renameNode, setWorkflow } from '../src/app/workflows/document/commands';
 import { blockAt } from '../src/app/workflows/document/model';
 import { blockField, encodeField, fieldText, nodeField, setField, updateField, within } from '../src/app/workflows/document/fields';

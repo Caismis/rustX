@@ -4,7 +4,7 @@ import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { FilePreviewCoordinator, samePreviewSource, type FilePreviewLease, type PreviewSource } from '../client/session-files';
 import { PREVIEW_POLICY } from '../client/preview-policy';
 import type { WorkspaceAuthority } from '../workspaces/authority';
-import type { ProductHostWorkspaces } from '../workspaces/host';
+import type { ProductHostWorkspaces } from '../../shared/workspaces/host';
 import type { PreviewArtifact } from './components/ArtifactPreview';
 import type { PreviewViewState } from '../presentation/right-panel/preview-view-state';
 import { PreviewContentCache } from '../client/preview-content';

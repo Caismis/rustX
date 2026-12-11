@@ -3,7 +3,7 @@ import type { McpProbeOutcome, SourceSettings, SourceTarget } from '../../../../
 import type { AppServerClient } from '../../../client/app-server';
 import { useClientSelector, transportSelection, sameValue } from '../../../client/selectors';
 import type { WorkspaceAssociations } from '../../../workspaces/associations';
-import type { ProductHostWorkspaces } from '../../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { settingsTargetKey, type SettingsTarget } from '../../settings/projection';
 
 const noSubscribe = () => () => {};

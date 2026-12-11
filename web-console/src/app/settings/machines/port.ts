@@ -2,8 +2,8 @@ import { readSourceSettings } from '../../../../../protocol/app-server/source-ob
 import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ClientView } from '../../../client/contracts';
-import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../../../workspaces/host';
-import { WorkspaceHostError } from '../../../workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../../../../shared/workspaces/host';
+import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { applicationScope } from '../projection';
 
 /** One confirmed native mutation and, where the authority owns one, the

@@ -493,6 +493,9 @@
       "treatment": "Split-button presentation adapted: icon main action, narrow chevron menu anchor. Product Host desktop catalog, authority fencing and inline status replace Harness applications, shortcuts and toast. Header simplification: transient gesture feedback replaces persistent opening status and duplicate retry controls.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../shared/workspaces/desktop",
+        "../../../shared/workspaces/endpoint",
+        "../../../shared/workspaces/host",
         "../../client/app-server",
         "../../locale/react",
         "../../locale/translation",
@@ -501,13 +504,10 @@
         "../../presentation/primitives/Toast",
         "../../presentation/primitives/icons",
         "../../workspaces/authority",
-        "../../workspaces/desktop",
-        "../../workspaces/endpoint",
-        "../../workspaces/host",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a252fb48acf05fd8634115cc8778183b29517c612c151b3029f1a174587e3ee3",
+      "local_sha256": "d26b9fd6c55d11c408dec71bb8357810c87aa859532e3cd45a9fca6294b2b6b0",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-open-in-app/src/client/open-failure-toast.tsx",
@@ -993,6 +993,8 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../../../protocol/app-server/random",
+        "../../../shared/workspaces/host",
+        "../../../shared/workspaces/workbench",
         "../../client/preview-policy",
         "../../client/session-files",
         "../../locale/react",
@@ -1009,8 +1011,6 @@
         "../../presentation/primitives/keyboard-composition",
         "../../presentation/right-panel/sidebarRightFlash.module.css",
         "../../presentation/right-panel/workbenchCss",
-        "../../workspaces/host",
-        "../../workspaces/workbench",
         "../changes-review",
         "../workbench-previews",
         "./ChangesReview",
@@ -1026,7 +1026,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "6972a0cbb4763d3406497eddc6fc69d8843314822f098180b06f26f0b9257de0",
+      "local_sha256": "766e2cb8ddb88e40d7685ae8b6249f6083aecd3df16b1c205b3eb4c73a36b339",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1085,6 +1085,8 @@
       "retained_dependencies": [
         "../../../shared/file-observation.ts",
         "../../../shared/file-preview",
+        "../../../shared/workspaces/desktop",
+        "../../../shared/workspaces/workbench",
         "../../client/geometry-source",
         "../../client/preview-content",
         "../../locale/react",
@@ -1101,8 +1103,6 @@
         "../../presentation/right-panel/preview-view-state",
         "../../presentation/right-panel/use-view-scroll",
         "../../presentation/right-panel/workbenchFilesCss",
-        "../../workspaces/desktop",
-        "../../workspaces/workbench",
         "./documents/GeometryDocument",
         "./documents/GeometryLoading",
         "./documents/errors",
@@ -1131,7 +1131,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "bca5519046707410df8efbbcfae0c9ca1aa08d839324a77c2b92ccf5161f56af"
+      "local_sha256": "006b643298c09510a74d457d0302d153b0a9b8fd4a56accd784dc62e51d8f4c0"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1224,9 +1224,9 @@
       "classification": "B",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../shared/workspaces/workbench",
         "../../locale/react",
         "../../presentation/right-panel/workbenchCss",
-        "../../workspaces/workbench",
         "./WorkbenchTerminalTheme",
         "@xterm/addon-fit",
         "@xterm/xterm",
@@ -1237,7 +1237,7 @@
         "Harness resource controller and plugin hooks"
       ],
       "additional_sources": [],
-      "local_sha256": "dcc6b68572b0eb00bc1c7f8faf55dc1849b3e6156b3096e430976ea9ce29048c"
+      "local_sha256": "ba8e758e7a2e5bbda212f2e39f18da392e0b5538c8c2df2e7fa9b04e65ec3bde"
     },
     {
       "upstream": "packages/client/ui-sidebar-terminal/src/client/terminal-theme.ts",
@@ -1957,6 +1957,8 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../../../protocol/app-server/v88",
+        "../../../shared/workspaces/endpoint",
+        "../../../shared/workspaces/host",
         "../../client/app-server",
         "../../client/contracts",
         "../../client/selectors",
@@ -1967,8 +1969,6 @@
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/icons",
         "../../workspaces/authority",
-        "../../workspaces/endpoint",
-        "../../workspaces/host",
         "../agent/AgentComposer",
         "../agent/AgentControls",
         "../composer/ComposerContextStack",
@@ -1987,7 +1987,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "ce4d804c5191b7e39c6d968ccc46b5a917d7bffb9fec7d87524dc16570183a68",
+      "local_sha256": "9480a7a2ba9290d4fc344e6d76290f3eb5ab9ab6d2ce1c889c9ceb3e9ea8fe5e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -2100,13 +2100,13 @@
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
         "../../../../../protocol/app-server/v88",
+        "../../../../shared/workspaces/host",
         "../../../client/app-server",
         "../../../locale/react",
         "../../../presentation/catalog/catalogCss",
         "../../../presentation/primitives/IconPicker",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
-        "../../../workspaces/host",
         "../../settings/SettingsFeedback",
         "../../settings/SettingsScopeMenu",
         "../../settings/forms/bridge",
@@ -2167,7 +2167,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d17225e50ccdcbfb9e522decbb7ed3667107a946eeeaa769e7571d305b67826e"
+      "local_sha256": "2f8ee9d4c1e36b0625c740200113c2d7431b6c81b5262d83ae482632704e85ac"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2325,10 +2325,10 @@
       "treatment": "Adapts the Harness task page to bounded native task discovery, exact Session/node selection and bilingual rustX controls. React rows and virtual measurements share the full native task identity across catalog reordering. Harness Host, Peer, delivery and scheduling authorities are excluded.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../shared/workspaces/host",
         "../../client/app-server",
         "../../locale/react",
         "../../workspaces/authority",
-        "../../workspaces/host",
         "./TaskCreateDialog",
         "./TaskDetail",
         "./copy",
@@ -2352,7 +2352,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "8d6df0760a3ea9bd267861020b13c2a63a6fdd22fada6a7ea3121a8aa66f6297"
+      "local_sha256": "79c3074ac3e1704734fd0dad90cf3ae1ff9121cf77d7974ba4b6d374c743e9d5"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2436,6 +2436,7 @@
       "treatment": "adapted settings cards, scoped selection controls and explicit save footer; native rustX projections and CAS replace Harness settings authority WEB-RESET-03: retained native Save/CAS/reload boundary; session-scoped drafts, read-only card inspections and source scope tabs inside the sole Harness Settings shell. WEB-RESET-03 final integration: draft owner, native read fencing, appearance ownership, card inspections, scope keyboard behavior and native resource inventory. Model identity suggestions include authored definitions without resolving an overlay; Effective exposes native prepared Root capabilities. fence both read success and rejection against newer native authority WEB-13: explicit local/remote Connection section in existing Settings shell; no new Harness source adaptation. Read ordering: a Workspace write-owned reread is ordered by the identity reserved when the write operation is initiated and may replace only a projection older than the newest already accepted, and both the success and the failure of an owning-Workspace lookup are fenced by the Settings navigation epoch and App Server authority revision. Transaction settlement uses the mutation's non-sensitive revision selector, so no authored payload is retained. The displayed Settings section is owned by the Settings navigation machine; the shell holds no section state, and mutation outcomes are projected from the Settings authority actor's mutation region. #392: composes six product pages (General, Models, Agent, Tools & Permissions, Extensions, Advanced) through the navigation machine; diagnostics moved to Advanced and Connection is an Advanced sub-surface. #392 repair: renders the navigation actor's target, page and focus as they are, with no renderer fallback; Connection is reachable only where the navigation target capability admits it, never because a ConnectionController is supplied. #393: the owner, observation lifecycle and Reload live in the fixed header; distinct page icons; a designed pending state for a target with no projection; alerts share the error vocabulary. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. PR #436: the retained workspaces/host import now resolves only to the environment-neutral contract and shared error; the concrete browser adapter and carrier dependency belong to workspaces/http-host, composed by App. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. MCP finite diagnostics: native revision-bound connectivity checks and shared status colors; upstream baseline unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Explicit MCP diagnostics repair: per-definition Test connection actions; passive configuration refresh; existing Workspace catalog retirement invalidates evidence. Upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: Advanced Auto Repair focus beside Connection. #464: Advanced reports the presented Auto Repair receipt from a current authoritative read, so the navigation machine completes a View details inspection only for the exact receipt and source it requested. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Issue #536: permanent primary rail, Home-only secondary sidebar and retained independent Settings page; native ownership and pinned upstream attribution preserved. Combined App Server v80 imports; upstream pin and licenses retained.",
       "upstream_sha256": "e99a8749b502626fcd766cffc7dd07d1434ebf2f62478b2aea57405b5ef56b68",
       "retained_dependencies": [
+        "../../../shared/workspaces/host",
         "../../client/app-server",
         "../../connection/controller",
         "../../locale/react",
@@ -2445,7 +2446,6 @@
         "../../presentation/settings/SettingsRoot",
         "../../presentation/settings/settingsContentCss",
         "../../workspaces/associations",
-        "../../workspaces/host",
         "../appearance",
         "./ConnectionSettings",
         "./ScopeToolbar",
@@ -2483,7 +2483,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1a2821aa4c95bc9bb2a8424c3b2bf1d8bbcb3903a31620a45cc68a54665be0b6"
+      "local_sha256": "54079679735eb0f1c241f5c98230c631e09df9e99df9a054379e44f5ab23954a"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2597,6 +2597,7 @@
       "upstream_sha256": "46f98375c76035f50f80e70090a60396560318b54b3ec83d2d2a659489382e1c",
       "retained_dependencies": [
         "../../../../../protocol/app-server/v88",
+        "../../../../shared/workspaces/host",
         "../../../client/app-server",
         "../../../locale/react",
         "../../../locale/translation",
@@ -2604,7 +2605,6 @@
         "../../../presentation/primitives/icons",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
-        "../../../workspaces/host",
         "../ScopeToolbar",
         "../SettingsFeedback",
         "../WorkspaceFollowGlobal",
@@ -2655,7 +2655,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "2b555ed0d8895b4f1e1d5aee06b580259fcbfbb60bc6e5520339b065ee100727"
+      "local_sha256": "4da8e94306c7adb96a2c229bb9573b6547130cd972b4b2962a6b19da840f3e94"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -6214,6 +6214,8 @@
       "treatment": "adapted grouped/flat navigation, bounded metadata search, capability-gated picker and metadata actions; native and Product Host authority replace Harness controllers; WEB-12 removes ordinary diagnostic counters/lifecycle labels while preserving native controls and authoritative refs; WEB-12 review repair: Sidebar-only selection/close callbacks, native display-title projection and Session-scoped uncertainty. Native authority unchanged. Explicit Sidebar Close all views also releases unlisted/restored browser views without cancelling native work. Issue #406: current App Server v27 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v27 imports; upstream reference unchanged. Issue #433 review repair: consume the shared owner current-demand status instead of aggregating retained historical entries; no new upstream reuse or dependencies. #436 metadata dispatch repair: retain the opened dialog Product Host mutation scope, send it for add/rename/unregister and independently fence display settlement; native Session rename remains separate. #436 contract hardening: bind Sidebar metadata intent capture to the exact catalog that rendered the action, matching the Composer; no new upstream reuse or dependencies. New conversation sidebar: show only the current browser draft, pinned above native sessions, without allocating a native identity; native creation acknowledgement retains ownership. PR #458 navigation ownership: catalog search supersedes preparation/read continuations without revoking committed controls or acquiring route ownership. PR #458 Shell navigation: one XState route owner, independent native lifecycle settlement and read-only Fork history; upstream reference unchanged. Session-list alignment: DSH row/menu/rename geometry and interaction patterns; browser-scoped pin preference, native completed-response Fork and permanent deletion retain rustX ownership. Archive is excluded. Issue #487: client contract, error and first-submission owner import paths only; upstream reference unchanged. Scheduler UI alignment: mandatory App Server v63 imports and native task navigation; original upstream baseline retained. UI experience: silent background association reads; failures retain their existing notice. Issue #536: permanent primary rail, Home-only secondary sidebar and retained independent Settings page; native ownership and pinned upstream attribution preserved. Workspace addition uses rustX Product Host system and in-browser folder pickers.",
       "upstream_sha256": "541bcf73a753b049ca25ade38a6565ddeabc750d8b4098eee4901c6d4a461d09",
       "retained_dependencies": [
+        "../../shared/workspaces/endpoint",
+        "../../shared/workspaces/host",
         "../app/scheduler/copy",
         "../app/scheduler/model",
         "../app/scheduler/schedCss",
@@ -6238,8 +6240,6 @@
         "./RenameSession",
         "./WorkspaceFolderDialog",
         "./associations",
-        "./endpoint",
-        "./host",
         "./session-pins",
         "react"
       ],
@@ -6274,7 +6274,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ba1fedb8ba6975021d6e190946c254f1f76a5f8b9821023a4357293425706b51"
+      "local_sha256": "0fc6575c76979f485736468c4953187e7aa601d743ec740d4bbede40f9e070b7"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -6285,14 +6285,14 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "treatment": "Adapt Harness current-Session/most-recent-Workspace selection to native Session activity and Host-confirmed registration identities. Wait for connected catalog/classification, preserve explicit choices, and use stable Host order when no activity metadata exists. Bounded association metadata retains observed activity across list searches; no upstream Session creation or default-directory initialization is imported. Explicit unsent Workspace preferences are restored after current catalog validation and before native recency; browser/Host preference persistence, durable launcher registration and draft-route restoration remain rustX-owned.",
       "retained_dependencies": [
+        "../../shared/workspaces/endpoint",
         "../client/contracts",
-        "./associations",
-        "./endpoint"
+        "./associations"
       ],
       "excluded_dependencies": [
         "Cordis, Remote, upstream Workspace/Session stores, eager blank Session creation and default-directory initialization"
       ],
-      "local_sha256": "ba64b86ad47a0c93336867aeb782f603f098ac0cfb9aacb241f3bf6ec3cc8606"
+      "local_sha256": "ea551956d644ad488d4911fd98d1f7507c854c5be6406e6dfcebb7624dd68166"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/apply.client.spec.ts",

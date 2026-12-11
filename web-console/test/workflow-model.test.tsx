@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createActor } from 'xstate';
 import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v88';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
-import type { WorkflowCommit } from '../src/workspaces/host';
+import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
 import { exampleSource } from './workflow-fixtures';
 import { type NodeDefinition, type Predicate, type Value } from '../src/app/workflows/document/model';

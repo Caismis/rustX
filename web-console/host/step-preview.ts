@@ -4,7 +4,7 @@ import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, type FilePreviewOperation, type NativeStepPreviewTiming } from '../shared/file-preview.ts';
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
+import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import type { WorkspaceRoot } from './workbench.ts';
 import { descriptorVersion, openPreviewPath, openWorkspaceBytePreview, reopenPreviewPath } from './workspace-preview.ts';
 

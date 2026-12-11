@@ -6,7 +6,7 @@ import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { preferredWorkspace } from '../src/workspaces/preferred';
 import type { AppServerClient } from '../src/client/app-server';
 import type { ClientView } from '../src/client/contracts';
-import { WorkspaceHostError, type ProductHostWorkspaces, type SessionLocation, type WorkspaceCatalog } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces, type SessionLocation, type WorkspaceCatalog } from '../shared/workspaces/host';
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (cause: unknown) => void;

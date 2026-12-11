@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useSelector } from '@xstate/react';
 import type { ExecutionPermissionMode as ApprovalMode, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { PermissionSelect } from '../../presentation/agent/PermissionSelect';
 import { Button } from '../../presentation/primitives/Button';
 import { SettingsActorContext, useSettingsActor, useSettingsTarget } from '../settings/machines/react';

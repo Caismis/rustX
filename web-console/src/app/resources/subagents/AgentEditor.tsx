@@ -20,7 +20,7 @@ import { AgentModelOptions, ModelProfileChoice, type ModelProfiles } from '../..
 import { SettingsNotice } from '../../settings/SettingsFeedback';
 import { SettingsScopeMenu } from '../../settings/SettingsScopeMenu';
 import type { SettingsTarget } from '../../settings/projection';
-import type { ProductHostWorkspaces } from '../../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { extensionEntries } from '../shared/inventory';
 import type { LoadMcpTools } from '../types';
 import { subagentsCss } from './subagentsCss';

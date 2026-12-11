@@ -2,7 +2,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
-import type { DesktopApplication, DesktopAppId, DesktopCatalog, DesktopLaunch } from '../src/workspaces/desktop.ts';
+import type { DesktopApplication, DesktopAppId, DesktopCatalog, DesktopLaunch } from '../shared/workspaces/desktop.ts';
 
 export interface DesktopProcess { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }
 export interface DesktopSystem {

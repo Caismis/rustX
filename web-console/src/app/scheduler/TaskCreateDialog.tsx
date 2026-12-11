@@ -4,8 +4,8 @@ import type { ScheduleTiming, SessionModelConfig, SourceSettings } from '../../.
 import type { AppServerClient } from '../../client/app-server';
 import { sameValue, transportSelection, useClientSelector } from '../../client/selectors';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { ProductHostWorkspaces, WorkspaceCatalog } from '../../workspaces/host';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import type { ProductHostWorkspaces, WorkspaceCatalog } from '../../../shared/workspaces/host';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import { catalogChoices, nextModelSelection } from '../../bindings/model-catalog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

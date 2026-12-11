@@ -38,8 +38,8 @@ export function cfg3Client(handler?: (operation: Request1, source: SourceSetting
 } if ('target' in (operation.params ?? {}) && operation.method.startsWith('configuration/'))
     source.target = (operation as Extract<Request1, {
         method: 'configuration/sourcesRead';
-    }>).params.target; return { type: 'source_settings', projection:boundedSettings(structuredClone(source)) } as never; }); return { client, request, source, effective, get state() { return state; }, publish, host: undefined as import('../src/workspaces/host').ProductHostWorkspaces | undefined }; }
-export function cfg3Host(subject: ReturnType<typeof cfg3Client>): import('../src/workspaces/host').ProductHostWorkspaces {
+    }>).params.target; return { type: 'source_settings', projection:boundedSettings(structuredClone(source)) } as never; }); return { client, request, source, effective, get state() { return state; }, publish, host: undefined as import('../shared/workspaces/host').ProductHostWorkspaces | undefined }; }
+export function cfg3Host(subject: ReturnType<typeof cfg3Client>): import('../shared/workspaces/host').ProductHostWorkspaces {
   const read = async (target: Extract<Request1, {method: 'configuration/sourcesRead'}>['params']['target']) => {
     const { projection } = await subject.client.request({method:'configuration/sourcesRead',params:{target}},'source_settings');
     return materializeSource(projection, async (reference, offset) => (await subject.client.request({method:'configuration/sourceValueRead',params:{target,reference,offset,max_bytes:65536}},'source_value_chunk')).chunk, () => true);
@@ -55,7 +55,7 @@ export function cfg3Host(subject: ReturnType<typeof cfg3Client>): import('../src
       if (operation.kind==='write') {
         const receipt = await subject.client.request({method:'configuration/sourceWrite',params:{target,expected_revision:operation.expected_revision,mutation:operation.mutation}},'sources_written');
         const acknowledgement={target,revision:receipt.revision};
-        let reread: import('../src/workspaces/host').WorkspaceConfigurationReread;
+        let reread: import('../shared/workspaces/host').WorkspaceConfigurationReread;
         try { reread={status:'observed',projection:await read(target)}; } catch(error) { reread={status:'failed',error}; }
         return {kind:'write',commit:{acknowledgement,reread}};
       }

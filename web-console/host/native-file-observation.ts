@@ -1,7 +1,7 @@
 /** Native permission/ownership feed for one committed delivery. The private
  * Product Host credential remains handshake-only and never reaches browsers. */
-import type { DeliveryRead } from '../src/workspaces/host.ts';
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
+import type { DeliveryRead } from '../shared/workspaces/host.ts';
+import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import { NativeFileReadError, validateDeliveryRead } from './file-read.ts';
 import type { SessionFileReference } from '../../protocol/app-server/v88.ts';
 import type { PreviewObservation } from '../shared/file-observation.ts';

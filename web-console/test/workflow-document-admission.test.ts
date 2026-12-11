@@ -4,7 +4,7 @@ import { createWorkflowPort } from '../src/app/workflows/port';
 import { WorkflowAnalysisSession, type AnalysisInput } from '../src/app/workflows/document/analysis';
 import type { AppServerClient } from '../src/client/app-server';
 import { withWorkflowDocument, type WorkflowRequest } from '../../protocol/app-server/workflow-documents';
-import type { ProductHostWorkspaces } from '../src/workspaces/host';
+import type { ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { WorkspaceAuthorityObservation } from '../src/workspaces/authority';
 import { exampleSource } from './workflow-fixtures';
 import type { WorkflowFileDocument } from '../../protocol/app-server/v88';

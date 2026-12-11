@@ -24,7 +24,7 @@ import {
 import type { ConnectionController } from '../../connection/controller';
 import { ConnectionSettings } from './ConnectionSettings';
 import type { WorkspaceAssociations } from '../../workspaces/associations';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { GeneralPage } from './general/GeneralPage';
 import { SettingsFeedback, SettingsNotice } from './SettingsFeedback';
 import { ModelsPage } from './models/ModelsPage';

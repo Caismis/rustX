@@ -7,7 +7,7 @@ import { DeliveryCards } from '../src/app/components/Artifact';
 import { presentedDeliveries } from '../src/bindings/present';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { validateRaster, RASTER_MAX_PIXELS } from '../src/client/raster';
-import { WorkspaceHostError, type DeliveryBytes, type DeliveryRead, type ProductHostWorkspaces } from '../src/workspaces/host';
+import { WorkspaceHostError, type DeliveryBytes, type DeliveryRead, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { DocumentRequest, DocumentResult } from '../shared/documents';
 import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v88';
 import { Server } from './fixture';
