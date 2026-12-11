@@ -211,6 +211,8 @@ impl TraceProjection<'_> {
                 generation: request.generation,
                 system_prompt,
                 predecessor: previous.identity(),
+                input_relation: summary.input_relation,
+                compaction_adoption: summary.compaction_adoption,
                 tool_catalog,
                 context_truncated: context.next_offset.is_some()
                     || context

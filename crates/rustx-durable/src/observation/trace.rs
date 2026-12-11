@@ -18,11 +18,12 @@ pub use bounds::{
 pub use frozen::request_detail as frozen_request_detail;
 pub use frozen::request_outcome as frozen_request_outcome;
 pub use types::{
-    TraceArtifact, TraceCompaction, TraceCompactionOutcome, TraceContentBlock, TraceContextKind,
-    TraceContextPresentation, TraceContextSource, TraceCursor, TraceDetail, TraceFieldKind,
-    TraceFieldSource, TraceGeneration, TraceGenerationTimeline, TraceInputProvenance, TraceKind,
-    TraceLifecycle, TraceLocation, TraceManagedOutput, TraceMessageDetail, TraceMessageRole,
-    TracePage, TraceRecord, TraceRequestDetail, TraceRequestFailure, TraceRequestMessage,
+    TraceArtifact, TraceCompaction, TraceCompactionAdoption, TraceCompactionOutcome,
+    TraceContentBlock, TraceContextKind, TraceContextPresentation, TraceContextSource, TraceCursor,
+    TraceDetail, TraceFieldKind, TraceFieldSource, TraceGeneration, TraceGenerationTimeline,
+    TraceIndependentInputReason, TraceInputProvenance, TraceKind, TraceLifecycle, TraceLocation,
+    TraceManagedOutput, TraceMessageDetail, TraceMessageRole, TracePage, TraceRecord,
+    TraceRequestDetail, TraceRequestFailure, TraceRequestInputRelation, TraceRequestMessage,
     TraceRequestOption, TraceRequestOutcome, TraceRequestPredecessor, TraceRequestSummary,
     TraceState, TraceSystemPromptPresentation, TraceSystemPromptState, TraceTiming, TraceToolCall,
     TraceToolCatalogState, TraceToolDefinition, TraceToolDetail, TraceToolLifecycle,

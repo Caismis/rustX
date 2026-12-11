@@ -18,6 +18,7 @@ enum Reclaimed {
 
 pub struct ConnectionSlot {
     pub connection: Option<Connection>,
+    pub(super) primary_input: Option<std::sync::Arc<super::request::document::CommittedInput>>,
     last_used: Instant,
     reclaimed: Reclaimed,
 }
@@ -25,6 +26,7 @@ impl ConnectionSlot {
     pub fn new(connection: Connection) -> Self {
         Self {
             connection: Some(connection),
+            primary_input: None,
             last_used: Instant::now(),
             reclaimed: Reclaimed::None,
         }

@@ -1,0 +1,496 @@
+use super::*;
+use crate::sqlite::bounded_work_tests::freeze_native_input;
+use crate::sqlite::test_support::{
+    checkpoint_commit_fixture, checkpoint_fixture, progress_request_snapshot, store, user_message,
+};
+use crate::sqlite::{RequestStartFaultOperation, SqliteConversationStore};
+use crate::{
+    CanonicalStore, ConversationStore, ModelTurnStartCommit, ObservationStore, ProjectionStore,
+    RequestStore,
+};
+use chrono::Utc;
+use rustx_types::context::checkpoint::CheckpointMessage;
+use rustx_types::message::types::{AssistantContentBlock, AssistantMessageBlock, MessageBlock};
+use rustx_types::model::input::ModelInputMessage;
+use rustx_types::model::selected_input::{take_hash_work, take_prefix_work};
+use rustx_types::model::structured::{
+    PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
+};
+use rustx_types::model::types::ModelRequest;
+use rustx_types::runtime::identity::{ConversationId, ToolCallId, ToolId};
+use serde_json::{Value, json};
+
+fn snapshot(store: &SqliteConversationStore, attempt: &str, retry: u32) -> RequestSnapshot {
+    progress_request_snapshot(
+        attempt,
+        "1",
+        retry,
+        store.load_head().unwrap().revision,
+        vec![],
+    )
+}
+
+fn selected(store: &SqliteConversationStore, attempt: &str) -> RequestSnapshot {
+    let mut request = snapshot(store, attempt, 0);
+    freeze_native_input(store, &mut request);
+    request
+}
+
+fn start(store: &SqliteConversationStore, request: &RequestSnapshot) -> ModelTurnStartCommit {
+    store
+        .commit_model_turn_start(&[], request, Utc::now())
+        .unwrap()
+}
+
+fn document(store: &SqliteConversationStore, request: &RequestSnapshot) -> Option<Value> {
+    let connection = store.lock().unwrap();
+    let json: Option<String> = connection
+        .query_row(
+            "SELECT content FROM request_documents WHERE key=?1",
+            [request.request_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    json.map(|json| serde_json::from_str(&json).unwrap())
+}
+
+fn relation(store: &SqliteConversationStore, request: &RequestSnapshot) -> Value {
+    document(store, request).unwrap()["summary"]["input_relation"].clone()
+}
+
+fn retry(request: &RequestSnapshot) -> RequestSnapshot {
+    let mut retry = request.clone();
+    retry.identity.retry_number += 1;
+    retry.request_id = retry.identity.request_id();
+    retry.provisional_message_id = retry.identity.provisional_message_id();
+    retry
+}
+
+#[test]
+fn request_input_relation_is_frozen_at_each_primary_start() {
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let first = selected(&store, "first");
+    let first_start = start(&store, &first).started.sequence;
+    assert_eq!(
+        relation(&store, &first),
+        json!({"action":"independent","reason":"first"})
+    );
+
+    store
+        .append_canonical_batch(&[user_message("next", "next")])
+        .unwrap();
+    let second = selected(&store, "second");
+    let second_start = start(&store, &second).started.sequence;
+    assert_eq!(
+        relation(&store, &second),
+        json!({"action":"append","start_ordinal":1})
+    );
+    assert_eq!(
+        document(&store, &second).unwrap()["predecessor"],
+        first.request_id.as_str()
+    );
+
+    assert_eq!(start(&store, &first).started.sequence, first_start);
+    let failed = selected(&store, "rolled-back");
+    store.arm_request_start_fault_script([RequestStartFaultOperation::AfterCompletionInsert]);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &failed, Utc::now())
+            .is_err()
+    );
+    assert!(document(&store, &failed).is_none());
+
+    let retry = retry(&second);
+    let retry_start = start(&store, &retry).started.sequence;
+    assert_eq!(relation(&store, &retry), json!({"action":"reuse"}));
+    assert_eq!(
+        document(&store, &retry).unwrap()["predecessor"],
+        second.request_id.as_str()
+    );
+    assert_eq!(
+        store
+            .observation_request_summary_at(retry_start, retry_start)
+            .unwrap()
+            .unwrap()
+            .input_relation,
+        TraceRequestInputRelation::Reuse
+    );
+    assert!(retry_start > second_start);
+}
+
+#[test]
+fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let conversation = ConversationId::generate();
+    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    store
+        .initialize(&[
+            user_message("a", "a"),
+            user_message("b", "b"),
+            user_message("c", "c"),
+        ])
+        .unwrap();
+    let before = selected(&store, "before");
+    start(&store, &before);
+
+    let mut candidate = checkpoint_fixture(&store, "used-summary", 2, "compressed input");
+    let CheckpointMessage::Derived(summary) = &mut candidate.items[0].message else {
+        panic!("expected Summary")
+    };
+    let ProjectedMessage::User { kind, .. } = &mut summary.message else {
+        panic!("expected Context")
+    };
+    *kind = ProjectedUserKind::CompactionContext;
+    let completed = store
+        .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
+        .unwrap();
+    assert!(document(&store, &before).unwrap()["summary"]["compaction_adoption"].is_null());
+    let abandoned = selected(&store, "abandoned");
+    assert!(document(&store, &abandoned).is_none());
+    store.arm_request_start_fault_script([RequestStartFaultOperation::AfterSnapshotInsert]);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &abandoned, Utc::now())
+            .is_err()
+    );
+    assert!(document(&store, &abandoned).is_none());
+    drop(store);
+
+    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let adopted = selected(&store, "adopted");
+    let started = start(&store, &adopted).started;
+    assert!(started.sequence > completed.completed.sequence);
+    assert_eq!(
+        started.attempt_id.as_ref(),
+        Some(&adopted.identity.attempt_id)
+    );
+    assert_eq!(started.turn_id.as_ref(), Some(&adopted.identity.turn));
+    let adopted_document = document(&store, &adopted).unwrap();
+    assert_eq!(adopted_document["predecessor"], before.request_id.as_str());
+    assert_eq!(
+        adopted_document["summary"]["input_relation"],
+        json!({"action":"independent","reason":"unconfirmed"})
+    );
+    assert_eq!(
+        adopted_document["summary"]["compaction_adoption"],
+        json!({"checkpoint_id":"used-summary","summary_ordinal":0})
+    );
+    assert_eq!(start(&store, &adopted).started.sequence, started.sequence);
+    let retry = retry(&adopted);
+    start(&store, &retry);
+    assert_eq!(relation(&store, &retry), json!({"action":"reuse"}));
+    assert!(document(&store, &retry).unwrap()["summary"]["compaction_adoption"].is_null());
+}
+
+fn freeze_with_headers(store: &SqliteConversationStore, request: &mut RequestSnapshot) {
+    let history = store.projected_history().unwrap();
+    request.history_cut = history.cut;
+    let model = ModelRequest {
+        invocation: request.invocation.clone(),
+        effective_system_prompt: request.effective_system_prompt.clone(),
+        tools: request.tool_definitions.clone(),
+        response_schema: request.response_schema.clone(),
+        messages: history.messages,
+        images: ResolvedImages::new(),
+        response_byte_limit: None,
+        prompt_fallback_authorization: Default::default(),
+        continuation: None,
+        continuation_source: None,
+    };
+    request
+        .freeze_selected_input(store.conversation_id(), &model, &history.input_manifest)
+        .unwrap();
+}
+
+#[test]
+fn exact_headers_separate_visible_data_from_configuration_identity() {
+    use rustx_types::context::assembly::{AcceptedSystemSection, SystemSectionLane};
+    use rustx_types::runtime::identity::{ContextContributorIdentity, NativeContextContributor};
+    use rustx_types::tools::types::ModelToolDefinition;
+
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let mut first = snapshot(&store, "first", 0);
+    first.tool_definitions = vec![ModelToolDefinition {
+        id: ToolId::new("test-tool"),
+        name: "Tool".into(),
+        description: String::new(),
+        input_schema: json!({"type":"number","default":-0.0}).into(),
+    }];
+    freeze_with_headers(&store, &mut first);
+    let first_start = start(&store, &first).started.sequence;
+
+    let mut new_configuration = retry(&first);
+    new_configuration.invocation.model = "other-model".into();
+    new_configuration
+        .system_sections
+        .push(AcceptedSystemSection {
+            lane: SystemSectionLane::WorkspaceInstructions,
+            contributor: ContextContributorIdentity::Native(
+                NativeContextContributor::WorkspaceInstructions,
+            ),
+            content: "different source metadata".into(),
+        });
+    freeze_with_headers(&store, &mut new_configuration);
+    start(&store, &new_configuration);
+    assert_eq!(
+        relation(&store, &new_configuration),
+        json!({"action":"reuse"})
+    );
+
+    let mut new_catalog = retry(&new_configuration);
+    new_catalog.tool_definitions[0].input_schema = json!({"type":"number","default":0.0}).into();
+    freeze_with_headers(&store, &mut new_catalog);
+    let catalog_document = start(&store, &new_catalog);
+    let changed = json!({"action":"independent","reason":"header_changed"});
+    assert_eq!(relation(&store, &new_catalog), changed);
+    let current = store
+        .observation_request_summary_at(
+            catalog_document.started.sequence,
+            catalog_document.started.sequence,
+        )
+        .unwrap()
+        .unwrap();
+    let original = store
+        .observation_request_summary_at(first_start, first_start)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.tools_digest, original.tools_digest);
+
+    let schema = |zero| {
+        PreparedResponseSchema {
+        schema: ResponseSchema::new(
+            "answer".into(),
+            json!({"type":"object","properties":{"value":{"type":"number","enum":[zero]}},"required":["value"],"additionalProperties":false}),
+            128,
+        ).unwrap(),
+        strategy: StructuredOutputStrategy::Prompt,
+    }
+    };
+    let mut new_schema = retry(&new_catalog);
+    new_schema.response_schema = Some(schema(-0.0));
+    freeze_with_headers(&store, &mut new_schema);
+    start(&store, &new_schema);
+    assert_eq!(relation(&store, &new_schema), changed);
+
+    let mut changed_schema = retry(&new_schema);
+    changed_schema.response_schema = Some(schema(0.0));
+    assert_eq!(new_schema.response_schema, changed_schema.response_schema);
+    freeze_with_headers(&store, &mut changed_schema);
+    start(&store, &changed_schema);
+    assert_eq!(relation(&store, &changed_schema), changed);
+    let exact_retry = retry(&changed_schema);
+    start(&store, &exact_retry);
+    assert_eq!(relation(&store, &exact_retry), json!({"action":"reuse"}));
+
+    let mut new_prompt = retry(&exact_retry);
+    new_prompt.effective_system_prompt.push('\n');
+    freeze_with_headers(&store, &mut new_prompt);
+    start(&store, &new_prompt);
+    assert_eq!(relation(&store, &new_prompt), changed);
+}
+
+fn headers() -> InputHeaders {
+    InputHeaders {
+        prompt: [0; 32],
+        catalog: String::new(),
+        response_schema: None,
+    }
+}
+
+fn evidence(request: &RequestSnapshot) -> CommittedInput {
+    CommittedInput {
+        sequence: 1,
+        request_id: request.request_id.clone(),
+        root: request.input.root.clone(),
+        images: Some(request.images.clone()),
+        headers: headers(),
+    }
+}
+
+fn compare(current: &RequestSnapshot, prior: &CommittedInput) -> TraceRequestInputRelation {
+    input_relation(
+        current,
+        &headers(),
+        Some(prior.request_id.as_str()),
+        Some(prior),
+    )
+}
+
+fn projected(manifest: &SelectedInputManifest) -> Vec<String> {
+    manifest
+        .messages()
+        .iter()
+        .map(|message| serde_json::to_string(&message.view().model_visible().unwrap()).unwrap())
+        .collect()
+}
+
+fn assistant(zero: f64) -> ModelInputMessage {
+    ModelInputMessage::Canonical(MessageBlock::Assistant(AssistantMessageBlock {
+        id: MessageId::new("same-id"),
+        aborted: false,
+        content: vec![AssistantContentBlock::ToolCall(
+            rustx_types::tools::types::ToolCall {
+                id: ToolCallId::new("same-call"),
+                tool_id: ToolId::new("same-tool"),
+                name: "Tool".into(),
+                arguments: json!({"zero":zero}),
+                arguments_error: None,
+            },
+        )],
+    }))
+}
+
+#[test]
+fn frozen_prefix_preserves_occurrences_and_rejects_typed_numeric_equality() {
+    use TraceIndependentInputReason::{InputShortened, Unconfirmed};
+    use TraceRequestInputRelation::{Append, Independent, Reuse};
+
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let scope = store.conversation_id();
+    let negative = assistant(-0.0);
+    let positive = assistant(0.0);
+    assert_eq!(negative, positive);
+    let repeated = ModelInputMessage::Canonical(user_message("other-id", "same value"));
+    let mut request = snapshot(&store, "prefix", 0);
+    request.input = SelectedInputManifest::from_messages(scope, [&negative, &repeated]);
+    let previous = evidence(&request);
+    let expected = projected(&request.input);
+    let mut current = request.clone();
+    current.input = SelectedInputManifest::from_messages(scope, [&negative, &repeated]);
+    assert_eq!(compare(&current, &previous), Reuse);
+    assert_eq!(projected(&current.input), expected);
+
+    current.input = current.input.append(scope, &repeated);
+    assert_eq!(compare(&current, &previous), Append { start_ordinal: 2 });
+    let new_content = projected(&current.input);
+    assert_eq!(new_content[..2], expected);
+    assert_eq!(new_content[1], new_content[2]);
+
+    for changed in [[&repeated, &negative], [&positive, &repeated]] {
+        current.input = SelectedInputManifest::from_messages(scope, changed);
+        assert_ne!(projected(&current.input), expected);
+        assert_eq!(
+            compare(&current, &previous),
+            Independent {
+                reason: Unconfirmed
+            }
+        );
+    }
+    current.input = SelectedInputManifest::from_messages(scope, [&negative]);
+    assert_eq!(
+        compare(&current, &previous),
+        Independent {
+            reason: InputShortened
+        }
+    );
+}
+
+#[test]
+fn media_relations_require_shared_bindings_for_every_preceding_image() {
+    use rustx_types::message::content::ImageReference;
+    use rustx_types::message::types::UserContentBlock;
+    use rustx_types::model::images::{FrozenImage, take_decodes};
+    use rustx_types::runtime::identity::ArtifactId;
+
+    fn image_message(id: &ArtifactId) -> ModelInputMessage {
+        let MessageBlock::User(mut message) = user_message(id.as_str(), "image") else {
+            unreachable!()
+        };
+        message
+            .content
+            .push(UserContentBlock::Image(ImageReference {
+                artifact_id: id.clone(),
+                alt: None,
+            }));
+        ModelInputMessage::Canonical(MessageBlock::User(message))
+    }
+
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let scope = store.conversation_id();
+    let old_id = ArtifactId::new("art_00000000-0000-7000-8000-000000000001");
+    let new_id = ArtifactId::new("art_00000000-0000-7000-8000-000000000002");
+    let image: FrozenImage = serde_json::from_value(json!([1, 2, 3])).unwrap();
+    let mut old = snapshot(&store, "old", 0);
+    old.input = SelectedInputManifest::from_messages(scope, [&image_message(&old_id)]);
+    assert_eq!(old.input.messages().media_indices(), vec![0]);
+    old.images.insert(old_id.clone(), image.clone());
+    let previous = evidence(&old);
+    let mut current = old.clone();
+    current.input = current.input.append(scope, &image_message(&new_id));
+    current.images.insert(new_id, image);
+
+    take_decodes();
+    take_hash_work();
+    assert_eq!(
+        compare(&current, &previous),
+        TraceRequestInputRelation::Append { start_ordinal: 1 }
+    );
+    current.images.insert(
+        old_id.clone(),
+        serde_json::from_value(json!([1, 2, 4])).unwrap(),
+    );
+    let unknown = TraceRequestInputRelation::Independent {
+        reason: TraceIndependentInputReason::Unconfirmed,
+    };
+    assert_eq!(compare(&current, &previous), unknown);
+
+    old.images.remove(&old_id);
+    assert_eq!(compare(&current, &evidence(&old)), unknown);
+    assert_eq!(take_decodes(), 0);
+    assert_eq!(take_hash_work(), (0, 0));
+}
+
+#[test]
+fn relation_work_does_not_read_old_bodies_or_rehash_them() {
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let scope = store.conversation_id();
+    let messages: Vec<_> = (0..1024)
+        .map(|index| {
+            ModelInputMessage::Canonical(user_message(&format!("message-{index}"), "history"))
+        })
+        .collect();
+    let mut request = snapshot(&store, "large", 0);
+    request.input = SelectedInputManifest::from_messages(scope, &messages);
+    let previous = evidence(&request);
+    let predecessor = previous.request_id.as_str();
+    let mut next = request.clone();
+    next.input = request.input.append(scope, &messages[0]);
+    take_prefix_work();
+    take_hash_work();
+    assert_eq!(
+        compare(&request, &previous),
+        TraceRequestInputRelation::Reuse
+    );
+    assert_eq!(take_prefix_work(), (1, 0));
+    assert_eq!(take_hash_work(), (0, 0));
+
+    assert_eq!(
+        compare(&next, &previous),
+        TraceRequestInputRelation::Append {
+            start_ordinal: 1024
+        }
+    );
+    let (nodes, leaves) = take_prefix_work();
+    assert!(nodes < 64);
+    assert_eq!(leaves, 0);
+    assert_eq!(take_hash_work(), (0, 0));
+
+    assert_eq!(
+        input_relation(&next, &headers(), Some(predecessor), None),
+        TraceRequestInputRelation::Independent {
+            reason: TraceIndependentInputReason::Unconfirmed
+        }
+    );
+    assert_eq!(take_prefix_work(), (0, 0));
+    assert_eq!(take_hash_work(), (0, 0));
+    println!(
+        "1,024-item prefix: reuse visited 1 node, append visited {nodes} nodes, cold compared 0 nodes. All visited 0 value leaves and hashed 0 bytes."
+    );
+}

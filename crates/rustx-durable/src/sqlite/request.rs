@@ -110,7 +110,7 @@ impl RequestStore for SqliteConversationStore {
                 return Ok(Some((ModelStartCommit {
                     request: verified,
                     admission: None,
-                }, None, false)));
+                }, None, None)));
             }
             if has_request_journal_fact_tx(transaction, &snapshot.request_id)? {
                 if let Some(started) =
@@ -178,7 +178,7 @@ impl RequestStore for SqliteConversationStore {
             // same transaction as the snapshot and the start fact: a failure
             // anywhere below rolls all of it back, so request-scoped context
             // can never become canonical without its request starting.
-            let mut persisted = store.insert_fresh_start_tx(
+            let (mut persisted, input) = store.insert_fresh_start_tx(
                 transaction,
                 &context,
                 &snapshot,
@@ -192,11 +192,15 @@ impl RequestStore for SqliteConversationStore {
             }
             process_death::reach("before:commit_model_turn_start");
             persisted.verified_snapshot = Some(Box::new(snapshot));
-            Ok(Some((ModelStartCommit { request: persisted, admission }, validation, true)))
+            Ok(Some((ModelStartCommit { request: persisted, admission }, validation, Some(input))))
         })?;
-        let Some((result, validation, fresh)) = result else {
+        let Some((result, validation, fresh_input)) = result else {
             return Ok(None);
         };
+        let fresh = fresh_input.is_some();
+        if let Some(input) = fresh_input {
+            input.publish(&self.conn);
+        }
         if let Some(validation) = validation {
             validation.after_commit();
         }
@@ -649,14 +653,15 @@ impl SqliteConversationStore {
     /// `ModelRequestStarted` event, and the sequence binding (Issue #12,
     /// M9b).
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Atomic start transition with independently authenticated immutable bindings.
-    pub fn insert_fresh_start_tx(
+    fn insert_fresh_start_tx(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
         admission_epoch: u64,
-    ) -> Result<crate::ModelTurnStartCommit, ConversationStoreError> {
+    ) -> Result<(crate::ModelTurnStartCommit, document::CommittedInput), ConversationStoreError>
+    {
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::BeforeContextAppend) {
             return Err(storage(
@@ -700,23 +705,25 @@ impl SqliteConversationStore {
         let retry_message_id =
             reading::attempt_prompt(transaction, &snapshot.identity.attempt_id, through)?;
         let input_json = document::encode_input(snapshot)?;
-        let (json, configuration) =
-            configuration::persist(transaction, snapshot, input_json.len())?;
+        let configuration = configuration::persist(transaction, snapshot, input_json.len())?;
+        let json = &configuration.json;
         // The document and the matching start position commit together.
         let start_sequence = sequence_from_i64(
             tail.through
                 .checked_add(1)
                 .ok_or_else(|| storage("event sequence exhausted"))?,
         )?;
-        let document = document::freeze(
+        let (document, input_evidence) = document::freeze(
             transaction,
-            &self.conversation_id,
+            self,
             tail.next_position,
+            start_sequence,
             snapshot,
-            &json,
+            &configuration,
             &input_json,
             retry_message_id.as_ref(),
         )?;
+        let configuration = &configuration.documents;
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterSnapshotInsert) {
             return Err(storage(
@@ -747,7 +754,7 @@ impl SqliteConversationStore {
             ));
         } // Validate the original stored R and its immutable C dependencies once,
         // after insertion (including any native SQLite trigger effects).
-        validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
+        validate_fresh_input_binding(transaction, snapshot, &document, configuration)?;
         let input =
             if warm && self.conn.history_cache.epoch.load(Ordering::Acquire) == admission_epoch {
                 None
@@ -755,7 +762,7 @@ impl SqliteConversationStore {
                 Some(reconstruct_request_start_reference(
                     transaction,
                     &event,
-                    Some(&json),
+                    Some(json),
                 )?)
             };
         let validated_epoch = self.conn.history_cache.epoch.load(Ordering::Acquire);
@@ -857,12 +864,12 @@ impl SqliteConversationStore {
         // The binding was validated after its insertion above. Only a custom SQL
         // program run by a later write in this transaction could change it.
         if !(trigger_free && self.conn.event_guard.can_prepare(transaction)?) {
-            validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
+            validate_fresh_input_binding(transaction, snapshot, &document, configuration)?;
         }
         if self.conn.history_cache.epoch.load(Ordering::Acquire) != validated_epoch {
-            reconstruct_request_start_reference(transaction, &result.started, Some(&json))?;
+            reconstruct_request_start_reference(transaction, &result.started, Some(json))?;
         }
-        Ok(result)
+        Ok((result, input_evidence))
     }
     pub fn insert_contribution_emissions_tx(
         &self,

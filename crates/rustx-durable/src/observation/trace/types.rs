@@ -279,6 +279,30 @@ pub enum TraceRequestPredecessor {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TraceRequestInputRelation {
+    Reuse,
+    Append { start_ordinal: u32 },
+    Independent { reason: TraceIndependentInputReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceIndependentInputReason {
+    First,
+    HeaderChanged,
+    InputShortened,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceCompactionAdoption {
+    pub checkpoint_id: rustx_types::runtime::identity::CheckpointId,
+    pub summary_ordinal: u32,
+}
+
 /// Complete frozen Tool definitions are compared before any display bounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -431,6 +455,8 @@ pub struct TraceRequestSummary {
     /// browser never compares request details to discover a prompt change.
     pub system_prompt: TraceSystemPromptPresentation,
     pub predecessor: TraceRequestPredecessor,
+    pub input_relation: TraceRequestInputRelation,
+    pub compaction_adoption: Option<TraceCompactionAdoption>,
     pub tool_catalog: TraceToolCatalogState,
     /// Canonical request Context this exact request introduced, in the order
     /// frozen by `RequestSnapshot.request_context_ids`. A retry or recovery
