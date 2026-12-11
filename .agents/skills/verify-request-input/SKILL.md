@@ -9,13 +9,13 @@ A Trace entry belongs to the primary request that committed its start. Its compl
 
 ## Reproduce the checks
 
-Run from the repository root. Set `TLC_JAR` to the local `tla2tools.jar` and `LEAN_BIN` to the Lean 4.19.0 executable. `verify.py` uses a temporary directory for both tools and the mutations.
+Run from the repository root. Set `TLC_JAR` to the local `tla2tools.jar` and `LEAN_BIN` to the Lean 4.19.0 executable.
 
 ```sh
 python3 .agents/skills/verify-request-input/verify.py
 ```
 
-[verification.txt](artifacts/verification.txt) records the tool revisions, jar checksum, state counts, counterexample paths and theorem axiom audit. This package was checked against the product at `693a429bb`. It is independent of the external reference evidence and the FinalSettlement model.
+[verification.txt](artifacts/verification.txt) records the tool revisions, jar checksum, state counts, counterexample paths and theorem axiom audit.
 
 To reproduce the lifecycle diagram, set `STATECHART` to pstack's `skills/pstack/statechart/scripts/statechart` executable. The recorded run used pstack `43009e013b84e2a40fab2841d293bec884afe943`. The smaller `Chart.cfg` selects one start so the chart can show the adoption boundary. Java TLC uses `RequestInput.cfg` for the larger safety and liveness check.
 
@@ -28,7 +28,7 @@ diff artifacts/chart.mmd "$chart_dir/chart.mmd"
 diff artifacts/report.md "$chart_dir/report.md"
 ```
 
-Run the implementation regressions serially from the repository root. The `conformance` target also needs the repository's provider-emulator and native test prerequisites. The cost assertions use test-only counters. `--nocapture` prints the measured relation visits.
+Run the implementation regressions serially from the repository root. The `conformance` target also needs the repository's provider-emulator and native test prerequisites.
 
 ```sh
 export CARGO_TARGET_DIR=/tmp/rustx-trajectory-target CARGO_BUILD_JOBS=2
@@ -92,5 +92,3 @@ The same-Attempt fixture holds the foreground tool and admits a background summa
 `RequestInput.cfg` explores two owners, up to three starts, one installable checkpoint and one appendable tail. Preparation can be cancelled. Reopening drops cached evidence. The `PreparedResolves` property assumes weak fairness of commit-or-cancel while a preparation stays pending. Removing this assumption admits a run that stutters with a pending request. Discarded or merely ready work need never be used. The model assumes the Context Engine has accepted any checkpoint that reaches `Install`. Coverage validation, storage-engine transaction internals and provider scheduling are outside the model.
 
 `RequestInput.lean` proves soundness for arbitrary finite occurrence lists. A header identity denotes its exact visible value. An immutable item key with its frozen media binding determines its normalized content. These are obligations of the freeze and reader implementations. Lack of a reusable prefix can yield `unconfirmed` even if the values happen to be equal. The replay theorem takes complete, correctly sourced material as a premise. Separate lemmas cover missing prior content and incomplete current reads. Pixel layout, transport encoding and hash collision resistance are outside the proof.
-
-For a changed contract, update the matching property and its negative witness. For a changed implementation, run the paired Rust regression and inspect the counterexample before refreshing the recorded evidence.

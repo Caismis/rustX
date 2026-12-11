@@ -393,8 +393,10 @@ impl InputNode {
         }
     }
 
-    /// Check media-bearing values only if the existing metrics cover this root.
-    pub(super) fn cached_media_all(&self, check: &impl Fn(&ModelInputMessage) -> bool) -> bool {
+    pub(super) fn cached_metrics_confirm_all_media(
+        &self,
+        check: &impl Fn(&ModelInputMessage) -> bool,
+    ) -> bool {
         let Some(metrics) = self.metrics.get() else {
             return false;
         };
@@ -404,7 +406,8 @@ impl InputNode {
         match &self.kind {
             InputNodeKind::Leaf(_) => self.actual.as_deref().is_some_and(check),
             InputNodeKind::Branch { left, right } => {
-                left.cached_media_all(check) && right.cached_media_all(check)
+                left.cached_metrics_confirm_all_media(check)
+                    && right.cached_metrics_confirm_all_media(check)
             }
         }
     }

@@ -1,4 +1,3 @@
-//! Allowlisted fields for the lazy frozen request inspection reader.
 pub const REQUEST_FIELD_COUNT: u64 = 27;
 use super::types::{TraceInputContinuation, TraceInputHeader, TraceResponseSchema};
 use super::{TraceRequestDetail, TraceRequestPredecessor, TraceText};

@@ -1,5 +1,3 @@
-//! Trace display types and the allowlisted frozen request encoding.
-
 pub use types::TraceContributionPresentation;
 pub mod bounds;
 pub mod content;

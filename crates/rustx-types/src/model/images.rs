@@ -48,7 +48,7 @@ pub fn preserves_frozen_bindings(
     }
     let unchanged = |id: &ArtifactId| previous.contains_key(id) || !current.contains_key(id);
     preceding.is_none_or(|root| {
-        root.cached_media_all(&|message| {
+        root.cached_metrics_confirm_all_media(&|message| {
             match message.view() {
         ModelMessageView::User(content) => content.iter().all(|block| {
             !matches!(block, UserContentBlock::Image(image) if !unchanged(&image.artifact_id))
