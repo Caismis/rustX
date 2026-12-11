@@ -1,0 +1,652 @@
+{
+  "identity": {
+    "revision": "c09d7d6453b153b0d28f9eb0cd168dc2afa05541",
+    "source_dirty": true,
+    "source_changes": [
+      "M benchmarks/mcp/README.md",
+      " M benchmarks/mcp/fixture.py",
+      " M benchmarks/mcp/run.py",
+      "?? benchmarks/mcp/catalog_probe.py",
+      "?? benchmarks/mcp/process_profile.py"
+    ],
+    "cargo_lock_sha256": "c01b3a101f77f4f4e58000932167fbba12abf229465a4ac44f0f2d2aa6ddd870",
+    "binary_sha256": "8bb6ad8168ec0595065cf9d3d4f10fab8e4dc51b20d01412cbf7851acae42a1f",
+    "binary_bytes": 490264976,
+    "protocol_version": 89,
+    "companions": {
+      "workflow-renderer": {
+        "sha256": "26d102aa244deef53e0c8ae81bc3e6f528e45ecbe7fcd13e2fb1a5ecaf5bc546",
+        "bytes": 25292480
+      },
+      "interactive-supervisor": {
+        "sha256": "506483cb59dd9b3360cac1211dd0a8421563c7aa02a98f565168ec10b14f5d36",
+        "bytes": 2051824
+      },
+      "bash-supervisor": {
+        "sha256": "411f12bd9387c835d75ba34183b009b6a3c0e516b9f8b4f36bace41ec029e2fa",
+        "bytes": 1736392
+      },
+      "rustx-code-mode-worker": {
+        "sha256": "d2070b45b8648b81f09341bc17e007ced07aa153864ac54f0b0086716f7efc8e",
+        "bytes": 4294320
+      },
+      "rustx-execution-client": {
+        "sha256": "192dd95e67120126c49cf0063e7ef4bc78b0d7d4492995cfb2f120fa738852c7",
+        "bytes": 126347792
+      }
+    }
+  },
+  "requests": [
+    {
+      "operation": "enumerate",
+      "begin_ns": 2104141848520700,
+      "end_ns": 2104141856128441,
+      "bytes": 173,
+      "next_offset": null,
+      "sources": [
+        {
+          "source_id": "fixture",
+          "state": "pending",
+          "tools": []
+        },
+        {
+          "source_id": "spare",
+          "state": "pending",
+          "tools": []
+        }
+      ],
+      "peer_calls_at_completion": {}
+    },
+    {
+      "operation": "cold-fixture",
+      "begin_ns": 2104141884591124,
+      "end_ns": 2104141957127346,
+      "bytes": 261747,
+      "next_offset": 49,
+      "sources": [
+        {
+          "source_id": "fixture",
+          "state": "listed",
+          "tools": [
+            "lookup",
+            "unused_00",
+            "unused_01",
+            "unused_02",
+            "unused_03",
+            "unused_04",
+            "unused_05",
+            "unused_06",
+            "unused_07",
+            "unused_08",
+            "unused_09",
+            "unused_10",
+            "unused_11",
+            "unused_12",
+            "unused_13",
+            "unused_14",
+            "unused_15",
+            "unused_16",
+            "unused_17",
+            "unused_18",
+            "unused_19",
+            "unused_20",
+            "unused_21",
+            "unused_22",
+            "unused_23",
+            "unused_24",
+            "unused_25",
+            "unused_26",
+            "unused_27",
+            "unused_28",
+            "unused_29",
+            "unused_30",
+            "unused_31",
+            "unused_32",
+            "unused_33",
+            "unused_34",
+            "unused_35",
+            "unused_36",
+            "unused_37",
+            "unused_38",
+            "unused_39",
+            "unused_40",
+            "unused_41",
+            "unused_42",
+            "unused_43",
+            "unused_44",
+            "unused_45",
+            "unused_46",
+            "unused_47"
+          ]
+        }
+      ],
+      "peer_calls_at_completion": {
+        "server/discover": 2,
+        "initialize": 2,
+        "notifications/initialized": 2,
+        "tools/list": 9
+      }
+    },
+    {
+      "operation": "warm-fixture",
+      "begin_ns": 2104141957638232,
+      "end_ns": 2104141982268071,
+      "bytes": 261747,
+      "next_offset": 49,
+      "sources": [
+        {
+          "source_id": "fixture",
+          "state": "listed",
+          "tools": [
+            "lookup",
+            "unused_00",
+            "unused_01",
+            "unused_02",
+            "unused_03",
+            "unused_04",
+            "unused_05",
+            "unused_06",
+            "unused_07",
+            "unused_08",
+            "unused_09",
+            "unused_10",
+            "unused_11",
+            "unused_12",
+            "unused_13",
+            "unused_14",
+            "unused_15",
+            "unused_16",
+            "unused_17",
+            "unused_18",
+            "unused_19",
+            "unused_20",
+            "unused_21",
+            "unused_22",
+            "unused_23",
+            "unused_24",
+            "unused_25",
+            "unused_26",
+            "unused_27",
+            "unused_28",
+            "unused_29",
+            "unused_30",
+            "unused_31",
+            "unused_32",
+            "unused_33",
+            "unused_34",
+            "unused_35",
+            "unused_36",
+            "unused_37",
+            "unused_38",
+            "unused_39",
+            "unused_40",
+            "unused_41",
+            "unused_42",
+            "unused_43",
+            "unused_44",
+            "unused_45",
+            "unused_46",
+            "unused_47"
+          ]
+        }
+      ],
+      "peer_calls_at_completion": {
+        "server/discover": 2,
+        "initialize": 2,
+        "notifications/initialized": 2,
+        "tools/list": 9
+      }
+    },
+    {
+      "operation": "continue-fixture",
+      "begin_ns": 2104141982864786,
+      "end_ns": 2104141991867154,
+      "bytes": 80218,
+      "next_offset": null,
+      "sources": [
+        {
+          "source_id": "fixture",
+          "state": "listed",
+          "tools": [
+            "unused_48",
+            "unused_49",
+            "unused_50",
+            "unused_51",
+            "unused_52",
+            "unused_53",
+            "unused_54",
+            "unused_55",
+            "unused_56",
+            "unused_57",
+            "unused_58",
+            "unused_59",
+            "unused_60",
+            "unused_61",
+            "unused_62"
+          ]
+        }
+      ],
+      "peer_calls_at_completion": {
+        "server/discover": 2,
+        "initialize": 2,
+        "notifications/initialized": 2,
+        "tools/list": 9
+      }
+    },
+    {
+      "operation": "slow-spare",
+      "begin_ns": 2104141858935096,
+      "end_ns": 2104141997053322,
+      "bytes": 5516,
+      "next_offset": null,
+      "sources": [
+        {
+          "source_id": "spare",
+          "state": "listed",
+          "tools": [
+            "spare_lookup"
+          ]
+        }
+      ],
+      "peer_calls_at_completion": {
+        "server/discover": 2,
+        "initialize": 2,
+        "notifications/initialized": 2,
+        "tools/list": 9
+      }
+    }
+  ],
+  "processes": [
+    {
+      "pid": 2896940,
+      "spawned_ns": 2104141771196729,
+      "listening_ns": 2104141814181354,
+      "initialized_ns": 2104141841515467,
+      "ready_process_tree": {
+        "pid": 2896940,
+        "name": "rustx",
+        "exe": "rustx",
+        "rss_kib": 133812,
+        "peak_rss_kib": 133812,
+        "children": [
+          {
+            "pid": 2896965,
+            "name": "interactive-sup",
+            "exe": null,
+            "rss_kib": 2980,
+            "peak_rss_kib": 2980,
+            "children": [
+              {
+                "pid": 2896966,
+                "name": "bwrap",
+                "exe": "bwrap",
+                "rss_kib": 2028,
+                "peak_rss_kib": 2028,
+                "children": [
+                  {
+                    "pid": 2896967,
+                    "name": "rustx-execution",
+                    "exe": "rustx-execution-client",
+                    "rss_kib": 29824,
+                    "peak_rss_kib": 29824,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "pid": 2896969,
+                "name": "interactive-sup",
+                "exe": "interactive-supervisor",
+                "rss_kib": 2768,
+                "peak_rss_kib": 2768,
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      "pre_shutdown_process_tree": {
+        "pid": 2896940,
+        "name": "rustx",
+        "exe": "rustx",
+        "rss_kib": 157092,
+        "peak_rss_kib": 157092,
+        "children": [
+          {
+            "pid": 2896965,
+            "name": "interactive-sup",
+            "exe": null,
+            "rss_kib": 2980,
+            "peak_rss_kib": 2980,
+            "children": [
+              {
+                "pid": 2896966,
+                "name": "bwrap",
+                "exe": "bwrap",
+                "rss_kib": 2028,
+                "peak_rss_kib": 2028,
+                "children": [
+                  {
+                    "pid": 2896967,
+                    "name": "rustx-execution",
+                    "exe": "rustx-execution-client",
+                    "rss_kib": 33948,
+                    "peak_rss_kib": 33948,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "pid": 2896969,
+                "name": "interactive-sup",
+                "exe": "interactive-supervisor",
+                "rss_kib": 2768,
+                "peak_rss_kib": 2768,
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      "shutdown_requested_ns": 2104141998910655,
+      "exit_code": 0,
+      "exited_ns": 2104142018421115,
+      "reaped_child_cpu_ms": {
+        "user": 174.436,
+        "system": 37.29
+      },
+      "stderr_tail": "rustx app-server protocol v89 (runtime-client v93)\nrustx app-server listening ws://127.0.0.1:37171\nrustx app-server: Draining; new semantic admission closed"
+    }
+  ],
+  "error": null,
+  "spare_released_ns": 2104141992103735,
+  "resident_sessions_after": [],
+  "wire_events": [
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141882189438,
+      "source": "spare",
+      "method": "server/discover",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53672
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141883094765,
+      "source": "spare",
+      "method": "initialize",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53672
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141883112535,
+      "source": "spare",
+      "method": "initialize",
+      "bytes": 148,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141883729091,
+      "source": "spare",
+      "method": "notifications/initialized",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53672
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141884443087,
+      "source": "spare",
+      "method": "tools/list",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53672
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141908982196,
+      "source": "fixture",
+      "method": "server/discover",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141909750343,
+      "source": "fixture",
+      "method": "initialize",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141909768480,
+      "source": "fixture",
+      "method": "initialize",
+      "bytes": 150,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141910424837,
+      "source": "fixture",
+      "method": "notifications/initialized",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141911051721,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": null,
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141911214454,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42536,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141913230725,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "8",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141913330612,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141915166123,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "16",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141915263489,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141917136141,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "24",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141917231381,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141919136520,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "32",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141919227089,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141921231555,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "40",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141921323179,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141923021622,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "48",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141923113149,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42543,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_request",
+      "ns": 2104141924862251,
+      "source": "fixture",
+      "method": "tools/list",
+      "cursor": "56",
+      "tool": null,
+      "arguments": null,
+      "peer_port": 53684
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141924951439,
+      "source": "fixture",
+      "method": "tools/list",
+      "bytes": 42525,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    },
+    {
+      "phase": null,
+      "event": "mcp_response",
+      "ns": 2104141992245611,
+      "source": "spare",
+      "method": "tools/list",
+      "bytes": 5361,
+      "structured_bytes": null,
+      "structured_sha256": null,
+      "key": null
+    }
+  ]
+}

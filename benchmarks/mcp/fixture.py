@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
@@ -92,14 +93,17 @@ def code_result(message, task):
     field = "discovery" if task in ("sources", "api") else "answer"
     match = re.search(r'\{\s*"' + field + r'"\s*:', content)
     require(match, f"missing Code Mode {field}: {content[:400]!r}")
-    decoded, end = json.JSONDecoder().raw_decode(content[match.start():])
+    decoded, _ = json.JSONDecoder().raw_decode(content[match.start():])
     if task == "sources":
-        require(all(f'"{name}"' in content[match.start():match.start() + end]
-                    for name in ("fixture", "spare")), "sources() omitted an authorized source")
-        return "sources"
+        items = decoded[field]["items"]
+        require({item["source"] for item in items} == {"fixture", "spare"}
+                and all(item["state"] == "unbound" for item in items), f"wrong cold sources(): {items}")
+        return decoded[field]
     if task == "api":
-        require('"lookup"' in content and '"key"' in content, "api() did not surface the lookup schema")
-        return "api"
+        api = decoded[field]
+        require(api["reference"] == {"source": "fixture", "tool": "lookup"}
+                and api["inputSchema"] == tool("lookup")["inputSchema"], f"wrong api() declaration: {api}")
+        return api
     return decoded[field]
 
 
@@ -139,6 +143,10 @@ class Journal:
     def begin(self, label, task, mode):
         with self.lock:
             self.active = (label, task, mode)
+
+    def end(self):
+        with self.lock:
+            self.active = None
 
     def record(self, kind, **details):
         with self.lock:
@@ -207,11 +215,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(202)
             return
         elif method == "tools/list":
+            if self.server.before_list:
+                self.server.before_list(source)
             names = (["lookup", *(f"unused_{i:02}" for i in range(self.server.catalog_tools - 1))]
                      if source == "fixture" else ["spare_lookup"])
             cursor = int(params.get("cursor") or 0)
             require(cursor % PAGE_WIDTH == 0 and 0 <= cursor < len(names), f"invalid cursor {cursor}")
-            result = {"tools": [tool(name) for name in names[cursor:cursor + PAGE_WIDTH]]}
+            tools = [tool(name) for name in names[cursor:cursor + PAGE_WIDTH]]
+            for entry in tools:
+                entry["description"] += self.server.description_padding
+            result = {"tools": tools}
             if cursor + PAGE_WIDTH < len(names):
                 result["nextCursor"] = str(cursor + PAGE_WIDTH)
         elif method == "tools/call":
@@ -229,7 +242,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(f"unexpected MCP method {method}")
         wire = encode({"jsonrpc": "2.0", "id": body["id"], "result": result})
         journal.record("mcp_response", source=source, method=method, bytes=len(wire),
-                       structured_bytes=len(encode(value)) if method == "tools/call" else None)
+                       structured_bytes=len(encode(value)) if method == "tools/call" else None,
+                       structured_sha256=sha256(encode(value)).hexdigest() if method == "tools/call" else None,
+                       key=key if method == "tools/call" else None)
         self.reply(200, wire)
 
     def provider(self, body, size):
@@ -252,7 +267,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             authorized = {"lookup", "spare_lookup", *(f"unused_{i:02}" for i in range(self.server.catalog_tools - 1))}
             require("code_mode" not in names and authorized <= set(names), f"incomplete Direct schema {names}")
-        journal.record("model_request", model_requests_bytes=size, schema_bytes=len(encode(schema)),
+        schema_bytes = encode(schema)
+        journal.record("model_request", model_requests_bytes=size, schema_bytes=len(schema_bytes),
+                       schema_sha256=sha256(encode(sorted(schema, key=lambda row: row["function"]["name"]))).hexdigest(),
                        tool_names=names, result_count=len(results),
                        result_bytes=[len(encode(result["content"])) for result in results],
                        result_content_bytes=[len(result["content"].encode())
@@ -260,6 +277,9 @@ class Handler(BaseHTTPRequestHandler):
         calls, answer = model_reply(task, mode, results)
         require(all(name in names for name, _ in calls), f"provider selected absent tool: {names}")
         if not calls:
+            if task in ("sources", "api"):
+                journal.record("model_discovery_result", decoded=answer, decoded_bytes=len(encode(answer)))
+                answer = task
             require(answer == EXPECTED[task], f"wrong answer for {task}: {answer!r}")
         prior_calls = sum(len(msg.get("tool_calls") or []) for msg in messages[latest_user + 1:])
         delta = {"role": "assistant"}
@@ -293,12 +313,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fixture(catalog_tools, timeout):
+def fixture(catalog_tools, timeout, *, description_padding="", before_list=None):
     # A single controlled HTTP fixture, in a sibling thread of the driver.
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.journal = Journal()
     server.catalog_tools = catalog_tools
     server.timeout_seconds = timeout
+    server.description_padding = description_padding
+    server.before_list = before_list
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:

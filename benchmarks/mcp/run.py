@@ -13,11 +13,12 @@ import os
 from pathlib import Path
 import platform
 import re
+from resource import RUSAGE_CHILDREN, getrusage
 import signal
 import statistics
 import subprocess
 import tempfile
-from time import monotonic_ns
+from time import monotonic_ns, time_ns
 
 import websockets
 
@@ -45,7 +46,8 @@ def identity(binary, source):
     version = int(re.search(r"APP_SERVER_PROTOCOL_VERSION: u16 = (\d+)", protocol)[1])
     companions = [*(binary.parent / name for name in ("workflow-renderer", "interactive-supervisor", "bash-supervisor")),
                   *sorted(binary.parent.glob("rustx-*"))]
-    return {"revision": revision, "source_dirty": bool(status), "binary_sha256": sha256(binary),
+    return {"revision": revision, "source_dirty": bool(status), "source_changes": status.splitlines(),
+            "cargo_lock_sha256": sha256(Path(source) / "Cargo.lock"), "binary_sha256": sha256(binary),
             "binary_bytes": binary.stat().st_size, "protocol_version": version,
             "companions": {path.name: {"sha256": sha256(path), "bytes": path.stat().st_size}
                            for path in companions if path.is_file() and os.access(path, os.X_OK)}}
@@ -157,19 +159,41 @@ async def stop(process, timeout):
 
 
 @asynccontextmanager
-async def app_server(binary, root, version, timeout, evidence):
+async def connection(endpoint, version, timeout):
+    bearer = base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip("=")
+    async with websockets.connect(endpoint, compression=None, max_size=1024 * 1024, max_queue=32,
+                                  open_timeout=timeout, close_timeout=1,
+                                  subprotocols=[f"rustx.app-server.v{version}", f"rustx-token.{bearer}"]) as ws:
+        client = Client(ws, timeout)
+        initialized = await client.call("initialize", {
+            "protocol_version": version, "client": {"name": "mcp-benchmark", "version": "1"},
+            "presentation": {"images": False, "questionnaires": False, "reviews": False}})
+        require(initialized["type"] == "initialized", f"App Server initialize: {initialized}")
+        yield client
+
+
+@asynccontextmanager
+async def app_server(binary, root, version, timeout, evidence, trace_dir=None):
     environment = os.environ.copy()
     for key in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "RUST_LOG"):
         environment.pop(key, None)
     environment.update(HOME=str(root / "home"), RUSTX_MCP_BENCH_KEY="fixture", TOKIO_WORKER_THREADS="4")
+    command = [str(binary), "app-server", "--listen", "ws://127.0.0.1:0", "--config", str(root / "rustx.toml"),
+               "--runtime-root", str(root / "runtime"), "--token-file", str(root / "token"),
+               "--local-session-root", str(root / "workspace")]
+    if trace_dir:
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        trace = trace_dir / f"server-{len(evidence) + 1}.trace"
+        command = ["strace", "-D", "-f", "-ttt", "-T", "-e", "trace=execve,wait4,waitid,exit_group",
+                   "-o", str(trace), *command]
+    before_cpu = getrusage(RUSAGE_CHILDREN)
     spawned_ns = monotonic_ns()
     process = await asyncio.create_subprocess_exec(
-        str(binary), "app-server", "--listen", "ws://127.0.0.1:0", "--config", str(root / "rustx.toml"),
-        "--runtime-root", str(root / "runtime"), "--token-file", str(root / "token"),
-        "--local-session-root", str(root / "workspace"), cwd=root, env=environment,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        *command, cwd=root, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE, start_new_session=True)
     measured = {"pid": process.pid, "spawned_ns": spawned_ns}
+    if trace_dir:
+        measured["process_trace"] = str(trace.relative_to(trace_dir.parent))
     evidence.append(measured)
     drain = None
     log_path = root / f"server-{process.pid}.stderr"
@@ -181,23 +205,23 @@ async def app_server(binary, root, version, timeout, evidence):
         try:
             endpoint, measured["listening_ns"] = await start_endpoint(process, log, timeout)
             drain = asyncio.create_task(capture())
-            bearer = base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip("=")
-            async with websockets.connect(endpoint, compression=None, max_size=1024 * 1024, max_queue=32,
-                                          open_timeout=timeout, close_timeout=1,
-                                          subprotocols=[f"rustx.app-server.v{version}", f"rustx-token.{bearer}"]) as ws:
-                client = Client(ws, timeout)
-                initialized = await client.call("initialize", {
-                    "protocol_version": version, "client": {"name": "mcp-benchmark", "version": "1"},
-                    "presentation": {"images": False, "questionnaires": False, "reviews": False}})
-                require(initialized["type"] == "initialized", f"App Server initialize: {initialized}")
+            async with connection(endpoint, version, timeout) as client:
+                client.endpoint = endpoint
+                measured["initialized_ns"] = monotonic_ns()
                 measured["initialized_ns"] = monotonic_ns()
                 measured["ready_process_tree"] = process_snapshot(process.pid)
                 yield client
         finally:
             measured["pre_shutdown_process_tree"] = process_snapshot(process.pid)
             try:
+                measured["shutdown_requested_ns"] = monotonic_ns()
                 measured["exit_code"] = await stop(process, timeout)
                 measured["exited_ns"] = monotonic_ns()
+                after_cpu = getrusage(RUSAGE_CHILDREN)
+                measured["reaped_child_cpu_ms"] = {
+                    "user": (after_cpu.ru_utime - before_cpu.ru_utime) * 1000,
+                    "system": (after_cpu.ru_stime - before_cpu.ru_stime) * 1000,
+                }
             finally:
                 if drain:
                     await asyncio.wait_for(drain, 3)
@@ -296,6 +320,7 @@ async def phase(client, journal, collected, workspace, label, task, mode, thread
     resident = await residency(client, thread)
     require(resident and resident["incarnation"], "attached Conversation has no native incarnation")
     row["incarnation"] = resident["incarnation"]
+    journal.end()
     return row, target
 
 
@@ -309,6 +334,7 @@ def times(row, events, mode, catalog_tools):
     finishes = [event for event in events if event["event"] == "mcp_response" and event["method"] == "tools/call"]
     expected = {"unused": 1, "serial": 4 if mode == "direct" else 2}.get(task, 2)
     require(len(requests) == len(first_chunks) == expected, f"expected {expected} model requests for {task}")
+    require(len({request["schema_sha256"] for request in requests}) == 1, f"model schema changed during {task}")
     require(first_chunks[-1]["answer"] == EXPECTED[task], f"incorrect {task} result")
     keys = [event["arguments"]["key"] for event in calls]
     require(Counter(keys) == Counter(KEYS[task]) and len(calls) == len(finishes), f"physical {task} calls: {keys}")
@@ -336,12 +362,20 @@ def times(row, events, mode, catalog_tools):
     for event in sorted(calls + finishes, key=lambda event: event["ns"]):
         active += 1 if event["event"] == "mcp_request" else -1
         overlap = max(overlap, active)
+    result_bytes = sum(requests[-1]["result_bytes"])
     response = {"model_requests": len(requests), "first_model_tool_count": len(requests[0]["tool_names"]),
                 "peak_peer_business_requests_in_flight": overlap,
-                "first_model_schema_bytes": requests[0]["schema_bytes"], "top_level_calls": outer_calls,
+                "first_model_schema_bytes": requests[0]["schema_bytes"],
+                "first_model_schema_sha256": requests[0]["schema_sha256"],
+                "first_model_schema_estimated_tokens": (requests[0]["schema_bytes"] + 3) // 4,
+                "top_level_calls": outer_calls,
                 "mcp_calls": len(calls), "mcp_call_keys": keys, "mcp_peer_requests": per_source,
                 "mcp_business_structured_bytes": sum(event["structured_bytes"] for event in finishes),
-                "last_result_message_bytes": sum(requests[-1]["result_bytes"]), "answer": first_chunks[-1]["answer"]}
+                "mcp_payload_sha256_by_key": {event["key"]: event["structured_sha256"] for event in finishes},
+                "last_result_message_bytes": result_bytes,
+                "last_result_message_estimated_tokens": (result_bytes + 3) // 4,
+                "all_request_result_message_bytes": sum(sum(request["result_bytes"]) for request in requests),
+                "answer": first_chunks[-1]["answer"]}
     row["counts"] = response
     row["duration_ms"] = {name: (until - start) / 1e6 for name, start, until in (
         ("resume", marks["resume_begin"], marks["attached"]),
@@ -350,6 +384,8 @@ def times(row, events, mode, catalog_tools):
         ("send_to_first_model_request", marks["send"], requests[0]["ns"]),
         ("phase_to_first_model_chunk", marks["begin"], first_chunks[0]["ns"]),
         ("phase_to_first_model_text_chunk", marks["begin"], first_chunks[-1]["ns"]),
+        ("first_model_request_to_chunk", requests[0]["ns"], first_chunks[0]["ns"]),
+        ("final_model_text_chunk_to_settle", first_chunks[-1]["ns"], marks["settled"]),
         ("send_to_settle", marks["send"], marks["settled"]),
         ("phase_to_settle", marks["begin"], marks["settled"]),
         *((name, marks["begin"], observed[0]["ns"]) for name, observed in
@@ -359,14 +395,19 @@ def times(row, events, mode, catalog_tools):
         row["duration_ms"]["first_outer_dispatch_to_api_result_model_request"] = (requests[1]["ns"] - first_chunks[0]["ns"]) / 1e6
 
 
-async def trial(side, mode, binary, binary_id, catalog_tools, timeout, row):
+async def trial(side, mode, binary, binary_id, catalog_tools, timeout, row, trace_dir):
     version = binary_id["protocol_version"]
     phases, processes = row["phases"], row["processes"]
+    row["clock_anchor_ns"] = {"monotonic": monotonic_ns(), "wall": time_ns()}
     with tempfile.TemporaryDirectory(prefix="rustx-mcp-bench-") as work, fixture(catalog_tools, timeout) as (url, journal):
         root = Path(work)
         workspace = configure(root, url, side, mode)
+
+        def serve():
+            return app_server(binary, root, version, timeout, processes, trace_dir)
+
         try:
-            async with app_server(binary, root, version, timeout, processes) as client:
+            async with serve() as client:
                 await phase(client, journal, phases, workspace, "cold-small", "small", mode)
                 warm, attachment = await phase(client, journal, phases, workspace, "warm-small", "small", mode)
                 row["reload_eviction"] = await evict(client, attachment)
@@ -375,21 +416,25 @@ async def trial(side, mode, binary, binary_id, catalog_tools, timeout, row):
                 require(reload["incarnation"] != warm["incarnation"], "reload reused the original incarnation")
                 await phase(client, journal, phases, workspace, "warm-serial", "serial", mode)
                 await phase(client, journal, phases, workspace, "warm-parallel", "parallel", mode)
-            async with app_server(binary, root, version, timeout, processes) as client:
+            async with serve() as client:
                 require(await residency(client, warm["conversation_id"]) is None, "replacement server started resident")
                 await phase(client, journal, phases, workspace, "restart-small", "small", mode, warm["conversation_id"])
             if mode == "code_mode":
-                async with app_server(binary, root, version, timeout, processes) as client:
-                    await phase(client, journal, phases, workspace, "cold-unused", "unused", mode)
-                    await phase(client, journal, phases, workspace, "cold-sources", "sources", mode)
-                    await phase(client, journal, phases, workspace, "cold-api", "api", mode)
+                for task in ("unused", "sources", "api"):
+                    async with serve() as client:
+                        await phase(client, journal, phases, workspace, f"cold-{task}", task, mode)
         finally:
             row["wire_events"] = journal.snapshot()
         require(len({process["pid"] for process in processes}) == len(processes), "expected separate server processes")
         for sample in phases:
+            row["validation_phase"] = sample["phase"]
             events = [event for event in row["wire_events"] if event["phase"] == sample["phase"]]
             times(sample, events, mode, catalog_tools)
+        del row["validation_phase"]
         require(not any(event["event"] == "fixture_error" for event in row["wire_events"]), "fixture recorded an error")
+        require(not any(event["phase"] is None for event in row["wire_events"]), "fixture traffic without a Conversation")
+        require(len({sample["counts"]["first_model_schema_sha256"] for sample in phases}) == 1,
+                "model schema changed between turns with the same tool selection")
 
 
 def summarize(trials):
@@ -421,7 +466,13 @@ async def main(args):
         identities["new"] = identity(binary, args.new_source)
         sides.extend([("new", "direct", binary), ("new", "code_mode", binary)])
     output = args.output.resolve()
+    toolchain = {name: subprocess.check_output([name, "-Vv"], text=True, timeout=10).strip()
+                 for name in ("rustc", "cargo")}
+    build_env = {name: os.environ.get(name) for name in ("CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "RUST_TEST_THREADS",
+                                                       "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")}
     report = {"identities": identities, "requested_repetitions": args.samples, "timeout_s": args.timeout,
+              "process_tracing": bool(args.trace_processes), "measurement_toolchain": toolchain,
+              "build_environment_declared": build_env,
               "build_profile_declared": args.profile, "fixture_tools": {"fixture": args.catalog_tools, "spare": 1},
               "fixture_parallel_minimum_service_ms": PARALLEL_SERVICE_SECONDS * 1000,
               "harness_sha256": {path.name: sha256(path) for path in
@@ -431,16 +482,20 @@ async def main(args):
                        "python": platform.python_version(), "websockets": websockets.__version__},
               "trials": []}
     for repetition in range(1, args.samples + 1):
-        for side, mode, binary in sides:
+        shift = (repetition - 1) % len(sides)
+        for side, mode, binary in sides[shift:] + sides[:shift]:
             row = {"repetition": repetition, "side": side, "mode": mode, "load_before": os.getloadavg(),
                    "processes": [], "phases": [], "error": None}
             report["trials"].append(row)
             try:
                 # A bounded total window in addition to individual RPC and shutdown deadlines.
+                trace_dir = (args.trace_processes.resolve() / f"{repetition}-{side}-{mode}"
+                             if args.trace_processes else None)
                 async with asyncio.timeout(args.timeout * 12):
-                    await trial(side, mode, binary, identities[side], args.catalog_tools, args.timeout, row)
+                    await trial(side, mode, binary, identities[side], args.catalog_tools, args.timeout, row, trace_dir)
             except Exception as error:
                 row["error"] = f"{type(error).__name__}: {error}"
+                row["last_started_phase"] = row["phases"][-1]["phase"] if row["phases"] else None
             row["load_after"] = os.getloadavg()
             report["failed_trials"] = sum(row["error"] is not None for row in report["trials"])
             report["summary_ms"] = summarize(report["trials"])
@@ -459,7 +514,8 @@ if __name__ == "__main__":
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--timeout", type=int, default=30, help="seconds per RPC, settlement, or shutdown")
     parser.add_argument("--catalog-tools", type=int, default=16, help="number of tools published by the used source")
-    parser.add_argument("--profile", default="debug --locked --all-features", help="declared build flags for both sides")
+    parser.add_argument("--profile", default="dev --locked --all-features", help="declared build flags for both sides")
+    parser.add_argument("--trace-processes", type=Path, help="separate Linux strace diagnostic, excluded from timing comparisons")
     args = parser.parse_args()
     if args.samples < 1 or not 3 <= args.timeout <= 120 or not 2 <= args.catalog_tools <= 64:
         parser.error("need samples >= 1, a 3–120 second timeout, and 2–64 catalog tools")
