@@ -18,7 +18,7 @@ import type {
 import type { PresentationState } from "../presentation/state.ts";
 import { pageDeliveries, type DeliveryLocation, type DeliveryPage, type DeliveryRecord } from "../presentation/deliveries.ts";
 import type { AppServerClient } from "./client.ts";
-import type { RuntimeClientCheckpoint } from "../../../protocol/app-server/v89.ts";
+import type { CheckpointPage, CheckpointReadCut, RuntimeClientCheckpoint } from "../../../protocol/app-server/v89.ts";
 import type { SurfaceRevision, SessionUserMessageBoundaryObservation } from "../protocol/app-server.ts";
 
 
@@ -416,9 +416,11 @@ export class SessionReaders {
       value:async(page,item,offset)=>(await this.#port.call('conversation/checkpointValueRead',{target,agent_id:null,cut:page.read_cut,domain:page.domain,item_offset:Number(item.offset),path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk};
   }
   /** Read a finite native domain page without loading deferred item bodies. */
-  async observationPage(domain:string,offset=0,previous?:import('../../../protocol/app-server/v89.ts').CheckpointPage,owned:()=>boolean=()=>true,limit=32) {
+  async observationPage(domain:string,offset=0,from?:CheckpointPage|CheckpointReadCut,owned:()=>boolean=()=>true,limit=32) {
     const source=this.observationCollections.find(row=>row.frontier.domain===domain),inspection=source?.inspection;
-    const cut=previous?.read_cut??source?.cut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch(),target=this.#port.target();
+    const previous=from && 'read_cut' in from ? from : undefined;
+    const selectedCut=from && 'read_cut' in from ? from.read_cut : from;
+    const cut=selectedCut??source?.cut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch(),target=this.#port.target();
     if(!cut||!owned()||!Number.isSafeInteger(offset)||offset<0||previous&&previous.domain!==domain)throw new Error('Invalid observation page ownership.');
     const {page}=await this.#port.call('conversation/checkpointPage',{target,agent_id:null,cut,domain,offset,limit},'checkpoint_page');
     if(this.#port.released()||this.#port.serverClosed()||epoch!==this.#port.epoch()||!owned()||inspection&&this.#currentTraceInspection()!==inspection||page.domain!==domain||page.cursor!==cut.revision||readEvidence(page.read_cut)!==readEvidence(cut)||page.items.length>limit)throw new Error('Observation page was replaced.');

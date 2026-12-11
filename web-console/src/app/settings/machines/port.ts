@@ -78,8 +78,13 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
   host: () => ProductHostWorkspaces | undefined;
   identified: () => void;
 }): ConfigurationPort {
+  const { authorityRevision } = client.getSnapshot();
   let observedMcp: SourceSettings['user_mcp'] | undefined;
   const catalogCommitted = (expected: string, mutation: SourceMutation) => {
+    // A late receipt still settles its transaction. Catalog invalidation belongs
+    // to the native authority that committed the write.
+    const current = client.getSnapshot();
+    if ((current.endpoint ?? '') !== endpoint || current.authorityRevision !== authorityRevision) return;
     if (mutation.kind === 'mcp' && observedMcp?.revision === expected && mutation.authored) {
       const previous = observedMcp.authored?.[mutation.id];
       // The successful CAS confirms the credentials this edit retained. Keep
