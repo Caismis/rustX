@@ -4,8 +4,21 @@ No rustX operation, interaction lifetime, or Tool behavior is simulated here.
 """
 import json
 from pathlib import Path
+
 from fake_provider.scenario import (
-    OPENAI_CHAT_COMPLETIONS, Expect, Finish, Gate, HttpError, Raw, Scenario, Step, Stream, Text, ToolCall, Usage,
+    OPENAI_CHAT_COMPLETIONS,
+    Expect,
+    Finish,
+    Gate,
+    HttpError,
+    Raw,
+    RawResponse,
+    Scenario,
+    Step,
+    Stream,
+    Text,
+    ToolCall,
+    Usage,
 )
 from fake_provider.scenarios.conformance import summary_json
 
@@ -236,6 +249,7 @@ SCENARIOS["web_upload_conformance"] = web_upload_conformance
 def web_workflow_conformance() -> Scenario:
     # Reuse the native conformance script, including its child-admission gate.
     from dataclasses import replace
+
     from .conformance import workflow_output
     return Scenario("web_workflow_conformance", *(
         replace(step, expect=replace(step.expect, model="console-model"))
@@ -491,6 +505,7 @@ SCENARIOS["web_compaction"] = web_compaction
 def web_stop() -> Scenario:
     """Provider gates cover real cancellation before/during output and Tools."""
     import hashlib
+
     from fake_provider.scenario import Reasoning
 
     long_body = "\n".join(f"Record {index:04d}: {hashlib.sha256(str(index).encode()).hexdigest()}" for index in range(512))
@@ -614,13 +629,28 @@ SCENARIOS["web_model_deletion"] = web_model_deletion
 
 
 def web_timeout_retry() -> Scenario:
-    expected = Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model")
+    def expected(prompt: str) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(prompt,))
+
+    partial = "Partial answer before the idle timeout."
+    recover = expected("Timeout and recover")
+    exhausted = expected("Exhaust retries")
+    rate_limited = expected("Wait for the provider")
+    stop = expected("Stop during retry")
     timeout = HttpError(408, {"error": {"message": "Fixture model response timeout", "type": "timeout"}})
     return Scenario("web_timeout_retry",
-        Step(expected, timeout),
-        Step(expected, Stream(Gate("retry-started"), Text("Recovered after timeout."), Finish())),
-        Step(expected, timeout),
-        Step(expected, Stream(Gate("stop-retry"), Text("Late retry output must stay hidden."), Finish()), allow_disconnect=True))
+        Step(recover, Stream(Text(partial), Gate("timeout-partial")), allow_disconnect=True),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                    body_contains=("Timeout and recover",), body_excludes=(partial,)),
+             Stream(Gate("retry-started"), Text("Recovered after timeout."), Finish())),
+        *(Step(exhausted, HttpError(503, {"error": {"message": f"Fixture service unavailable {i}."}}))
+          for i in range(1, 5)),
+        Step(rate_limited, RawResponse(status=429,
+            headers={"Content-Type": "application/json", "Retry-After": "6"},
+            script=(Raw(b'{"error":{"message":"Fixture rate limit.","type":"rate_limit_error"}}'),))),
+        Step(rate_limited, Stream(Gate("retry-after-started"), Text("Recovered after rate limit."), Finish())),
+        Step(stop, timeout),
+        Step(stop, Stream(Gate("stop-retry"), Text("Late retry output must stay hidden."), Finish()), allow_disconnect=True))
 
 SCENARIOS["web_timeout_retry"] = web_timeout_retry
 
