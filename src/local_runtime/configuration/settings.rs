@@ -2024,7 +2024,7 @@ impl UserConfigManager {
     pub(in crate::local_runtime) fn invalidate_mcp_catalog(
         &self,
         target: &SourceTarget,
-        id: &McpServerId,
+        id: &crate::runtime::identity::McpServerId,
     ) {
         crate::tools::mcp::catalog_store::invalidate_definition(
             self.runtime_root(),

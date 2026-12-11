@@ -1,7 +1,7 @@
 //! Live catalog validation belongs to one stable, conversation-owned connection.
 
 use super::{McpConnection, McpConnectionGeneration};
-use crate::tools::mcp::catalog_store::CatalogPublication;
+use crate::tools::mcp::catalog_store::{CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpError};
 use std::sync::{Arc, Mutex};
 
@@ -192,10 +192,9 @@ impl McpConnection {
             Ok(Arc::new(tools))
         });
         if let (Some(ticket), Ok(catalog)) = (observation, &result) {
-            ticket.publish(
-                transport.runtime().metadata_snapshot(catalog.clone()),
-                || context.is_some_and(|context| context.cancellation().is_cancelled()),
-            );
+            ticket.publish(McpCatalogSnapshot::new(catalog.clone()), || {
+                context.is_some_and(|context| context.cancellation().is_cancelled())
+            });
         }
         // One invocation's cancellation is not a terminal directory outcome
         // for other callers. Server outcomes remain authoritative for this

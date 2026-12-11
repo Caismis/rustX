@@ -165,7 +165,7 @@ impl McpProbeRegistry {
                     (Err(O::ListFailed), None)
                 } else {
                     (
-                        discovered.map(|discovery| runtime.metadata_snapshot(Arc::new(discovery))),
+                        discovered.map(|discovery| McpCatalogSnapshot::new(Arc::new(discovery))),
                         None,
                     )
                 }
@@ -376,8 +376,7 @@ async fn probe_query(
                 .await?
             {
                 Ok(snapshot) if query.is_some() => {
-                    let redactions = binding.with_connection_redactions(&id);
-                    match tools_inventory((*snapshot.discovery).clone(), &redactions.credentials) {
+                    match tools_inventory((*snapshot.discovery).clone()) {
                         Ok(page) => (McpProbeOutcome::Reachable, Some(page)),
                         Err(_) => (McpProbeOutcome::ListFailed, None),
                     }

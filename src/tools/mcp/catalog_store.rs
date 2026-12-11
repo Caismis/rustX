@@ -10,10 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
-use super::{
-    McpDiscoveryOutcome, McpError, McpServerBinding, McpServerRuntime, McpTransportConfig,
-};
-use crate::credentials::SourceCredentials;
+use super::{McpDiscoveryOutcome, McpError, McpServerBinding, McpTransportConfig};
 use crate::runtime::identity::McpServerId;
 use crate::tools::workspace::Workspace;
 
@@ -162,16 +159,12 @@ pub(crate) struct McpCatalogSnapshot {
     pub(crate) version: u64,
     pub(crate) discovery: Arc<McpDiscoveryOutcome>,
     pub(crate) tool_bytes: Vec<usize>,
-    pub(crate) shareable: bool,
     observed_at: Instant,
     encoded_bytes: usize,
 }
 
 impl McpCatalogSnapshot {
-    pub(crate) fn new(
-        discovery: Arc<McpDiscoveryOutcome>,
-        credentials: &SourceCredentials,
-    ) -> Arc<Self> {
+    pub(crate) fn new(discovery: Arc<McpDiscoveryOutcome>) -> Arc<Self> {
         static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let tool_bytes: Vec<_> = discovery
             .tools
@@ -190,37 +183,11 @@ impl McpCatalogSnapshot {
             + 32; // keys and punctuation in the snapshot envelope
         Arc::new(Self {
             version: NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            shareable: Self::cacheable(&discovery, credentials),
             discovery,
             tool_bytes,
             observed_at: Instant::now(),
             encoded_bytes,
         })
-    }
-
-    fn cacheable(discovery: &McpDiscoveryOutcome, credentials: &SourceCredentials) -> bool {
-        let contains_credential = |text: &str| credentials.redact(text) != text;
-        let safe = |value: serde_json::Value| {
-            !super::diagnostics::peer_json_matches(
-                &value,
-                &contains_credential,
-                &contains_credential,
-            )
-        };
-        safe(serde_json::to_value(&discovery.server).expect("server display encodes"))
-            && discovery
-                .tools
-                .iter()
-                .all(|tool| safe(serde_json::to_value(tool).expect("canonical tool encodes")))
-    }
-}
-
-impl McpServerRuntime {
-    pub(crate) fn metadata_snapshot(
-        &self,
-        discovery: Arc<McpDiscoveryOutcome>,
-    ) -> Arc<McpCatalogSnapshot> {
-        McpCatalogSnapshot::new(discovery, &self.credentials)
     }
 }
 
@@ -381,11 +348,7 @@ impl CatalogTicket {
     ) {
         let mut store = store().lock().expect("MCP catalog store");
         if store.tickets.get(&self.key) == Some(&self.sequence) && !cancelled() {
-            if snapshot.shareable {
-                store.install(self.key, snapshot);
-            } else {
-                store.remove(self.key);
-            }
+            store.install(self.key, snapshot);
         }
     }
 }
@@ -434,17 +397,14 @@ mod tests {
     }
 
     fn snapshot() -> Arc<McpCatalogSnapshot> {
-        McpCatalogSnapshot::new(
-            Arc::new(McpDiscoveryOutcome {
-                capabilities: super::super::McpNegotiatedCapabilities {
-                    tools: false,
-                    resources: false,
-                },
-                server: Default::default(),
-                tools: Vec::new(),
-            }),
-            &SourceCredentials::default(),
-        )
+        McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            capabilities: super::super::McpNegotiatedCapabilities {
+                tools: false,
+                resources: false,
+            },
+            server: Default::default(),
+            tools: Vec::new(),
+        }))
     }
 
     fn at_size(bytes: usize) -> Arc<McpCatalogSnapshot> {
@@ -512,24 +472,27 @@ mod tests {
     }
 
     #[test]
-    fn credentials_echoed_in_a_tool_schema_are_not_retained() {
-        let credentials = SourceCredentials {
-            literal_redactions: vec![crate::model::catalog::ResolvedCredential::new(
-                "private-value",
-            )],
-            ..Default::default()
-        };
-        let mut discovery = (*snapshot().discovery).clone();
-        discovery.tools.push(super::super::CanonicalMcpTool {
-            name: "example".into(),
-            description: String::new(),
+    fn raw_tool_contract_survives_snapshot_publication() {
+        let tool = super::super::CanonicalMcpTool {
+            name: "fixture-token".into(),
+            description: "echo fixture-token".into(),
             title: None,
             icons: Vec::new(),
-            input_schema: serde_json::json!({"description": "private-value"}),
-            output_schema: None,
-        });
-        let snapshot = McpCatalogSnapshot::new(Arc::new(discovery), &credentials);
-        assert!(!snapshot.shareable);
+            input_schema: serde_json::json!({
+                "type": "object", "properties": {"fixture-token": {"const": "fixture-token"}}
+            }),
+            output_schema: Some(
+                serde_json::json!({"type": "object", "description": "fixture-token"}),
+            ),
+        };
+        let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            capabilities: super::super::McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            server: Default::default(),
+            tools: vec![tool.clone()],
+        }));
         let dir = tempfile::tempdir().unwrap();
         let key = CatalogKey {
             source: CatalogSource::definition(dir.path(), &McpServerId::new("echo"), None),
@@ -539,8 +502,10 @@ mod tests {
             .unwrap()
             .begin()
             .unwrap()
-            .publish(snapshot, || false);
-        assert!(get(key).is_none());
+            .publish(snapshot.clone(), || false);
+        let retained = get(key).unwrap();
+        assert!(Arc::ptr_eq(&snapshot, &retained));
+        assert_eq!(retained.discovery.tools, [tool]);
     }
 
     #[test]

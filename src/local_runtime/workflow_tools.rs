@@ -379,13 +379,13 @@ impl SessionRuntimeManager {
                 .tool_catalog(read, prepare, verify)
                 .await?
             {
-                Ok(snapshot) if snapshot.shareable => {
+                Ok(snapshot) => {
                     let retained = key
                         .and_then(catalog_store::get)
                         .is_some_and(|current| current.version == snapshot.version);
                     page(state, &snapshot, domain.filter(|_| retained), None)
                 }
-                Ok(_) | Err(McpProbeOutcome::ListFailed) => {
+                Err(McpProbeOutcome::ListFailed) => {
                     state.state = WorkflowToolSourceState::ListFailed;
                     Ok(single(state))
                 }
@@ -594,7 +594,7 @@ mod tests {
                 })
                 .collect(),
         };
-        McpCatalogSnapshot::new(Arc::new(discovery), &Default::default())
+        McpCatalogSnapshot::new(Arc::new(discovery))
     }
 
     fn source() -> WorkflowToolSource {

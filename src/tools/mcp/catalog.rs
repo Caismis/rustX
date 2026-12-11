@@ -141,7 +141,7 @@ impl McpServerRuntime {
         kind: CatalogKind,
     ) -> Result<CatalogPage, McpError> {
         if kind == CatalogKind::Tools {
-            return tools_inventory(self.discover().await?, &self.credentials);
+            return tools_inventory(self.discover().await?);
         }
         let _gate = self.call_gate.read().await;
         if self.closed.load(Ordering::Acquire) || self.unusable_reason().is_some() {
@@ -222,7 +222,7 @@ impl McpServerRuntime {
             }
             cursor = Some(next);
         }
-        project_catalog(&mut page, &self.credentials)?;
+        redact_resource_inventory(&mut page, &self.credentials);
         if !rustx_bounded_file::json_fits(&page, 65_536) {
             return Err(McpError::Discovery(
                 "redacted MCP inventory exceeds bounds".into(),
@@ -233,14 +233,13 @@ impl McpServerRuntime {
 }
 pub(crate) fn tools_inventory(
     discovery: super::McpDiscoveryOutcome,
-    credentials: &crate::credentials::SourceCredentials,
 ) -> Result<CatalogPage, McpError> {
     if !discovery.capabilities.tools {
         return Err(McpError::Unsupported(
             "MCP catalog capability unavailable".into(),
         ));
     }
-    let mut page = CatalogPage {
+    let page = CatalogPage {
         capabilities: discovery.capabilities,
         kind: CatalogKind::Tools,
         server: Some(discovery.server),
@@ -248,27 +247,16 @@ pub(crate) fn tools_inventory(
         resources: Vec::new(),
         templates: Vec::new(),
     };
-    project_catalog(&mut page, credentials)?;
     if !rustx_bounded_file::json_fits(&page, 65_536) {
         return Err(McpError::Discovery("MCP inventory exceeds bounds".into()));
     }
     Ok(page)
 }
 
-// Preserve the diagnostic surface's credential projection.
-fn project_catalog(
+fn redact_resource_inventory(
     page: &mut CatalogPage,
     credentials: &crate::credentials::SourceCredentials,
-) -> Result<(), McpError> {
-    for tool in &mut page.tools {
-        tool.name = credentials.redact(&tool.name);
-        tool.description = credentials.redact(&tool.description);
-        super::diagnostics::redact_schema(&mut tool.input_schema, credentials);
-        if let Some(schema) = &mut tool.output_schema {
-            super::diagnostics::redact_schema(schema, credentials);
-        }
-        super::diagnostics::check_tool_client_grants(tool, credentials)?;
-    }
+) {
     for resource in &mut page.resources {
         resource.uri = credentials.redact(&resource.uri);
         resource.name = credentials.redact(&resource.name);
@@ -281,7 +269,6 @@ fn project_catalog(
         redact_optional(&mut template.description, credentials);
         redact_optional(&mut template.mime_type, credentials);
     }
-    Ok(())
 }
 fn redact_optional(
     value: &mut Option<String>,
@@ -294,305 +281,39 @@ fn redact_optional(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn catalog_inventory_projection_preserves_schema_grammar_and_redacts_peer_data() {
-        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
-        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
+    fn tools_inventory_preserves_the_exact_decoded_contract() {
+        use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpNegotiatedCapabilities};
         use serde_json::json;
 
-        let mut credentials = SourceCredentials {
-            client_owned: true,
-            templates: std::collections::BTreeMap::from([
-                (
-                    "TOKEN".into(),
-                    EnvironmentReference::from_name("TOKEN".into()),
-                ),
-                (
-                    "NUMBER".into(),
-                    EnvironmentReference::from_name("NUMBER".into()),
-                ),
-            ]),
-            ..Default::default()
-        };
-        credentials.capture(CredentialSnapshot::new([
-            ("TOKEN".into(), "object".into()),
-            ("NUMBER".into(), "10".into()),
-        ]));
-        credentials.resolve().unwrap();
-        let schema = json!({
-            "type": "object", "maxItems": 10,
-            "properties": {
-                "object-key": {
-                    "type": ["object", "null"],
-                    "description": "object", "const": "object",
-                    "default": {"type": "object"},
-                    "x-extension": {"type": "object"}
-                },
-                "malformed": {"type": ["object", "object"]}
-            }
-        });
         let tool = CanonicalMcpTool {
-            name: "inventory".into(),
-            description: "object".into(),
+            name: "inventory-object".into(),
+            description: "List objects with type and 10 in the contract".into(),
             title: None,
             icons: Vec::new(),
-            input_schema: schema,
-            output_schema: Some(json!({"type": ["object", "null"]})),
-        };
-        let mut page = super::CatalogPage {
-            capabilities: McpNegotiatedCapabilities {
-                tools: true,
-                resources: false,
-            },
-            kind: super::CatalogKind::Tools,
-            server: None,
-            tools: vec![tool],
-            resources: vec![],
-            templates: vec![],
-        };
-        super::project_catalog(&mut page, &credentials).unwrap();
-        let tool = &page.tools[0];
-        assert_eq!(tool.name, "inventory");
-        assert_eq!(tool.description, "<redacted>");
-        assert_eq!(tool.input_schema["type"], json!("object"));
-        assert_eq!(tool.input_schema["maxItems"], json!(10));
-        let property = &tool.input_schema["properties"]["<redacted>-key"];
-        assert_eq!(property["type"], json!(["object", "null"]));
-        assert_eq!(property["description"], json!("<redacted>"));
-        assert_eq!(property["const"], json!("<redacted>"));
-        assert_eq!(property["default"]["type"], json!("<redacted>"));
-        assert_eq!(property["x-extension"]["type"], json!("<redacted>"));
-        assert_eq!(
-            tool.input_schema["properties"]["malformed"]["type"],
-            json!(["<redacted>", "<redacted>"])
-        );
-        assert_eq!(
-            tool.output_schema.as_ref().unwrap()["type"],
-            json!(["object", "null"])
-        );
-
-        // Numeric peer data is not rewritten, so Client grants still block it.
-        page.tools[0].input_schema = json!({"type": "object", "const": 10});
-        assert!(matches!(
-            super::project_catalog(&mut page, &credentials),
-            Err(super::McpError::Configuration(_))
-        ));
-
-        // Host literal credentials use the same peer-data redaction without
-        // applying the Client-only declaration refusal.
-        let host = SourceCredentials {
-            literal_redactions: vec![crate::model::catalog::ResolvedCredential::new("object")],
-            ..Default::default()
-        };
-        page.tools[0].input_schema = json!({"type": "object", "const": "object"});
-        super::project_catalog(&mut page, &host).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema,
-            json!({"type": "object", "const": "<redacted>"})
-        );
-    }
-
-    #[test]
-    fn catalog_inventory_projection_preserves_public_keywords_but_redacts_names_and_data() {
-        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
-        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
-        use serde_json::json;
-
-        let mut credentials = SourceCredentials {
-            client_owned: true,
-            templates: std::collections::BTreeMap::from([(
-                "TOKEN".into(),
-                EnvironmentReference::from_name("TOKEN".into()),
-            )]),
-            ..Default::default()
-        };
-        credentials.capture(CredentialSnapshot::new([("TOKEN".into(), "type".into())]));
-        credentials.resolve().unwrap();
-        let mut page = super::CatalogPage {
-            capabilities: McpNegotiatedCapabilities {
-                tools: true,
-                resources: false,
-            },
-            kind: super::CatalogKind::Tools,
-            server: None,
-            tools: vec![CanonicalMcpTool {
-                name: "inventory".into(),
-                description: String::new(),
-                title: None,
-                icons: Vec::new(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {"type": {"type": "string", "const": "type", "default": {"type": "type"}}},
-                    "x-type": {"type": "type"}
-                }),
-                output_schema: Some(json!({"type": ["object", "null"]})),
-            }],
-            resources: vec![],
-            templates: vec![],
-        };
-        super::project_catalog(&mut page, &credentials).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema,
-            json!({
+            input_schema: json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
                 "type": "object",
-                "properties": {"<redacted>": {"type": "string", "const": "<redacted>", "default": {"<redacted>": "<redacted>"}}},
-                "x-<redacted>": {"<redacted>": "<redacted>"}
-            })
-        );
-        assert_eq!(
-            page.tools[0].output_schema.as_ref().unwrap()["type"],
-            json!(["object", "null"])
-        );
-    }
-
-    #[test]
-    fn catalog_inventory_projection_respects_schema_dialect_and_scope() {
-        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
-        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
-        use serde_json::json;
-
-        let mut credentials = SourceCredentials {
-            client_owned: true,
-            templates: std::collections::BTreeMap::from([
-                (
-                    "TOKEN".into(),
-                    EnvironmentReference::from_name("TOKEN".into()),
-                ),
-                (
-                    "DRAFT".into(),
-                    EnvironmentReference::from_name("DRAFT".into()),
-                ),
-            ]),
-            ..Default::default()
+                "maxProperties": 10,
+                "properties": {"type": {"const": "object", "default": "object"}},
+                "dependencies": {"type": ["other"]},
+                "x-object": {"type": "object", "const": 10}
+            }),
+            output_schema: Some(json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"type": {"type": "array", "prefixItems": [{"const": "object"}]}}
+            })),
         };
-        credentials.capture(CredentialSnapshot::new([
-            ("TOKEN".into(), "object".into()),
-            ("DRAFT".into(), "2020".into()),
-        ]));
-        credentials.resolve().unwrap();
-        let mut page = super::CatalogPage {
+        let page = super::tools_inventory(McpDiscoveryOutcome {
             capabilities: McpNegotiatedCapabilities {
                 tools: true,
                 resources: false,
             },
-            kind: super::CatalogKind::Tools,
-            server: None,
-            tools: vec![CanonicalMcpTool {
-                name: "inventory".into(),
-                description: String::new(),
-                title: None,
-                icons: Vec::new(),
-                input_schema: json!({"$schema": "http://json-schema.org/draft-07/schema#", "prefixItems": [{"type": "object"}]}),
-                output_schema: Some(
-                    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "object"}]}),
-                ),
-            }],
-            resources: vec![],
-            templates: vec![],
-        };
-        super::project_catalog(&mut page, &credentials).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema["prefixItems"][0]["type"],
-            json!("<redacted>")
-        );
-        assert_eq!(
-            page.tools[0].output_schema.as_ref().unwrap()["$schema"],
-            json!("https://json-schema.org/draft/2020-12/schema")
-        );
-        assert_eq!(
-            page.tools[0].output_schema.as_ref().unwrap()["prefixItems"][0]["type"],
-            json!("object")
-        );
-        page.tools[0].input_schema = json!({"properties": {"child": {"$schema": "https://unknown.test/schema", "type": "object"}}, "then": {"type": "object"}});
-        super::project_catalog(&mut page, &credentials).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema["properties"]["child"]["type"],
-            json!("<redacted>")
-        );
-        assert_eq!(
-            page.tools[0].input_schema["then"]["type"],
-            json!("<redacted>")
-        );
-    }
-
-    #[test]
-    fn catalog_inventory_preserves_legacy_resources_and_redacts_instance_data() {
-        use crate::credentials::{CredentialSnapshot, EnvironmentReference, SourceCredentials};
-        use crate::tools::mcp::{CanonicalMcpTool, McpNegotiatedCapabilities};
-        use serde_json::json;
-        let mut credentials = SourceCredentials {
-            client_owned: true,
-            templates: ["OBJECT", "DRAFT", "FALSE", "EXAMPLES"]
-                .into_iter()
-                .map(|name| (name.into(), EnvironmentReference::from_name(name.into())))
-                .collect(),
-            ..Default::default()
-        };
-        credentials.capture(CredentialSnapshot::new([
-            ("OBJECT".into(), "object".into()),
-            ("DRAFT".into(), "draft-07".into()),
-            ("FALSE".into(), "false".into()),
-            ("EXAMPLES".into(), "examples".into()),
-        ]));
-        credentials.resolve().unwrap();
-        let draft7 = "http://json-schema.org/draft-07/schema#";
-        let mut page = super::CatalogPage {
-            capabilities: McpNegotiatedCapabilities {
-                tools: true,
-                resources: false,
-            },
-            kind: super::CatalogKind::Tools,
-            server: None,
-            tools: vec![CanonicalMcpTool {
-                name: "inventory".into(),
-                description: String::new(),
-                title: None,
-                icons: Vec::new(),
-                input_schema: json!({"$schema": draft7, "$ref": "#/definitions/result",
-                    "definitions": {"result": {"type": "object", "const": "object"}},
-                    "type": "object"}),
-                output_schema: Some(json!({"$schema": draft7,
-                    "dependencies": {"start": ["end", "object"], "label": {"type": "object", "const": "object"}, "flag": false}})),
-            }],
-            resources: vec![],
-            templates: vec![],
-        };
-        super::project_catalog(&mut page, &credentials).unwrap();
-        let input = &page.tools[0].input_schema;
-        assert_eq!(input["$schema"], json!(draft7));
-        assert_eq!(input["type"], json!("<redacted>"));
-        assert_eq!(input["definitions"]["result"]["type"], json!("object"));
-        assert_eq!(input["definitions"]["result"]["const"], json!("<redacted>"));
-        let output = page.tools[0].output_schema.as_ref().unwrap();
-        assert_eq!(
-            output["dependencies"]["start"],
-            json!(["end", "<redacted>"])
-        );
-        assert_eq!(output["dependencies"]["flag"], json!(false));
-        assert_eq!(output["dependencies"]["label"]["type"], json!("object"));
-        assert_eq!(
-            output["dependencies"]["label"]["const"],
-            json!("<redacted>")
-        );
-        let draft4 = "http://json-schema.org/draft-04/schema#";
-        page.tools[0].input_schema = json!({"$schema": draft4, "additionalProperties": false,
-            "items": [{"type": "object"}], "additionalItems": false});
-        super::project_catalog(&mut page, &credentials).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema["additionalProperties"],
-            json!(false)
-        );
-        assert_eq!(page.tools[0].input_schema["additionalItems"], json!(false));
-        page.tools[0].input_schema = json!({"$schema": draft4, "additionalItems": false});
-        assert!(matches!(
-            super::project_catalog(&mut page, &credentials),
-            Err(super::McpError::Configuration(_))
-        ));
-        page.tools[0].input_schema = json!({"$schema": "http://json-schema.org/draft-06/schema#", "examples": ["examples", "safe"]});
-        super::project_catalog(&mut page, &credentials).unwrap();
-        assert_eq!(
-            page.tools[0].input_schema["examples"],
-            json!(["<redacted>", "safe"])
-        );
+            server: Default::default(),
+            tools: vec![tool.clone()],
+        })
+        .unwrap();
+        assert_eq!(page.tools, [tool]);
     }
 
     #[test]

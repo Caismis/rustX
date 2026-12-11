@@ -4729,7 +4729,6 @@ dependencies = [
  "pep-508",
  "pep440_rs",
  "png",
- "referencing",
  "reqwest",
  "rmcp",
  "rmp-serde",

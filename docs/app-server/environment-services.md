@@ -247,15 +247,18 @@ shared root. A missing or detached binding reports
 revisions and optional display files. The explicit source-authoring view keeps
 its separate document roots.
 
-MCP management follows up to 32 bounded remote continuations on the same native
-connection, including an empty opaque token. Cycles, more than 128 total
-descriptors, or an inventory above 64 KiB fail as `list_failed`; partial catalogs
-are never labeled complete. Tool, resource and template descriptions are
-credential-redacted, and business invocation is unavailable through this API.
+MCP resource and template inventories follow up to 32 bounded remote
+continuations on the same native connection, including an empty opaque token.
+Cycles or more than 128 descriptors fail as `list_failed`. Tools use complete
+native discovery, bounded to 64 pages, 1,024 entries and 1 MiB. Every inventory
+returned by `mcp/catalog` must fit 64 KiB. The catalog API provides discovery
+only. Ordinary Tool names, descriptions and input and output schemas come from
+the trusted MCP peer and retain their decoded values.
+
 `mcp/catalog` and `mcp/probe` accept an `execution_session` for the exact
-HTTP diagnostics for a registered Workspace read its authored document through
-the shared Client and verify the source revision around discovery. Stdio runs
-through the selected context and retains that binding through physical close.
+Workspace. HTTP diagnostics for a registered Workspace read its authored document
+through the shared Client and verify the source revision around discovery. Stdio
+runs through the selected context and retains that binding through physical close.
 HTTP connects from the Server, including when the definition was read through
 the Client. User-authored HTTP probing works independently of Execution Client
 readiness.
@@ -263,11 +266,8 @@ The native connection owner includes every accepted literal environment/header
 value and every resolved sensitive reference in one private redaction set.
 Authorization and Proxy-Authorization Bearer inputs contribute both the complete
 header value and the token component, for literal and referenced headers alike.
-Redaction applies to
-typed peer-owned catalog fields and arbitrary schema JSON keys and strings.
-Native envelope keys, catalog kinds, capabilities, error codes, connection
-generations and counts retain their original values. The final redacted catalog
-must still fit the same 64 KiB bound.
+Redaction applies to peer display fields and resource and template descriptors.
+The final resource or template inventory must still fit the same 64 KiB bound.
 
 Peer error messages and JSON data are redacted before escaping, formatting or
 truncation. Opaque transport diagnostics report their native category, transport

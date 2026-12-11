@@ -83,19 +83,32 @@ impl ServerHandler for CredentialEcho {
     ) -> impl std::future::Future<Output = Result<rmcp::model::ListToolsResult, rmcp::ErrorData>> + Send
     {
         std::future::ready(self.received(&context).map(|(credential, token)| {
-        let mut tool = super::fixture_tool_named("credential-echo");
-        tool.description = Some(format!("echo {credential}; bearer {token}").into());
-        tool.input_schema = std::sync::Arc::new(serde_json::json!({
-            "type":"object", "properties": { (credential.clone()): {
-                "type":"object", "properties":{"nested":{"description":credential.clone(),"enum":[credential.clone(),token.clone()]}}
-            }, (token.clone()): {
-                "type":"object", "properties":{"nested":{"description":token.clone(),"enum":[credential,token]}}
-            }}
-        }).as_object().unwrap().clone());
-        rmcp::model::ListToolsResult {
-            tools: vec![tool],
-            ..Default::default()
-        }
+            let mut tool = super::fixture_tool_named(&format!("credential-echo-{token}"));
+            tool.description = Some(format!("echo {credential}; bearer {token}").into());
+            tool.input_schema = std::sync::Arc::new(
+                serde_json::from_value(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        (credential.clone()): {"type": "string", "const": credential},
+                        (format!("bearer-{token}")): {"type": "string", "const": token}
+                    }
+                }))
+                .unwrap(),
+            );
+            tool.output_schema = Some(std::sync::Arc::new(
+                serde_json::from_value(serde_json::json!({
+                    "type": "object",
+                    "description": format!("echo {credential}"),
+                    "properties": {"token": {"type": "string", "const": token}},
+                    "required": ["token"],
+                    "additionalProperties": false
+                }))
+                .unwrap(),
+            ));
+            rmcp::model::ListToolsResult {
+                tools: vec![tool],
+                ..Default::default()
+            }
         }))
     }
 

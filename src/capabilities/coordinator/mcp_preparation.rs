@@ -7,7 +7,7 @@ use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::runtime::types::ConversationLifecycle;
 use crate::tools::executor::ToolRegistry;
-use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication};
+use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{
     McpInvalidationState, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpServerBindings,
     McpServerRuntime,
@@ -143,10 +143,8 @@ impl McpPreparationOwner {
             .await?;
         let prepared =
             Self::validate_registrations(server_id, binding, epoch, generation, discovery).await?;
-        if let Some(ticket) = ticket
-            && let Some(runtime) = prepared.1.connection().published_runtime()
-        {
-            ticket.publish(runtime.metadata_snapshot(prepared.2.clone()), || {
+        if let Some(ticket) = ticket {
+            ticket.publish(McpCatalogSnapshot::new(prepared.2.clone()), || {
                 preparation_cancellation.is_some_and(CancellationSignal::is_cancelled)
                     || self.preparation_cancellation.is_cancelled()
             });

@@ -289,7 +289,7 @@
   "boundary_suites::app_server_environment::host_drain_cancels_commands_before_waiting_for_request_settlement": 0.368,
   "boundary_suites::app_server_environment::idle_root_watch_filters_native_access_and_releases_physical_capacity": 0.333,
   "boundary_suites::app_server_environment::incomplete_stdin_after_child_exit_reports_unknown_partial_effects": 0.403,
-  "boundary_suites::app_server_environment::mcp_catalog_redacts_literal_and_reference_http_and_stdio_credentials": 0.368,
+  "boundary_suites::app_server_environment::mcp_catalog_preserves_tool_contracts_and_redacts_resource_credentials": 0.368,
   "boundary_suites::app_server_environment::mcp_management_capacity_belongs_to_each_native_instance": 0.333,
   "boundary_suites::app_server_environment::output_caps_timeout_and_slow_client_cleanup_preserve_other_clients": 0.403,
   "boundary_suites::app_server_environment::raw_terminal_drains_output_while_stdin_is_backpressured": 0.368,

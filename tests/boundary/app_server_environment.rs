@@ -41,7 +41,7 @@ async fn continuous_pipe_and_pty_output_remains_cancellable_after_capture_cap() 
 }
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mcp_catalog_redacts_literal_and_reference_http_and_stdio_credentials() {
+async fn mcp_catalog_preserves_tool_contracts_and_redacts_resource_credentials() {
     use crate::tools::mcp::fixture;
     if fixture::serve_if_fixture_mode(fixture::FixtureServer::from_env()).await {
         return;
@@ -58,7 +58,7 @@ async fn mcp_catalog_redacts_literal_and_reference_http_and_stdio_credentials() 
             != Some("bEaReR catalog-secret-sentinel-533")
     {
         let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(fixture::fixture_spawn_args("boundary_suites::app_server_environment::mcp_catalog_redacts_literal_and_reference_http_and_stdio_credentials"))
+            .args(fixture::fixture_spawn_args("boundary_suites::app_server_environment::mcp_catalog_preserves_tool_contracts_and_redacts_resource_credentials"))
             .env("RUSTX_CATALOG_REGRESSION_KEY", "catalog-secret-sentinel-533")
             .env("RUSTX_CATALOG_BEARER_REGRESSION_KEY", "bEaReR catalog-secret-sentinel-533")
             .kill_on_drop(true).output().await.unwrap();

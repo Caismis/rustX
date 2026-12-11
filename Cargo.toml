@@ -88,8 +88,6 @@ tower = { version = "0.5", default-features = false }
 # Schemas never acquire host file/network authority from a reference URI.
 # Generated meta validators avoid retaining bundled-draft trees at runtime.
 jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
-# Reuse the validator's resource resolver when compiling invocation envelopes.
-referencing = "=0.60.2"
 # Glob/Grep pattern validation compiled Server-side for model-facing
 # diagnostics; the physical engines live on the Execution Client. No `rg`
 # executable is ever spawned, and none of their defaults are part of the
