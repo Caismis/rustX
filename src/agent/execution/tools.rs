@@ -1533,10 +1533,7 @@ impl AgentExecution<'_> {
         };
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut context = context;
-        if matches!(
-            registration,
-            crate::tools::deadline::ForegroundPolicy::Composite { .. }
-        ) {
+        if registration.is_composite() {
             context.canonical_occurrence = Some(occurrence);
             context.native = Some(Arc::new(
                 crate::tools::invocation::NativeInvocationServices {

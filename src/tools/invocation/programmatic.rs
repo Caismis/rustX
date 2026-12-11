@@ -3,6 +3,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rustx_code_mode_protocol::{HostMessage, Reply, RequestId, encode_host};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
@@ -26,14 +27,15 @@ pub(crate) use rustx_types::tools::invocation::{
 
 const MAX_CHILDREN: u32 = 256;
 const MAX_IN_FLIGHT: usize = 4;
-pub(crate) const MAX_PROGRAMMATIC_RESULT_BYTES: usize = 1024 * 1024;
-
-pub(crate) fn programmatic_result_fits(result: &ProgrammaticInvocationResult) -> bool {
-    // The structural preflight can cheaply prove that a small result fits.
-    // Full-width JSON integers also need an exact, allocation-capped check.
-    rustx_types::observation::preflight::bounded_fit(result, MAX_PROGRAMMATIC_RESULT_BYTES)
-        == Some(true)
-        || rustx_bounded_json::encode_capped_bytes(result, MAX_PROGRAMMATIC_RESULT_BYTES).is_ok()
+pub(crate) fn programmatic_result_fits(
+    id: RequestId,
+    result: &ProgrammaticInvocationResult,
+) -> bool {
+    encode_host(&HostMessage::Reply {
+        id,
+        reply: Reply::Fulfilled { value: result },
+    })
+    .is_ok()
 }
 
 /// One caller-owned program. The input registrations are the frozen programmatic
@@ -86,6 +88,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         selected: &[ToolRegistration],
         tool: &ToolDefinition,
         arguments: &Value,
+        reply_id: RequestId,
         emit: impl FnMut(
             &ToolInvocationId,
             &ToolId,
@@ -142,7 +145,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             stop();
             on_control_failure(reason);
         };
-        let output = ProgrammaticOutput::default();
+        let output = ProgrammaticOutput::new(reply_id);
         let mut emit = emit;
         let settled = invoke(
             &scope,
@@ -176,13 +179,25 @@ fn closed() -> LeafInvocationError {
 }
 
 /// Rust-only return channel. Neither the model result nor a Journal fact owns it.
-#[derive(Default)]
 pub(crate) struct ProgrammaticOutput {
+    reply_id: RequestId,
     value: OnceLock<(Option<bool>, ProgrammaticResultContent)>,
     terminality_failure: OnceLock<String>,
 }
 
 impl ProgrammaticOutput {
+    pub(crate) fn new(reply_id: RequestId) -> Self {
+        Self {
+            reply_id,
+            value: OnceLock::new(),
+            terminality_failure: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn reply_id(&self) -> RequestId {
+        self.reply_id
+    }
+
     pub(crate) fn report_terminality_failure(&self, reason: &str) {
         let _ = self.terminality_failure.set(reason.to_owned());
     }
@@ -213,7 +228,7 @@ impl ProgrammaticOutput {
             output,
         };
         if matches!(result.output, ProgrammaticResultContent::Complete { .. })
-            && !programmatic_result_fits(&result)
+            && !programmatic_result_fits(self.reply_id, &result)
         {
             result.output = ProgrammaticResultContent::ProgrammaticResultTooLarge;
         }

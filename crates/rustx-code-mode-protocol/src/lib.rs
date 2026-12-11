@@ -29,15 +29,13 @@ pub const MAX_PENDING_TOOL_CALLS: usize = 4;
 pub const MAX_TOOL_CALLS: usize = 256;
 /// The existing model tool result cap. The host can pass a smaller budget.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-/// The maximum hard deadline of a native Composite registration.
-pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_DIAGNOSTIC_BYTES: usize = 2048;
 
 pub type RequestId = u32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HostMessage {
+pub enum HostMessage<T = Value> {
     Start {
         code: String,
         /// Remaining budget from the host's hard deadline at dispatch.
@@ -46,7 +44,7 @@ pub enum HostMessage {
     },
     Reply {
         id: RequestId,
-        reply: Reply,
+        reply: Reply<T>,
     },
     /// Cooperative stop when the pipe is available. Physical stop uses the
     /// supervisor's independent control channel.
@@ -93,11 +91,11 @@ pub struct ToolRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Reply {
+pub enum Reply<T = Value> {
     /// The host supplies the complete script-facing data. In particular, a
     /// settled tool call fulfills with its typed business status, even when
     /// that status indicates a known failure.
-    Fulfilled { value: Value },
+    Fulfilled { value: T },
     /// The bridge request could not be admitted. Rejects the JS promise with
     /// an Error carrying the host's `code` and `message`.
     Rejected { error: HostError },
@@ -158,7 +156,7 @@ pub enum FailureKind {
     Worker,
 }
 
-pub fn encode_host(message: &HostMessage) -> io::Result<EncodedFrame> {
+pub fn encode_host<T: Serialize>(message: &HostMessage<T>) -> io::Result<EncodedFrame> {
     encode_record(message)
 }
 

@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rustx_code_mode_protocol::{HostMessage, MAX_OUTPUT_BYTES, Output, Reply, Request};
+use rustx_code_mode_protocol::{HostMessage, MAX_OUTPUT_BYTES, Output, Reply, Request, RequestId};
 use rustx_types::tools::invocation::{ProgrammaticInvocationResult, ProgrammaticResultContent};
 use serde_json::{Value, json};
 
 use crate::runtime::identity::{ArtifactId, ToolId};
-use crate::tools::deadline::{
-    DEFAULT_TOOL_HARD_DEADLINE, ForegroundPolicy, ToolExecutionDeadlinePolicy,
-};
+use crate::tools::deadline::ForegroundPolicy;
 use crate::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
 };
@@ -71,9 +69,7 @@ pub(crate) fn registration() -> ToolRegistration {
         },
         Arc::new(Executor),
         |arguments| Ok(arguments.clone()),
-        ForegroundPolicy::Composite {
-            total: ToolExecutionDeadlinePolicy::new(DEFAULT_TOOL_HARD_DEADLINE, None),
-        },
+        ForegroundPolicy::RuntimeComposite,
         None,
         BTreeMap::new(),
     )
@@ -109,13 +105,14 @@ impl ToolExecutor for Executor {
                     let _ = authority.control_failure.set(reason.to_owned());
                 };
                 let images = Mutex::new(BTreeSet::new());
-                let request = |request| {
+                let request = |id, request| {
                     let images = &images;
                     let program = &program;
                     let control_failure = &control_failure;
                     Box::pin(handle_request(
                         authority,
                         program,
+                        id,
                         request,
                         images,
                         control_failure,
@@ -172,6 +169,7 @@ impl ToolExecutor for Executor {
 async fn handle_request(
     authority: InvocationContext<'_>,
     program: &ProgrammaticInvocationScope<'_>,
+    id: RequestId,
     request: Request,
     images: &Mutex<BTreeSet<ArtifactId>>,
     control_failure: &(dyn Fn(&str) + Send + Sync),
@@ -217,6 +215,7 @@ async fn handle_request(
                     std::slice::from_ref(&registration),
                     &registration.definition,
                     &arguments,
+                    id,
                     &emit,
                     control_failure,
                 )
@@ -241,11 +240,8 @@ async fn handle_request(
         Ok(value) => Reply::Fulfilled { value },
         Err(error) => return reject(error),
     };
-    let message = HostMessage::Reply {
-        id: u32::MAX,
-        reply,
-    };
-    if bridge::result_too_large(&message) {
+    let message = HostMessage::Reply { id, reply };
+    if rustx_code_mode_protocol::encode_host(&message).is_err() {
         return Response::Reply(Reply::Rejected {
             error: diagnostic(
                 "item_too_large",
@@ -260,7 +256,7 @@ async fn handle_request(
 }
 
 fn project_call_result(
-    mut result: ProgrammaticInvocationResult,
+    result: ProgrammaticInvocationResult,
     images: &Mutex<BTreeSet<ArtifactId>>,
 ) -> Result<Value, Stop> {
     if let ToolExecutionStatus::OutcomeUnknown { detail } = result.status {
@@ -276,17 +272,7 @@ fn project_call_result(
             }
         }
     }
-    let mut value = serde_json::to_value(&result).expect("typed invocation result is JSON");
-    if rustx_bounded_json::encode_capped_bytes(
-        &value,
-        rustx_code_mode_protocol::MAX_RECORD_BYTES - 128,
-    )
-    .is_err()
-    {
-        result.output = ProgrammaticResultContent::ProgrammaticResultTooLarge;
-        value = serde_json::to_value(result).expect("typed invocation result is JSON");
-    }
-    Ok(value)
+    Ok(serde_json::to_value(result).expect("typed invocation result is JSON"))
 }
 
 fn reject(error: rustx_code_mode_protocol::HostError) -> Response {

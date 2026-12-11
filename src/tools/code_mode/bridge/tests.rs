@@ -19,8 +19,9 @@ async fn real_worker_finishes_only_after_selected_output_and_reap() {
     let cancellation = cancellation(CancellationSignal::new());
     let (trigger, children) = cancellation.child_execution();
     let stop = |cause| trigger.cancel(cause);
-    let request = |request| {
+    let request = |id, request| {
         Box::pin(async move {
+            assert_eq!(id, 1);
             assert!(matches!(request, Request::Sources { cursor: None }));
             Response::Reply(Reply::Fulfilled {
                 value: json!(u64::MAX),
@@ -51,6 +52,29 @@ async fn real_worker_finishes_only_after_selected_output_and_reap() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn start_frame_uses_remaining_parent_budget() {
+    let parent = ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::ParentCancelled,
+    );
+    let budget = Duration::from_hours(25);
+    let deadline = tokio::time::Instant::now() + budget;
+    let parent = parent.with_hard_deadline(deadline);
+    let (_, child) = parent.child_execution();
+    let child = child.with_hard_deadline(deadline + Duration::from_secs(1));
+    tokio::time::advance(Duration::from_millis(500)).await;
+    let (tx, mut rx) = mpsc::channel(1);
+    let bytes = Arc::new(Semaphore::new(MAX_BRIDGE_BYTES));
+    queue_start(&tx, &bytes, String::new(), child.hard_deadline().unwrap()).unwrap();
+    let frame = rx.try_recv().unwrap();
+    let message = rustx_code_mode_protocol::decode_host(frame.payload.as_bytes()).unwrap();
+    assert!(matches!(
+        message,
+        HostMessage::Start { timeout_ms, .. } if u128::from(timeout_ms) == budget.as_millis() - 500
+    ));
+}
+
 #[tokio::test]
 async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
     let signal = CancellationSignal::new();
@@ -62,7 +86,7 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
     let child_stopping = Notify::new();
     let finish_child = Barrier::new(2);
     let finished = Mutex::new(false);
-    let request = |request| {
+    let request = |_, request| {
         let child_entered = &child_entered;
         let child_stopping = &child_stopping;
         let children = &children;
@@ -132,7 +156,7 @@ async fn real_worker_cannot_catch_and_replace_a_native_unknown_outcome() {
     let cancellation = cancellation(CancellationSignal::new());
     let (trigger, children) = cancellation.child_execution();
     let stop = |cause| trigger.cancel(cause);
-    let request = |request| {
+    let request = |_, request| {
         Box::pin(async move {
             assert!(matches!(request, Request::Call { .. }));
             Response::Stop(Stop::Unknown("native write outcome unknown".into()))

@@ -13,7 +13,9 @@ use rmcp::model::{CallToolResult, ContentBlock};
 
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::invocation::{ProgrammaticResultContent, programmatic_result_fits};
+use crate::tools::invocation::{
+    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
+};
 use crate::tools::limits::{FOREGROUND_TOOL_RESULT_PREVIEW_BYTES, MAX_MODEL_TOOL_RESULT_BYTES};
 use crate::tools::managed_import::{BufferedImport, Import};
 use crate::tools::output::{
@@ -39,12 +41,19 @@ pub(super) async fn translate_remote_result(
     started: Instant,
     credentials: &crate::credentials::SourceCredentials,
 ) -> ToolExecutionResult {
-    let programmatic = context.programmatic_output.is_some();
+    let reply_id = context
+        .programmatic_output
+        .map(ProgrammaticOutput::reply_id);
     let Some(scope) = context.workspace.execution_scope() else {
         let result = scrub_credentials(result, credentials);
         if let Some(output) = context.programmatic_output {
-            let (result, (is_error, projection)) =
-                translate_programmatic(result, context.artifacts, started, &mut |_| {});
+            let (result, (is_error, projection)) = translate_programmatic(
+                result,
+                context.artifacts,
+                started,
+                output.reply_id(),
+                &mut |_| {},
+            );
             output.publish(is_error, projection);
             return result;
         }
@@ -60,9 +69,9 @@ pub(super) async fn translate_remote_result(
     let task = tokio::task::spawn_blocking(move || {
         let mut producer = BufferedImport::new(producer);
         let result = scrub_credentials(result, &credentials);
-        let (result, projection, validated) = if programmatic {
+        let (result, projection, validated) = if let Some(reply_id) = reply_id {
             let (result, projection) =
-                translate_programmatic(result, &artifacts, started, &mut |text| {
+                translate_programmatic(result, &artifacts, started, reply_id, &mut |text| {
                     producer.push(text);
                 });
             let needs_save = matches!(
@@ -136,6 +145,7 @@ fn translate_programmatic(
     result: CallToolResult,
     artifacts: &ArtifactStore,
     started: Instant,
+    reply_id: rustx_code_mode_protocol::RequestId,
     import: &mut impl FnMut(&str),
 ) -> (
     ToolExecutionResult,
@@ -170,8 +180,8 @@ fn translate_programmatic(
         output,
     };
     let result = mcp_empty_terminal(projection.status.clone(), started);
-    // Fit the complete envelope, including its status and MCP error flag.
-    let output = if programmatic_result_fits(&projection) {
+    // Fit the actual fulfilled reply, including the request ID and result metadata.
+    let output = if programmatic_result_fits(reply_id, &projection) {
         projection.output
     } else {
         if let ProgrammaticResultContent::Complete {
@@ -713,10 +723,13 @@ mod tests {
                 .iter()
                 .any(|part| matches!(part, ToolResultContent::Json { .. }))
         );
-        let (result, (is_error, output)) =
-            super::translate_programmatic(call, runtime.artifacts(), Instant::now(), &mut |_| {
-                panic!("in-budget value")
-            });
+        let (result, (is_error, output)) = super::translate_programmatic(
+            call,
+            runtime.artifacts(),
+            Instant::now(),
+            1,
+            &mut |_| panic!("in-budget value"),
+        );
         assert_eq!(result.status, ToolExecutionStatus::Success);
         assert_eq!(result.content, [] as [ToolResultContent; 0]);
         assert_eq!(is_error, Some(false));
@@ -736,11 +749,12 @@ mod tests {
 
     #[test]
     fn programmatic_oversize_keeps_the_remote_verdict_and_offers_complete_text_to_managed_save() {
-        use crate::tools::invocation::{MAX_PROGRAMMATIC_RESULT_BYTES, ProgrammaticResultContent};
+        use crate::tools::invocation::ProgrammaticResultContent;
+        use rustx_code_mode_protocol::MAX_RECORD_BYTES;
 
         let (_directory, runtime) = runtime("conv_a4ce2648-cb1c-749c-ba38-42427add2a41");
         // Escaping counts against the encoded envelope, even when raw text fits.
-        let text = "\"".repeat(MAX_PROGRAMMATIC_RESULT_BYTES / 2);
+        let text = "\"".repeat(MAX_RECORD_BYTES / 2);
         for is_error in [false, true] {
             let mut call = CallToolResult::success(vec![ContentBlock::text(&text)]);
             call.is_error = Some(is_error);
@@ -749,6 +763,7 @@ mod tests {
                 call,
                 runtime.artifacts(),
                 Instant::now(),
+                1,
                 &mut |chunk| saved.push_str(chunk),
             );
             assert_eq!(remote_error, Some(is_error));

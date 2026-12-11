@@ -4,8 +4,9 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, Stream, StreamExt as _};
 use rustx_code_mode_protocol::{
-    EncodedFrame, HostMessage, MAX_BRIDGE_BYTES, MAX_FRAME_BYTES, MAX_OUTPUT_BYTES,
-    MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply, Request, RunResult, WorkerMessage,
+    EncodedFrame, FRAME_PREFIX_BYTES, FailureKind, HostMessage, MAX_BRIDGE_BYTES, MAX_OUTPUT_BYTES,
+    MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply, Request, RequestId, RunResult,
+    WorkerMessage,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -88,8 +89,12 @@ fn queue(
 ) -> Result<(), String> {
     let encoded =
         rustx_code_mode_protocol::encode_host(message).map_err(|error| error.to_string())?;
-    tx.try_send(reserve(bytes, encoded.as_bytes().len() + 4, encoded)?)
-        .map_err(|_| "Code Mode reply queue unavailable".to_owned())
+    tx.try_send(reserve(
+        bytes,
+        encoded.as_bytes().len() + FRAME_PREFIX_BYTES,
+        encoded,
+    )?)
+    .map_err(|_| "Code Mode reply queue unavailable".to_owned())
 }
 
 async fn write_messages(
@@ -127,13 +132,15 @@ fn queue_start(
     code: String,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
+    // Round up so the worker's relative timer cannot expire before the host cutoff.
     let timeout_ms = u64::try_from(
         deadline
             .saturating_duration_since(tokio::time::Instant::now())
-            .as_millis(),
+            .as_nanos()
+            .div_ceil(1_000_000),
     )
     .unwrap_or(u64::MAX)
-    .clamp(1, rustx_code_mode_protocol::MAX_TIMEOUT_MS);
+    .max(1);
     queue(
         tx,
         bytes,
@@ -150,7 +157,7 @@ pub(super) struct Run<'a> {
     pub code: String,
     pub cancellation: &'a ExecutionCancellation,
     pub child_cancellation: &'a ExecutionCancellation,
-    pub request: &'a (dyn Fn(Request) -> BoxFuture<'a, Response> + Sync),
+    pub request: &'a (dyn Fn(RequestId, Request) -> BoxFuture<'a, Response> + Sync),
     pub stop_children: &'a (dyn Fn(ToolCancellationCause) + Sync),
     #[cfg(test)]
     pub write_pending: Option<Arc<tokio::sync::Notify>>,
@@ -251,7 +258,7 @@ impl Run<'_> {
                                 if requests.len() >= MAX_PENDING_REQUESTS {
                                     break Stop::Failed("Code Mode bridge request budget exhausted".into());
                                 }
-                                let pending = (self.request)(request);
+                                let pending = (self.request)(id, request);
                                 requests.push(async move {
                                     let response = pending.await;
                                     drop(permit);
@@ -267,6 +274,9 @@ impl Run<'_> {
                                 break match result {
                                     RunResult::Succeeded {} if requests.is_empty() => Stop::Finished,
                                     RunResult::Succeeded {} => Stop::Failed("Code Mode returned with pending requests".into()),
+                                    RunResult::Failed { error } if error.kind == FailureKind::DeadlineExceeded => {
+                                        Stop::Cancelled(HARD_DEADLINE)
+                                    }
                                     RunResult::Failed { error } => Stop::Failed(error.message),
                                 };
                             }
@@ -320,8 +330,4 @@ async fn settle(
         Ok(()) => terminal,
         Err(error) => Stop::Control(error),
     }
-}
-
-pub(super) fn result_too_large(reply: &HostMessage) -> bool {
-    rustx_bounded_json::encode_capped_bytes(reply, MAX_FRAME_BYTES - 4).is_err()
 }

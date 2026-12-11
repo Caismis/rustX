@@ -79,7 +79,7 @@ fn definition() -> ToolDefinition {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     clock: Arc<ManualMonotonicClock>,
     services: Arc<NativeInvocationServices>,
     parent: ToolCallOccurrenceRef,
@@ -120,7 +120,7 @@ impl Fixture {
                 ContentBlockIndex::new(2),
             ),
             clock,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -140,6 +140,59 @@ impl Fixture {
         context.canonical_occurrence = Some(&self.parent);
         context
     }
+}
+
+#[tokio::test]
+async fn code_mode_arms_the_configured_foreground_hard_deadline() {
+    use std::time::Duration;
+
+    use crate::tools::deadline::{ToolDeadlineKind, ToolExecutionDeadlinePolicy};
+    use crate::tools::invocation::{ForegroundInvocation, InvocationFact};
+    use crate::tools::types::ToolInvocationMode;
+
+    let fixture = Fixture::new();
+    let registration = crate::tools::code_mode::registration();
+    assert!(registration.foreground().is_composite());
+    let armed = |deadline| {
+        assert_eq!(deadline, 37);
+        fixture.clock.advance(deadline);
+    };
+    let driver = ForegroundInvocation {
+        clock: fixture.clock.as_ref(),
+        policy: ToolExecutionDeadlinePolicy::new(
+            Duration::from_millis(37),
+            Some(Duration::from_millis(1)),
+        ),
+        registration: registration.foreground(),
+        handoff: None,
+        on_control_failure: None,
+        deadline_armed: Some(&armed),
+        cancellation_won: None,
+        completion_won: None,
+    };
+    let outcome = driver
+        .execute(
+            registration.executor.as_ref(),
+            ToolInvocation {
+                id: ToolInvocationId::Agent {
+                    call_id: crate::runtime::identity::ToolCallId::new("code-deadline"),
+                },
+                tool_id: registration.definition.id,
+                tool_name: registration.definition.name,
+                mode: ToolInvocationMode::Foreground,
+                arguments: json!({"code": "return true"}),
+            },
+            registration.executor.progress_capability(),
+            fixture.context(),
+        )
+        .await;
+    assert_eq!(outcome.result.status, ToolExecutionStatus::TimedOut);
+    assert!(matches!(
+        outcome.facts.first(),
+        Some(InvocationFact::Deadline {
+            kind: ToolDeadlineKind::Hard
+        })
+    ));
 }
 
 #[tokio::test]
@@ -163,12 +216,12 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     let fail = |_: &str| panic!("unexpected control failure");
     let invoke = async |arguments| {
         program
-            .invoke_leaf(&registrations, &tool, &arguments, record, &fail)
+            .invoke_leaf(&registrations, &tool, &arguments, 1, record, &fail)
             .await
     };
     assert!(matches!(
         program
-            .invoke_leaf(&[], &tool, &json!({"value":0}), record, &fail)
+            .invoke_leaf(&[], &tool, &json!({"value":0}), 1, record, &fail)
             .await,
         Err(LeafInvocationError::Unavailable(_))
     ));
@@ -258,23 +311,24 @@ async fn raw_mcp_http_reply(
     axum::Json(frame).into_response()
 }
 
-#[tokio::test]
-async fn streamable_http_preserves_structured_content_presence() {
+async fn raw_http_fixture(
+    workspace: &crate::tools::workspace::Workspace,
+) -> (
+    Arc<crate::tools::mcp::McpServerRuntime>,
+    tokio_util::task::AbortOnDropHandle<()>,
+) {
     use crate::tools::mcp::{
-        McpInvalidationState, McpServerBinding, McpServerRuntime, McpToolExecutor,
-        McpTransportConfig,
+        McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
     };
 
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         let app = axum::Router::new().route("/mcp", axum::routing::post(raw_mcp_http_reply));
         axum::serve(listener, app).await.unwrap();
-    });
-    let fixture = Fixture::new();
-    let context = fixture.context();
+    }));
     let runtime = McpServerRuntime::connect_fixture(
         &McpServerId::new("example"),
         &McpServerBinding {
@@ -288,11 +342,21 @@ async fn streamable_http_preserves_structured_content_presence() {
             tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },
-        context.workspace,
+        workspace,
         Arc::new(McpInvalidationState::new()),
     )
     .await
     .unwrap();
+    (runtime, server)
+}
+
+#[tokio::test]
+async fn streamable_http_preserves_structured_content_presence() {
+    use crate::tools::mcp::McpToolExecutor;
+
+    let fixture = Fixture::new();
+    let context = fixture.context();
+    let (runtime, _server) = raw_http_fixture(context.workspace).await;
     let tool = definition();
     let registrations = [ToolRegistration::plain(
         tool.clone(),
@@ -323,6 +387,7 @@ async fn streamable_http_preserves_structured_content_presence() {
                     &registrations,
                     &tool,
                     &arguments,
+                    1,
                     |_, _, _| Ok(()),
                     &|reason| {
                         panic!("unexpected control failure: {reason}");
@@ -348,7 +413,111 @@ async fn streamable_http_preserves_structured_content_presence() {
         }
     }
     runtime.close().await.unwrap();
-    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn programmatic_reply_frame_boundary_saves_the_oversized_output() {
+    use rustx_code_mode_protocol::MAX_RECORD_BYTES;
+
+    use crate::local_runtime::session_runtime_manager::StandaloneExecution;
+    use crate::runtime::identity::SessionId;
+    use crate::tools::mcp::McpToolExecutor;
+    use crate::tools::types::ManagedOutputContinuation;
+
+    let mut fixture = Fixture::new();
+    let services = Arc::get_mut(&mut fixture.services).unwrap();
+    let execution_root = fixture.dir.path().join("execution");
+    std::fs::create_dir(&execution_root).unwrap();
+    let workspace_root = services.runtime.workspace().root().to_path_buf();
+    let execution = StandaloneExecution::start(
+        SessionId::generate(),
+        workspace_root.clone(),
+        execution_root,
+    )
+    .await
+    .unwrap();
+    let scope = execution.scope();
+    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
+        workspace_root,
+        fixture.dir.path().join("bound-artifacts"),
+    );
+    config.execution_scope = Some(scope.clone());
+    services.runtime =
+        ConversationToolRuntime::from_config(services.runtime.conversation_id().clone(), config)
+            .unwrap();
+    let context = fixture.context();
+    let (runtime, _server) = raw_http_fixture(context.workspace).await;
+    let tool = definition();
+    let registrations = [ToolRegistration::plain(
+        tool.clone(),
+        Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
+    )];
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
+    let reply = |id, value| HostMessage::Reply {
+        id,
+        reply: Reply::Fulfilled { value },
+    };
+    let empty = json!({
+        "status": {"type": "success"},
+        "settlement": "confirmed",
+        "isError": false,
+        "projection": "complete",
+        "content": [{"type": "text", "text": ""}]
+    });
+    let overhead = encode_host(&reply(9, empty)).unwrap().as_bytes().len();
+    let text = "x".repeat(MAX_RECORD_BYTES - overhead);
+    let arguments = json!({"value": {"result": {"isError": false, "content": [{"type":"text", "text": text}]}}});
+    for id in [9, 10] {
+        let result = program
+            .invoke_leaf(
+                &registrations,
+                &tool,
+                &arguments,
+                id,
+                |_, _, _| Ok(()),
+                &|reason| {
+                    panic!("unexpected control failure: {reason}");
+                },
+            )
+            .await
+            .unwrap();
+        let value = serde_json::to_value(&result).unwrap();
+        let frame = encode_host(&reply(id, value)).expect("the actual IPC reply must fit");
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        if id == 9 {
+            assert_eq!(frame.as_bytes().len(), MAX_RECORD_BYTES);
+            assert!(matches!(
+                result.output,
+                ProgrammaticResultContent::Complete { .. }
+            ));
+            assert!(result.managed_output.is_none());
+        } else {
+            assert_eq!(
+                result.output,
+                ProgrammaticResultContent::ProgrammaticResultTooLarge
+            );
+            let Some(ManagedOutputContinuation::Complete { locator }) =
+                result.managed_output.as_deref()
+            else {
+                panic!("oversized result lost its available managed output: {result:?}");
+            };
+            let locator = crate::tools::managed_import::locator_at(locator).unwrap();
+            let conversation = rustx_execution_protocol::save::ConversationId::parse(
+                context.conversation_id.as_str(),
+            )
+            .unwrap();
+            let last_byte = u64::try_from(text.len() - 1).unwrap();
+            let saved = scope
+                .read_saved_output_range(locator, conversation, last_byte, program.cancellation())
+                .await
+                .unwrap();
+            assert_eq!(saved.bytes, b"x");
+            assert_eq!(saved.next_offset, None);
+        }
+    }
+    runtime.close().await.unwrap();
+    execution.shutdown().await.unwrap();
 }
 
 struct LateSettlement {
@@ -402,7 +571,7 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
     };
     let guard_failed = |_: &str| panic!("no physical settlement expected");
     let arguments = json!({"value": 0});
-    let call = || program.invoke_leaf(&registrations, &tool, &arguments, record, &guard_failed);
+    let call = || program.invoke_leaf(&registrations, &tool, &arguments, 1, record, &guard_failed);
     let result = tokio::select! {
         () = probe.started.notified() => panic!("dispatched without a committed start"),
         result = call() => result,
@@ -440,10 +609,10 @@ async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
     let failed = Notify::new();
     let report = |_: &str| failed.notify_one();
     let arguments = json!({"value":0});
-    let call = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
+    let call = program.invoke_leaf(&registrations, &tool, &arguments, 1, record, &report);
     let exercise = async {
         probe.started.notified().await;
-        let queued = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
+        let queued = program.invoke_leaf(&registrations, &tool, &arguments, 2, record, &report);
         tokio::pin!(queued);
         assert!(futures_util::poll!(&mut queued).is_pending());
         assert_eq!(program.slots.available_permits(), 0);

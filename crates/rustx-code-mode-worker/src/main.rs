@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use rquickjs::function::Constructor;
 use rquickjs::{Context, Ctx, Function, Promise, Runtime, Value};
 use rustx_code_mode_protocol::{
-    Diagnostic, FailureKind, HostMessage, MAX_OUTPUT_BYTES, MAX_TIMEOUT_MS, Output, RequestId,
-    RunResult, WorkerMessage, encode_worker,
+    Diagnostic, FailureKind, HostMessage, MAX_OUTPUT_BYTES, Output, RequestId, RunResult,
+    WorkerMessage, encode_worker,
 };
 
 use bridge::{Bridge, diagnostic};
@@ -44,16 +44,15 @@ fn run() -> io::Result<()> {
         ));
     };
     let output = Rc::new(ipc::Output::spawn()?);
-    let (id, result) =
-        if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) || output_limit > MAX_OUTPUT_BYTES {
-            (
-                1,
-                Err(diagnostic(FailureKind::Protocol, "invalid start budgets")),
-            )
-        } else {
-            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let (id, result) = match Instant::now().checked_add(Duration::from_millis(timeout_ms)) {
+        Some(deadline) if timeout_ms > 0 && output_limit <= MAX_OUTPUT_BYTES => {
             evaluate(&input, &output, &code, deadline, output_limit)
-        };
+        }
+        _ => (
+            1,
+            Err(diagnostic(FailureKind::Protocol, "invalid start budgets")),
+        ),
+    };
     let result = match result {
         Ok(()) => RunResult::Succeeded {},
         Err(error) => RunResult::Failed { error },

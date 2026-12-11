@@ -83,14 +83,25 @@ pub enum ForegroundPolicy {
     /// settlement guards remain authoritative. It then has the same finite
     /// control guard for its own settlement plane, never a competing timer.
     Composite { total: ToolExecutionDeadlinePolicy },
+    /// A composite governed by the runtime's foreground hard deadline.
+    RuntimeComposite,
 }
 
 impl ForegroundPolicy {
     #[must_use]
-    pub const fn resolve(self, leaf: ToolExecutionDeadlinePolicy) -> ToolExecutionDeadlinePolicy {
+    pub const fn is_composite(self) -> bool {
+        !matches!(self, Self::Leaf)
+    }
+
+    #[must_use]
+    pub const fn resolve(
+        self,
+        runtime: ToolExecutionDeadlinePolicy,
+    ) -> ToolExecutionDeadlinePolicy {
         match self {
-            Self::Leaf => leaf,
+            Self::Leaf => runtime,
             Self::Composite { total } => total,
+            Self::RuntimeComposite => ToolExecutionDeadlinePolicy::new(runtime.hard_deadline, None),
         }
     }
 }
@@ -102,8 +113,9 @@ impl ForegroundPolicy {
 /// execution authority at admission, so a running `ToolCall` can never
 /// observe a later policy value, and it is inherited by subagent children
 /// through their typed startup specification exactly like the model timeout
-/// policy (Issue #138). Trusted composite registrations select their finite
-/// total policy through `ForegroundPolicy`; both use the same native driver.
+/// policy (Issue #138). Trusted registrations can use the runtime's hard
+/// deadline or select a fixed composite policy through `ForegroundPolicy`.
+/// Both use the same native driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolExecutionDeadlinePolicy {
     /// The total maximum execution lifetime of one admitted foreground call,

@@ -10,8 +10,6 @@ pub(crate) use leaf::{
     InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationScope,
     invoke_fixed_leaf,
 };
-#[cfg(test)]
-pub(crate) use programmatic::MAX_PROGRAMMATIC_RESULT_BYTES;
 #[allow(
     unused_imports,
     reason = "the Code Mode bridge is integrated separately"
@@ -388,23 +386,20 @@ impl ForegroundInvocation<'_> {
         facts.push(InvocationFact::CancellationRequested { cause });
         let guard = deadline_after(self.clock.now_millis(), TOOL_SETTLEMENT_CONTROL_GUARD);
         let guard_wait = async {
-            match self.registration {
-                crate::tools::deadline::ForegroundPolicy::Leaf => {
-                    self.clock.wait_until_millis(guard).await;
+            if self.registration.is_composite() {
+                if let Some(scope) = descendants {
+                    scope.drained().await;
                 }
-                crate::tools::deadline::ForegroundPolicy::Composite { .. } => {
-                    if let Some(scope) = descendants {
-                        scope.drained().await;
-                    }
-                    // Once native child ownership is gone, the composite's
-                    // own control plane has the same finite guard as a leaf.
-                    self.clock
-                        .wait_until_millis(deadline_after(
-                            self.clock.now_millis(),
-                            TOOL_SETTLEMENT_CONTROL_GUARD,
-                        ))
-                        .await;
-                }
+                // Once native child ownership is gone, the composite's
+                // own control plane has the same finite guard as a leaf.
+                self.clock
+                    .wait_until_millis(deadline_after(
+                        self.clock.now_millis(),
+                        TOOL_SETTLEMENT_CONTROL_GUARD,
+                    ))
+                    .await;
+            } else {
+                self.clock.wait_until_millis(guard).await;
             }
         };
         let evidence = tokio::select! {

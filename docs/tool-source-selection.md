@@ -119,13 +119,21 @@ return { name: declaration.name, status: result.status, data: result.structuredC
 ```
 
 Catalog cursors are opaque and scoped to the issuing directory or query.
-Pages target 256 KiB, subject to the 1 MiB bridge frame limit. Large Tool
-results can report `projection: "programmatic_result_too_large"`. Settled Tool
-failures are represented by their typed status. A bridge rejection carries a
-bounded error with `code` and `message`. Await calls before returning. Use
-`Promise.all` for up to four pending Tool calls. Each script is limited to 256
+Pages target 256 KiB, subject to the 1 MiB bridge frame limit. If a Tool result
+cannot fit in its reply frame, it reports `projection: "programmatic_result_too_large"`
+and includes `managedOutput` when the Execution Client saves its text or
+structured content. Settled Tool failures are represented by their typed status.
+A bridge rejection carries a bounded error with `code` and `message`. Await
+calls before returning. Use `Promise.all` for up to four pending Tool calls.
+Each script is limited to 256
 Tool calls, 64 pending bridge requests, 64 KiB of emitted output, a 64 MiB
 JavaScript heap and a 512 KiB stack. Bridge values have a nesting limit of 64.
 Use `BigInt` for integers outside JavaScript's safe integer range, within the
-signed or unsigned 64-bit range. Tool deadlines and cancellation apply. The
-worker provides no filesystem, network or subprocess API.
+signed or unsigned 64-bit range.
+
+The parent Code Mode call uses `tool_deadline_policy.hard_deadline_ms` from
+executor start, with a default of 120,000 ms. Worker startup, lazy catalog
+binding and all Tool calls share that deadline. Each child Tool call also has
+its own configured execution limits and can use only the time remaining before
+the parent deadline. The parent uses a hard deadline only. The worker provides
+no filesystem, network or subprocess API.
