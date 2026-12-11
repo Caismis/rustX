@@ -26,6 +26,7 @@ const TERMINALS: &[&str] = &[
 
 const STEP_FACTS: &[&str] = &[
     "model_request_started",
+    "model_request_completed",
     "model_request_failed",
     "model_retry_scheduled",
 ];
@@ -232,11 +233,14 @@ impl StepEvidence {
             } => {
                 self.requests
                     .insert(identity.provisional_message_id(), request_id.clone());
-                if let Some(index) = self.pending.remove(&request_id) {
+                if let Some(&index) = self.pending.get(&request_id) {
                     let retry = &mut self.retries[index];
                     retry.started_request_id = Some(request_id);
                     retry.state = ModelRetryState::Started;
                 }
+            }
+            RuntimeEvent::ModelRequestCompleted { request_id, .. } => {
+                self.close_request(&request_id);
             }
             RuntimeEvent::ModelRequestFailed {
                 owner: ModelRequestOwner::Agent { identity },
@@ -244,6 +248,7 @@ impl StepEvidence {
                 error,
                 ..
             } => {
+                self.close_request(&request_id);
                 self.failures.insert(request_id, (identity, error));
             }
             RuntimeEvent::ModelRetryScheduled {
@@ -277,6 +282,12 @@ impl StepEvidence {
             _ => {}
         }
         Ok(())
+    }
+
+    fn close_request(&mut self, request_id: &RequestId) {
+        if let Some(index) = self.pending.remove(request_id) {
+            self.retries[index].state = ModelRetryState::Closed;
+        }
     }
 }
 

@@ -94,6 +94,85 @@ async fn retry_during_backoff_matches_snapshot_replay_and_history_then_closes_on
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn successful_retry_closes_while_foreground_tool_is_still_running() {
+    let (tool, mut started, release) = ParkingBackgroundTool::new();
+    let definition = ToolDefinition {
+        execution_policy: ToolExecutionPolicy::ForegroundOnly,
+        ..tool.definition.clone()
+    };
+    let mut tools = ToolRegistry::new();
+    tools.register(definition.clone(), Arc::new(tool)).unwrap();
+    let (_, fixture) = host_fixture(
+        vec![
+            vec![GatedStep::Emit(ModelEvent::Started), timeout(0)],
+            super::turn_work_tests::tool_call_step(1, &definition),
+            one_turn_stop(),
+        ],
+        tools,
+        status_engine(),
+    )
+    .await;
+    let (attachment, _) = fixture
+        .host
+        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let subscription = attachment
+        .subscribe_events(fixture.host.checkpoint().unwrap().cursor)
+        .unwrap();
+    fixture
+        .runtime
+        .submit_inbound(submit_content("retry before calling a tool"))
+        .await
+        .unwrap();
+    await_background_started(&mut started, "the recovered request's tool started").await;
+    let events = receive_until(&subscription, |event| {
+        retry_page(event).is_some_and(|view| {
+            let entry = &view.chains[0].entries[0];
+            entry.state == ModelRetryState::Closed && entry.started_request_id.is_some()
+        })
+    })
+    .await;
+    let live = complete_transition(&events.last().unwrap().event)
+        .facts()
+        .iter()
+        .find_map(|fact| match fact {
+            RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } => {
+                transcript.model_recovery.as_deref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    let snapshot = fixture.host.checkpoint().unwrap().snapshot;
+    assert!(matches!(
+        snapshot.attempt.unwrap().phase,
+        RuntimeClientAttemptPhase::Running
+    ));
+    assert_eq!(snapshot.transcript.model_recovery.as_deref(), Some(live));
+    let history = fixture
+        .store
+        .as_ref()
+        .unwrap()
+        .transcript_header_page(snapshot.transcript.source_cut.as_ref().unwrap(), None, 32)
+        .unwrap();
+    assert_eq!(history.model_recovery.as_deref(), Some(live));
+    assert_ne!(
+        live.chains[0].entries[0]
+            .started_request_id
+            .as_ref()
+            .unwrap(),
+        &live.chains[0].entries[0].failed_request_id
+    );
+    release.send(true).unwrap();
+    receive_until(&subscription, |event| {
+        matches!(
+            event.event.as_ref(),
+            RuntimeClientEvent::AttemptSettled { .. }
+        )
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn visible_timeout_draft_is_superseded_after_the_retry_succeeds() {
     let (release, gate) = model_release();
     let (_, fixture) = host_fixture(
@@ -128,11 +207,10 @@ async fn visible_timeout_draft_is_superseded_after_the_retry_succeeds() {
     receive_until(&subscription, |event| matches!(event.event.as_ref(), RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text")).await;
     release.send(true).unwrap();
     receive_until(&subscription, |event| {
-        retry_page(event).is_some_and(|view| {
-            view.chains
-                .first()
-                .is_some_and(|chain| chain.entries[0].state == ModelRetryState::Closed)
-        })
+        matches!(
+            event.event.as_ref(),
+            RuntimeClientEvent::AttemptSettled { .. }
+        )
     })
     .await;
     let snapshot = fixture.host.checkpoint().unwrap().snapshot;
