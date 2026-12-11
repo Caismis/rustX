@@ -453,7 +453,6 @@ fn setup_with_executor(
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     (

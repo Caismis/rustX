@@ -43,7 +43,6 @@ pub(crate) struct NativeInvocationServices {
     pub clock: std::sync::Arc<dyn MonotonicClock>,
     pub leaf_policy: ToolExecutionDeadlinePolicy,
     pub execution: crate::runtime::interaction::InteractionExecution,
-    pub scheduling: std::sync::Arc<tokio::sync::RwLock<()>>,
     pub descendants: NativeChildScope,
 }
 

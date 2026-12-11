@@ -230,7 +230,6 @@ impl WorkflowRuntime {
                     }
                 }
                 LeafInvocationEvent::Authorizing => waiting(WorkflowWait::Approval),
-                LeafInvocationEvent::WaitingForCapacity => waiting(WorkflowWait::Capacity),
             }
             Ok(())
         };

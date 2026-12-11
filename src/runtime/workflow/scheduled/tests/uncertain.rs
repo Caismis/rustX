@@ -92,7 +92,6 @@ fn native_context(
         execution: crate::runtime::interaction::InteractionExecution::Scheduled {
             run: start.run_id.clone(),
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)

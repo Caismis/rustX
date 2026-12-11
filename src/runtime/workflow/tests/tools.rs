@@ -225,7 +225,6 @@ fn context_with_environment(
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
@@ -1353,7 +1352,6 @@ fn scoped_context(
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)

@@ -1,6 +1,6 @@
 //! Programmatic child identity, admission, and invocation-local MCP replies.
 
-use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
@@ -178,8 +178,8 @@ fn closed() -> LeafInvocationError {
 /// Rust-only return channel. Neither the model result nor a Journal fact owns it.
 #[derive(Default)]
 pub(crate) struct ProgrammaticOutput {
-    value: Mutex<Option<(Option<bool>, ProgrammaticResultContent)>>,
-    terminality_failure: std::sync::OnceLock<String>,
+    value: OnceLock<(Option<bool>, ProgrammaticResultContent)>,
+    terminality_failure: OnceLock<String>,
 }
 
 impl ProgrammaticOutput {
@@ -192,19 +192,13 @@ impl ProgrammaticOutput {
     }
 
     pub(crate) fn publish(&self, is_error: Option<bool>, output: ProgrammaticResultContent) {
-        let replaced = self
-            .value
-            .lock()
-            .expect("programmatic result channel")
-            .replace((is_error, output));
-        assert!(replaced.is_none(), "one result per leaf");
+        let _ = self.value.set((is_error, output));
     }
 
     fn finish(self, settled: SettledLeaf) -> ProgrammaticInvocationResult {
         let (is_error, output) = self
             .value
             .into_inner()
-            .expect("programmatic result channel")
             .unwrap_or((None, ProgrammaticResultContent::Unavailable));
         let mut result = ProgrammaticInvocationResult {
             status: settled.result.status,

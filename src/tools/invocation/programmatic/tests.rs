@@ -113,7 +113,6 @@ impl Fixture {
                     attempt_id: AttemptId::new("a"),
                     turn: 1,
                 },
-                scheduling: Arc::new(tokio::sync::RwLock::new(())),
                 descendants: NativeChildScope::default(),
             }),
             parent: ToolCallOccurrenceRef::new(
@@ -325,7 +324,8 @@ async fn streamable_http_preserves_structured_content_presence() {
         tool.clone(),
         Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
     )];
-    let program = ProgrammaticInvocationScope::new(&context).unwrap();
+    let mut program = ProgrammaticInvocationScope::new(&context).unwrap();
+    program.slots = Semaphore::new(1);
     for sse in [false, true] {
         for (result, structured_content) in [
             (json!({"content": []}), None),
@@ -445,11 +445,12 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
 }
 
 #[tokio::test]
-async fn control_failure_closes_admission_and_holds_capacity_until_cleanup() {
+async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
     use crate::tools::invocation::InvocationFact;
     let fixture = Fixture::new();
     let context = fixture.context();
-    let program = ProgrammaticInvocationScope::new(&context).unwrap();
+    let mut program = ProgrammaticInvocationScope::new(&context).unwrap();
+    program.slots = Semaphore::new(1);
     let tool = definition();
     let probe = Arc::new(LateSettlement {
         started: Notify::new(),
@@ -468,6 +469,10 @@ async fn control_failure_closes_admission_and_holds_capacity_until_cleanup() {
     let call = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
     let exercise = async {
         probe.started.notified().await;
+        let queued = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
+        tokio::pin!(queued);
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        assert_eq!(program.slots.available_permits(), 0);
         program.stop(ToolCancellationCause::Attempt(
             crate::runtime::types::CancellationReason::UserRequested,
         ));
@@ -475,11 +480,9 @@ async fn control_failure_closes_admission_and_holds_capacity_until_cleanup() {
         fixture.clock.advance(30_000);
         failed.notified().await;
         assert_eq!(fixture.services.descendants.active_for_test(), 1);
-        assert!(fixture.services.scheduling.try_write().is_err());
+        assert_eq!(program.slots.available_permits(), 0);
         assert!(matches!(
-            program
-                .invoke_leaf(&registrations, &tool, &arguments, record, &report)
-                .await,
+            queued.await,
             Err(LeafInvocationError::Rejected(_))
         ));
         probe.release.notify_one();
@@ -492,7 +495,7 @@ async fn control_failure_closes_admission_and_holds_capacity_until_cleanup() {
         ))
     ));
     assert_eq!(fixture.services.descendants.active_for_test(), 0);
-    assert!(fixture.services.scheduling.try_write().is_ok());
+    assert_eq!(program.slots.available_permits(), 1);
     let facts = facts.into_inner().unwrap();
     assert!(facts.iter().any(|fact| matches!(
         fact,

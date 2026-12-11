@@ -506,7 +506,6 @@ impl ScheduledExecutor {
             execution: crate::runtime::interaction::InteractionExecution::Scheduled {
                 run: claim.start.head.run_id.clone(),
             },
-            scheduling: Arc::new(tokio::sync::RwLock::new(())),
             descendants: crate::tools::invocation::NativeChildScope::default(),
         });
         let context = crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)

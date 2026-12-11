@@ -80,7 +80,6 @@ pub(crate) struct SettledLeaf {
 pub(crate) enum LeafInvocationEvent {
     Fact(NativeInvocationFact),
     Authorizing,
-    WaitingForCapacity,
 }
 
 #[derive(Default)]
@@ -202,28 +201,12 @@ pub(super) async fn invoke(
         Err(error) => Err(error),
     };
     let ready = match authorization {
-        Ok(None) => emit(LeafInvocationEvent::WaitingForCapacity).map(|()| None),
-        other => other,
-    };
-    let mut permit = None;
-    let ready = match ready {
-        Ok(None) => {
-            permit = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                permit = services.scheduling.read() => Some(permit),
-            };
-            if permit.is_none() {
-                Ok(Some(cancelled()))
-            } else {
-                match cancellation
-                    .with_active(|| emit(LeafInvocationEvent::Fact(NativeInvocationFact::Started)))
-                {
-                    Some(commit) => commit.map(|()| None),
-                    None => Ok(Some(cancelled())),
-                }
-            }
-        }
+        Ok(None) => match cancellation
+            .with_active(|| emit(LeafInvocationEvent::Fact(NativeInvocationFact::Started)))
+        {
+            Some(commit) => commit.map(|()| None),
+            None => Ok(Some(cancelled())),
+        },
         other => other,
     };
     let settled = match ready {
@@ -310,7 +293,6 @@ pub(super) async fn invoke(
     emit(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
         status: bounded_status(&settled.result.status),
     }))?;
-    drop(permit);
     Ok(settled)
 }
 

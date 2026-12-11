@@ -1549,7 +1549,6 @@ impl AgentExecution<'_> {
                         attempt_id: self.request.attempt_id.clone(),
                         turn: self.turn,
                     },
-                    scheduling: Arc::new(tokio::sync::RwLock::new(())),
                     descendants: crate::tools::invocation::NativeChildScope::default(),
                 },
             ));

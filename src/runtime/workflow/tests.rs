@@ -361,7 +361,6 @@ fn workflow_test_context_for_generation(
             attempt_id,
             turn: 1,
         },
-        scheduling: std::sync::Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
