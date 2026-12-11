@@ -40,9 +40,6 @@ recurring rule Completed with an explicit exhaustion reason; a permanent saved
 rule failure disables it with a bounded reason and admits no target.
 Scheduled Workflow starts use the same admission transaction and independent durable lifecycle.
 
-The complete issue #85 contract and acceptance matrix are defined in
-[the implementation plan](issue-85-scheduler-implementation-plan.md).
-
 ## Product reads and Workflow preparation
 
 The Web exposes an Automation tasks page with search and Enabled, Paused, Ended
@@ -344,8 +341,6 @@ newer generations. Only current catalog membership removes an indexed source.
 
 UTC decisions remain separate from monotonic waits, which are capped at 30
 seconds. Blocked sources park for that interval after paging their candidates.
-Supported-scale and idle release evidence lives in
-[the performance gate](issue-85-scheduler-performance.md).
 
 Only verified Scheduler-origin pending identities produce activation hints,
 including when the schedule is Completed or deleted. After claiming the exact
@@ -364,9 +359,7 @@ targets survive process shutdown. Client disconnection has no scheduling effect.
 ## Validation and formats
 
 S4b and current-Human model authority extend the native inbound foundation and
-S4a preparation seam. The integration and resource results are recorded in
-[validation](issue-85-scheduler-validation.md) and
-[performance acceptance](issue-85-scheduler-performance.md). The SQLite store
+S4a preparation seam. The SQLite store
 and the Session catalog carry no format version; the current wire and compiler
 formats are Scheduled Workflow compiler contract 3 together with the negotiated
 App Server, Runtime Client and child IPC versions. There are no compatibility

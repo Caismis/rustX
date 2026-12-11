@@ -1,16 +1,26 @@
-# WEB-RESET-02 Agent ownership
+# Web Console Agent ownership
 
-Current conversation/composer ownership is specified by
-[WEB-16](../docs/issue-406/conversation-surface.md), referencing Harness
-`477b4f420553e8a52c2fbccc464d7561b239c443`. The notes below record earlier
-layers; the resident composer, turn-local running state and Turn tails replace
-their earlier lifecycle/status ownership. App Server is now v35 / Runtime Client
-v53, with native whole-conversation Turn/Step statistics and authored model seed.
+The conversation surface is one resident tree backed by `AppServerClient`:
+`App` subscribes only to bounded chrome (`selectShell` / `ShellView`, without
+execution snapshots), `ConversationLive` subscribes to the active Session
+transcript/trace, `ConversationSeat` owns composer admission/send/stop,
+`TurnProcess` keeps its elapsed clock local, and `ConversationTotals` reads
+whole-conversation native aggregates. Explicit Session navigation resets drafts
+and remounts Session-specific views; first creation preserves composer residency
+across the create ACK handoff.
 
-Base: `204f7ccc8fbaf4bc1b6842e02e8d0d68f19d5837`.
-Harness: `ddefc45fbc7f8e46dd73185e68295696d1297887`.
+Feedback ownership is split by blast radius:
 
-Pre-implementation classification:
+- Global blocking feedback: transport incompatibility/disconnection, active
+  surface attach/classify invalidation, unresolved attachment release/close,
+  and durable deletion/authority uncertainty.
+- Action-local feedback: transcript/trace pagination (`history.error` /
+  `trace.error`), Turn cancel, interaction replies, Session export, Settings
+  lookup/mutations, Workspace mutations, model selection, uploads, and commands.
+
+`runGlobal` is not passed into conversation components.
+
+Surface classification:
 
 | Surface | Class | Boundary |
 | --- | --- | --- |
@@ -55,26 +65,39 @@ projection carries the same occurrence; only that occurrence can receive its liv
 state. Provider call/Tool IDs alone are never historical identity. No unproven
 turn folding or inferred subcall nesting is supported.
 
-## Issue #402: draft and completed-process presentation
+## Startup ownership and draft continuation
 
 `App` owns an explicit New Conversation / Session center route. The shared
-Harness-derived composer accepts browser File drafts before Session creation;
-The application-layer `firstSubmissions(client)` owner (`app/new-conversation/first-submit.ts`)
-owns creation and the Session-scoped continuation for one client lifetime; the
-client only announces authority retirement and disposal and never imports it.
-Native create ACK transfers intent before immediate navigation; component remounts
-only observe. Attach/readiness gates upload/admission. Admission consumes the draft.
-Catalog refresh is independent; initial model intent is native creation state.
-See [startup ownership](../docs/issue-419/ownership.md) for fences and failure lifetimes.
-`firstSubmitPort` fences endpoint, connection generation, authority revision,
-navigation and the exact native attachment. Settings target actors are shared
-with the permission seat; no configuration coordinator lives in the composer.
+composer accepts browser `File` drafts before Session creation. The
+application-layer `firstSubmissions(client)` owner
+(`app/new-conversation/first-submit.ts`) owns creation and the Session-scoped
+continuation for one client lifetime; the client announces authority retirement
+and disposal and never imports it.
 
-App Server v50 / Runtime Client v79 publishes one native `turn_process` summary
-on exact Assistant/Tool members for running, completed and unsuccessful Attempts.
-Control identity, cursor, counts and clock come from native evidence; failed and
-stopped Turns always remain open. CompletedResponseView still owns successful
-answer boundaries and TurnTail actions. See the [ownership contract](../docs/issue-406/terminal-process-ownership.md).
+| Boundary | Owning symbol | Fact / next permitted effect |
+| --- | --- | --- |
+| Draft gesture | `ConversationComposer`, `AgentComposer` | Resolve authorized Workspace; seal text, ordered browser `File`s and creation intent |
+| Identity commit | `SessionRuntimeManager::create_session`, `SessionController::create_session_with_binding`, `SessionCatalog::publish_session` | Captured binding installed before catalog visibility; validated/persisted initial model and native identity |
+| Client handoff | `AppServerClient.request` create ACK → `FirstSubmissions.submit` | Publish exact Session operation before `firstSubmitPort.handoff` prepares correlated Shell publication |
+| Navigation | `ShellNavigationMachine` | Project native-owned draft continuation; publish executable route after attachment evidence and current-intent validation |
+| Runtime readiness | `firstSubmitPort.attach`, `SessionLifecycleMachine`, native `load` | Capture exact attachment; consume established native model/configuration |
+| Upload | `FirstSubmissions.submit`, `AppServerClient.upload` | Dispatch ordered files after readiness; capture each receipt before subsequent fences |
+| Admission | `AppServerClient.send` / `turn/start` ACK | Consume local input only upon `inbound_accepted` |
+| Catalog | Native `SessionSummaryInvalidations` | Refresh independently, never awaited by first-submit or attachment |
+| Retirement | `FirstSubmissions.discard` / `AppServerClient.dispose` | Clear retained `File`s on admission/discard; disposal fences outstanding work |
+
+`firstSubmitPort` fences endpoint, connection generation, authority revision,
+navigation, and exact native attachment. Known pre-commit rejection keeps the
+editable draft; unknown create/upload/admission outcomes never auto-replay and
+remain inspectable/discardable. Settings target actors are shared with the
+permission seat; no configuration coordinator lives in the composer.
+
+The runtime publishes one native `turn_process` summary on exact Assistant and
+Tool members for running, completed, and unsuccessful Attempts. Control
+identity, cursor, counts, and clock come from native evidence; failed and
+stopped Turns always remain open. `CompletedResponseView` owns successful
+answer boundaries and `TurnTail` actions. See [CHAT.md](CHAT.md) for the
+`TurnProcessView` boundary contract.
 
 ## Jobs and continuable child Agents (#411)
 

@@ -12,7 +12,7 @@ Session execution scope. A separate Subagent process receives two scoped IPC
 descriptors from its parent and relays admitted operations through that same
 binding. Session Controller operations and Workflow compilation/catalog modules
 retain their original native authorities and public paths. See the
-[engineering report](evidence/issue-560-final-report.md) and its disposition maps.
+[archived engineering report](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/evidence/issue-560-final-report.md) and its disposition maps.
 
 ## Bound Session resource ownership
 
@@ -118,13 +118,13 @@ callers in the monolith pass `input.semantic_fingerprint()` explicitly.
 
 ## App Server environment services (#533)
 
-The v80 App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [whole-plan delivery evidence](issue-533/README.md).
+The v80 App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [archived delivery evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-533/README.md).
 
 The current Web conversation/composer lifecycle and subscription boundaries are
-specified in [WEB-16 resident conversation ownership](issue-406/conversation-surface.md).
+specified in [WEB-16 resident conversation ownership](../web-console/AGENT-ARCHITECTURE.md).
 Terminal Attempt journal facts have ordered native transcript references;
 execution subscribers live below the typed shell boundary. See the
-[review corrections and feedback audit](issue-406/conversation-surface.md#pr-409-review-corrections).
+[archived review corrections and feedback audit](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-406/conversation-surface.md#pr-409-review-corrections).
 
 ## Explicit Session-file delivery (#431)
 
@@ -447,7 +447,7 @@ Power loss or OS failure may lose recent transactions; there is no promised time
 window or per-commit stable-media guarantee. Ordinary accepted model output commits P, U and C together, including its no-tool inbox/terminal boundary.
 Known write/commit failures remain errors. SQLite owns WAL/SHM recovery and the
 7,825-frame automatic checkpoint (approximately 4 MiB including frame headers); no per-turn forced checkpoint is added. SQLite uses a suggested page-cache size of approximately 2,000 KiB, not a hard memory limit; in-memory databases retain their contents in memory.
-See [the durability audit](issue-480/durability.md) for connection and lifetime rules.
+See [the archived durability audit](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-480/durability.md) for connection and lifetime rules.
 
 Version 9 froze the durable **answer obligation** (Issue #111): adoption
 commits an `InboundTurnAdopted` fact naming the exact adopted batch, and
@@ -1061,7 +1061,7 @@ Frozen-tool validation retains discovery's exact transport, epoch and tools.
 If that transport dies before validation, the invocation fails; it cannot acquire
 a second replacement transport within that same invocation. A later independently
 owned invocation may reconnect.
-See [Issue #499](issue-499/README.md) for ownership diagrams and regression evidence.
+See [archived Issue #499](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-499/README.md) for ownership diagrams and regression evidence.
 
 ### Attempt slot settlement and attempt task lifetime
 
@@ -1237,7 +1237,7 @@ committed result; `ToolExecutionResult::model_facing_projection()` renders its
 failed status even when tool-owned content is empty. Chat Completions,
 Responses and Anthropic adapters translate that shared projection through
 their existing tool-result surfaces. This path adds no retry policy or
-provider-specific validation. See the [offline regression evidence](issue-460-validation.md).
+provider-specific validation.
 
 ##### The typed question vocabulary (Issue #242)
 
@@ -4076,9 +4076,7 @@ rustX does not know. A managed Python server — any id in the reserved
 `ClientLifecycleMode::Discover` lifecycle, because rustX materialized it
 against a pinned inline-lifecycle FastMCP and already knows the revision it
 speaks: exactly one handshake request is issued and no probe window applies.
-Every other peer retains `Auto` unchanged. (See
-[pr-321-mcp-handshake-flake.md](pr-321-mcp-handshake-flake.md) for the rmcp
-defect this also avoids; it is rationale, not contract.) rustX then
+Every other peer retains `Auto` unchanged. rustX then
 validates the negotiated
 revision against its own offered set — the legacy handshake lets a server
 echo any revision — and a peer with no shared revision fails with a bounded
@@ -4995,8 +4993,8 @@ generic runtime supervisor:
   drain cancels the shared build owner and awaits physical settlement before
   releasing its slots and admissions. Private MCP connections, including catalog
   acquisition that reconnects after physical stdio spawn, settle before
-  retirement completes. See [the deterministic regressions and controlled
-  timing fixture](issue-498/README.md).
+  retirement completes. See [the archived deterministic regressions and controlled
+  timing fixture](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-498/README.md).
 - **Quiescent commit.** Candidate preparation (Skill discovery and optional
   source preparation) runs independently; activation is a
   quiescent atomic commit legal only when zero attempt leases are active
@@ -7763,7 +7761,7 @@ missing file. Forks copy references without acquiring cleanup authority;
 child Conversations allocate independently. Archives omit full auxiliary output.
 A later OS cleanup can make output unavailable without breaking Session recovery,
 history browsing, or continued conversation. Complete oversized output is not
-necessarily reconstructible. See [the full contract](issue-520/README.md).
+necessarily reconstructible. See [the archived storage contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 Temporary output deletion durably retires namespaces into a product-owned private
 arena on the source filesystem before unlinking content. The moved object is
@@ -7771,7 +7769,7 @@ revalidated, and final removal uses the arena descriptor rather than the public
 locator. A durable confirmed slot plus the arena's retained marker permits
 restart completion after the slot marker was unlinked. Shared arena bindings and
 empty scaffolding remain outside the Session cascade; they contain no spill index
-and require no temp-root scan. See [the lifecycle contract](issue-520/README.md).
+and require no temp-root scan. See [the archived lifecycle contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 Unconfirmed retirement validation and no-replace restoration are shared by live
 cleanup and restart. Failed validation of any captured directory entry restores
@@ -7932,8 +7930,7 @@ bounded indexed lookup (`events_run_id_kind_idx` +
 `events_workflow_node_instance_kind_idx`) without scanning the run, reading I/O
 bodies, or reusing prior-cut headers. Same-cut historical child references come from the
 existing Workflow admission and ownership indexes. The browser neither executes
-nodes nor appends status facts. See [run projection](workflow-run-projection.md)
-and [validation boundaries](issue-552-validation.md).
+nodes nor appends status facts. See [run projection](workflow-run-projection.md).
 
 Selected visits outside the initial trace prefix use exact indexed
 `conversation/workflowTraceNode` / cold `session/workflowTraceNode` reads under
@@ -7949,8 +7946,7 @@ The Server owns authorization, the Agent Loop, Session identity and canonical
 results. The Execution Client owns the migrated physical operations in its
 Workspace view. Server admission, Client START or file publication, and
 canonical ToolResult commit are separate events. A missing Client receipt
-leaves the physical outcome unknown. See the [execution-protocol ADR](execution-protocol.md)
-and [EXEC-01 evidence ledger](exec-01-evidence.md).
+leaves the physical outcome unknown. See the [execution-protocol ADR](execution-protocol.md).
 
 - `rustx-execution-protocol` owns the typed records, bounded length-prefixed
   framing, the `DeadlineStream` absolute-deadline wrapper shared by the

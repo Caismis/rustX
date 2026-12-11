@@ -196,4 +196,4 @@ produces finite admitted demand before connection or Python preparation.
 For typed generation diagnostics and offline Agent/Workflow inspection, see
 [capability inspection](docs/capability-inspection.md) and the [CFG3 example](examples/local-runtime/README.md).
 
-Public CLI syntax and stream rules are documented in [the CLI contract](docs/implementation/issue-396-cli.md). Use `rustx --help` or nested `--help` for the generated grammar.
+Public CLI syntax and stream rules are documented in [the CLI contract](docs/cli.md). Use `rustx --help` or nested `--help` for the generated grammar.

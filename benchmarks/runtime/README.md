@@ -10,8 +10,6 @@ python3 benchmarks/runtime/controller.py --rust /absolute/preserved-conformance 
 node --test benchmarks/runtime/pi-oracle.test.mjs
 ```
 
-See [the issue 481 checkpoint](../../docs/issue-481/progress.md) for the exact Pi
-revision, offline build commands, ownership, oracle and measurement scopes.
 Never run formal samples concurrently with a build. Preserve the executable,
 its hash, and the exact source commit before rebuilding. Profile in separate runs.
 
@@ -82,16 +80,13 @@ Summaries also expose sampled anonymous PSS, with unavailable counters as null.
 `pack-evidence.py --root /absolute/evidence --output evidence.tar.xz 'run/*'`
 copies selected raw files, records lengths/SHA-256 in `MANIFEST.json`, and
 verifies every archive member. It does not delete original evidence. Perform
-compression after formal samples finish. Store detailed archives outside Git; the
-[external evidence guide](../../docs/performance-evidence/README.md) and its
-manifest retain Drive locations, original paths and byte-level checksums for the
-historical captures. Keep reports and reviewable summaries in Git.
+compression after formal samples finish. Store detailed archives outside Git;
+keep reports and reviewable summaries in PR artifacts or local `.audit/` trails.
 `profile-footprints.py` separately samples product-owned Source temporary-file
 logical/allocated bytes from the external controller; it is never a formal timing
-run and does not claim a true peak. The reports under `docs/issue-481`
-separate baseline, Source-only, canonical incremental and combined comparisons.
+run and does not claim a true peak.
 
-For the additional real native SDK reference, see [DeepSeek Harness](deepseek-reference.md). Its idle completion differs from Rust/Pi durable settlement; the rotating three-engine report therefore keeps absolute native costs and does not claim equal-durability speedups. The [write/compute reduction report](../../docs/pi-durable-cost-model/2026-10-27-write-compute-reduction.md) contains current measured results; the [D/E continuation](../../docs/pi-durable-cost-model/2026-10-27-continuation.md) retains historical comparisons and rejected trials.
+For the additional real native SDK reference, see [DeepSeek Harness](deepseek-reference.md). Its idle completion differs from Rust/Pi durable settlement; the rotating three-engine report therefore keeps absolute native costs and does not claim equal-durability speedups.
 
 The remaining documentation describes the **historical issue 480 harness**.
 Its `run.py` expects the old measurement executable and must not be used with
@@ -262,9 +257,6 @@ RSS/PSS, process write-byte deltas and all per-run values. CPU per turn is the
 measured-window total divided by turn count, including driver/sample overhead;
 it is not an exclusive runtime profile or an allocation count.
 
-Fresh structural-stage results and binary identities: [Source metadata reuse](../../docs/issue-481/source-metadata.md).
-The next isolated stage is [append certificate measurements](../../docs/issue-481/append-certificate-results.md), including warm/cold regressions and complete lifecycle counters.
-
 ## Native App Server capacity probe
 
 `app-server-capacity.py` uses the authenticated WebSocket API and the existing
@@ -291,5 +283,3 @@ nonheld burst service windows exclude driver setup gaps. This small deterministi
 workload is not a production capacity or P99 guarantee and runs no external tools
 or containers. Optional `--cpu-profiler /path/to/libprofiler.so.0` profiles only the
 last active-width window; those products are diagnostic, not ordinary timings.
-
-[Resource/capacity results and limitations](../../docs/pi-durable-cost-model/2026-11-03-resources-capacity.md).

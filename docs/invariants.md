@@ -3554,9 +3554,7 @@ Discovery does not hash or watch package payloads.
   against a pinned inline-lifecycle FastMCP, so its revision is already
   known, exactly one handshake request is issued, and no probe window
   applies. Every other peer retains `Auto` unchanged. (Choosing `Discover`
-  also removes exposure to a current rmcp probe/fallback defect; that is
-  rationale, not contract — see
-  [pr-321-mcp-handshake-flake.md](pr-321-mcp-handshake-flake.md).) rustX
+  also removes exposure to a current rmcp probe/fallback defect.) rustX
   validates the
   negotiated revision against that offered set, because the legacy
   `initialize` handshake lets a server echo any revision; a peer sharing no
@@ -7827,9 +7825,8 @@ never bytes.
   established. Recording it never blocks on a client and never holds the
   Catalog mutex for delivery.
 
-  The integrated App Server v35 contract preserves this catalog owner alongside
-  finite Jobs, durable Agents and bounded client request lanes; see the
-  [PR #416 integration audit](pr-416-main-integration.md).
+  The integrated App Server contract preserves this catalog owner alongside
+  finite Jobs, durable Agents and bounded client request lanes.
 
 - **Display-projection repair is Session-owned and root-lineage-based**,
   independent of which graph node is being composed: both App Server runtime
@@ -8503,7 +8500,7 @@ confirmed `CallStarted`, without waiting for inference or retirement.
   omit auxiliary files. No global sweep, spill registry,
   reference counting, compatibility path, or full-output reconstruction exists.
 
-See [the storage and lifecycle contract](issue-520/README.md).
+See [the archived storage and lifecycle contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 
 ## Large local resources (Issue #527)

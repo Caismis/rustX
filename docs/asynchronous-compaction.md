@@ -153,6 +153,3 @@ The integrated contract uses App Server v87, Runtime Client v92, SQLite schema
 116 and Child IPC v40.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.
-
-The [verification record](asynchronous-compaction-validation.md) maps these
-contracts to their owning tests and describes the controlled measurements.

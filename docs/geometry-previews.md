@@ -43,9 +43,9 @@ uses adaptive one-to-two reads when decoding overlaps I/O; complete-input
 assembly uses two reads. The CAD reader selection enters the same native
 `ImportFile`/export and triangulation utilities for all three CAD formats.
 BREP's embedded-triangulation preservation remains an explicit source semantic.
-The [browser source experiment](issue-556/README.md) measures the streamed path;
+The [archived browser source experiment](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-556/README.md) measures the streamed path;
 its STL timings do not establish GLB or native CAD parsing performance.
-The [native CAD comparison](issue-534/native-cad-validation.md) includes STEP,
+The [archived native CAD comparison](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-534/native-cad-validation.md) includes STEP,
 IGES and BREP and records compiler and optional-tier tradeoffs separately.
 Managed immutable Artifacts keep their separate complete-byte resource API for
 every format; persistent ranged operations apply to Session and Workbench files.
@@ -462,9 +462,14 @@ the ordinary geometry viewer. The preview keeps the original file label and
 uses meters for glTF coordinates. A declared shape must transfer to actual
 topology. A wire or point may transfer successfully without contributing
 triangles, while an empty transfer fails the preview. Other preview sources
-use the existing importers. The [native STEP build and benchmark contract](issue-534/native-step-preview.md)
-describes opt-in configuration, artifact provenance, resource limits and
-comparison with the default bulk-lexer WASM path.
+use the existing importers. Operators can opt into Linux native STEP-to-GLB
+conversion in `RUSTX_WORKSPACE_HOST_CONFIG` via
+`stepPreviewConverter: { executable, threads: 1 | 8 }`: the Host holds one
+converter admission, caps input at 200 MiB, address space at 4 GiB, output at
+100 MiB, and deadline at 55 seconds within the 60-second preview operation,
+rejects external STEP references, and sends `SIGKILL` on cancellation. The
+[archived native STEP build and benchmark record](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-534/native-step-preview.md)
+preserves artifact provenance and comparison with the default bulk-lexer WASM path.
 
 ### Adaptive LOD assessment
 
@@ -493,7 +498,7 @@ The acceptance workload is approximately 200 MiB of source geometry on the
 project's fixed browser/test machine. First demand to a usable model picture
 must be at most 200 ms; every observed interaction must be below 50 ms. Initial
 and moving pictures may be lossy, while a settled picture must use all admitted
-geometry. The [surface-preview report](issue-516/surface-preview-optimization.md) records the
+geometry. The [archived surface-preview report](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-516/surface-preview-optimization.md) records the
 actual failing gate and remaining source/import costs. Loading text and an
 empty canvas do not satisfy first display; P95 does not replace the maximum
 latency requirement. The current raw-file pipeline does not meet this contract.
@@ -528,7 +533,7 @@ two-read FIFO admission domain with other previews and Download.
 Streamed STL adjusts between one and two pending reads using bounded rolling
 read/decoder-acknowledgement costs and hysteresis. Complete-input GLB/CAD keeps
 two reads. The policy comparison, Download tail observations and delayed-read
-tradeoff are recorded in [the production browser experiment](issue-556/README.md).
+tradeoff are recorded in [the archived production browser experiment](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-556/README.md).
 
 Pages contain at most 2 MiB. The bounded ordered window holds one current page
 and at most two pending pages per source, including out-of-order completions.
@@ -564,7 +569,7 @@ have no parent full-source assembly or second whole-source clone. This preserves
 the shared inactive-cache contract across formats; it does not add a parsed-model
 cache. The standalone source/decoder experiment excludes the logical content
 cache and reports its memory scope separately.
-[Issue #534 reading evidence](issue-534/README.md) describes
+[Archived Issue #534 reading evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-534/README.md) describes
 the paired production-function benchmark and its measurement limits.
 Ordinary complete reads and original Download retain their 32-MiB bound. Source-version
 hints still validate authority but cannot replace that copy. Refresh starts a

@@ -52,8 +52,6 @@ Reference source anchors at the immutable revision:
 [broadcast arbitration](https://github.com/openai/codex/blob/6ff1e1ca3b30fc8b914720681fcf5fe62e95f856/codex-rs/app-server/src/outgoing_message.rs),
 [Thread lifecycle](https://github.com/openai/codex/blob/6ff1e1ca3b30fc8b914720681fcf5fe62e95f856/codex-rs/app-server/src/request_processors/thread_lifecycle.rs).
 This is semantic alignment, not zero-modification Codex client compatibility.
-The [implementation evidence](validation.md) maps invariants to executable tests,
-records local checks and independent review, and describes measurement limits.
 
 ## Authentication and deployment
 
