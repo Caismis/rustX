@@ -91,7 +91,7 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
     let run = async {
         let terminal = Run {
             executable: crate::tools::code_mode::process::executable(),
-            code: r#"tools.call({source:'fixture',tool:'blocked'}, {}); sources(); sources({cursor:'next'}); for (;;) {}"#.into(),
+            code: r"tools.call({source:'fixture',tool:'blocked'}, {}); sources(); sources({cursor:'next'}); for (;;) {}".into(),
             cancellation: &cancellation,
             child_cancellation: &children,
             request: &request,

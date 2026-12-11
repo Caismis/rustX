@@ -389,7 +389,7 @@ mod tests {
             );
             let alpha = SubagentName::parse("alpha").unwrap();
             assert_eq!(catalog.get(&alpha).unwrap().skills(), [] as [String; 0]);
-            assert!(catalog.get(&alpha).unwrap().tools().is_empty());
+            assert_eq!(catalog.get(&alpha).unwrap().tools(), []);
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"

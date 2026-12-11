@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::MessageId;
@@ -50,98 +51,8 @@ pub(super) fn children(
             return Err(storage("too many Code Mode lifecycle facts"));
         }
         let json: String = row.get(0).map_err(sql_error)?;
-        let envelope: RuntimeEventEnvelope = crate::sqlite::decode(&json, "Code Mode child fact")?;
-        let RuntimeEvent::NativeToolInvocation {
-            invocation_id:
-                ToolInvocationId::Programmatic {
-                    attempt_id,
-                    parent,
-                    child_sequence,
-                },
-            tool_id,
-            fact,
-            ..
-        } = envelope.event
-        else {
-            return Err(storage("invalid Code Mode child identity"));
-        };
-        if envelope.attempt_id.as_ref() != Some(&attempt_id)
-            || &parent.assistant_message_id != message
-            || parent.block_index != block
-            || !(1..=256).contains(&child_sequence)
-        {
-            return Err(storage("invalid Code Mode child owner"));
-        }
-        let at = envelope.timestamp;
-        if let NativeInvocationFact::Prepared {
-            tool_name,
-            mut display,
-            ..
-        } = fact
-        {
-            if let Some(display) = &mut display {
-                display.source = preview(&display.source);
-            }
-            children.entry(child_sequence).or_insert((
-                CodeModeChild {
-                    sequence: child_sequence,
-                    name: preview(&tool_name),
-                    display,
-                    state: CodeModeChildState::Prepared,
-                    duration_ms: None,
-                },
-                None,
-            ));
-        } else if let Some((child, started)) = children.get_mut(&child_sequence) {
-            match (&child.state, fact) {
-                (CodeModeChildState::Prepared, NativeInvocationFact::Started) => {
-                    *started = Some(at);
-                    child.state = CodeModeChildState::Running;
-                }
-                (
-                    CodeModeChildState::Prepared | CodeModeChildState::Running,
-                    NativeInvocationFact::Completed { status },
-                ) => {
-                    child.duration_ms = started
-                        .and_then(|start| u32::try_from((at - start).num_milliseconds()).ok());
-                    child.state = CodeModeChildState::Settled {
-                        status: status_preview(status),
-                    };
-                }
-                (
-                    _,
-                    NativeInvocationFact::Lifecycle {
-                        fact: InvocationFact::SettlementControlFailed { reason },
-                    },
-                ) => {
-                    child.state = CodeModeChildState::ControlFailed {
-                        reason: preview(&reason),
-                    };
-                }
-                _ => {}
-            }
-        } else if let NativeInvocationFact::Completed {
-            status:
-                status @ ToolExecutionStatus::Cancelled {
-                    phase: rustx_types::tools::types::ToolCancellationPhase::BeforeStart,
-                    ..
-                },
-        } = fact
-        {
-            children.insert(
-                child_sequence,
-                (
-                    CodeModeChild {
-                        sequence: child_sequence,
-                        name: preview(tool_id.as_str()),
-                        display: None,
-                        state: CodeModeChildState::Settled { status },
-                        duration_ms: None,
-                    },
-                    None,
-                ),
-            );
-        }
+        let envelope = crate::sqlite::decode(&json, "Code Mode child fact")?;
+        apply_child_fact(&mut children, envelope, message, block)?;
     }
     let control_failure = connection.query_row_cached(
         "SELECT json_extract(event_json,'$.event.reason') FROM entries INDEXED BY entries_journal_programmatic_control_idx
@@ -160,6 +71,106 @@ pub(super) fn children(
             .collect(),
         control_failure,
     })
+}
+
+fn apply_child_fact(
+    children: &mut BTreeMap<u32, (CodeModeChild, Option<DateTime<Utc>>)>,
+    envelope: RuntimeEventEnvelope,
+    message: &MessageId,
+    block: ContentBlockIndex,
+) -> Result<(), ConversationStoreError> {
+    let RuntimeEvent::NativeToolInvocation {
+        invocation_id:
+            ToolInvocationId::Programmatic {
+                attempt_id,
+                parent,
+                child_sequence,
+            },
+        tool_id,
+        fact,
+        ..
+    } = envelope.event
+    else {
+        return Err(storage("invalid Code Mode child identity"));
+    };
+    if envelope.attempt_id.as_ref() != Some(&attempt_id)
+        || &parent.assistant_message_id != message
+        || parent.block_index != block
+        || !(1..=256).contains(&child_sequence)
+    {
+        return Err(storage("invalid Code Mode child owner"));
+    }
+    let at = envelope.timestamp;
+    if let NativeInvocationFact::Prepared {
+        tool_name,
+        mut display,
+        ..
+    } = fact
+    {
+        if let Some(display) = &mut display {
+            display.source = preview(&display.source);
+        }
+        children.entry(child_sequence).or_insert((
+            CodeModeChild {
+                sequence: child_sequence,
+                name: preview(&tool_name),
+                display,
+                state: CodeModeChildState::Prepared,
+                duration_ms: None,
+            },
+            None,
+        ));
+    } else if let Some((child, started)) = children.get_mut(&child_sequence) {
+        match (&child.state, fact) {
+            (CodeModeChildState::Prepared, NativeInvocationFact::Started) => {
+                *started = Some(at);
+                child.state = CodeModeChildState::Running;
+            }
+            (
+                CodeModeChildState::Prepared | CodeModeChildState::Running,
+                NativeInvocationFact::Completed { status },
+            ) => {
+                child.duration_ms =
+                    started.and_then(|start| u32::try_from((at - start).num_milliseconds()).ok());
+                child.state = CodeModeChildState::Settled {
+                    status: status_preview(status),
+                };
+            }
+            (
+                _,
+                NativeInvocationFact::Lifecycle {
+                    fact: InvocationFact::SettlementControlFailed { reason },
+                },
+            ) => {
+                child.state = CodeModeChildState::ControlFailed {
+                    reason: preview(&reason),
+                };
+            }
+            _ => {}
+        }
+    } else if let NativeInvocationFact::Completed {
+        status:
+            status @ ToolExecutionStatus::Cancelled {
+                phase: rustx_types::tools::types::ToolCancellationPhase::BeforeStart,
+                ..
+            },
+    } = fact
+    {
+        children.insert(
+            child_sequence,
+            (
+                CodeModeChild {
+                    sequence: child_sequence,
+                    name: preview(tool_id.as_str()),
+                    display: None,
+                    state: CodeModeChildState::Settled { status },
+                    duration_ms: None,
+                },
+                None,
+            ),
+        );
+    }
+    Ok(())
 }
 
 fn preview(text: &str) -> String {

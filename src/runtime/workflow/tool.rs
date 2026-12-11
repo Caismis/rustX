@@ -200,7 +200,7 @@ impl WorkflowRuntime {
         let waiting = |reason| {
             self.read_model.node(node, |view| {
                 view.state = super::read_model::WorkflowState::Waiting { reason };
-            })
+            });
         };
         let observe = |event| {
             use super::read_model::WorkflowWait;

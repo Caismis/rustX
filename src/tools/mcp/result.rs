@@ -63,7 +63,7 @@ pub(super) async fn translate_remote_result(
         let (result, projection, validated) = if programmatic {
             let (result, projection) =
                 translate_programmatic(result, &artifacts, started, &mut |text| {
-                    producer.push(text)
+                    producer.push(text);
                 });
             let needs_save = matches!(
                 projection.1,
@@ -718,7 +718,7 @@ mod tests {
                 panic!("in-budget value")
             });
         assert_eq!(result.status, ToolExecutionStatus::Success);
-        assert!(result.content.is_empty());
+        assert_eq!(result.content, [] as [ToolResultContent; 0]);
         assert_eq!(is_error, Some(false));
         let ProgrammaticResultContent::Complete {
             structured_content,

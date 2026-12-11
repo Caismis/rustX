@@ -85,7 +85,10 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
         .unwrap();
     let disabled_snapshot = coordinator.commit(candidate).unwrap();
     assert_helpers(&disabled_snapshot, 0);
-    assert!(disabled_snapshot.to_capabilities_manifest().mcp.is_empty());
+    assert_eq!(
+        disabled_snapshot.to_capabilities_manifest().mcp,
+        [] as [crate::protocol::manifest::McpBinding; 0]
+    );
     assert!(disabled_snapshot.resource_sources().contains(&source));
 
     // Workflow demand may prepare a source without granting Root read authority.

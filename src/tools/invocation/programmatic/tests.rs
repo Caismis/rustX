@@ -161,6 +161,11 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
         Ok(())
     };
     let fail = |_: &str| panic!("unexpected control failure");
+    let invoke = async |arguments| {
+        program
+            .invoke_leaf(&registrations, &tool, &arguments, record, &fail)
+            .await
+    };
     assert!(matches!(
         program
             .invoke_leaf(&[], &tool, &json!({"value":0}), record, &fail)
@@ -168,22 +173,11 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
         Err(LeafInvocationError::Unavailable(_))
     ));
     assert!(matches!(
-        program
-            .invoke_leaf(
-                &registrations,
-                &tool,
-                &json!({"arguments":{"value":0}}),
-                record,
-                &fail
-            )
-            .await,
+        invoke(json!({"arguments":{"value":0}})).await,
         Err(LeafInvocationError::Rejected(_))
     ));
     assert!(events.lock().unwrap().is_empty());
-    let zero = program
-        .invoke_leaf(&registrations, &tool, &json!({"value":0}), record, &fail)
-        .await
-        .unwrap();
+    let zero = invoke(json!({"value":0})).await.unwrap();
     assert_eq!(zero.status, ToolExecutionStatus::Success);
     assert_eq!(
         zero.output,
@@ -192,28 +186,10 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
             content: Vec::new()
         }
     );
-    let failure = program
-        .invoke_leaf(
-            &registrations,
-            &tool,
-            &json!({"value":"failure"}),
-            record,
-            &fail,
-        )
-        .await
-        .unwrap();
+    let failure = invoke(json!({"value":"failure"})).await.unwrap();
     assert!(matches!(failure.status, ToolExecutionStatus::Failed { .. }));
     assert_eq!(failure.is_error, Some(true));
-    let unknown = program
-        .invoke_leaf(
-            &registrations,
-            &tool,
-            &json!({"value":"unknown"}),
-            record,
-            &fail,
-        )
-        .await
-        .unwrap();
+    let unknown = invoke(json!({"value":"unknown"})).await.unwrap();
     assert!(matches!(
         unknown.status,
         ToolExecutionStatus::OutcomeUnknown { .. }
@@ -223,9 +199,7 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
         crate::tools::deadline::ToolSettlementCertainty::Unconfirmed
     );
     assert!(matches!(
-        program
-            .invoke_leaf(&registrations, &tool, &json!({"value":0}), record, &fail)
-            .await,
+        invoke(json!({"value":0})).await,
         Err(LeafInvocationError::Rejected(_))
     ));
     let events = events.into_inner().unwrap();
@@ -304,14 +278,14 @@ async fn streamable_http_preserves_structured_content_presence() {
     let runtime = McpServerRuntime::connect_fixture(
         &McpServerId::new("example"),
         &McpServerBinding {
-            credentials: Default::default(),
+            credentials: crate::credentials::SourceCredentials::default(),
             transport: McpTransportConfig::StreamableHttp {
                 endpoint,
                 headers: [("authorization".into(), "Bearer http-fixture".into())].into(),
             },
             policy: crate::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
-            tool_permissions: Default::default(),
+            tool_permissions: std::collections::BTreeMap::new(),
             plugin: None,
         },
         context.workspace,

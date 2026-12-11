@@ -2,13 +2,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use futures_util::stream::{FuturesUnordered, Stream, StreamExt as _};
 use rustx_code_mode_protocol::{
     EncodedFrame, HostMessage, MAX_BRIDGE_BYTES, MAX_FRAME_BYTES, MAX_OUTPUT_BYTES,
     MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply, Request, RunResult, WorkerMessage,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::JoinHandle;
 
 use super::process::{SpawnError, Worker};
 use crate::runtime::cancellation::ExecutionCancellation;
@@ -32,7 +33,7 @@ pub(super) enum Response {
 
 struct Frame<T> {
     payload: T,
-    _bytes: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
 }
 
 fn reserve<T>(bytes: &Arc<Semaphore>, size: usize, payload: T) -> Result<Frame<T>, String> {
@@ -41,10 +42,7 @@ fn reserve<T>(bytes: &Arc<Semaphore>, size: usize, payload: T) -> Result<Frame<T
         .clone()
         .try_acquire_many_owned(size)
         .map_err(|_| "Code Mode bridge byte budget exhausted".to_owned())?;
-    Ok(Frame {
-        payload,
-        _bytes: permit,
-    })
+    Ok(Frame { payload, permit })
 }
 
 async fn read_message(
@@ -72,7 +70,7 @@ async fn read_message(
                 .map_err(|error| error.to_string())?;
             Ok(Frame {
                 payload,
-                _bytes: frame._bytes,
+                permit: frame.permit,
             })
         }
         .await;
@@ -94,6 +92,59 @@ fn queue(
         .map_err(|_| "Code Mode reply queue unavailable".to_owned())
 }
 
+async fn write_messages(
+    mut stdin: tokio::process::ChildStdin,
+    mut replies: mpsc::Receiver<Frame<EncodedFrame>>,
+    #[cfg(test)] write_pending: Option<Arc<tokio::sync::Notify>>,
+) -> std::io::Result<()> {
+    while let Some(frame) = replies.recv().await {
+        let body = frame.payload.as_bytes();
+        let length = u32::try_from(body.len()).expect("encoded frame limit");
+        stdin.write_all(&length.to_be_bytes()).await?;
+        #[cfg(test)]
+        if let Some(notify) = write_pending.as_ref().filter(|_| body.len() > 256 * 1024) {
+            use std::future::Future as _;
+            let write = stdin.write_all(body);
+            tokio::pin!(write);
+            std::future::poll_fn(|context| {
+                let progress = write.as_mut().poll(context);
+                if progress.is_pending() {
+                    notify.notify_one();
+                }
+                progress
+            })
+            .await?;
+            continue;
+        }
+        stdin.write_all(body).await?;
+    }
+    Ok(())
+}
+
+fn queue_start(
+    tx: &mpsc::Sender<Frame<EncodedFrame>>,
+    bytes: &Arc<Semaphore>,
+    code: String,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    let timeout_ms = u64::try_from(
+        deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+    .clamp(1, rustx_code_mode_protocol::MAX_TIMEOUT_MS);
+    queue(
+        tx,
+        bytes,
+        &HostMessage::Start {
+            code,
+            timeout_ms,
+            output_limit: MAX_OUTPUT_BYTES,
+        },
+    )
+}
+
 pub(super) struct Run<'a> {
     pub executable: PathBuf,
     pub code: String,
@@ -105,87 +156,72 @@ pub(super) struct Run<'a> {
     pub write_pending: Option<Arc<tokio::sync::Notify>>,
 }
 
+const HARD_DEADLINE: ToolCancellationCause =
+    ToolCancellationCause::Deadline(ToolDeadlineKind::Hard);
+
+async fn start_worker(
+    executable: PathBuf,
+    cancellation: &ExecutionCancellation,
+) -> Result<(Worker, tokio::time::Instant), Stop> {
+    let Some(deadline) = cancellation.hard_deadline() else {
+        return Err(Stop::Control("Code Mode has no composite deadline".into()));
+    };
+    match Worker::spawn(executable, deadline, cancellation).await {
+        Ok(worker) => Ok((worker, deadline)),
+        Err(SpawnError::Cancelled) if cancellation.is_cancelled() => {
+            Err(Stop::Cancelled(cancellation.native_cause()))
+        }
+        Err(SpawnError::Cancelled) => Err(Stop::Cancelled(HARD_DEADLINE)),
+        Err(SpawnError::Start(error)) => Err(Stop::Failed(error)),
+    }
+}
+
+fn message_id(message: &WorkerMessage) -> u32 {
+    match message {
+        WorkerMessage::Request { id, .. }
+        | WorkerMessage::Output { id, .. }
+        | WorkerMessage::Finished { id, .. } => *id,
+    }
+}
+
 impl Run<'_> {
     pub(super) async fn execute(
         self,
         mut output: impl FnMut(Output) -> Result<(), String> + Send,
     ) -> Stop {
         use crate::runtime::types::CancellationReason;
-        let Some(deadline) = self.cancellation.hard_deadline() else {
-            return Stop::Control("Code Mode has no composite deadline".into());
-        };
-        let deadline_cause = ToolCancellationCause::Deadline(ToolDeadlineKind::Hard);
-        let worker = match Worker::spawn(self.executable, deadline, self.cancellation).await {
-            Ok(worker) => worker,
-            Err(SpawnError::Cancelled) if self.cancellation.is_cancelled() => {
-                return Stop::Cancelled(self.cancellation.native_cause());
-            }
-            Err(SpawnError::Cancelled) => return Stop::Cancelled(deadline_cause),
-            Err(SpawnError::Start(error)) => return Stop::Failed(error),
+        let (worker, deadline) = match start_worker(self.executable, self.cancellation).await {
+            Ok(started) => started,
+            Err(stop) => return stop,
         };
         let Worker {
-            mut stdin,
+            stdin,
             stdout,
             reaped,
             stop,
             shutdown: _shutdown,
         } = worker;
         let bytes = Arc::new(Semaphore::new(MAX_BRIDGE_BYTES));
-        let (reply_tx, mut replies) = mpsc::channel::<Frame<EncodedFrame>>(MAX_PENDING_REQUESTS);
+        let (reply_tx, replies) = mpsc::channel(MAX_PENDING_REQUESTS);
         let (messages, mut incoming) = mpsc::channel(MAX_PENDING_REQUESTS);
         let reader = tokio::spawn(read_message(stdout, messages, bytes.clone()));
-        #[cfg(test)]
-        let write_pending = self.write_pending;
-        let writer = tokio::spawn(async move {
-            while let Some(frame) = replies.recv().await {
-                let body = frame.payload.as_bytes();
-                let length = u32::try_from(body.len()).expect("encoded frame limit");
-                stdin.write_all(&length.to_be_bytes()).await?;
-                #[cfg(test)]
-                if let Some(notify) = write_pending.as_ref().filter(|_| body.len() > 256 * 1024) {
-                    use std::future::Future as _;
-                    let write = stdin.write_all(body);
-                    tokio::pin!(write);
-                    std::future::poll_fn(|context| {
-                        let progress = write.as_mut().poll(context);
-                        if progress.is_pending() {
-                            notify.notify_one();
-                        }
-                        progress
-                    })
-                    .await?;
-                    continue;
-                }
-                stdin.write_all(body).await?;
-            }
-            Ok::<_, std::io::Error>(())
-        });
+        let writer = tokio::spawn(write_messages(
+            stdin,
+            replies,
+            #[cfg(test)]
+            self.write_pending,
+        ));
         let mut requests = FuturesUnordered::new();
-        let timeout_ms = u64::try_from(
-            deadline
-                .saturating_duration_since(tokio::time::Instant::now())
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX)
-        .clamp(1, rustx_code_mode_protocol::MAX_TIMEOUT_MS);
-        let started = queue(
-            &reply_tx,
-            &bytes,
-            &HostMessage::Start {
-                code: self.code,
-                timeout_ms,
-                output_limit: MAX_OUTPUT_BYTES,
-            },
-        );
+        let started = queue_start(&reply_tx, &bytes, self.code, deadline);
         let mut request_id = 0_u32;
-        let mut terminal = if let Err(error) = started {
+        let terminal = if let Err(error) = started {
             Stop::Failed(error)
         } else {
             loop {
                 tokio::select! {
                     biased;
                     () = self.cancellation.cancelled() => break Stop::Cancelled(self.cancellation.native_cause()),
-                    () = tokio::time::sleep_until(deadline) => break Stop::Cancelled(deadline_cause),
+                    () = tokio::time::sleep_until(deadline) => break Stop::Cancelled(HARD_DEADLINE),
                     () = self.child_cancellation.cancelled() => {
                         break Stop::Unknown("a Code Mode child could not confirm its outcome".into());
                     }
@@ -201,15 +237,11 @@ impl Run<'_> {
                     }
                     message = incoming.recv() => {
                         let Some(message) = message else { break Stop::Failed("Code Mode worker exited without a result".into()); };
-                        let Frame { payload, _bytes } = match message {
+                        let Frame { payload, permit } = match message {
                             Ok(message) => message,
                             Err(error) => break Stop::Failed(format!("Code Mode worker IPC: {error}")),
                         };
-                        let id = match &payload {
-                            WorkerMessage::Request { id, .. }
-                            | WorkerMessage::Output { id, .. }
-                            | WorkerMessage::Finished { id, .. } => *id,
-                        };
+                        let id = message_id(&payload);
                         if request_id.checked_add(1) != Some(id) {
                             break Stop::Failed("invalid Code Mode worker message sequence".into());
                         }
@@ -222,7 +254,7 @@ impl Run<'_> {
                                 let pending = (self.request)(request);
                                 requests.push(async move {
                                     let response = pending.await;
-                                    drop(_bytes);
+                                    drop(permit);
                                     (id, response)
                                 });
                             }
@@ -252,31 +284,41 @@ impl Run<'_> {
         reader.abort();
         writer.abort();
         drop(incoming);
-        let ((), physical) = tokio::join!(
-            async {
-                while let Some((_, response)) = requests.next().await {
-                    match response {
-                        Response::Stop(control @ Stop::Control(_)) => terminal = control,
-                        Response::Stop(unknown @ Stop::Unknown(_))
-                            if !matches!(terminal, Stop::Control(_)) =>
-                        {
-                            terminal = unknown
-                        }
-                        _ => {}
+        settle(terminal, requests, reader, writer, reaped).await
+    }
+}
+
+async fn settle(
+    mut terminal: Stop,
+    mut requests: impl Stream<Item = (u32, Response)> + Unpin,
+    reader: JoinHandle<()>,
+    writer: JoinHandle<std::io::Result<()>>,
+    reaped: JoinHandle<Result<(), String>>,
+) -> Stop {
+    let ((), physical) = tokio::join!(
+        async {
+            while let Some((_, response)) = requests.next().await {
+                match response {
+                    Response::Stop(control @ Stop::Control(_)) => terminal = control,
+                    Response::Stop(unknown @ Stop::Unknown(_))
+                        if !matches!(terminal, Stop::Control(_)) =>
+                    {
+                        terminal = unknown;
                     }
+                    _ => {}
                 }
-            },
-            async {
-                let (_, _, reaped) = tokio::join!(reader, writer, reaped);
-                reaped
-                    .map_err(|error| error.to_string())
-                    .and_then(|settled| settled)
             }
-        );
-        match physical {
-            Ok(()) => terminal,
-            Err(error) => Stop::Control(error),
+        },
+        async {
+            let (_, _, reaped) = tokio::join!(reader, writer, reaped);
+            reaped
+                .map_err(|error| error.to_string())
+                .and_then(|settled| settled)
         }
+    );
+    match physical {
+        Ok(()) => terminal,
+        Err(error) => Stop::Control(error),
     }
 }
 

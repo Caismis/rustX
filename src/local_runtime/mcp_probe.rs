@@ -9,6 +9,7 @@ use super::{
         SessionExecutionScope, SessionRuntimeManager, SourceCatalogExecution,
     },
 };
+use crate::tools::mcp::catalog::{CatalogKind, CatalogPage, tools_inventory};
 use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::{
     runtime::{CancellationSignal, identity::McpServerId},
@@ -86,18 +87,20 @@ impl McpProbeRegistry {
         V: Future<Output = Result<(), SettingsError>>,
     {
         use McpProbeOutcome as O;
+        let cancellation = read.cancellation;
+        let deadline = read.deadline;
         let cancelled = async {
             tokio::select! {
                 biased;
-                () = read.cancellation.cancelled() => O::Cancelled,
-                () = tokio::time::sleep_until(read.deadline) => O::TimedOut,
+                () = cancellation.cancelled() => O::Cancelled,
+                () = tokio::time::sleep_until(deadline) => O::TimedOut,
             }
         };
         let mut cancelled = std::pin::pin!(cancelled);
         let stop = || {
-            if read.cancellation.is_cancelled() {
+            if cancellation.is_cancelled() {
                 Some(O::Cancelled)
-            } else if tokio::time::Instant::now() >= read.deadline {
+            } else if tokio::time::Instant::now() >= deadline {
                 Some(O::TimedOut)
             } else {
                 None
@@ -138,6 +141,39 @@ impl McpProbeRegistry {
         if let Err(outcome) = prepare.await {
             return Ok(Err(outcome));
         }
+        let outcome = self
+            .discover_tool_catalog(read, publication, permit, cancelled, stop)
+            .await;
+        let snapshot = match outcome {
+            Err(failure @ (O::SettlementFailed | O::Cancelled | O::TimedOut)) => {
+                return Ok(Err(failure));
+            }
+            outcome => {
+                verify().await?;
+                match outcome {
+                    Ok(snapshot) => snapshot,
+                    Err(failure) => return Ok(Err(failure)),
+                }
+            }
+        };
+        if let Some(outcome) = stop() {
+            return Ok(Err(outcome));
+        }
+        if let Some(ticket) = ticket {
+            ticket.publish(snapshot.clone(), || stop().is_some());
+        }
+        Ok(Ok(snapshot))
+    }
+
+    async fn discover_tool_catalog(
+        &self,
+        read: ToolCatalogRead<'_>,
+        publication: Option<CatalogPublication>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        cancelled: impl Future<Output = McpProbeOutcome>,
+        stop: impl FnOnce() -> Option<McpProbeOutcome>,
+    ) -> Result<Arc<McpCatalogSnapshot>, McpProbeOutcome> {
+        use McpProbeOutcome as O;
         let connected = connect_probe(
             read.id,
             read.binding,
@@ -156,7 +192,7 @@ impl McpProbeRegistry {
                 let epoch = runtime.change_epoch();
                 let discovered = tokio::select! {
                     biased;
-                    outcome = &mut cancelled => Err(outcome),
+                    outcome = cancelled => Err(outcome),
                     result = runtime.discover_metadata() => result.map_err(|_| O::ListFailed),
                 };
                 if runtime.close().await.is_err() {
@@ -186,25 +222,43 @@ impl McpProbeRegistry {
         } else {
             drop(permit);
         }
-        let snapshot = match outcome {
-            Err(failure @ (O::SettlementFailed | O::Cancelled | O::TimedOut)) => {
-                return Ok(Err(failure));
-            }
-            outcome => {
-                verify().await?;
-                match outcome {
-                    Ok(snapshot) => snapshot,
-                    Err(failure) => return Ok(Err(failure)),
-                }
-            }
-        };
-        if let Some(outcome) = stop() {
-            return Ok(Err(outcome));
+        outcome
+    }
+
+    async fn probe_inventory<V>(
+        &self,
+        id: &McpServerId,
+        query: impl Future<
+            Output = (
+                McpProbeOutcome,
+                Option<CatalogPage>,
+                Option<Arc<McpServerRuntime>>,
+            ),
+        >,
+        verify: impl FnOnce() -> V,
+    ) -> Result<(McpProbeOutcome, Option<CatalogPage>), SettingsError>
+    where
+        V: Future<Output = Result<(), SettingsError>>,
+    {
+        let permit = self
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SettingsError::Invalid)?;
+        let (outcome, page, unsettled) = query.await;
+        if outcome == McpProbeOutcome::SettlementFailed {
+            self.unsettled
+                .lock()
+                .expect("MCP probe settlement")
+                .push(UnsettledProbe {
+                    id: id.as_str().chars().take(128).collect(),
+                    _runtime: unsettled,
+                    _permit: permit,
+                });
+            return Ok((outcome, None));
         }
-        if let Some(ticket) = ticket {
-            ticket.publish(snapshot.clone(), || stop().is_some());
-        }
-        Ok(Ok(snapshot))
+        verify().await?;
+        Ok((outcome, page))
     }
 }
 
@@ -349,8 +403,7 @@ async fn probe_query(
             .await
             .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
         };
-        use crate::tools::mcp::catalog::{CatalogKind, tools_inventory};
-        if matches!(query, None | Some(CatalogKind::Tools)) {
+        let (outcome, page) = if matches!(query, None | Some(CatalogKind::Tools)) {
             if let Some(scope) = workspace.execution_scope() {
                 crate::tools::mcp::hydrate_client_credentials_with_scope_until(
                     &id,
@@ -361,71 +414,33 @@ async fn probe_query(
                 )
                 .await;
             }
-            let key = CatalogKey::for_source(&isolation, &id, &binding, &workspace);
             let read = ToolCatalogRead {
                 id: &id,
                 binding: &binding,
                 workspace: &workspace,
-                key,
+                key: CatalogKey::for_source(&isolation, &id, &binding, &workspace),
                 refresh: query.is_none(),
                 cancellation: &cancellation,
                 deadline,
                 #[cfg(test)]
                 close,
             };
-            let (outcome, page) = match registry
+            let snapshot = registry
                 .tool_catalog(read, std::future::ready(Ok(())), verify)
-                .await?
-            {
-                Ok(snapshot) if query.is_some() => {
-                    match tools_inventory((*snapshot.discovery).clone()) {
-                        Ok(page) => (McpProbeOutcome::Reachable, Some(page)),
-                        Err(_) => (McpProbeOutcome::ListFailed, None),
-                    }
-                }
-                Ok(_) => (McpProbeOutcome::Reachable, None),
-                Err(failed) => (failed, None),
-            };
-            return Ok(McpProbeResult {
-                id,
-                revision,
-                outcome,
-                page,
-            });
-        }
-        let probe_permit = registry
-            .capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SettingsError::Invalid)?;
-        let (outcome, page, unsettled) = run_query(
-            &id,
-            &binding,
-            &workspace,
-            cancellation,
-            query,
-            #[cfg(test)]
-            close,
-        )
-        .await;
-        if outcome == McpProbeOutcome::SettlementFailed {
-            registry
-                .unsettled
-                .lock()
-                .expect("MCP probe settlement")
-                .push(UnsettledProbe {
-                    id: id.as_str().chars().take(128).collect(),
-                    _runtime: unsettled,
-                    _permit: probe_permit,
-                });
-            return Ok(McpProbeResult {
-                id,
-                revision,
-                outcome,
-                page: None,
-            });
-        }
-        verify().await?;
+                .await?;
+            tool_inventory_result(snapshot, query.is_some())
+        } else {
+            let inventory = run_query(
+                &id,
+                &binding,
+                &workspace,
+                cancellation,
+                query,
+                #[cfg(test)]
+                close,
+            );
+            registry.probe_inventory(&id, inventory, verify).await?
+        };
         Ok(McpProbeResult {
             id,
             revision,
@@ -435,6 +450,21 @@ async fn probe_query(
     })
     .await
     .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
+}
+
+fn tool_inventory_result(
+    snapshot: Result<Arc<McpCatalogSnapshot>, McpProbeOutcome>,
+    include_tools: bool,
+) -> (McpProbeOutcome, Option<CatalogPage>) {
+    use McpProbeOutcome as O;
+    match snapshot {
+        Ok(snapshot) if include_tools => match tools_inventory((*snapshot.discovery).clone()) {
+            Ok(page) => (O::Reachable, Some(page)),
+            Err(_) => (O::ListFailed, None),
+        },
+        Ok(_) => (O::Reachable, None),
+        Err(failed) => (failed, None),
+    }
 }
 
 fn capture(
@@ -825,7 +855,7 @@ mod tests {
         let _physical_capacity = registry
             .capacity
             .clone()
-            .try_acquire_many_owned(PROBE_CAPACITY as u32)
+            .try_acquire_many_owned(u32::try_from(PROBE_CAPACITY).unwrap())
             .unwrap();
         assert!(Arc::ptr_eq(
             &snapshot,

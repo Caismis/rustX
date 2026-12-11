@@ -108,59 +108,65 @@ impl ProspectiveSessionConfig {
         names
     }
 
+    fn normalized_capabilities(
+        &self,
+    ) -> (
+        CurrentRuntimeConfig,
+        std::collections::BTreeSet<crate::capabilities::ToolSourceId>,
+    ) {
+        let mut config = self.config.as_ref().clone();
+        config.approval_mode = crate::runtime::ApprovalMode::default();
+        config.model_timeout_policy = super::super::config::ModelTimeoutPolicyDocument::default();
+        config.tool_deadline_policy = super::super::config::ToolDeadlinePolicyDocument::default();
+        config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
+        config.subagents = super::super::config::SubagentsDocument::default();
+        config.agent.model = None;
+        config.agent.agents_md = super::super::config::AgentProjectInstructionsDocument::default();
+        // Inert definitions are not resource demand.
+        let demand = super::super::composition::admitted_source_demand(
+            &config,
+            &self.subagents,
+            &self.workflows,
+            self.managed_python.clone(),
+        );
+        config.plugin_packages.clear();
+        config.hooks.clear();
+        config.hook_grants.clear();
+        config.phase_budget_ms.clear();
+        // A source only an admitted Named Agent selects stays lazy, but
+        // its binding is still what that Agent runs on.
+        let lazy = self
+            .admitted_agent_dependencies()
+            .iter()
+            .filter_map(|name| self.subagents.get(name))
+            .flat_map(|profile| {
+                profile
+                    .tools()
+                    .iter()
+                    .filter_map(|selector| selector.source().cloned())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        config.mcp_servers.retain(|id, _| {
+            let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
+            demand.sources.contains(&id)
+                || lazy.contains(&id)
+                || config
+                    .agent
+                    .tools
+                    .sources
+                    .get(&id)
+                    .is_some_and(crate::capabilities::selection::SourcePolicyDocument::is_enabled)
+        });
+        (config, demand.sources)
+    }
+
     /// Compare independently prepared capability inputs, excluding context and
     /// provider units. Authored revisions and shadowed/unselected metadata are
     /// not effective resource identities.
     pub(crate) fn same_capabilities(&self, other: &Self) -> bool {
-        let normalized = |source: &Self| {
-            let mut config = source.config.as_ref().clone();
-            config.approval_mode = crate::runtime::ApprovalMode::default();
-            config.model_timeout_policy =
-                super::super::config::ModelTimeoutPolicyDocument::default();
-            config.tool_deadline_policy =
-                super::super::config::ToolDeadlinePolicyDocument::default();
-            config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
-            config.subagents = super::super::config::SubagentsDocument::default();
-            config.agent.model = None;
-            config.agent.agents_md =
-                super::super::config::AgentProjectInstructionsDocument::default();
-            // Inert definitions are not resource demand.
-            let demand = super::super::composition::admitted_source_demand(
-                &config,
-                &source.subagents,
-                &source.workflows,
-                source.managed_python.clone(),
-            );
-            config.plugin_packages.clear();
-            config.hooks.clear();
-            config.hook_grants.clear();
-            config.phase_budget_ms.clear();
-            // A source only an admitted Named Agent selects stays lazy, but
-            // its binding is still what that Agent runs on.
-            let lazy = source
-                .admitted_agent_dependencies()
-                .iter()
-                .filter_map(|name| source.subagents.get(name))
-                .flat_map(|profile| {
-                    profile
-                        .tools()
-                        .iter()
-                        .filter_map(|selector| selector.source().cloned())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<std::collections::BTreeSet<_>>();
-            config.mcp_servers.retain(|id, _| {
-                let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
-                demand.sources.contains(&id)
-                    || lazy.contains(&id)
-                    || config.agent.tools.sources.get(&id).is_some_and(
-                        crate::capabilities::selection::SourcePolicyDocument::is_enabled,
-                    )
-            });
-            (config, demand.sources)
-        };
-        let (a, demand_a) = normalized(self);
-        let (b, demand_b) = normalized(other);
+        let (a, demand_a) = self.normalized_capabilities();
+        let (b, demand_b) = other.normalized_capabilities();
         if (&a, demand_a) != (&b, demand_b)
             || self.plugin_mcp_servers != other.plugin_mcp_servers
             || !self

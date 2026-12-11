@@ -292,7 +292,7 @@ mod tests {
                 tools: true,
                 resources: false,
             },
-            server: Default::default(),
+            server: super::McpServerDisplay::default(),
             tools: vec![tool.clone()],
         })
         .unwrap();

@@ -31,18 +31,16 @@ fn complete_tool_row_fixture(store: &SqliteConversationStore) {
     response_complete(store, &attempt);
 }
 
-#[test]
-fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
-    use crate::observation::code_mode::CodeModeChildState;
-    use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
-    use rustx_types::observation::content::CanonicalContentLocator;
+fn append_code_mode_child_history(
+    store: &SqliteConversationStore,
+    block: ContentBlockIndex,
+    cancelled: rustx_types::tools::types::ToolExecutionStatus,
+) -> (MessageId, crate::observation::ObservationReadCut) {
+    use rustx_types::message::types::ToolCallOccurrenceRef;
     use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
-    use rustx_types::runtime::types::CancellationReason;
-    use rustx_types::tools::types::{ToolCancellationPhase, ToolExecutionStatus, ToolInvocationId};
+    use rustx_types::tools::types::{ToolExecutionStatus, ToolInvocationId};
 
-    let store = store();
-    store.initialize(&[]).unwrap();
-    let attempt = response_start(&store, "code-mode-owner");
+    let attempt = response_start(store, "code-mode-owner");
     let (mut proposal, mut call) = derived_enrichment_proposal();
     call.tool_id = ToolId::new("tool-code_mode");
     call.name = "code_mode".into();
@@ -65,57 +63,52 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
             ),
         )
         .unwrap();
-    let block = ContentBlockIndex::new(0);
-    store
-        .append_event(envelope(
-            store.conversation_id(),
-            "code-mode-start",
-            Some(attempt.clone()),
-            RuntimeEvent::ToolExecutionStarted {
-                tool_call_id: call.id.clone(),
-                tool_id: call.tool_id.clone(),
-            },
-        ))
-        .unwrap();
-    let append = |id, child_sequence, fact| {
+    let record = |id, event| {
         store
             .append_event(envelope(
                 store.conversation_id(),
                 id,
                 Some(attempt.clone()),
-                RuntimeEvent::NativeToolInvocation {
-                    invocation_id: ToolInvocationId::Programmatic {
-                        attempt_id: attempt.clone(),
-                        parent: ToolCallOccurrenceRef::new(message.clone(), block),
-                        child_sequence,
-                    },
-                    tool_id: ToolId::new("mcp-demo-lookup"),
-                    fact,
-                },
+                event,
             ))
-            .unwrap()
+            .unwrap();
+    };
+    record(
+        "code-mode-start",
+        RuntimeEvent::ToolExecutionStarted {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id.clone(),
+        },
+    );
+    let append_child = |id, child_sequence, fact| {
+        record(
+            id,
+            RuntimeEvent::NativeToolInvocation {
+                invocation_id: ToolInvocationId::Programmatic {
+                    attempt_id: attempt.clone(),
+                    parent: ToolCallOccurrenceRef::new(message.clone(), block),
+                    child_sequence,
+                },
+                tool_id: ToolId::new("mcp-demo-lookup"),
+                fact,
+            },
+        );
     };
     let prepared = || NativeInvocationFact::Prepared {
         tool_name: "lookup".into(),
         arguments_digest: "digest".into(),
         display: None,
     };
-    append("second-prepared", 2, prepared());
-    append("first-prepared", 1, prepared());
-    append("first-started", 1, NativeInvocationFact::Started);
+    append_child("second-prepared", 2, prepared());
+    append_child("first-prepared", 1, prepared());
+    append_child("first-started", 1, NativeInvocationFact::Started);
     let running = store.observation_read_cut().unwrap();
-    let cancelled = ToolExecutionStatus::Cancelled {
-        reason: CancellationReason::UserRequested,
-        phase: ToolCancellationPhase::BeforeStart,
-    };
-    append(
+    append_child(
         "third-cancelled-before-preparation",
         3,
-        NativeInvocationFact::Completed {
-            status: cancelled.clone(),
-        },
+        NativeInvocationFact::Completed { status: cancelled },
     );
-    append(
+    append_child(
         "second-control-failed",
         2,
         NativeInvocationFact::Lifecycle {
@@ -124,7 +117,7 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
             },
         },
     );
-    append(
+    append_child(
         "first-outcome-unknown",
         1,
         NativeInvocationFact::Completed {
@@ -133,18 +126,31 @@ fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
             },
         },
     );
-    store
-        .append_event(envelope(
-            store.conversation_id(),
-            "code-mode-control-failed",
-            Some(attempt.clone()),
-            RuntimeEvent::ToolExecutionSettlementControlFailed {
-                tool_call_id: call.id.clone(),
-                tool_id: call.tool_id.clone(),
-                reason: "worker shutdown unconfirmed".into(),
-            },
-        ))
-        .unwrap();
+    record(
+        "code-mode-control-failed",
+        RuntimeEvent::ToolExecutionSettlementControlFailed {
+            tool_call_id: call.id,
+            tool_id: call.tool_id,
+            reason: "worker shutdown unconfirmed".into(),
+        },
+    );
+    (message, running)
+}
+
+#[test]
+fn code_mode_child_pages_use_native_occurrences_and_immutable_cuts() {
+    use crate::observation::code_mode::CodeModeChildState;
+    use rustx_types::observation::content::CanonicalContentLocator;
+    use rustx_types::tools::types::{ToolCancellationPhase, ToolExecutionStatus};
+
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let block = ContentBlockIndex::new(0);
+    let cancelled = ToolExecutionStatus::Cancelled {
+        reason: CancellationReason::UserRequested,
+        phase: ToolCancellationPhase::BeforeStart,
+    };
+    let (message, running) = append_code_mode_child_history(&store, block, cancelled.clone());
     let complete = store.observation_read_cut().unwrap();
     let locator = CanonicalContentLocator::ByMessageId {
         message_id: message,

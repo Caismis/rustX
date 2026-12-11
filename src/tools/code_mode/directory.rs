@@ -218,38 +218,37 @@ impl Directory {
             Some(parent) => Self::parent_catalog(parent, source, None, cancellation).await?,
             None => None,
         };
-        let (snapshot, cursor_version) = match retained {
-            Some(retained) => (
+        let (snapshot, cursor_version) = if let Some(retained) = retained {
+            (
                 McpCatalogSnapshot::new(retained.discovery),
                 retained.version.to_string(),
-            ),
-            None => {
-                let snapshot = self.discover(source, cancellation).await?;
-                if let Some(parent) = parent {
-                    source.validate_selection(&snapshot)?;
-                    let candidate = BoundCatalog {
-                        version: uuid::Uuid::now_v7(),
-                        discovery: snapshot.discovery.clone(),
-                    };
-                    let retained =
-                        Self::parent_catalog(parent, source, Some(candidate.clone()), cancellation)
-                            .await?
-                            .ok_or_else(|| {
-                                diagnostic(
-                                    "catalog_unavailable",
-                                    "parent did not retain the Named Agent catalog",
-                                )
-                            })?;
-                    let snapshot = if retained.version == candidate.version {
-                        snapshot
-                    } else {
-                        McpCatalogSnapshot::new(retained.discovery)
-                    };
-                    (snapshot, retained.version.to_string())
+            )
+        } else {
+            let snapshot = self.discover(source, cancellation).await?;
+            if let Some(parent) = parent {
+                source.validate_selection(&snapshot)?;
+                let candidate = BoundCatalog {
+                    version: uuid::Uuid::now_v7(),
+                    discovery: snapshot.discovery.clone(),
+                };
+                let retained =
+                    Self::parent_catalog(parent, source, Some(candidate.clone()), cancellation)
+                        .await?
+                        .ok_or_else(|| {
+                            diagnostic(
+                                "catalog_unavailable",
+                                "parent did not retain the Named Agent catalog",
+                            )
+                        })?;
+                let snapshot = if retained.version == candidate.version {
+                    snapshot
                 } else {
-                    let cursor_version = format!("{}:{}", self.version, snapshot.version);
-                    (snapshot, cursor_version)
-                }
+                    McpCatalogSnapshot::new(retained.discovery)
+                };
+                (snapshot, retained.version.to_string())
+            } else {
+                let cursor_version = format!("{}:{}", self.version, snapshot.version);
+                (snapshot, cursor_version)
             }
         };
         let allowed = source.validate_selection(&snapshot)?;
@@ -309,34 +308,32 @@ impl Directory {
             });
             snapshot = publication.and_then(CatalogPublication::get);
         }
-        Ok(match snapshot {
-            Some(snapshot) => snapshot,
-            None => {
-                let _acquisition = acquisition;
-                let _permit = tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => return Err(cancelled()),
-                    permit = self.slots.acquire() => permit.expect("Session metadata capacity stays open"),
-                };
-                let connection = source.runtime.connection();
-                if let Some(authority) = publication {
-                    connection.configure_catalog_store(authority.clone());
+        if let Some(snapshot) = snapshot {
+            return Ok(snapshot);
+        }
+        let _acquisition = acquisition;
+        let _permit = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(cancelled()),
+            permit = self.slots.acquire() => permit.expect("Session metadata capacity stays open"),
+        };
+        let connection = source.runtime.connection();
+        if let Some(authority) = publication {
+            connection.configure_catalog_store(authority.clone());
+        }
+        let discovery = connection
+            .discover_programmatic(cancellation)
+            .await
+            .map_err(|error| match error {
+                crate::tools::mcp::McpError::PhysicalSettlement(reason) => {
+                    diagnostic("local_terminality_unproven", reason)
                 }
-                let discovery = connection
-                    .discover_programmatic(cancellation)
-                    .await
-                    .map_err(|error| match error {
-                        crate::tools::mcp::McpError::PhysicalSettlement(reason) => {
-                            diagnostic("local_terminality_unproven", reason)
-                        }
-                        error => diagnostic("catalog_unavailable", error.to_string()),
-                    })?;
-                publication
-                    .and_then(CatalogPublication::get)
-                    .filter(|published| Arc::ptr_eq(&published.discovery, &discovery))
-                    .unwrap_or_else(|| McpCatalogSnapshot::new(discovery))
-            }
-        })
+                error => diagnostic("catalog_unavailable", error.to_string()),
+            })?;
+        Ok(publication
+            .and_then(CatalogPublication::get)
+            .filter(|published| Arc::ptr_eq(&published.discovery, &discovery))
+            .unwrap_or_else(|| McpCatalogSnapshot::new(discovery)))
     }
 }
 

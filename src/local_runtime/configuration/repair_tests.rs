@@ -177,7 +177,7 @@ fn automatic_repair_does_not_turn_a_rejected_source_policy_into_a_grant() {
         "[agent.tools.sources]\ndocs = { exposure = 'direct', selection = 'all', enabled = false }\n",
     ] {
         fixture.write(&fixture.workspace, policy);
-        assert!(changes(policy).is_empty());
+        assert_eq!(changes(policy), [] as [ConfigRepairChange; 0]);
         assert!(
             fixture
                 .manager

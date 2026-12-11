@@ -136,7 +136,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         let stop = || {
             self.stop(ToolCancellationCause::Attempt(
                 crate::runtime::types::CancellationReason::ParentCancelled,
-            ))
+            ));
         };
         let control_failed = |reason: &str| {
             stop();
@@ -157,7 +157,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             },
             |event| match event {
                 LeafInvocationEvent::Fact(fact) => emit(&id, &tool.id, fact),
-                _ => Ok(()),
+                LeafInvocationEvent::Authorizing => Ok(()),
             },
         )
         .await;

@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustx_code_mode_protocol::{HostMessage, MAX_OUTPUT_BYTES, Output, Reply, Request};
+use rustx_types::tools::invocation::{ProgrammaticInvocationResult, ProgrammaticResultContent};
 use serde_json::{Value, json};
 
 use crate::runtime::identity::{ArtifactId, ToolId};
@@ -74,7 +75,7 @@ pub(crate) fn registration() -> ToolRegistration {
             total: ToolExecutionDeadlinePolicy::new(DEFAULT_TOOL_HARD_DEADLINE, None),
         },
         None,
-        Default::default(),
+        BTreeMap::new(),
     )
 }
 
@@ -221,38 +222,10 @@ async fn handle_request(
                 )
                 .await;
             match result {
-                Ok(mut result) => {
-                    if let ToolExecutionStatus::OutcomeUnknown { detail } = result.status {
-                        return Response::Stop(Stop::Unknown(detail));
-                    }
-                    if let crate::tools::invocation::ProgrammaticResultContent::Complete {
-                        content,
-                        ..
-                    } = &result.output
-                    {
-                        let mut allowed = images.lock().expect("Code Mode image references");
-                        for item in content {
-                            if let ToolResultContent::Image(image) = item
-                                && allowed.len() < 4096
-                            {
-                                allowed.insert(image.artifact_id.clone());
-                            }
-                        }
-                    }
-                    let mut value =
-                        serde_json::to_value(&result).expect("typed invocation result is JSON");
-                    let exceeds_frame = rustx_bounded_json::encode_capped_bytes(
-                        &value,
-                        rustx_code_mode_protocol::MAX_RECORD_BYTES - 128,
-                    )
-                    .is_err();
-                    if exceeds_frame {
-                        result.output = crate::tools::invocation::ProgrammaticResultContent::ProgrammaticResultTooLarge;
-                        value =
-                            serde_json::to_value(result).expect("typed invocation result is JSON");
-                    }
-                    Ok(value)
-                }
+                Ok(result) => match project_call_result(result, images) {
+                    Ok(value) => Ok(value),
+                    Err(stop) => return Response::Stop(stop),
+                },
                 Err(LeafInvocationError::Control(
                     InvocationControlFailure::Authority(reason)
                     | InvocationControlFailure::TerminalityUnproven(reason),
@@ -284,6 +257,36 @@ async fn handle_request(
         unreachable!()
     };
     Response::Reply(reply)
+}
+
+fn project_call_result(
+    mut result: ProgrammaticInvocationResult,
+    images: &Mutex<BTreeSet<ArtifactId>>,
+) -> Result<Value, Stop> {
+    if let ToolExecutionStatus::OutcomeUnknown { detail } = result.status {
+        return Err(Stop::Unknown(detail));
+    }
+    if let ProgrammaticResultContent::Complete { content, .. } = &result.output {
+        let mut allowed = images.lock().expect("Code Mode image references");
+        for item in content {
+            if let ToolResultContent::Image(image) = item
+                && allowed.len() < 4096
+            {
+                allowed.insert(image.artifact_id.clone());
+            }
+        }
+    }
+    let mut value = serde_json::to_value(&result).expect("typed invocation result is JSON");
+    if rustx_bounded_json::encode_capped_bytes(
+        &value,
+        rustx_code_mode_protocol::MAX_RECORD_BYTES - 128,
+    )
+    .is_err()
+    {
+        result.output = ProgrammaticResultContent::ProgrammaticResultTooLarge;
+        value = serde_json::to_value(result).expect("typed invocation result is JSON");
+    }
+    Ok(value)
 }
 
 fn reject(error: rustx_code_mode_protocol::HostError) -> Response {

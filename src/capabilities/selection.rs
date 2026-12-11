@@ -148,7 +148,7 @@ impl ToolSelectionDocument {
                     result.push(AgentToolSelection::CodeMode {
                         source_id: source_id.clone(),
                         selection: selection.clone(),
-                    })
+                    });
                 }
                 (SourceExposure::Direct, SourceToolSelection::All) => {
                     result.push(AgentToolSelection::All {

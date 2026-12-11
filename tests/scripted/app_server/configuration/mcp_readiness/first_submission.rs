@@ -129,7 +129,7 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
         let deadline = received
             + std::time::Duration::from_millis(McpStartupPolicyDocument::default().wait_timeout_ms);
         assert_eq!(flight.startup.deadline().deadline(), Some(deadline));
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         if cancel {
             bounded(fixture.manager.unload(&session.active_conversation_id))
                 .await
@@ -140,7 +140,7 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
                 .await
                 .unwrap();
             assert!(fixture.manager.is_empty());
-            assert!(fixture.provider.request_bodies().is_empty());
+            assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         } else {
             tokio::time::pause();
             tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now()))
@@ -954,7 +954,7 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
         let mut client = fixture.start_execution(0).await;
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
         assert!(!marker.exists());
-        assert!(fixture.provider.request_bodies().is_empty());
+        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
 
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;

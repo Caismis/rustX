@@ -9,9 +9,9 @@ use super::probes::{PROBE_TIMEOUT, ProbeState, await_owned};
 use super::session_runtime_manager::{
     SessionExecutionScope, SessionRuntimeManager, SourceCatalogExecution,
 };
-use crate::runtime::identity::McpServerId;
 use crate::runtime::resources::SourceScope;
 use crate::runtime::workflow::WorkflowToolChoice;
+use crate::runtime::{CancellationSignal, identity::McpServerId};
 use crate::tools::mcp::catalog::McpServerDisplay;
 use crate::tools::mcp::catalog_store::{self, CatalogKey, McpCatalogSnapshot};
 use crate::tools::mcp::{McpNegotiatedCapabilities, McpServerBinding, McpTransportConfig};
@@ -91,9 +91,9 @@ fn page(
     mut source: WorkflowToolSource,
     snapshot: &McpCatalogSnapshot,
     domain: Option<String>,
-    cursor: Option<WorkflowToolCatalogCursor>,
+    cursor: Option<&WorkflowToolCatalogCursor>,
 ) -> Result<WorkflowToolCatalog, SettingsError> {
-    let offset = cursor.as_ref().map_or(0, |cursor| cursor.offset as usize);
+    let offset = cursor.map_or(0, |cursor| cursor.offset as usize);
     let discovery = &snapshot.discovery;
     if cursor.is_some_and(|cursor| {
         domain.as_ref() != Some(&cursor.domain)
@@ -223,7 +223,7 @@ impl SessionRuntimeManager {
             })
             .await
             .map_err(join_error)??;
-            let Some(source) = query.source else {
+            let Some(source) = &query.source else {
                 return Ok(WorkflowToolCatalog {
                     sources: plans
                         .iter()
@@ -240,174 +240,216 @@ impl SessionRuntimeManager {
             };
             let plan = plans
                 .into_iter()
-                .find(|plan| plan.source_id == source)
+                .find(|plan| plan.source_id == *source)
                 .filter(|plan| query.expected_scope.is_none_or(|scope| plan.scope == scope))
                 .ok_or(if query.cursor.is_some() {
                     SettingsError::CatalogExpired
                 } else {
                     SettingsError::Invalid
                 })?;
-            let owner = &manager.configuration;
-            let id = McpServerId::new(&source);
-            let mut state = plan.source(WorkflowToolSourceState::Pending);
-            let (mut binding, workspace, python) = match plan.connect {
-                Connect::Invalid => {
-                    state.state = WorkflowToolSourceState::Invalid;
-                    return unavailable(state, query.cursor);
-                }
-                Connect::Mcp(binding) => (*binding, workspace, None),
-                Connect::Python(package) => {
-                    let Some(binding) = package.client_binding() else {
-                        state.state = WorkflowToolSourceState::ExecutionUnavailable;
-                        return unavailable(state, query.cursor);
-                    };
-                    (binding, workspace, Some(package))
-                }
-                Connect::Plugin => {
-                    let plugin_owner = owner.clone();
-                    let plugin_target = target.clone();
-                    let plugin_id = id.clone();
-                    let revision = plan.revision.clone();
-                    let execution = workspace.execution_scope().cloned();
-                    let plugin = tokio::task::spawn_blocking(move || {
-                        let bound = execution
-                            .clone()
-                            .filter(|_| plugin_target.workspace().is_some());
-                        super::mcp_probe::capture_plugin(
-                            &plugin_owner,
-                            &plugin_target,
-                            &plugin_id,
-                            &revision,
-                            execution.as_ref(),
-                            bound,
-                        )
-                    })
-                    .await
-                    .map_err(join_error)?;
-                    match plugin {
-                        Ok((binding, workspace)) => (binding, workspace, None),
-                        Err(SettingsError::ExecutionUnavailable) => {
-                            state.state = WorkflowToolSourceState::ExecutionUnavailable;
-                            return unavailable(state, query.cursor);
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-            };
-            if !matches!(binding.transport, McpTransportConfig::StreamableHttp { .. })
-                && workspace.execution_scope().is_none()
-            {
-                state.state = WorkflowToolSourceState::ExecutionUnavailable;
-                return unavailable(state, query.cursor);
-            }
-            if let Some(scope) = workspace.execution_scope() {
-                crate::tools::mcp::hydrate_client_credentials_with_scope_until(
-                    &id,
-                    &mut binding,
-                    scope,
-                    deadline.into_std(),
-                    &cancellation,
-                )
-                .await;
-            }
-            let key = CatalogKey::for_source(owner.runtime_root(), &id, &binding, &workspace);
-            let reading_scope = serde_json::to_vec(&(&target, state.scope, &plan.revision))
-                .expect("catalog scope encodes");
-            let domain = key.map(|key| key.cursor_domain(&reading_scope));
-            if let Some(cursor) = query.cursor {
-                let snapshot = key
-                    .and_then(catalog_store::get)
-                    .ok_or(SettingsError::CatalogExpired)?;
-                return page(state, &snapshot, domain, Some(cursor));
-            }
-            let scope = workspace.execution_scope().cloned();
-            let verify_scope = state.scope;
-            let verify = || async move {
-                let owner = owner.clone();
-                tokio::task::spawn_blocking(move || {
-                    let (plans, _) = capture(&owner, &target, scope)?;
-                    if plans.iter().any(|current| {
-                        current.source_id == source
-                            && current.scope == verify_scope
-                            && current.revision == plan.revision
-                            && !matches!(current.connect, Connect::Invalid)
-                    }) {
-                        Ok(())
-                    } else {
-                        Err(SettingsError::CatalogExpired)
-                    }
-                })
+            manager
+                .read_source_catalog(target, &query, plan, workspace, &cancellation, deadline)
                 .await
-                .map_err(join_error)?
-            };
-            let prepare = async {
-                if let Some(python) = python {
-                    let (status, result) = Box::pin(await_owned(
-                        async {
-                            python
-                                .prepare_on_client(&cancellation)
-                                .await
-                                .unwrap_or_else(|| Err("Client source is unavailable".into()))
-                        },
-                        &cancellation,
-                        tokio::time::sleep_until(deadline),
-                    ))
-                    .await;
-                    if result.is_err() {
-                        return Err(match status {
-                            ProbeState::Cancelled => McpProbeOutcome::Cancelled,
-                            ProbeState::TimedOut => McpProbeOutcome::TimedOut,
-                            _ => McpProbeOutcome::PreparationFailed,
-                        });
-                    }
-                }
-                Ok(())
-            };
-            let read = ToolCatalogRead {
-                id: &id,
-                binding: &binding,
-                workspace: &workspace,
-                key,
-                refresh: query.refresh,
-                cancellation: &cancellation,
-                deadline,
-                #[cfg(test)]
-                close: None,
-            };
-            match manager
-                .mcp_probes
-                .tool_catalog(read, prepare, verify)
-                .await?
-            {
-                Ok(snapshot) => {
-                    let retained = key
-                        .and_then(catalog_store::get)
-                        .is_some_and(|current| current.version == snapshot.version);
-                    page(state, &snapshot, domain.filter(|_| retained), None)
-                }
-                Err(McpProbeOutcome::ListFailed) => {
-                    state.state = WorkflowToolSourceState::ListFailed;
-                    Ok(single(state))
-                }
-                Err(outcome) => {
-                    state.state = match outcome {
-                        McpProbeOutcome::TimedOut => WorkflowToolSourceState::TimedOut,
-                        McpProbeOutcome::Cancelled => WorkflowToolSourceState::Cancelled,
-                        McpProbeOutcome::SettlementFailed => {
-                            WorkflowToolSourceState::SettlementFailed
-                        }
-                        McpProbeOutcome::PreparationFailed => {
-                            WorkflowToolSourceState::PreparationFailed
-                        }
-                        _ => WorkflowToolSourceState::ConnectionFailed,
-                    };
-                    Ok(single(state))
-                }
-            }
         })
         .await
         .map_err(join_error)?
     }
+
+    async fn read_source_catalog(
+        &self,
+        target: SourceTarget,
+        query: &ToolCatalogQuery,
+        plan: Plan,
+        workspace: Workspace,
+        cancellation: &CancellationSignal,
+        deadline: tokio::time::Instant,
+    ) -> Result<WorkflowToolCatalog, SettingsError> {
+        let owner = &self.configuration;
+        let id = McpServerId::new(&plan.source_id);
+        let mut state = plan.source(WorkflowToolSourceState::Pending);
+        let Plan {
+            source_id,
+            revision,
+            connect,
+            ..
+        } = plan;
+        let CatalogBinding {
+            mut binding,
+            workspace,
+            python,
+        } = match resolve_binding(owner, &target, &id, &revision, connect, workspace).await? {
+            Ok(binding) => binding,
+            Err(unavailable_state) => {
+                state.state = unavailable_state;
+                return unavailable(state, query.cursor.as_ref());
+            }
+        };
+        if !matches!(binding.transport, McpTransportConfig::StreamableHttp { .. })
+            && workspace.execution_scope().is_none()
+        {
+            state.state = WorkflowToolSourceState::ExecutionUnavailable;
+            return unavailable(state, query.cursor.as_ref());
+        }
+        if let Some(scope) = workspace.execution_scope() {
+            crate::tools::mcp::hydrate_client_credentials_with_scope_until(
+                &id,
+                &mut binding,
+                scope,
+                deadline.into_std(),
+                cancellation,
+            )
+            .await;
+        }
+        let key = CatalogKey::for_source(owner.runtime_root(), &id, &binding, &workspace);
+        let reading_scope =
+            serde_json::to_vec(&(&target, state.scope, &revision)).expect("catalog scope encodes");
+        let domain = key.map(|key| key.cursor_domain(&reading_scope));
+        if let Some(cursor) = query.cursor.as_ref() {
+            let snapshot = key
+                .and_then(catalog_store::get)
+                .ok_or(SettingsError::CatalogExpired)?;
+            return page(state, &snapshot, domain, Some(cursor));
+        }
+        let scope = workspace.execution_scope().cloned();
+        let verify_scope = state.scope;
+        let verify = || async move {
+            let owner = owner.clone();
+            tokio::task::spawn_blocking(move || {
+                let (plans, _) = capture(&owner, &target, scope)?;
+                if plans.iter().any(|current| {
+                    current.source_id == source_id
+                        && current.scope == verify_scope
+                        && current.revision == revision
+                        && !matches!(current.connect, Connect::Invalid)
+                }) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::CatalogExpired)
+                }
+            })
+            .await
+            .map_err(join_error)?
+        };
+        let prepare = prepare_python(python, cancellation, deadline);
+        let read = ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key,
+            refresh: query.refresh,
+            cancellation,
+            deadline,
+            #[cfg(test)]
+            close: None,
+        };
+        match self.mcp_probes.tool_catalog(read, prepare, verify).await? {
+            Ok(snapshot) => {
+                let retained = key
+                    .and_then(catalog_store::get)
+                    .is_some_and(|current| current.version == snapshot.version);
+                page(state, &snapshot, domain.filter(|_| retained), None)
+            }
+            Err(outcome) => {
+                use WorkflowToolSourceState as State;
+                state.state = match outcome {
+                    McpProbeOutcome::ListFailed => State::ListFailed,
+                    McpProbeOutcome::TimedOut => State::TimedOut,
+                    McpProbeOutcome::Cancelled => State::Cancelled,
+                    McpProbeOutcome::SettlementFailed => State::SettlementFailed,
+                    McpProbeOutcome::PreparationFailed => State::PreparationFailed,
+                    _ => State::ConnectionFailed,
+                };
+                Ok(single(state))
+            }
+        }
+    }
+}
+
+struct CatalogBinding {
+    binding: McpServerBinding,
+    workspace: Workspace,
+    python: Option<Box<crate::tools::python::PythonToolPackage>>,
+}
+
+async fn resolve_binding(
+    owner: &UserConfigManager,
+    target: &SourceTarget,
+    id: &McpServerId,
+    revision: &str,
+    connect: Connect,
+    workspace: Workspace,
+) -> Result<Result<CatalogBinding, WorkflowToolSourceState>, SettingsError> {
+    use WorkflowToolSourceState as State;
+    let (binding, workspace, python) = match connect {
+        Connect::Invalid => return Ok(Err(State::Invalid)),
+        Connect::Mcp(binding) => (*binding, workspace, None),
+        Connect::Python(package) => {
+            let Some(binding) = package.client_binding() else {
+                return Ok(Err(State::ExecutionUnavailable));
+            };
+            (binding, workspace, Some(package))
+        }
+        Connect::Plugin => {
+            let owner = owner.clone();
+            let target = target.clone();
+            let id = id.clone();
+            let revision = revision.to_owned();
+            let execution = workspace.execution_scope().cloned();
+            let plugin = tokio::task::spawn_blocking(move || {
+                let bound = execution.clone().filter(|_| target.workspace().is_some());
+                super::mcp_probe::capture_plugin(
+                    &owner,
+                    &target,
+                    &id,
+                    &revision,
+                    execution.as_ref(),
+                    bound,
+                )
+            })
+            .await
+            .map_err(join_error)?;
+            match plugin {
+                Ok((binding, workspace)) => (binding, workspace, None),
+                Err(SettingsError::ExecutionUnavailable) => {
+                    return Ok(Err(State::ExecutionUnavailable));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    Ok(Ok(CatalogBinding {
+        binding,
+        workspace,
+        python,
+    }))
+}
+
+async fn prepare_python(
+    python: Option<Box<crate::tools::python::PythonToolPackage>>,
+    cancellation: &CancellationSignal,
+    deadline: tokio::time::Instant,
+) -> Result<(), McpProbeOutcome> {
+    if let Some(python) = python {
+        let (status, result) = Box::pin(await_owned(
+            async {
+                python
+                    .prepare_on_client(cancellation)
+                    .await
+                    .unwrap_or_else(|| Err("Client source is unavailable".into()))
+            },
+            cancellation,
+            tokio::time::sleep_until(deadline),
+        ))
+        .await;
+        if result.is_err() {
+            return Err(match status {
+                ProbeState::Cancelled => McpProbeOutcome::Cancelled,
+                ProbeState::TimedOut => McpProbeOutcome::TimedOut,
+                _ => McpProbeOutcome::PreparationFailed,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct ToolCatalogQuery {
@@ -423,7 +465,7 @@ fn join_error(error: tokio::task::JoinError) -> SettingsError {
 
 fn unavailable(
     source: WorkflowToolSource,
-    cursor: Option<WorkflowToolCatalogCursor>,
+    cursor: Option<&WorkflowToolCatalogCursor>,
 ) -> Result<WorkflowToolCatalog, SettingsError> {
     if cursor.is_some() {
         Err(SettingsError::CatalogExpired)
@@ -465,29 +507,7 @@ fn capture(
         }
         None => super::mcp_resources::load(&user_root, directory),
     };
-    let credentials = crate::credentials::CredentialSnapshot::capture();
-    let scope_of = |location: Option<&crate::runtime::resources::ResourceLocation>| {
-        location.map_or(SourceScope::User, |location| location.scope)
-    };
-    let mut plans = Vec::new();
-    for (id, definition) in &mcp.definitions {
-        let location = mcp.locations.get(id);
-        let scope = scope_of(location);
-        let binding = definition
-            .as_ref()
-            .ok()
-            .and_then(|definition| mcp_binding(id, definition, scope, &credentials));
-        plans.push(Plan {
-            source_id: id.to_string(),
-            kind: WorkflowToolSourceKind::Mcp,
-            scope,
-            revision: location
-                .and_then(|location| mcp.revisions.get(&location.path))
-                .cloned()
-                .unwrap_or_default(),
-            connect: binding.map_or(Connect::Invalid, |binding| Connect::Mcp(Box::new(binding))),
-        });
-    }
+    let mut plans = mcp_plans(&mcp);
     let (_, plugins) = owner.configured_plugin_components(target, endpoint.as_deref())?;
     for plugin in plugins.enabled() {
         let scope = match plugin.provenance.reference.source.scope {
@@ -528,7 +548,10 @@ fn capture(
         plans.push(Plan {
             source_id: source.to_string(),
             kind: WorkflowToolSourceKind::Python,
-            scope: scope_of(python.locations.get(source)),
+            scope: python
+                .locations
+                .get(source)
+                .map_or(SourceScope::User, |location| location.scope),
             revision: package.as_ref().map_or_else(
                 |_| String::new(),
                 |package| package.source_digest().to_owned(),
@@ -545,6 +568,32 @@ fn capture(
     }
     .map_err(|_| SettingsError::Invalid)?;
     Ok((plans, workspace))
+}
+
+fn mcp_plans(mcp: &super::mcp_resources::McpCatalog) -> Vec<Plan> {
+    let credentials = crate::credentials::CredentialSnapshot::capture();
+    mcp.definitions
+        .iter()
+        .map(|(id, definition)| {
+            let location = mcp.locations.get(id);
+            let scope = location.map_or(SourceScope::User, |location| location.scope);
+            let binding = definition
+                .as_ref()
+                .ok()
+                .and_then(|definition| mcp_binding(id, definition, scope, &credentials));
+            Plan {
+                source_id: id.to_string(),
+                kind: WorkflowToolSourceKind::Mcp,
+                scope,
+                revision: location
+                    .and_then(|location| mcp.revisions.get(&location.path))
+                    .cloned()
+                    .unwrap_or_default(),
+                connect: binding
+                    .map_or(Connect::Invalid, |binding| Connect::Mcp(Box::new(binding))),
+            }
+        })
+        .collect()
 }
 
 fn mcp_binding(
@@ -616,7 +665,7 @@ mod tests {
         let mut names = Vec::new();
         let mut pages = 0;
         loop {
-            let catalog = page(source(), &snapshot, Some("scope".into()), cursor).unwrap();
+            let catalog = page(source(), &snapshot, Some("scope".into()), cursor.as_ref()).unwrap();
             assert!(serde_json::to_vec(&catalog).unwrap().len() <= MAX_CATALOG_PAGE_BYTES);
             assert_eq!(catalog.sources[0].server.as_ref().unwrap().name, "fixture");
             names.extend(
@@ -663,7 +712,7 @@ mod tests {
                 ..cursor.clone()
             };
             assert!(matches!(
-                page(source(), snapshot, Some(domain.into()), Some(cursor)),
+                page(source(), snapshot, Some(domain.into()), Some(&cursor)),
                 Err(SettingsError::CatalogExpired)
             ));
         }

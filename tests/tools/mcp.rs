@@ -365,11 +365,11 @@ mod unix_tests {
             return;
         }
 
-        let (_exact_directory, _exact_artifacts, exact) = invoke(
+        let (_exact_directory, _exact_artifacts, exact) = Box::pin(invoke(
             Some(rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES),
             None,
             "mcp-exact",
-        )
+        ))
         .await;
         assert_eq!(
             exact.status,
@@ -383,11 +383,11 @@ mod unix_tests {
                 if text.text.len() == rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
         ));
 
-        let (_over_directory, over_artifacts, over) = invoke(
+        let (_over_directory, over_artifacts, over) = Box::pin(invoke(
             Some(rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
             None,
             "mcp-over",
-        )
+        ))
         .await;
         assert_eq!(
             over.status,
@@ -445,8 +445,12 @@ mod unix_tests {
         // the crossing once and reports it as `Unavailable`.
         let first = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
         let second = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first;
-        let (_aggregate_directory, _aggregate_artifacts, aggregate) =
-            invoke(None, Some(&format!("{first},{second}")), "mcp-aggregate").await;
+        let (_aggregate_directory, _aggregate_artifacts, aggregate) = Box::pin(invoke(
+            None,
+            Some(&format!("{first},{second}")),
+            "mcp-aggregate",
+        ))
+        .await;
         assert_eq!(
             aggregate.status,
             rustx::tools::types::ToolExecutionStatus::Success

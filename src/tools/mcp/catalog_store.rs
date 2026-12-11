@@ -411,6 +411,7 @@ pub(crate) fn invalidate_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::mcp::catalog::McpServerDisplay;
 
     fn key(id: u8) -> CatalogKey {
         CatalogKey {
@@ -425,7 +426,7 @@ mod tests {
                 tools: false,
                 resources: false,
             },
-            server: Default::default(),
+            server: McpServerDisplay::default(),
             tools: Vec::new(),
         }))
     }
@@ -442,14 +443,15 @@ mod tests {
         let first = at_size(1);
         let observed = first.observed_at;
         store.install(key(0), first.clone());
-        for id in 1..CAPACITY as u8 {
+        let capacity = u8::try_from(CAPACITY).unwrap();
+        for id in 1..capacity {
             store.install(key(id), at_size(1));
         }
         let hit = store
             .get(key(0), observed + TTL - Duration::from_secs(1))
             .unwrap();
         assert!(Arc::ptr_eq(&hit, &first));
-        store.install(key(CAPACITY as u8), at_size(1));
+        store.install(key(capacity), at_size(1));
         assert!(store.get(key(1), observed).is_none());
         assert!(store.get(key(0), observed + TTL).is_none());
         assert_eq!(store.encoded_bytes, CAPACITY - 1);
@@ -513,7 +515,7 @@ mod tests {
                 tools: true,
                 resources: false,
             },
-            server: Default::default(),
+            server: McpServerDisplay::default(),
             tools: vec![tool.clone()],
         }));
         let dir = tempfile::tempdir().unwrap();

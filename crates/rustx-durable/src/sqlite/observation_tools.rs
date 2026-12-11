@@ -32,10 +32,10 @@ pub fn programmatic_page(
     let CanonicalContentLocator::ByLedgerPosition { position } = page.locator else {
         return Err(storage("Code Mode parent lacks canonical position"));
     };
-    if !page
+    if page
         .headers
         .first()
-        .is_some_and(|header| header.block_index == block)
+        .is_none_or(|header| header.block_index != block)
     {
         return Err(storage("Code Mode parent occurrence unavailable"));
     }
