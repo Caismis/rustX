@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect as playwrightExpect } from '@playwright/test';
 import { compactionPrompt, compactionSummary } from '../../../test-support/compaction-client-fixture.mts';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -7,6 +7,7 @@ import { connectRemote, openEmptySession } from './shell-actions';
 test('one native multi-call compaction survives fallback, inspection, and reconnect', async ({ page }) => {
   // Up to 46 real tool/provider turns prepare the history before the held Summary.
   test.setTimeout(480_000);
+  const expect = playwrightExpect.configure({ timeout: 60_000 });
   const fixture = await startDogfood('chunked_compaction');
   let passed = false;
   const errors: string[] = [];
@@ -26,7 +27,7 @@ test('one native multi-call compaction survives fallback, inspection, and reconn
     const draft = '保留输入草稿 / Unicode 🙂';
     await input.fill(draft);
     await fixture.release('first-prompt-summary');
-    await expect(page.getByText('chunked compaction complete', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('chunked compaction complete', { exact: true })).toBeVisible();
     const marker = page.locator('[data-compaction-checkpoint]');
     await expect(marker).toHaveCount(1);
     const checkpoint = await marker.getAttribute('data-compaction-checkpoint');
@@ -43,7 +44,7 @@ test('one native multi-call compaction survives fallback, inspection, and reconn
     const rows = page.locator('[data-display-type="RecordRow"][data-kind="compaction"]');
     await expect(rows).toHaveCount(0);
     await page.getByRole('searchbox', { name: 'Search trajectory' }).fill(compactionSummary);
-    await expect(rows).toHaveCount(1, { timeout: 60_000 }); await rows.click();
+    await expect(rows).toHaveCount(1); await rows.click();
     const inspector = page.getByRole('complementary', { name: 'Event details', exact: true });
     await expect(inspector.locator('[data-inspected-checkpoint]')).toHaveAttribute('data-inspected-checkpoint', checkpoint!);
     const select = inspector.getByLabel('Select Summary Call', { exact: true });
