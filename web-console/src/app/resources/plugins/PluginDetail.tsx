@@ -11,7 +11,7 @@ import { Menu } from '../../../presentation/primitives/Menu';
 import { Modal } from '../../../presentation/primitives/Modal';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { ResourcePermissionFields } from '../../settings/forms/ResourcePermissionFields';
-import type { PluginMcpCatalog, PluginSourceMutation } from '../../../workspaces/host';
+import type { PluginMcpCatalog, PluginSourceMutation } from '../../../../shared/workspaces/host';
 
 type ConfigEdit = Extract<PluginSourceMutation, { kind: 'config' }>['mutation'];
 type Edit = (mutation: ConfigEdit) => Promise<boolean>;

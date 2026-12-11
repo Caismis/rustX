@@ -1,6 +1,6 @@
 /** A logical tab owns content and the physical read barrier; mounted bodies own
  * only renderer resources. Abort retires publication, never an operation slot. */
-import { WorkspaceHostError, fileSourceFailure } from '../workspaces/host';
+import { WorkspaceHostError, fileSourceFailure } from '../../shared/workspaces/host';
 import type { GeometrySource, GeometrySourceConsumer } from '../../shared/geometry-source';
 import type { PreviewObservation } from '../../shared/file-observation.ts';
 import { FILE_PREVIEW_LIMITS, isFileData, type NativeStepPreviewTiming } from '../../shared/file-preview';

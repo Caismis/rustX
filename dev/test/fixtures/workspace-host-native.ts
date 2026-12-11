@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { FixtureWorkspaceHost } from '../../../web-console/test/fixture-workspace-host.ts';
 import { workspaceHandler } from '../../../web-console/host/http.ts';
-import { WorkspaceHostError, validateLocations } from '../../../web-console/src/workspaces/host.ts';
+import { WorkspaceHostError, validateLocations } from '../../../web-console/shared/workspaces/host.ts';
 
 assert.equal(process.env.NODE_OPTIONS, undefined);
 assert.equal(process.env.NODE_PATH, undefined);

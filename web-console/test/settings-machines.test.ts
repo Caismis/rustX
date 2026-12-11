@@ -17,7 +17,7 @@ import { revisionSelector, userSettingsTarget, workspaceSettingsTarget } from '.
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import type { AppServerClient } from '../src/client/app-server';
 import type { ClientView, ConnectionState } from '../src/client/contracts';
-import type { ProductHostWorkspaces, WorkspaceConfigurationOperation, WorkspaceConfigurationResult } from '../src/workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceConfigurationOperation, WorkspaceConfigurationResult } from '../shared/workspaces/host';
 import { cfg3Source, cfg3SourceApplication } from './cfg3-data';
 
 /** Every ordering in this file is established by an explicit deferred promise

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview';
 import { fileResponse } from '../../src/workspaces/file-response';
-import type { WorkbenchResult } from '../../src/workspaces/workbench';
+import type { WorkbenchResult } from '../../shared/workspaces/workbench';
 type OfficeResponse = { status: number; headers: Record<string, string>; body: number[] };
 type OfficeWindow = typeof window & { officeResponses: Map<string, Promise<OfficeResponse>> };
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;

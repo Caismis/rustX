@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { PreviewContentOwner } from '../src/client/preview-content';
 import { readGeometrySource } from '../src/client/geometry-source';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 
 it('retires an incomplete geometry copy and fences its late physical read settlement', async () => {
   let finish!: (value: {data: Uint8Array<ArrayBuffer>; version: string}) => void;

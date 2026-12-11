@@ -7,7 +7,7 @@ Normal opening and restoration use the existing native client attachment path
 without lifecycle buttons. Advanced connection recovery lives in Settings.
 The normal Agent path uses the integrated Conversation, Composer, specialized
 Tool cards, interaction takeover and model/permission controls. See
-[Agent architecture](AGENT-ARCHITECTURE.md) and [#346 validation](RESET-346-VALIDATION.md).
+[Agent architecture](AGENT-ARCHITECTURE.md).
 There is no legacy Agent mode or compatibility component API.
 
 
@@ -454,9 +454,6 @@ named local provider scenarios, exact prompts/gates, editor/CAS checks, and
 keyboard/responsive checks. The fixture must be paired with its printed Host
 configuration; running an unconfigured Web server intentionally fails closed.
 
-See [VALIDATION.md](VALIDATION.md) for executed checks, environment limits and
-which observations were automated versus manually inspected.
-
 ## Harness presentation shell
 
 [SHELL-ARCHITECTURE.md](SHELL-ARCHITECTURE.md) records the #345 baseline and
@@ -511,8 +508,7 @@ The normal real-server acceptance test still runs against the production build.
 Additional browser contracts use an isolated Vite fixture on port 5174, excluded
 from the production entry tree, to exercise native focus and layout at 390/900/1440px.
 See [PROVENANCE.md](PROVENANCE.md) for the source/closure audit and
-[RESET-345-VALIDATION.md](RESET-345-VALIDATION.md) for the shell baseline and
-[RESET-346-VALIDATION.md](RESET-346-VALIDATION.md) for integrated Agent evidence.
+[CONFORMANCE.md](CONFORMANCE.md) for the test coverage map.
 
 ## CFG3 Settings
 
@@ -534,8 +530,6 @@ See [the complete Settings contract](../docs/web-settings.md) and
 Save/adoption, CAS external edits, named-Agent editing and desktop/mobile views.
 
 The [Settings/native auxiliary architecture](SETTINGS-ARCHITECTURE.md) documents CFG3 ownership, draft recovery, resource cards, appearance and bounded artifact preview.
-
-Reset #347 validation and browser evidence: [acceptance record](RESET-347-VALIDATION.md).
 
 Session lists show durable facts, with no residency field or permanent residency
 badges. Native server diagnostics retain exact attachment/incarnation observations

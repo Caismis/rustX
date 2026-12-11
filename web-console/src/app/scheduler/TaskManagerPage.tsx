@@ -4,7 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import clsx from 'clsx';
 import { ClockIcon, PlusIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react';
 import type { AppServerClient } from '../../client/app-server';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { useLocale } from '../../locale/react';
 import { Badge } from '@/components/ui/badge';

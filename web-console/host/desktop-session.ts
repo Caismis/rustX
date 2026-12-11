@@ -1,6 +1,6 @@
 import { AppServerClient } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
-import type { DesktopTarget } from '../src/workspaces/desktop.ts';
+import type { DesktopTarget } from '../shared/workspaces/desktop.ts';
 /** Exact native metadata read; never attaches a Session or composes an Agent. */
 export async function readDesktopSession(endpoint: string, token: string, target: DesktopTarget) {
   const transport = await WebSocketTransport.connect({ endpoint, token });

@@ -212,18 +212,6 @@ pub(crate) async fn revocation_before_start() {
                         [] as [std::string::String; 0]
                     );
                 }
-                // The business process names its own pid before READY; `exec`
-                // keeps that pid for the long-running program, so the physical
-                // exit is observed on the exact business process after the
-                // operation drained.
-                if start_first {
-                    let pid: i32 = std::fs::read_to_string(&marker)
-                        .unwrap()
-                        .trim()
-                        .parse()
-                        .expect("business pid");
-                    process_gone(pid);
-                }
                 assert_eq!(fixture.manager.diagnostics().loaded, 0);
                 connection.close();
                 // Host admission closes synchronously; physical Client
@@ -234,6 +222,18 @@ pub(crate) async fn revocation_before_start() {
                     [] as [std::string::String; 0],
                     "revocation={revocation}, tty={tty}, start_first={start_first}"
                 );
+                // The business process names its own pid before READY; `exec`
+                // keeps that pid for the long-running program, so the physical
+                // exit is observed on the exact business process after drain
+                // confirms the Client has settled physical revocation.
+                if start_first {
+                    let pid: i32 = std::fs::read_to_string(&marker)
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .expect("business pid");
+                    process_gone(pid);
+                }
                 execution.kill().await.unwrap();
             }
         }

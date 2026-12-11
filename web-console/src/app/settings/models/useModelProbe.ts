@@ -5,7 +5,7 @@ import { RpcFailure } from '../../../client/errors';
 import { sameValue, transportSelection, useClientSelector } from '../../../client/selectors';
 import { useTranslation } from '../../../locale/react';
 import { useOverlayActive } from '../../../presentation/primitives/DialogSurface';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../../../workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { settingsTargetKey, type SettingsTarget } from '../projection';
 import { useSettingsNotification } from '../SettingsFeedback';
 

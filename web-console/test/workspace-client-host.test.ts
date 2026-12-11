@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { LocalWorkspaceHost } from '../host/workspaces.ts';
 import { workspaceRequest } from '../host/workspace-picker.ts';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 
 vi.mock('../host/workspace-picker.ts', () => ({ workspaceRequest: vi.fn() }));
 

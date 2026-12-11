@@ -1,7 +1,7 @@
 import type { AppServerClient } from '../client/app-server';
 import type { WorkspaceAuthorityObservation } from './authority';
-import { sameEndpoint } from './endpoint';
-import { WorkspaceHostError, type ProductHostWorkspaces, type ResourceTransferMutation } from './host';
+import { sameEndpoint } from '../../shared/workspaces/endpoint';
+import { WorkspaceHostError, type ProductHostWorkspaces, type ResourceTransferMutation } from '../../shared/workspaces/host';
 
 export type TransferResource = (directory: string, revision: string, mutation: ResourceTransferMutation) => Promise<void>;
 

@@ -1,5 +1,5 @@
-import { WorkspaceHostError, fileSourceFailure } from '../../../workspaces/host';
-import { settlementFailureKind } from '../../../workspaces/host';
+import { WorkspaceHostError, fileSourceFailure } from '../../../../shared/workspaces/host';
+import { settlementFailureKind } from '../../../../shared/workspaces/host';
 const codes = ['too_large', 'capacity', 'parser_limit', 'malformed', 'encrypted', 'worker_failure', 'parser_failure', 'parser_timeout', 'preview_unavailable', 'converter_unavailable', 'converter_timeout', 'converter_failure', 'native_step_unavailable', 'native_step_external', 'archive_rejected', 'source_changed', 'source_missing', 'source_unavailable', 'authorization_revoked', 'obsolete', 'failure'] as const;
 export function documentFailure(cause: unknown): typeof codes[number] {
   const settlement = settlementFailureKind(cause);

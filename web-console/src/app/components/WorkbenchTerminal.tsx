@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { WorkbenchRequest, WorkbenchResult } from '../../workspaces/workbench';
+import type { WorkbenchRequest, WorkbenchResult } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
 import { TerminalTheme } from './WorkbenchTerminalTheme';
 import { workbenchCss } from '../../presentation/right-panel/workbenchCss';

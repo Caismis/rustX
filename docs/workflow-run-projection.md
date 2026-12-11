@@ -266,6 +266,3 @@ port, execution action or persisted authoring viewport. Opening, paging, closing
 and live updates leave drafts, invalid field text, undo/redo and conflicts with
 the editor that owns them. Conversation/attachment/activation retirement fences
 late results, releases view resources and never restores an obsolete opener.
-
-See [Workflow Run Canvas validation](issue-552-validation.md) for crash, access,
-scale, browser and observation-only evidence.

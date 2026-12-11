@@ -133,7 +133,7 @@ httpdate = "1"
 # types directly. This is rmcp's own SSE crate, unified to one version.
 sse-stream = "0.2.5"
 # Observe queued SSE tools/list responses before publishing them (SEP-2243).
-# Bound buffered HTTP JSON and error bodies before parsing. See docs/exec-03-evidence.md.
+# Bound buffered HTTP JSON and error bodies before parsing.
 rmcp = { git = "https://github.com/Caismis/rust-sdk.git", rev = "53f7aaef44d40d769ab1c274819019c6c457eead", default-features = false, features = [
     "client",
     "transport-async-rw",

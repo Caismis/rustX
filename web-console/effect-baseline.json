@@ -1,0 +1,1708 @@
+{
+  "allowlist": [
+    {
+      "file": "src/presentation/markdown/useViewportHighlighting.ts",
+      "purpose": "IntersectionObserver DOM bridge activating viewport syntax highlighting on first intersection"
+    },
+    {
+      "file": "src/app/trajectory/useTraceLive.ts",
+      "purpose": "Async live-trace revision stream bridge with explicit cancellation/unmount cleanup"
+    }
+  ],
+  "entries": {
+    "src/app/App.tsx": [
+      {
+        "owner": "App",
+        "hash": "d17d2e8b2952"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "d6e54e7f31bf"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "7bd670c112e8"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "eb15b717289c"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "56220e3cfade"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "7f72b408fa0a"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "17020b67b6ba"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "c217dbe709ec"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "a873b82c9075"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "81eace1435ad"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "46f5c22a9aa0"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "4f5c40b182b2"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "9e865eab7a45"
+      },
+      {
+        "owner": "AppSurface",
+        "hash": "72b8749ea876"
+      }
+    ],
+    "src/app/DocumentTitle.tsx": [
+      {
+        "owner": "DocumentTitle",
+        "hash": "7b36d66bf374"
+      }
+    ],
+    "src/app/SessionDeletion.tsx": [
+      {
+        "owner": "SessionDeletion",
+        "hash": "f3c3c66682eb"
+      }
+    ],
+    "src/app/agent/AgentComposer.tsx": [
+      {
+        "owner": "AgentComposer",
+        "hash": "86ceaeffeb83"
+      },
+      {
+        "owner": "AgentComposer",
+        "hash": "f1dc980da8b8"
+      },
+      {
+        "owner": "AgentComposer",
+        "hash": "9b564590353a"
+      },
+      {
+        "owner": "AgentComposer",
+        "hash": "bc84a202b3d2"
+      },
+      {
+        "owner": "AgentComposer",
+        "hash": "810cf38c5aa1"
+      },
+      {
+        "owner": "AgentComposer",
+        "hash": "453b01f07939"
+      }
+    ],
+    "src/app/agent/AgentControls.tsx": [
+      {
+        "owner": "AgentControls",
+        "hash": "a982e8758a6e"
+      },
+      {
+        "owner": "AgentControls",
+        "hash": "3c2ea0cc7ed2"
+      },
+      {
+        "owner": "AgentControls",
+        "hash": "5f163d76ec6e"
+      },
+      {
+        "owner": "AgentControls",
+        "hash": "2dbe5ee8a885"
+      },
+      {
+        "owner": "AgentControls",
+        "hash": "62160e58b442"
+      }
+    ],
+    "src/app/agent/BackgroundJobItem.tsx": [
+      {
+        "owner": "BackgroundJobItem",
+        "hash": "a35b6f4ca43b"
+      },
+      {
+        "owner": "BackgroundJobItem",
+        "hash": "51bedb075ad2"
+      },
+      {
+        "owner": "BackgroundJobItem",
+        "hash": "197577379b46"
+      }
+    ],
+    "src/app/agent/BackgroundJobs.tsx": [
+      {
+        "owner": "BackgroundJobsSection",
+        "hash": "3b4be1c1fbd3"
+      },
+      {
+        "owner": "BackgroundJobsSection",
+        "hash": "385992066beb"
+      },
+      {
+        "owner": "BackgroundJobsSection",
+        "hash": "7dfeb8568303"
+      },
+      {
+        "owner": "BackgroundJobsSection",
+        "hash": "e599fcd8f8be"
+      }
+    ],
+    "src/app/agent/BtwPanel.tsx": [
+      {
+        "owner": "BtwPanel",
+        "hash": "01a764d9b5fc"
+      },
+      {
+        "owner": "BtwPanel",
+        "hash": "d538e9033835"
+      }
+    ],
+    "src/app/agent/CanonicalTool.tsx": [
+      {
+        "owner": "CanonicalTool",
+        "hash": "113dc7d590c6"
+      }
+    ],
+    "src/app/agent/ConversationLive.tsx": [
+      {
+        "owner": "ConversationLive",
+        "hash": "2f5596acd204"
+      },
+      {
+        "owner": "ConversationLive",
+        "hash": "b57e9a8a2f22"
+      },
+      {
+        "owner": "ConversationLive",
+        "hash": "5cdf2708aae0"
+      },
+      {
+        "owner": "ConversationLive",
+        "hash": "90598a24448c"
+      }
+    ],
+    "src/app/agent/Interactions.tsx": [
+      {
+        "owner": "Interactions",
+        "hash": "c6460108c355"
+      },
+      {
+        "owner": "Interactions",
+        "hash": "42ba5d056a78"
+      },
+      {
+        "owner": "PendingQuestionnaire",
+        "hash": "206b9a244a54"
+      },
+      {
+        "owner": "InteractionField",
+        "hash": "c4e4e9721878"
+      }
+    ],
+    "src/app/agent/ModelRetry.tsx": [
+      {
+        "owner": "RetryNotice",
+        "hash": "ec478e52202d"
+      }
+    ],
+    "src/app/agent/OpenWorkspace.tsx": [
+      {
+        "owner": "WorkspaceAction",
+        "hash": "7d5ff12a8d05"
+      }
+    ],
+    "src/app/agent/SessionPanel.tsx": [
+      {
+        "owner": "useOverlayDismissal",
+        "hash": "8bfa72e0d50b"
+      },
+      {
+        "owner": "useFocusReturn",
+        "hash": "8facde783d70"
+      }
+    ],
+    "src/app/agent/SourceContent.tsx": [
+      {
+        "owner": "SourceContent",
+        "hash": "6e77c2c37c1a"
+      }
+    ],
+    "src/app/agent/SubagentCatalog.tsx": [
+      {
+        "owner": "SubagentMenu",
+        "hash": "37018ba21b34"
+      },
+      {
+        "owner": "SubagentMenu",
+        "hash": "4b54f76eb175"
+      },
+      {
+        "owner": "SubagentMenu",
+        "hash": "213e74930bd4"
+      }
+    ],
+    "src/app/agent/SubagentChat.tsx": [
+      {
+        "owner": "SubagentChat",
+        "hash": "356bd0f3595e"
+      },
+      {
+        "owner": "SubagentChat",
+        "hash": "5da97a39c2c6"
+      },
+      {
+        "owner": "SubagentChat",
+        "hash": "1e975e105d4d"
+      }
+    ],
+    "src/app/agent/SubagentTrajectory.tsx": [
+      {
+        "owner": "SubagentTrajectory",
+        "hash": "9c1003da387a"
+      },
+      {
+        "owner": "SubagentTrajectory",
+        "hash": "a5a97f779c40"
+      }
+    ],
+    "src/app/agent/Subagents.tsx": [
+      {
+        "owner": "SubagentScope",
+        "hash": "a005a731f4b7"
+      },
+      {
+        "owner": "WorkflowSubagentAside",
+        "hash": "190c803ff4dd"
+      }
+    ],
+    "src/app/agent/TranscriptContinuation.tsx": [
+      {
+        "owner": "TranscriptContinuation",
+        "hash": "7ae9e61e9c95"
+      }
+    ],
+    "src/app/agent/TurnChanges.tsx": [
+      {
+        "owner": "TurnChanges",
+        "hash": "bba07e0306cf"
+      }
+    ],
+    "src/app/agent/TurnDeliveries.tsx": [
+      {
+        "owner": "NativeTurnDeliveries",
+        "hash": "cff952d223a0"
+      },
+      {
+        "owner": "NativeTurnDeliveries",
+        "hash": "214c81acfb12"
+      }
+    ],
+    "src/app/agent/TurnNavigator.tsx": [
+      {
+        "owner": "TurnNavigator",
+        "hash": "b56eadeb1b5e"
+      },
+      {
+        "owner": "TurnNavigator",
+        "hash": "e309abfd1c61"
+      },
+      {
+        "owner": "TurnNavigation",
+        "hash": "069ece87d6c5"
+      },
+      {
+        "owner": "TurnRail",
+        "hash": "2a59764bb900"
+      }
+    ],
+    "src/app/agent/TurnTail.tsx": [
+      {
+        "owner": "CopyMessage",
+        "hash": "a982e8758a6e"
+      },
+      {
+        "owner": "CopyMessage",
+        "hash": "2eede6e39130"
+      }
+    ],
+    "src/app/agent/message-blocks.ts": [
+      {
+        "owner": "useMessageBlocks",
+        "hash": "d2d2600ab4cc"
+      }
+    ],
+    "src/app/agent/message-version-reading.ts": [
+      {
+        "owner": "useMessageVersions",
+        "hash": "20dc266398d9"
+      }
+    ],
+    "src/app/agent/session-panel-state.ts": [
+      {
+        "owner": "SessionPanelProvider",
+        "hash": "a19c9549dfc4"
+      }
+    ],
+    "src/app/agent/tool-source.ts": [
+      {
+        "owner": "useToolInput",
+        "hash": "a81cdb7a0a2f"
+      }
+    ],
+    "src/app/agent/useCompactionHistory.ts": [
+      {
+        "owner": "useCompactionHistory",
+        "hash": "8964856895c7"
+      }
+    ],
+    "src/app/agent/useComposerContent.ts": [
+      {
+        "owner": "useComposerContent",
+        "hash": "4af422ba2a9b"
+      },
+      {
+        "owner": "useComposerContent",
+        "hash": "ddee278e73f2"
+      }
+    ],
+    "src/app/agent/useLiveJobOutput.ts": [
+      {
+        "owner": "useLiveJobOutput",
+        "hash": "d19a3ff3966b"
+      }
+    ],
+    "src/app/agent/useWorkflowContent.ts": [
+      {
+        "owner": "useWorkflowContent",
+        "hash": "579ca5d7e7c1"
+      }
+    ],
+    "src/app/agent/user-message-edit.ts": [
+      {
+        "owner": "useUserMessageEdit",
+        "hash": "c00e70d1a42c"
+      }
+    ],
+    "src/app/commands/CommandPanel.tsx": [
+      {
+        "owner": "CommandPanel",
+        "hash": "052ed09bd547"
+      },
+      {
+        "owner": "CommandPanel",
+        "hash": "44563e458b84"
+      }
+    ],
+    "src/app/components/ActivityCards.tsx": [
+      {
+        "owner": "AgentCard",
+        "hash": "2112fca12cff"
+      },
+      {
+        "owner": "AgentCard",
+        "hash": "46f5c22a9aa0"
+      },
+      {
+        "owner": "AgentCard",
+        "hash": "64eaa1deecc1"
+      },
+      {
+        "owner": "AgentCard",
+        "hash": "997bc6ad06aa"
+      },
+      {
+        "owner": "AgentCard",
+        "hash": "e4594d258437"
+      }
+    ],
+    "src/app/components/Artifact.tsx": [
+      {
+        "owner": "Artifact",
+        "hash": "fdfb1c004429"
+      }
+    ],
+    "src/app/components/ArtifactPreview.tsx": [
+      {
+        "owner": "ArtifactPreview",
+        "hash": "6189b8ed7e77"
+      },
+      {
+        "owner": "ArtifactPreview",
+        "hash": "2aa0f288c8a7"
+      },
+      {
+        "owner": "ArtifactPreview",
+        "hash": "ff51936b8df1"
+      }
+    ],
+    "src/app/components/ChangesReview.tsx": [
+      {
+        "owner": "ChangeComparison",
+        "hash": "9470594c1f50"
+      }
+    ],
+    "src/app/components/Workbench.tsx": [
+      {
+        "owner": "Workbench",
+        "hash": "521786abc132"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "83c7bdeb21e9"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "57d5ec1cb246"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "f70110ed796c"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "6dbbd819b86d"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "492d75695a99"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "39524c3084ae"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "7acc2dda622a"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "83ff7aac50b0"
+      },
+      {
+        "owner": "Workbench",
+        "hash": "f34f486b2101"
+      }
+    ],
+    "src/app/components/WorkbenchFiles.tsx": [
+      {
+        "owner": "WorkspaceFiles",
+        "hash": "7a433a787c3d"
+      },
+      {
+        "owner": "WorkspaceFiles",
+        "hash": "3a72d031a47e"
+      },
+      {
+        "owner": "Directory",
+        "hash": "f3a3d90778ce"
+      },
+      {
+        "owner": "WorkspaceFile",
+        "hash": "fa2eccb54c47"
+      },
+      {
+        "owner": "WorkspaceFile",
+        "hash": "3a5bc7fdc0ce"
+      },
+      {
+        "owner": "WorkspaceFile",
+        "hash": "dccbd877622a"
+      },
+      {
+        "owner": "WorkspaceFile",
+        "hash": "a2e63131c985"
+      },
+      {
+        "owner": "WorkspaceFile",
+        "hash": "c6c48a498a25"
+      },
+      {
+        "owner": "OpenFileApp",
+        "hash": "f8adc5e12025"
+      }
+    ],
+    "src/app/components/WorkbenchTerminal.tsx": [
+      {
+        "owner": "WorkbenchTerminal",
+        "hash": "6ed437951535"
+      }
+    ],
+    "src/app/components/documents/GeometryDocument.tsx": [
+      {
+        "owner": "GeometryDocument",
+        "hash": "b92cb3458322"
+      }
+    ],
+    "src/app/components/documents/ImagePreview.tsx": [
+      {
+        "owner": "ImagePreview",
+        "hash": "3763076c2de1"
+      }
+    ],
+    "src/app/components/documents/PdfPreview.tsx": [
+      {
+        "owner": "PdfPreview",
+        "hash": "fd17ccb568d8"
+      },
+      {
+        "owner": "<module>",
+        "hash": "f67a06fcbcb2"
+      },
+      {
+        "owner": "<module>",
+        "hash": "57ba33e42689"
+      },
+      {
+        "owner": "<module>",
+        "hash": "a8ffb093cef2"
+      }
+    ],
+    "src/app/components/documents/geometry/GeometryPreview.tsx": [
+      {
+        "owner": "GeometryPreview",
+        "hash": "fb36b4befe98"
+      },
+      {
+        "owner": "GeometryPreview",
+        "hash": "339daaa8ad83"
+      }
+    ],
+    "src/app/components/workbench-documents/DocumentBody.tsx": [
+      {
+        "owner": "DocumentBody",
+        "hash": "3c349caa7d14"
+      },
+      {
+        "owner": "ImageBody",
+        "hash": "e8d5989710af"
+      }
+    ],
+    "src/app/components/workbench-documents/excel/excel.tsx": [
+      {
+        "owner": "ExcelBody",
+        "hash": "9d83e6574d87"
+      },
+      {
+        "owner": "ExcelBody",
+        "hash": "30b60d9b44fa"
+      }
+    ],
+    "src/app/components/workbench-documents/html/HtmlBody.tsx": [
+      {
+        "owner": "HtmlFrame",
+        "hash": "9d5e9041721f"
+      },
+      {
+        "owner": "HtmlFrame",
+        "hash": "6ea88c6019b7"
+      }
+    ],
+    "src/app/components/workbench-documents/resources.tsx": [
+      {
+        "owner": "WorkspaceImage",
+        "hash": "ab4d2780ee02"
+      }
+    ],
+    "src/app/components/workbench-documents/zoom/ZoomControls.tsx": [
+      {
+        "owner": "<module>",
+        "hash": "82c6394d233e"
+      }
+    ],
+    "src/app/components/workbench-documents/zoom/ZoomViewport.tsx": [
+      {
+        "owner": "ZoomViewport",
+        "hash": "263aced19725"
+      },
+      {
+        "owner": "ZoomViewport",
+        "hash": "467b9f5ebd16"
+      }
+    ],
+    "src/app/composer/ComposerAttachments.tsx": [
+      {
+        "owner": "ComposerAttachments",
+        "hash": "8c14f3a51f34"
+      },
+      {
+        "owner": "DraftImage",
+        "hash": "059d1356caed"
+      }
+    ],
+    "src/app/composer/GoalDock.tsx": [
+      {
+        "owner": "GoalDock",
+        "hash": "fa4a0262e299"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "9b326b19e6e1"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "43d46d8cf614"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "53897923d272"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "162159f68cdf"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "f529a02c58af"
+      },
+      {
+        "owner": "GoalDock",
+        "hash": "bec5a2343e93"
+      }
+    ],
+    "src/app/composer/ModelPicker.tsx": [
+      {
+        "owner": "ModelPicker",
+        "hash": "12c3420a4964"
+      }
+    ],
+    "src/app/composer/QueueDock.tsx": [
+      {
+        "owner": "QueueThumb",
+        "hash": "96fb72d132a6"
+      },
+      {
+        "owner": "QueueDock",
+        "hash": "4ec0660c6777"
+      },
+      {
+        "owner": "QueueDock",
+        "hash": "dca191ff7eb8"
+      },
+      {
+        "owner": "QueueDock",
+        "hash": "f7398898aaa8"
+      },
+      {
+        "owner": "QueueDock",
+        "hash": "264db7c416da"
+      }
+    ],
+    "src/app/composer/TodoDock.tsx": [
+      {
+        "owner": "TodoDock",
+        "hash": "21054654a474"
+      }
+    ],
+    "src/app/new-conversation/ConversationComposer.tsx": [
+      {
+        "owner": "ConversationComposer",
+        "hash": "8af732ea1084"
+      },
+      {
+        "owner": "ConversationComposer",
+        "hash": "bb7f6baba690"
+      }
+    ],
+    "src/app/resources/HooksPage.tsx": [
+      {
+        "owner": "HooksPage",
+        "hash": "c894b64c713a"
+      }
+    ],
+    "src/app/resources/ResourceSurface.tsx": [
+      {
+        "owner": "ResourcePage",
+        "hash": "dfdd19552a13"
+      },
+      {
+        "owner": "ResourcePage",
+        "hash": "1fa269585ce9"
+      },
+      {
+        "owner": "ResourcePage",
+        "hash": "6d44f9a8b394"
+      },
+      {
+        "owner": "ResourcePage",
+        "hash": "4fd74e66949d"
+      },
+      {
+        "owner": "ResourcePage",
+        "hash": "05a979605136"
+      }
+    ],
+    "src/app/resources/mcp/McpEditor.tsx": [
+      {
+        "owner": "Editor",
+        "hash": "0e51169334ac"
+      },
+      {
+        "owner": "Editor",
+        "hash": "f2f5a5b68994"
+      },
+      {
+        "owner": "Editor",
+        "hash": "e8e9c371beca"
+      }
+    ],
+    "src/app/resources/mcp/McpFormFields.tsx": [
+      {
+        "owner": "DraftText",
+        "hash": "fa4df84b0fee"
+      },
+      {
+        "owner": "DraftText",
+        "hash": "54e6ff6c9539"
+      }
+    ],
+    "src/app/resources/mcp/McpServerDetail.tsx": [
+      {
+        "owner": "useToolListing",
+        "hash": "4a9c890826d8"
+      }
+    ],
+    "src/app/resources/mcp/useMcpProbes.ts": [
+      {
+        "owner": "useMcpProbes",
+        "hash": "c0ab586ddcb3"
+      }
+    ],
+    "src/app/resources/plugins/PluginsPage.tsx": [
+      {
+        "owner": "PluginsPage",
+        "hash": "dfdd19552a13"
+      },
+      {
+        "owner": "PluginInventory",
+        "hash": "0e82fb6fb1ce"
+      },
+      {
+        "owner": "PluginInventory",
+        "hash": "b214f9ec0fca"
+      }
+    ],
+    "src/app/resources/plugins/usePluginCatalog.ts": [
+      {
+        "owner": "usePluginCatalog",
+        "hash": "f14c5f1fa667"
+      }
+    ],
+    "src/app/resources/shared/AvailabilityDetail.tsx": [
+      {
+        "owner": "ToolChoices",
+        "hash": "b7e13fe6a1b6"
+      }
+    ],
+    "src/app/resources/shared/ResourceBrowser.tsx": [
+      {
+        "owner": "ResourceBrowser",
+        "hash": "caaa562bb988"
+      },
+      {
+        "owner": "ResourceBrowser",
+        "hash": "20d089ad44b7"
+      }
+    ],
+    "src/app/resources/skills/SkillDetail.tsx": [
+      {
+        "owner": "SkillDetail",
+        "hash": "d8db4ebf219e"
+      },
+      {
+        "owner": "SkillDetail",
+        "hash": "03cdd3f77819"
+      },
+      {
+        "owner": "SkillDetail",
+        "hash": "8830b1de7398"
+      }
+    ],
+    "src/app/resources/skills/useSkillCatalog.ts": [
+      {
+        "owner": "useSkillCatalog",
+        "hash": "80f39332b74f"
+      }
+    ],
+    "src/app/resources/subagents/AgentEditor.tsx": [
+      {
+        "owner": "AgentEditor",
+        "hash": "fff15282b8bd"
+      }
+    ],
+    "src/app/scheduler/ClockPicker.tsx": [
+      {
+        "owner": "ClockPicker",
+        "hash": "0f66cc57937f"
+      },
+      {
+        "owner": "ClockPicker",
+        "hash": "0d4892b75968"
+      }
+    ],
+    "src/app/scheduler/CreatedTasks.tsx": [
+      {
+        "owner": "CreatedTask",
+        "hash": "70ea1b3bc485"
+      },
+      {
+        "owner": "CreatedTask",
+        "hash": "65be0f23e1a5"
+      }
+    ],
+    "src/app/scheduler/DatePicker.tsx": [
+      {
+        "owner": "DatePicker",
+        "hash": "2d81f39be80a"
+      },
+      {
+        "owner": "DatePicker",
+        "hash": "c759cf517d08"
+      }
+    ],
+    "src/app/scheduler/SessionTasks.tsx": [
+      {
+        "owner": "SessionTasks",
+        "hash": "4ac4a676d996"
+      },
+      {
+        "owner": "SessionTasks",
+        "hash": "ba4a85113613"
+      }
+    ],
+    "src/app/scheduler/TaskCreateDialog.tsx": [
+      {
+        "owner": "TaskCreateDialog",
+        "hash": "713cb4804d82"
+      },
+      {
+        "owner": "TaskCreateDialog",
+        "hash": "9e617edf217f"
+      },
+      {
+        "owner": "TaskCreateDialog",
+        "hash": "697a984c2eac"
+      },
+      {
+        "owner": "TaskCreateDialog",
+        "hash": "9560bb40da3e"
+      }
+    ],
+    "src/app/scheduler/TaskDetail.tsx": [
+      {
+        "owner": "TaskDeleteDialog",
+        "hash": "a982e8758a6e"
+      },
+      {
+        "owner": "TaskDetail",
+        "hash": "8299c7c4f8e9"
+      },
+      {
+        "owner": "TaskDetail",
+        "hash": "6fe374843d6a"
+      }
+    ],
+    "src/app/scheduler/TaskManagerPage.tsx": [
+      {
+        "owner": "useNarrowViewport",
+        "hash": "a8748231361c"
+      },
+      {
+        "owner": "TaskManagerPage",
+        "hash": "0bae7dae28bf"
+      },
+      {
+        "owner": "TaskManagerPage",
+        "hash": "677e5980ae5f"
+      },
+      {
+        "owner": "TaskManagerPage",
+        "hash": "02ac50383281"
+      },
+      {
+        "owner": "TaskManagerPage",
+        "hash": "d6bbdf4bff04"
+      }
+    ],
+    "src/app/scheduler/TaskRule.tsx": [
+      {
+        "owner": "TaskRule",
+        "hash": "a982e8758a6e"
+      },
+      {
+        "owner": "TaskRule",
+        "hash": "e3cd3fb0b832"
+      }
+    ],
+    "src/app/scheduler/TaskRuns.tsx": [
+      {
+        "owner": "TaskRuns",
+        "hash": "af5a5b51d575"
+      },
+      {
+        "owner": "TaskRuns",
+        "hash": "e8e852100cdf"
+      }
+    ],
+    "src/app/settings/ScopeToolbar.tsx": [
+      {
+        "owner": "ScopeToolbar",
+        "hash": "f4052aec3a33"
+      }
+    ],
+    "src/app/settings/SettingsFeedback.tsx": [
+      {
+        "owner": "SettingsNotice",
+        "hash": "be39a036f197"
+      }
+    ],
+    "src/app/settings/SettingsScopeMenu.tsx": [
+      {
+        "owner": "SettingsScopeMenu",
+        "hash": "3e1ada520c9e"
+      }
+    ],
+    "src/app/settings/WorkspaceFollowGlobal.tsx": [
+      {
+        "owner": "WorkspaceFollowGlobal",
+        "hash": "ca52dfcb4750"
+      },
+      {
+        "owner": "WorkspaceFollowGlobal",
+        "hash": "972fd58fc5dd"
+      },
+      {
+        "owner": "WorkspaceFollowGlobal",
+        "hash": "3f3b96b92884"
+      },
+      {
+        "owner": "WorkspaceFollowGlobal",
+        "hash": "3c6f9bea0bff"
+      }
+    ],
+    "src/app/settings/advanced/AutoRepair.tsx": [
+      {
+        "owner": "AutoRepairSection",
+        "hash": "77aabe85936b"
+      },
+      {
+        "owner": "AutoRepairSection",
+        "hash": "4530495d033a"
+      }
+    ],
+    "src/app/settings/forms/bridge.tsx": [
+      {
+        "owner": "PageTransactionProvider",
+        "hash": "22f7d614dbdb"
+      },
+      {
+        "owner": "PageTransactionProvider",
+        "hash": "23a98ec4d810"
+      },
+      {
+        "owner": "PageTransactionProvider",
+        "hash": "1c6947328a17"
+      },
+      {
+        "owner": "PageTransactionProvider",
+        "hash": "b2638ce81c25"
+      },
+      {
+        "owner": "PageTransactionProvider",
+        "hash": "2d81cc964317"
+      },
+      {
+        "owner": "useUnitEditing",
+        "hash": "b193f7f71cda"
+      },
+      {
+        "owner": "useUnitEditing",
+        "hash": "34f7d3c7449c"
+      },
+      {
+        "owner": "useUnitEditing",
+        "hash": "e326dc66ed0d"
+      },
+      {
+        "owner": "useImmediateCommit",
+        "hash": "ffa13675114b"
+      },
+      {
+        "owner": "TypedUnitForm",
+        "hash": "14f22604fd21"
+      }
+    ],
+    "src/app/settings/forms/guard.tsx": [
+      {
+        "owner": "NavigationGuardProvider",
+        "hash": "93f56ca13b84"
+      }
+    ],
+    "src/app/settings/machines/react.ts": [
+      {
+        "owner": "useSettingsTarget",
+        "hash": "14118a08d042"
+      },
+      {
+        "owner": "useSessionConfiguration",
+        "hash": "f9dfc24eea44"
+      }
+    ],
+    "src/app/settings/models/ProviderConnection.tsx": [
+      {
+        "owner": "ProviderConnection",
+        "hash": "e03506e280f2"
+      }
+    ],
+    "src/app/trajectory/CompactionInspection.tsx": [
+      {
+        "owner": "CompactionInspection",
+        "hash": "4ec0660c6777"
+      },
+      {
+        "owner": "CompactionInspection",
+        "hash": "4c1ee1eb9c6e"
+      },
+      {
+        "owner": "PhysicalRequests",
+        "hash": "4ec0660c6777"
+      },
+      {
+        "owner": "PhysicalRequests",
+        "hash": "7d424447e6be"
+      }
+    ],
+    "src/app/trajectory/TraceFields.tsx": [
+      {
+        "owner": "TraceValue",
+        "hash": "551a6a261073"
+      }
+    ],
+    "src/app/trajectory/TrajectoryInspector.tsx": [
+      {
+        "owner": "CopyAction",
+        "hash": "72363111c9de"
+      },
+      {
+        "owner": "TrajectoryInspector",
+        "hash": "2ee427b2a4c7"
+      }
+    ],
+    "src/app/trajectory/TrajectoryLedger.tsx": [
+      {
+        "owner": "TrajectoryLedger",
+        "hash": "aa816f7ec01f"
+      }
+    ],
+    "src/app/trajectory/TrajectoryTimeline.tsx": [
+      {
+        "owner": "TimelineInteraction",
+        "hash": "a9dbb80979e9"
+      },
+      {
+        "owner": "TimelineInteraction",
+        "hash": "1b1f65f4ba5c"
+      }
+    ],
+    "src/app/trajectory/useTraceContent.ts": [
+      {
+        "owner": "useTraceContent",
+        "hash": "ab5bcc3468c9"
+      }
+    ],
+    "src/app/trajectory/useTraceContexts.ts": [
+      {
+        "owner": "useTraceContexts",
+        "hash": "b13713c98f68"
+      }
+    ],
+    "src/app/trajectory/useTraceSearch.ts": [
+      {
+        "owner": "useTraceSearch",
+        "hash": "e2ba0ae5722a"
+      }
+    ],
+    "src/app/trajectory/useWorkflowNodeContent.ts": [
+      {
+        "owner": "useWorkflowNodeContent",
+        "hash": "b54a62959d00"
+      }
+    ],
+    "src/app/trajectory/useWorkflowNodes.ts": [
+      {
+        "owner": "useWorkflowNodes",
+        "hash": "750bc81450b3"
+      }
+    ],
+    "src/app/workflows/run-canvas/ConversationRunCanvasHost.tsx": [
+      {
+        "owner": "ConversationRunCanvasHost",
+        "hash": "979c1ccb8f08"
+      },
+      {
+        "owner": "ConversationRunCanvasHost",
+        "hash": "73b910bf6773"
+      }
+    ],
+    "src/app/workflows/run-canvas/WorkflowRunCanvas.tsx": [
+      {
+        "owner": "VisitFieldPanel",
+        "hash": "5d5f1d8598ed"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "c3be25258ea7"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "6f0be1a163cd"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "172bd680b56f"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "cbf525f7392d"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "c62d70f01893"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "351f2588eb86"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "8774d2c7d23f"
+      },
+      {
+        "owner": "WorkflowRunCanvas",
+        "hash": "8b0eb0943844"
+      }
+    ],
+    "src/app/workflows/ui/editor/Canvas.tsx": [
+      {
+        "owner": "<module>",
+        "hash": "1afa993f8232"
+      },
+      {
+        "owner": "<module>",
+        "hash": "84ed634ea4f0"
+      },
+      {
+        "owner": "<module>",
+        "hash": "983916e97f08"
+      },
+      {
+        "owner": "<module>",
+        "hash": "2f7aceb7f2a4"
+      },
+      {
+        "owner": "<module>",
+        "hash": "c9b0a37c39a8"
+      },
+      {
+        "owner": "<module>",
+        "hash": "d3e32a12e3fe"
+      },
+      {
+        "owner": "<module>",
+        "hash": "c62ee7acfdca"
+      }
+    ],
+    "src/app/workflows/ui/editor/Inspector.tsx": [
+      {
+        "owner": "Inspector",
+        "hash": "8870f1b2a245"
+      },
+      {
+        "owner": "Inspector",
+        "hash": "ca69efffde1c"
+      }
+    ],
+    "src/app/workflows/ui/editor/NextStep.tsx": [
+      {
+        "owner": "NextStep",
+        "hash": "93acd12a7eab"
+      }
+    ],
+    "src/app/workflows/ui/editor/Palette.tsx": [
+      {
+        "owner": "Palette",
+        "hash": "3b7554b0b873"
+      },
+      {
+        "owner": "Palette",
+        "hash": "6840a845e80d"
+      }
+    ],
+    "src/app/workflows/ui/editor/WorkflowEditor.tsx": [
+      {
+        "owner": "WorkflowEditor",
+        "hash": "71376ca29255"
+      },
+      {
+        "owner": "WorkflowEditor",
+        "hash": "48a809d02337"
+      },
+      {
+        "owner": "WorkflowEditor",
+        "hash": "bb035c5b783b"
+      },
+      {
+        "owner": "WorkflowEditor",
+        "hash": "687626265cca"
+      },
+      {
+        "owner": "WorkflowEditor",
+        "hash": "7af8affafd75"
+      }
+    ],
+    "src/app/workflows/ui/editor/WorkflowNode.tsx": [
+      {
+        "owner": "<module>",
+        "hash": "3fc50f36f469"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/CodeSignatureButton.tsx": [
+      {
+        "owner": "CodeSignatureButton",
+        "hash": "80b51f248531"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/ModelSelection.tsx": [
+      {
+        "owner": "useModelChoices",
+        "hash": "7348b487c2dc"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/PromptEditor.tsx": [
+      {
+        "owner": "Sync",
+        "hash": "1f611896ce13"
+      },
+      {
+        "owner": "Sync",
+        "hash": "0b055cbd63eb"
+      },
+      {
+        "owner": "Sync",
+        "hash": "dd4925f505a6"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/ReferencePicker.tsx": [
+      {
+        "owner": "ReferencePicker",
+        "hash": "6694a2ef4961"
+      },
+      {
+        "owner": "ReferencePicker",
+        "hash": "8e2bf0acebbb"
+      },
+      {
+        "owner": "ReferencePicker",
+        "hash": "93a447907062"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/analysis.ts": [
+      {
+        "owner": "useCandidateAnalysis",
+        "hash": "27390076f74c"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/drafts.tsx": [
+      {
+        "owner": "useFieldDraft",
+        "hash": "f6c8012f76f9"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/structured-output/StructuredOutputDialog.tsx": [
+      {
+        "owner": "StructuredOutputDialog",
+        "hash": "4e72185f3f0f"
+      }
+    ],
+    "src/app/workflows/ui/editor/forms/useReferenceSchema.ts": [
+      {
+        "owner": "useReferenceSchema",
+        "hash": "692b0fa821dd"
+      }
+    ],
+    "src/app/workflows/ui/editor/note/NoteNode.tsx": [
+      {
+        "owner": "Sync",
+        "hash": "48bb8aed0738"
+      },
+      {
+        "owner": "Sync",
+        "hash": "d632c1ea85fd"
+      },
+      {
+        "owner": "useFormat",
+        "hash": "c354468ca79e"
+      },
+      {
+        "owner": "LinkBar",
+        "hash": "072770c28ad3"
+      }
+    ],
+    "src/app/workflows/ui/editor/panels/ToolPanel.tsx": [
+      {
+        "owner": "ToolPanel",
+        "hash": "bb9f933971d6"
+      }
+    ],
+    "src/app/workflows/ui/library/Library.tsx": [
+      {
+        "owner": "WorkflowLibrary",
+        "hash": "68dc8eb4f053"
+      },
+      {
+        "owner": "WorkflowLibrary",
+        "hash": "f683ed89b8cb"
+      },
+      {
+        "owner": "WorkflowLibrary",
+        "hash": "49e3b91b4c1d"
+      },
+      {
+        "owner": "WorkflowLibrary",
+        "hash": "1f1a1433bb19"
+      }
+    ],
+    "src/app/workflows/ui/library/dialogs.tsx": [
+      {
+        "owner": "InfoDialog",
+        "hash": "218aa834a87b"
+      }
+    ],
+    "src/components/ui/popover.tsx": [
+      {
+        "owner": "PopoverPopup",
+        "hash": "67417ff87408"
+      }
+    ],
+    "src/presentation/agent/ModelSelect.tsx": [
+      {
+        "owner": "ModelSelect",
+        "hash": "16f7a1e7a213"
+      }
+    ],
+    "src/presentation/agent/RunningStatus.tsx": [
+      {
+        "owner": "<module>",
+        "hash": "95e575148314"
+      }
+    ],
+    "src/presentation/agent/StepGroup.tsx": [
+      {
+        "owner": "useStableLiveTitle",
+        "hash": "3abca7c4cbd9"
+      }
+    ],
+    "src/presentation/agent/searchable-hidden.ts": [
+      {
+        "owner": "useSearchableHidden",
+        "hash": "fef79b7d2c08"
+      }
+    ],
+    "src/presentation/attachments/AttachmentRail.tsx": [
+      {
+        "owner": "AttachmentRail",
+        "hash": "0723db028cf4"
+      }
+    ],
+    "src/presentation/dockkit/components/DockSurface.tsx": [
+      {
+        "owner": "Surface",
+        "hash": "d6bfd009fb5e"
+      },
+      {
+        "owner": "Surface",
+        "hash": "cfdfe581482a"
+      }
+    ],
+    "src/presentation/dockkit/components/TabLayout.tsx": [
+      {
+        "owner": "TabHost",
+        "hash": "b875c8362fec"
+      }
+    ],
+    "src/presentation/dockkit/components/TabMenu.tsx": [
+      {
+        "owner": "TabMenu",
+        "hash": "d8769604770d"
+      }
+    ],
+    "src/presentation/dockkit/components/pointer.ts": [
+      {
+        "owner": "useGesture",
+        "hash": "ceb5e864e634"
+      }
+    ],
+    "src/presentation/layout/AppFrame.tsx": [
+      {
+        "owner": "DragHandle",
+        "hash": "3fdbebe83263"
+      },
+      {
+        "owner": "AppFrame",
+        "hash": "cd549d6cf961"
+      }
+    ],
+    "src/presentation/markdown/ExpressBlueprint.tsx": [
+      {
+        "owner": "ExpressBlueprint",
+        "hash": "c785676ffe20"
+      }
+    ],
+    "src/presentation/markdown/ExpressGeneration.tsx": [
+      {
+        "owner": "Reveal",
+        "hash": "0f3aae9e20ee"
+      }
+    ],
+    "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/content.tsx": [
+      {
+        "owner": "StreamWords",
+        "hash": "477125f8d4dc"
+      }
+    ],
+    "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/map/map-canvas.tsx": [
+      {
+        "owner": "MapCanvas",
+        "hash": "4d487c5b69a6"
+      },
+      {
+        "owner": "MapCanvas",
+        "hash": "92a0fd60b6be"
+      },
+      {
+        "owner": "MapCanvas",
+        "hash": "6056eb89f936"
+      }
+    ],
+    "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/maps.tsx": [
+      {
+        "owner": "PlaceList",
+        "hash": "a707e9184cf2"
+      }
+    ],
+    "src/presentation/markdown/vendor/playground/a2ui/catalog/renderers/use-bound.ts": [
+      {
+        "owner": "useBound",
+        "hash": "7fcfba8ee7c9"
+      }
+    ],
+    "src/presentation/primitives/BundledIcon.tsx": [
+      {
+        "owner": "useBundledIcons",
+        "hash": "aec2be1b320a"
+      }
+    ],
+    "src/presentation/primitives/ConnectionIndicator.tsx": [
+      {
+        "owner": "ConnectionIndicator",
+        "hash": "da753aaf3132"
+      }
+    ],
+    "src/presentation/primitives/DialogSurface.tsx": [
+      {
+        "owner": "DialogSurface",
+        "hash": "9be9dd98e3c9"
+      }
+    ],
+    "src/presentation/primitives/HoverCard.tsx": [
+      {
+        "owner": "HoverCard",
+        "hash": "d9ebf7cf8db5"
+      },
+      {
+        "owner": "HoverCard",
+        "hash": "13ae9d1fe111"
+      },
+      {
+        "owner": "HoverCard",
+        "hash": "3c0b7fd2fad5"
+      },
+      {
+        "owner": "HoverCard",
+        "hash": "29584e1e9a03"
+      },
+      {
+        "owner": "HoverCard",
+        "hash": "a464a049ed5f"
+      }
+    ],
+    "src/presentation/primitives/JsonTree.tsx": [
+      {
+        "owner": "JsonTree",
+        "hash": "715d0f237387"
+      },
+      {
+        "owner": "JsonTree",
+        "hash": "9a2046aae5a3"
+      }
+    ],
+    "src/presentation/primitives/Marquee.tsx": [
+      {
+        "owner": "useHoverMarquee",
+        "hash": "8d7f88564631"
+      }
+    ],
+    "src/presentation/primitives/Menu.tsx": [
+      {
+        "owner": "NativeMenuButton",
+        "hash": "31d24163c88e"
+      },
+      {
+        "owner": "SubmenuRow",
+        "hash": "7b5c32aa3da5"
+      },
+      {
+        "owner": "SubmenuRow",
+        "hash": "43d8849c4702"
+      },
+      {
+        "owner": "SubmenuRow",
+        "hash": "b36a16be2df3"
+      },
+      {
+        "owner": "SubmenuRow",
+        "hash": "840c4d6aeac9"
+      },
+      {
+        "owner": "Menu",
+        "hash": "474ef620be6e"
+      },
+      {
+        "owner": "Menu",
+        "hash": "e0645eef7f4e"
+      },
+      {
+        "owner": "Menu",
+        "hash": "56700470adff"
+      },
+      {
+        "owner": "Menu",
+        "hash": "e26db53356cc"
+      },
+      {
+        "owner": "Menu",
+        "hash": "1038065ea2a3"
+      },
+      {
+        "owner": "Menu",
+        "hash": "d9a63f52be88"
+      }
+    ],
+    "src/presentation/primitives/Toast.tsx": [
+      {
+        "owner": "Emitter",
+        "hash": "b5ed6f41e24a"
+      },
+      {
+        "owner": "Emitter",
+        "hash": "41f9fb0690b6"
+      },
+      {
+        "owner": "AnchorProbe",
+        "hash": "7ca73dd04fa1"
+      }
+    ],
+    "src/presentation/primitives/Tooltip.tsx": [
+      {
+        "owner": "Tooltip",
+        "hash": "90929d653875"
+      },
+      {
+        "owner": "Tooltip",
+        "hash": "b9cbdf52785e"
+      }
+    ],
+    "src/presentation/primitives/pointer-grace.ts": [
+      {
+        "owner": "usePointerGrace",
+        "hash": "2796fb3162d9"
+      }
+    ],
+    "src/presentation/settings/SettingsPageShell.tsx": [
+      {
+        "owner": "SettingsPageFooter",
+        "hash": "7c07c6f40bbf"
+      }
+    ],
+    "src/presentation/settings/SettingsRoot.tsx": [
+      {
+        "owner": "SettingsPanel",
+        "hash": "cb85ecf5e67d"
+      },
+      {
+        "owner": "useNavigationFocusHandoff",
+        "hash": "72239f3065fe"
+      }
+    ],
+    "src/presentation/sidebar/HomeSidebar.tsx": [
+      {
+        "owner": "HomeSidebar",
+        "hash": "89f2b3fe0893"
+      }
+    ],
+    "src/presentation/workspace/Rows.tsx": [
+      {
+        "owner": "useTitleMarquee",
+        "hash": "e83cf1559595"
+      }
+    ],
+    "src/presentation/workspace/WorkspaceBrowser.tsx": [
+      {
+        "owner": "WorkspaceBrowser",
+        "hash": "821096043d80"
+      }
+    ],
+    "src/workspaces/RenameSession.tsx": [
+      {
+        "owner": "RenameSession",
+        "hash": "4ec0660c6777"
+      }
+    ],
+    "src/workspaces/WorkspaceFolderDialog.tsx": [
+      {
+        "owner": "WorkspaceFolderDialog",
+        "hash": "372a12f6a4e8"
+      }
+    ],
+    "src/workspaces/WorkspaceNavigation.tsx": [
+      {
+        "owner": "WorkspaceNavigation",
+        "hash": "4bdd0d98f268"
+      },
+      {
+        "owner": "LiveSessionNode",
+        "hash": "de8277766d0d"
+      },
+      {
+        "owner": "LiveSessionNode",
+        "hash": "78a1d4d4b1a3"
+      },
+      {
+        "owner": "LiveSessionNode",
+        "hash": "c9260d7f870b"
+      }
+    ]
+  }
+}

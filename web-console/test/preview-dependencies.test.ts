@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { DocumentDependencies } from '../src/app/components/workbench-documents/dependencies';
 import type { WorkbenchCall } from '../src/app/components/WorkbenchFiles';
-import type { WorkbenchResult } from '../src/workspaces/workbench';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import type { WorkbenchResult } from '../shared/workspaces/workbench';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 function gate<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function fixture() {
   const calls: { path: string; probe: boolean; result: ReturnType<typeof gate<WorkbenchResult>> }[] = [], changed = vi.fn();

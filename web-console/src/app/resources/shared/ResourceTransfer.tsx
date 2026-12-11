@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Modal } from '../../../presentation/primitives/Modal';
 import { IconCopyOutline16, IconFolderClose16 } from '../../../presentation/primitives/icons';
 import type { CardMenuItems } from '../../../presentation/catalog/CardMenu';
-import { WorkspaceHostError } from '../../../workspaces/host';
+import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import type { TransferResource } from '../../../workspaces/resource-transfer';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 

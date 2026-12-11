@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
-import { WorkspaceHostError } from '../../../workspaces/host';
+import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 
 type Query = Omit<PluginList, 'target'>;
 type Read = (query: Query, current: () => boolean, signal: AbortSignal) => Promise<PluginInventoryPage>;

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { FILE_PREVIEW_LIMITS as L } from '../shared/file-preview';
 import type { GeometrySource, GeometrySourceConsumer } from '../shared/geometry-source';
 import { PreviewContentCache, PreviewContentOwner, type PreviewReader } from '../src/client/preview-content';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 const flush = async () => { for (let turn = 0; turn < 40; turn++) await Promise.resolve(); };
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function fixture(initial = new Uint8Array([1, 2, 3])) {

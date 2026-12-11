@@ -11,7 +11,7 @@ import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { RequestNotDispatched } from '../src/client/errors';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceSessionAdmission } from '../src/workspaces/session-admission';
-import type { ProductHostWorkspaces } from '../src/workspaces/host';
+import type { ProductHostWorkspaces } from '../shared/workspaces/host';
 import { Server, endpoint, snapshot } from './fixture';
 
 function deferred<T>() {

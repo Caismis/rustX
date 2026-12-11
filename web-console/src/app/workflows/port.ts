@@ -5,9 +5,9 @@ import { analysisMatches } from '../../../../protocol/app-server/workflow-analys
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
 import type { WorkspaceAuthorityObservation } from '../../workspaces/authority';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import { bindResourceTransfer, type TransferResource } from '../../workspaces/resource-transfer';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowCommit, type WorkflowHostOperation, type WorkflowHostResult } from '../../workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowCommit, type WorkflowHostOperation, type WorkflowHostResult } from '../../../shared/workspaces/host';
 
 /** The source scope a Workflow file is physically owned by. The User scope
  * is presented as Global. A Workspace is addressed only by its Product Host

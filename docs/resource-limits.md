@@ -84,4 +84,4 @@ bytes that may actually be used after authorization.
 See [document preview budgets](document-previews.md),
 [image reading](image-reading.md), [workspace uploads](session-uploads.md),
 [Workflow authoring](workflow-authoring.md), and
-[Issue #527 validation](issue-527/validation.md) for focused contracts and evidence.
+[archived Issue #527 validation](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-527/validation.md) for focused contracts and evidence.

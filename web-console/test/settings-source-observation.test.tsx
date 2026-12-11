@@ -12,7 +12,7 @@ import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } 
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../src/workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../shared/workspaces/host';
 import { cfg3Source, cfg3SourceApplication } from './cfg3-data';
 import { Server } from './fixture';
 afterEach(cleanup);

@@ -22,7 +22,7 @@ import type {
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 import { RpcFailure } from '../src/client/errors';
 import type { TraceCache, TraceFieldReader } from '../src/client/trace';
 import { Server } from './fixture';

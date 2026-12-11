@@ -8,7 +8,7 @@ import { UploadFailure } from '../../client/uploads';
 import type { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { useClientSelector, sameValue, transportSelection } from '../../client/selectors';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import type { UserInputBlock } from '../../../../protocol/app-server/v88';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';

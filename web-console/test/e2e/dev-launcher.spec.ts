@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Launcher } from '../../../dev/src/launcher.ts';
 import { parseArguments } from '../../../dev/src/arguments.ts';
 import { spawnOwned } from '../../../dev/src/process.ts';
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../browser-session';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../shared/browser-session';
 import { selectCossOption } from './coss-select';
 
 /** Normal local composition: no dogfood helper, provider process, or Host proxy. */

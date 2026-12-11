@@ -175,7 +175,7 @@ export async function expectSettled(page: Page, wire: Awaited<ReturnType<typeof 
 }
 
 /** Persist an empty native Session before the browser attaches to it. */
-async function createEmptySession(fixture: { endpoint: string; token: string; automaticTitles?: boolean; workspaceHost: { host: import('../../src/workspaces/host').ProductHostWorkspaces } }, label: string) {
+async function createEmptySession(fixture: { endpoint: string; token: string; automaticTitles?: boolean; workspaceHost: { host: import('../../shared/workspaces/host').ProductHostWorkspaces } }, label: string) {
   const { AppServerHost } = await import('../../../tui/src/app-server/host');
   const catalog = await fixture.workspaceHost.host.listWorkspaces();
   const workspace = catalog.workspaces.find(row => row.displayName === label);

@@ -1,6 +1,6 @@
 import type { AppServerClient } from '../client/app-server';
 import type { OperationAdmission } from '../client/contracts';
-import { sameEndpoint } from './endpoint';
+import { sameEndpoint } from '../../shared/workspaces/endpoint';
 import { WorkspaceAuthority } from './authority';
 
 /** Keep an operation attached to its current App Server and Product Host. */

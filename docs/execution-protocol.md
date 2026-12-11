@@ -4,10 +4,7 @@ Status: accepted. The current implementation includes binding arbitration,
 authenticated local and WebSocket bootstrap, bounded filesystem queries and
 mutations, watches, supervised process execution, bounded same-instance
 recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
-The [EXEC-01](exec-01-evidence.md), [EXEC-02](exec-02-evidence.md) and
-[EXEC-03](exec-03-evidence.md) ledgers record the evidence and verification gates.
-The [EXEC-04 evidence](exec-04-evidence.md) tracks independent installation and
-installed-product tests. See [the installation guide](installation.md) for
+See [the installation guide](installation.md) for
 package contents and startup commands.
 
 ## Machine admission in v13
@@ -1186,8 +1183,7 @@ contiguous new bytes. Seal fixes the raw length and SHA-256. Publish
 makes the opaque locator readable only by the owning Conversation. Abort
 and expiry hold the file and quota until unlink is proved. Graceful data
 teardown and Revoke attempt cleanup. Offline cleanup after Client death
-requires physical-domain attestation. See the Hosted reception contract
-and [EXEC-03 evidence](exec-03-evidence.md).
+requires physical-domain attestation. See the Hosted reception contract.
 
 Both ordinary Hosted replies and validated uploads use the same result
 projection. The claimed business response fixes success or failure before
@@ -1598,8 +1594,6 @@ envelope.
   with a separate 128-slot budget. The observed paths come from the
   configuration layout and Skill discovery. Coalesced hints and coverage
   loss cause a fresh capture fenced by the endpoint and application ticket.
-  [EXEC-02](exec-02-evidence.md) records Client-owned Managed Python source
-  discovery and same-instance reconnection.
 - Agent tools resolve the binding through a non-owning
   `SessionExecutionScope`. The physical side performs bounded line,
   search and document work and returns the verified projection. Artifact
@@ -1699,8 +1693,7 @@ the command's outcome. Once a supervisor is spawned, the guard needs both
 terminal containment and successful reap of that supervisor. If the worker
 ends without that proof, the unresolved count survives the worker and any
 output release. Revoke and clean shutdown require the count to reach zero.
-This evidence is local to the running Client. See the
-[EXEC-02 evidence ledger](exec-02-evidence.md) for death and recovery scope.
+This evidence is local to the running Client.
 
 Discarded mutation preparations retain their ticket until a bounded
 Abort can wait for the same data and writer admission as other Agent

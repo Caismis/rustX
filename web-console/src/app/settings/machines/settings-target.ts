@@ -2,7 +2,7 @@ import { assign, enqueueActions, fromPromise, raise, setup, stateIn, type ActorR
 import type { ConfigurationApplication, Model, ProviderWrite, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
 import type { ConnectionState } from '../../../client/contracts';
-import { WorkspaceHostError } from '../../../workspaces/host';
+import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { applicationScope, revisionSelector, selectedRevision, separateUnitsInDocument, type RevisionSelector, type SettingsTarget } from '../projection';
 import type { ConfigurationPort, WriteOutcome } from './port';
 import { autosaveReady, editingCompletion, unitTransactionMachine } from './unit-transaction';
