@@ -34,6 +34,8 @@ mod case_insensitive_volume;
 mod driver;
 #[path = "../support/workspace_http.rs"]
 mod workspace_http;
+#[cfg(feature = "mcp-fixture")]
+mod installed_code_mode;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -271,8 +273,7 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
             )
             .unwrap();
         }
-        // A binary with no sibling helpers: the bare Server executable in
-        // its own directory (hard link on the source's own filesystem).
+        // Stage the standalone Server layout without an Execution Client.
         let (bin_dir, rustx) = isolated_server_bin();
         let bin = bin_dir.path().to_path_buf();
         // A stale handoff left behind under HOME must never be consumed: the
@@ -1369,6 +1370,8 @@ async fn http_mcp_output(case: HttpMcpOutput) {
     .await;
 }
 
+const CODE_MODE_WORKER: &str = "rustx-code-mode-worker";
+
 fn installed_products() -> Option<PathBuf> {
     std::env::var_os("RUSTX_INSTALLED_PRODUCTS").map(PathBuf::from)
 }
@@ -1435,7 +1438,12 @@ pub(super) fn assert_standalone_product_files(bin: &std::path::Path) {
         .collect();
     files.sort_unstable();
     let expected: &[&str] = if installed_products().is_some() {
-        &["rustx-server", "workflow-renderer"]
+        &[
+            "interactive-supervisor",
+            CODE_MODE_WORKER,
+            "rustx-server",
+            "workflow-renderer",
+        ]
     } else {
         &["rustx"]
     };
@@ -1445,8 +1453,10 @@ pub(super) fn assert_standalone_product_files(bin: &std::path::Path) {
 pub(super) fn isolated_server_bin() -> (tempfile::TempDir, PathBuf) {
     let bin = staged_bin_dir();
     if let Some(artifact) = installed_binary("rustx-server", "rustx-server") {
-        let renderer = installed_binary("rustx-server", "workflow-renderer").unwrap();
-        stage_binary(bin.path(), "workflow-renderer", &renderer);
+        for name in ["workflow-renderer", "interactive-supervisor", CODE_MODE_WORKER] {
+            let companion = installed_binary("rustx-server", name).unwrap();
+            stage_binary(bin.path(), name, &companion);
+        }
         let server = stage_binary(bin.path(), "rustx-server", &artifact);
         return (bin, server);
     }
@@ -1466,6 +1476,7 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
             "bash-supervisor",
             "interactive-supervisor",
             "workflow-renderer",
+            CODE_MODE_WORKER,
         ] {
             stage_binary(
                 bin.path(),

@@ -35,12 +35,15 @@ pub struct HookExecutableIdentity {
 /// The environment variable carrying the serialized [`ProgramInvocation`].
 pub const PROGRAM_INVOCATION_ENV: &str = "RUSTX_SUPERVISOR_PROGRAM";
 
-/// Locates a companion binary built from the same package (`bash-supervisor`,
-/// `interactive-supervisor`, or `workflow-renderer`) beside the current
-/// executable.
+/// Locates an installed companion beside the running executable.
 pub fn companion_binary(name: &str) -> PathBuf {
-    std::env::current_exe()
-        .expect("current executable")
+    let executable = std::env::current_exe().expect("current executable");
+    // macOS can report the launch symlink instead of the installed executable.
+    #[cfg(target_os = "macos")]
+    let executable = executable
+        .canonicalize()
+        .expect("resolve current executable");
+    executable
         .parent()
         .expect("current executable directory")
         .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))

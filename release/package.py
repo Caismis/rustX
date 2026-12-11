@@ -16,8 +16,10 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-SERVER = ("rustx", "workflow-renderer")
-CLIENT = ("rustx-execution-client", "bash-supervisor", "interactive-supervisor")
+CODE_MODE_WORKER = "rustx-code-mode-worker"
+INTERACTIVE_SUPERVISOR = "interactive-supervisor"
+SERVER = ("rustx", "workflow-renderer", CODE_MODE_WORKER, INTERACTIVE_SUPERVISOR)
+CLIENT = ("rustx-execution-client", "bash-supervisor", INTERACTIVE_SUPERVISOR)
 PYTHON_GUARD = ("python", "python3")
 PRODUCTS = ("rustx-server", "rustx-client", "rustx")
 UI_PROJECTS = ("dev", "tui", "protocol/app-server", "web-console")
@@ -64,17 +66,21 @@ def audit(package: str, forbidden: set[str], directory: Path) -> None:
 
 
 def build_server(target: Path) -> None:
-    audit("rustx", {"rustx-execution-client"}, target / "dependency-audit")
+    audit("rustx", {"rustx-execution-client", CODE_MODE_WORKER, "rquickjs", "rquickjs-sys"},
+          target / "dependency-audit")
     # The native macOS runner spent the remainder of its three-hour gate in
     # the single rustx LLVM unit. Use Cargo's normal release partitioning there.
     codegen = ("--config", "profile.release.package.rustx.codegen-units=16") if platform.system() == "Darwin" else ()
     run("cargo", "build", "--locked", "--release", *codegen, "--target-dir", str(target),
-        "-p", "rustx", "--bin", "rustx", "--bin", "workflow-renderer")
+        "-p", "rustx", "-p", CODE_MODE_WORKER, "-p", "rustx-process-supervisor",
+        "--bin", "rustx", "--bin", "workflow-renderer", "--bin", CODE_MODE_WORKER,
+        "--bin", INTERACTIVE_SUPERVISOR)
 
 
 def build_client(target: Path) -> None:
     audit("rustx-execution-client",
-          {"rustx", "rustx-execution-server", "async-openai", "rusqlite", "libsqlite3-sys", "reqwest"},
+          {"rustx", "rustx-execution-server", "async-openai", "rusqlite", "libsqlite3-sys", "reqwest",
+           CODE_MODE_WORKER, "rquickjs", "rquickjs-sys"},
           target / "dependency-audit")
     run("cargo", "build", "--locked", "--release", "--target-dir", str(target),
         "-p", "rustx-execution-client", "--bin", "rustx-execution-client")
@@ -205,6 +211,8 @@ def package(product: str, target: Path, server: Path, client: Path, revision: st
             copy(ROOT / "examples/app-server/connect.mjs", directory / "share/examples/app-server/connect.mjs")
         if product != "rustx-server":
             for binary in CLIENT:
+                if product == "rustx" and binary == INTERACTIVE_SUPERVISOR:
+                    continue
                 installed = "rustx-client" if binary == "rustx-execution-client" and product == "rustx-client" else binary
                 copy(client / "release" / binary, directory / "bin" / installed)
             for script in PYTHON_GUARD:

@@ -25,7 +25,7 @@ intact when adding its `bin` to `PATH` or creating a symlink into it.
 
 | Archive | Entry point | Other executables |
 | --- | --- | --- |
-| `rustx-server` | `bin/rustx-server` | `bin/workflow-renderer` |
+| `rustx-server` | `bin/rustx-server` | `bin/workflow-renderer`, `bin/rustx-code-mode-worker`, `bin/interactive-supervisor` |
 | `rustx-client` | `bin/rustx-client` | `bin/bash-supervisor`, `bin/interactive-supervisor`, `bin/python-guard/` |
 | `rustx` | `bin/rustx` | All of the above companions, with the local Client named `bin/rustx-execution-client` |
 
@@ -35,7 +35,11 @@ lists transport and bootstrap options. Starting an independent Client requires a
 private machine bootstrap issued by the Server. The Client owns Workspace
 filesystem access, supervisors, stdio MCP and Managed Python. Python/uv
 requirements belong to the Client workflows that use them. Provider configuration
-and the canonical Session store live on the Server.
+and the canonical Session store live on the Server. MCP Code Mode starts
+`rustx-code-mode-worker` through `interactive-supervisor`. Both are resolved
+beside the installed Server executable, including when you launch it through
+a symlink. If a Code Mode call reports a missing worker, restore the companion
+from the same Server or single-machine archive.
 
 ## Standalone Server and Client
 
@@ -148,7 +152,10 @@ python3 release/conformance.py /absolute/path/to/packages/*.tar.gz
 ```
 
 To replay the real-process checks against the extracted executables, prepare
-and pass the current `process` test harness. On Linux, add `--mount-proof` to
+and pass the current `process` test harness. The harness runs a real MCP call
+through QuickJS in the installed Server, then checks the diagnostic when its
+worker is missing. On Linux it also verifies that cancellation reaps the worker
+and its supervisors before turn settlement. Add `--mount-proof` on Linux to
 include the Client-only filesystem and Managed Python cases. Pass the
 `rustx-execution-client` package's `bootstrap` test executable with
 `--client-harness` to exercise same-instance reattachment against the
@@ -179,7 +186,8 @@ local run needs the Fake Provider fixture initialized with
 `uv sync --frozen` in `test-support/fake-provider`. The verifier
 checks strict Clippy, compiles the native lib test target, builds the
 three archives, and runs the installed process and Client reattachment
-cases. On GitHub, dispatch
+cases, including Code Mode through a symlink to the extracted Server and the
+missing-worker diagnostic. On GitHub, dispatch
 `CI` with `installed_macos=true` for the desired release branch. This job
 runs only by explicit dispatch and has its own result and installation
 manifests.
