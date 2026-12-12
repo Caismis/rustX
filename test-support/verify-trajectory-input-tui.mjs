@@ -24,9 +24,9 @@ if (rpcLog) {
 }
 
 async function verify(stateFile) {
-  assert.ok(stateFile, 'Usage: node test-support/verify-trajectory-input-tui.mjs <web_compaction state.json>');
+  assert.ok(stateFile, 'Usage: node test-support/verify-trajectory-input-tui.mjs <state.json>');
   const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  assert.equal(state.scenario, 'web_compaction');
+  assert.ok(['web_compaction', 'blocking_compaction', 'proactive_compaction'].includes(state.scenario));
   const out = resolve('artifacts/verify-rustx', state.runId, 'tui');
   mkdirSync(out, { recursive: true });
   const log = resolve(out, 'request-reads.jsonl');
@@ -68,6 +68,51 @@ async function verify(stateFile) {
       '--workspace', state.workspaceA, '--token-file', state.tokenFile, '--session', created.id);
     launched = true;
     await expect('start', 'Idle');
+    if (state.scenario !== 'web_compaction') {
+      const background = state.scenario === 'proactive_compaction';
+      const submit = text => session.submitInbound([{ type: 'text', text }]);
+      const gate = name => control(`observations/await?kind=gate_reached&name=${name}&timeoutMs=20000`);
+      const release = name => control(`gates/${name}/release`, 'POST');
+      await submit('parser history ' + 'Preserve historical facts. '.repeat(512));
+      await expect('history', 'History recorded.');
+      await expect('history-idle', 'Idle', 'Running');
+      await submit('new constraint ' + 'x'.repeat(background ? 64000 : 72000));
+      await gate('pressure-summary');
+      await expect('working', background ? 'Summarizing previous context' : 'Compacting context before continuing', 'Using compacted context');
+      if (background) {
+        await gate('pressure-primary');
+        await release('pressure-primary');
+        await expect('continuing', 'Foreground continued.', 'Using compacted context');
+      }
+      assert.equal((await session.requestChoices()).choices.some(choice => choice.request.compaction_adoption), false);
+      await release('pressure-summary');
+      if (background) {
+        await expect('settled', 'Idle', 'Summarizing previous context');
+        await submit('Continue offline');
+      }
+      await expect('adoption', 'Adopted offline plan.');
+      await expect('boundary', 'Using compacted context');
+      assert.equal(readFileSync(log, 'utf8'), '');
+      const before = await counts();
+      const { choices } = await session.requestChoices();
+      assert.deepEqual(choices.map(choice => !!choice.request.compaction_adoption), background ? [true, false, false] : [true, false]);
+      command('/context input history');
+      await expect('choose', 'Choose request');
+      keys('Enter');
+      await expect('adopted', 'Context · After compaction');
+      keys('Down', 'Down', 'Enter');
+      await expect('role', 'Source · user');
+      keys('Enter');
+      await expect('summary', 'Keep parser tests offline.');
+      keys('Escape');
+      await expect('closed', 'Idle');
+      assert.deepEqual(await counts(), before);
+      assert.equal(before.provider, background ? 4 : 3);
+      assert.equal(before.tool, 0);
+      writeFileSync(resolve(out, 'side-effects.json'), JSON.stringify({ session: created.id, before, after: await counts(), owner: choices[0].record.id, collapsedBodyReads: 0 }, null, 2));
+      console.log(out, before);
+      return;
+    }
     command('/context input');
     await expect('empty', 'No model requests yet.');
     keys('Escape');

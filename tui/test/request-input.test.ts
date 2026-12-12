@@ -61,7 +61,17 @@ it('selects same-second requests by Trace identity across pages without requests
   assert.equal(h.transport.log.count('conversation/checkpointPage'), 0);
   view.handleInput('\x1b[B'); view.handleInput('\r');
   const messages = await nextRequest(h, 'conversation/checkpointPage');
-  assert.equal(paramsOf(messages, 'conversation/checkpointPage').domain, 'trace.records.7.detail.request.messages');
+  const { domain } = paramsOf(messages, 'conversation/checkpointPage');
+  assert.equal(domain, 'trace.records.7.detail.request.messages');
+  h.transport.respond(messages.id, { type: 'checkpoint_page', page: {
+    domain, read_cut: cut, cursor: cut.revision, total: '0', items: [], next_offset: null,
+  } });
+  await setImmediate();
+  assert.match(screen(), /System/);
+  view.handleInput('h');
+  assert.match(screen(), /Using compacted context/);
+  assert.doesNotMatch(screen(), /Older requests/);
+  assert.equal(h.transport.log.count('session/trace'), 3);
 });
 
 it('keeps duplicate input ordinals and roles in order, fetches missing pages on demand and offers a retry for a broken continuation', async t => {

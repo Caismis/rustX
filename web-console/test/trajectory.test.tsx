@@ -489,9 +489,9 @@ it.each(['ready', 'superseded', 'no_effect'] as const)('compaction Inspector pre
   expect(status?.textContent).toBe(recordLabel(translator('en'), record));
 });
 
-it('opens a background failure without a waiting Turn or a search', () => {
-  const record = traceRecord(21, { kind: 'compaction', request: null, state: 'failed', has_detail: false,
-    compaction: { mode: 'proactive', outcome: 'failed', status: {
+it.each(['failed', 'interrupted'] as const)('opens a %s background operation without a waiting Turn or a search', state => {
+  const record = traceRecord(21, { kind: 'compaction', request: null, state, has_detail: false,
+    compaction: { mode: 'proactive', outcome: state === 'interrupted' ? null : state, status: {
       operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null,
       phase: 'failed', accepted_fragments: 1, diagnostic: null,
     } } });

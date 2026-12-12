@@ -111,6 +111,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
       const message = JSON.parse(line); return message.ready ? `http://${message.host}:${message.port}` : undefined;
     });
     const chunked = scenario === 'chunked_compaction';
+    const windowTokens = ['blocking_compaction', 'proactive_compaction'].includes(scenario) ? 32000 : 128000;
     const { compactionCatalog, compactionModelFields } = await import('../../../test-support/compaction-client-fixture.mts');
     const gatedModel = ['tui_multi_session', 'live_model_switch'].includes(scenario);
     const primaryModel = chunked ? 'chat-model' : gatedModel || scenario === 'mcp_startup' ? 'integration-model' : 'console-model';
@@ -124,7 +125,7 @@ request_params = '{"reasoning_effort":"medium"}'
 max_output_tokens = 2048
 ` : '';
     const catalog = chunked ? compactionCatalog(providerUrl, 'RUSTX_CONSOLE_FIXTURE_KEY') : `[providers.fixture]\nprotocol = "openai_chat_completions"\nbase_url = "${providerUrl}/v1"\napi_key = "$RUSTX_CONSOLE_FIXTURE_KEY"\n` +
-      [primaryModel, 'second-model'].map(id => `\n[models."fixture/${id}"]\nprovider = "fixture"\nid = "${id}"\ncontext_window = 128000\nmax_output_tokens = 4096\ncapabilities = { input_modalities = ["text"], output_modalities = ["text"] }\ncompat = { chat_reasoning_replay = "omit" }\n${id === primaryModel ? profiles : secondProfiles}`).join('');
+      [primaryModel, 'second-model'].map(id => `\n[models."fixture/${id}"]\nprovider = "fixture"\nid = "${id}"\ncontext_window = ${windowTokens}\nmax_output_tokens = 4096\ncapabilities = { input_modalities = ["text"], output_modalities = ["text"] }\ncompat = { chat_reasoning_replay = "omit" }\n${id === primaryModel ? profiles : secondProfiles}`).join('');
     const imageMcp = options.imageMcp || ['web_chat_history', 'web_child_capabilities'].includes(scenario);
     if (imageMcp) {
       const agents = join(fixtureHome, 'rustx/.agents');

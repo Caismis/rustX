@@ -144,6 +144,7 @@ export class RequestInputView implements PopupContent, Focusable {
     });
   }
   #history(page: ChoicePage) {
+    if (page.choices.length) this.#choicePage = page;
     const rows = page.choices.map(choice => ({
       label: [choice.request.compaction_adoption && 'Using compacted context', choice.title, !choice.cut && 'Unavailable'].filter(Boolean).join(' · '),
       open: () => this.#open(choice),
