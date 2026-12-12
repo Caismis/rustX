@@ -15,7 +15,13 @@ fn analyze_with_schema_budget(
     query: Option<&WorkflowAnalysisQuery>,
     budget: SchemaBudget,
 ) -> Result<WorkflowCandidateAnalysis, &'static str> {
-    super::analyze_with_schema_budget(definition, query, &BTreeSet::new(), budget)
+    super::analyze_with_schema_budget(
+        definition,
+        query,
+        &BTreeSet::new(),
+        super::WorkflowCompilePolicy::default(),
+        budget,
+    )
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -107,6 +113,31 @@ fn text_candidate() -> WorkflowDefinition {
     definition(
         json!({"input":object(json!({}), &[]), "nodes": {"workflow_start":{"type":"start"},"text":model(), "done":done()},"edges": [{"from":"workflow_start","to":"text"},{"from":"text", "to":"done"}],}),
     )
+}
+
+#[test]
+fn content_consumer_distinguishes_declared_reports_objects_and_byte_offsets() {
+    let candidate = definition(json!({
+        "input":object(json!({"report":{"type":"object","x-rustx-content-ref":true},
+            "ordinary":{"type":"object"},"cursor":{"type":"integer"}}), &["report","ordinary","cursor"]),
+        "nodes":{"start":{"type":"start"},"page":{"type":"read_content",
+            "source":reference(&["args","report"]),"offset":reference(&["args","cursor"]),"limit":1},"done":done()},
+        "edges":[{"from":"start","to":"page"},{"from":"page","to":"done"}]
+    }));
+    for (field, key, expected) in [
+        (WorkflowConsumerField::TransformInput, "report", Compatible),
+        (
+            WorkflowConsumerField::TransformInput,
+            "ordinary",
+            Incompatible,
+        ),
+        (WorkflowConsumerField::ContentOffset, "cursor", Compatible),
+        (WorkflowConsumerField::ContentOffset, "report", Incompatible),
+    ] {
+        let choice = selected(&candidate, &query("page", field, &["args", key]));
+        assert_eq!(choice.availability, Available);
+        assert_eq!(choice.compatibility, expected);
+    }
 }
 
 #[test]

@@ -64,7 +64,7 @@ export function ClassifierPanel(props: PanelProps) {
  <ClassCard {...props} item={item} index={index} onRemove={() => change(classes => classes.filter(value => value.id !== item.id),{array:at('classes'),removed:index})}/>
  </div>)}
  </div>
- <button type="button" className={editorCss.promptAddMessage} disabled={node.classes.length >= 32} onClick={() => {
+ <button type="button" className={editorCss.promptAddMessage} onClick={() => {
  const id = freshKey(node.classes.map(item => item.id),'class');
  change(classes => [...classes,{id,label:tx('workflows:classifier.default-label',{p0:classes.length+1}),description:[]}],{array:at('classes'),inserted:node.classes.length});
  }}><IconPlus size={13}/>{tx('workflows:data.add-class')}</button>

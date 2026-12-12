@@ -32,7 +32,7 @@ export function ModelPanel(props: PanelProps) {
       <ModelSelection key={encodeField(at('model'))} policy={node.model ?? { mode: 'session' }} address={at('model')} port={props.port} onChange={(model, field) => update(current => ({ ...current, model }), at('model', ...field))} />
       <div className={editorCss.promptMessages}>
         {node.messages.map((message, index) => <PromptMessage key={index} {...props} index={index} message={message} />)}
-        <button type="button" className={editorCss.promptAddMessage} disabled={node.messages.length >= 32} onClick={() => update(current => {
+        <button type="button" className={editorCss.promptAddMessage} onClick={() => update(current => {
           // As Dify: a new turn answers the last one.
           const last = current.messages.at(-1);
           return { ...current, messages: [...current.messages, { role: last?.role === 'user' ? 'assistant' : 'user', content: [] }] };
@@ -119,7 +119,7 @@ export function RetrySettings({ retry, setRetry }: { retry?: Retry | null; setRe
       <Switch checked={!!retry} label={tx('workflows:failure.retry')} onChange={on => setRetry(on ? { max_retries: 3, interval_ms: 1000 } : undefined)} /></h3>
     {retry && <div className={editorCss.retryFields}>
       <SliderField label={tx('workflows:failure.max-retries')} unit={tx('workflows:failure.times')} min={1} max={10} step={1} value={retry.max_retries} onChange={max_retries => setRetry({ ...retry, max_retries })} />
-      <SliderField label={tx('workflows:failure.interval')} unit={tx('workflows:failure.ms')} min={100} max={5000} step={100} value={retry.interval_ms} onChange={interval_ms => setRetry({ ...retry, interval_ms })} />
+      <SliderField label={tx('workflows:failure.interval')} unit={tx('workflows:failure.ms')} min={100} max={60000} step={1} value={retry.interval_ms} onChange={interval_ms => setRetry({ ...retry, interval_ms })} />
     </div>}
   </section>;
 }
@@ -148,13 +148,11 @@ export function ErrorStrategy({ strategy, choose, note, children }: { strategy: 
 }
 
 /** As Dify's InputNumberWithSlider: a slider with its exact number beside it. */
-export function SliderField({ label, unit, min, max, step, value, onChange, numberFirst = false }: { label: string; unit?: string; min: number; max: number; step: number; value: number; onChange: (value: number) => void; numberFirst?: boolean }) {
+export function SliderField({ label, unit, min, max, step, value, onChange }: { label: string; unit?: string; min: number; max: number; step: number; value: number; onChange: (value: number) => void }) {
   const set = (text: string) => { const next = Number(text); if (Number.isInteger(next) && next >= min && next <= max) onChange(next); };
   const range = <input type="range" min={min} max={max} step={step} value={value} aria-label={label} onChange={event => set(event.target.value)} />;
   const number = <span className={editorCss.retryNumber}><TextInput type="number" min={min} max={max} step={step} value={value} aria-label={unit ? `${label} (${unit})` : label} onChange={event => set(event.target.value)} />{unit && <small>{unit}</small>}</span>;
-  // As Dify's Loop count: the number, then the slider, under the heading.
-  return numberFirst ? <div className={editorCss.sliderRow}>{number}{range}</div>
-    : <label className={editorCss.retryField}><span>{label}</span>{range}{number}</label>;
+  return <label className={editorCss.retryField}><span>{label}</span>{range}{number}</label>;
 }
 
 /** The declared fields of a structured output, as Dify lists them. */
@@ -264,7 +262,7 @@ function AgentRoutes(props: PanelProps) {
         </div>
         <DraftTextField label={tx('workflows:routes.description')} value={route.description} address={at('routes', index, 'description')} multiline />
       </div>)}
-      <button type="button" className={editorCss.promptAddMessage} disabled={routes.length >= 32}
+      <button type="button" className={editorCss.promptAddMessage}
         onClick={() => exits(agent => withRoutes(agent, [...(agent.routes ?? []), { id: fresh(agent.routes ?? []), description: '' }]), { array: at('routes'), inserted: routes.length })}><IconPlus size={13} />{tx('workflows:routes.add')}</button>
     </div>}
   </section>;

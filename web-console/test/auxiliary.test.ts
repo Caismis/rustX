@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { capabilities, Server, snapshot } from './fixture';
-import type { AuxiliaryResult, AuxiliarySegment } from '../../protocol/app-server/v89';
+import type { AuxiliaryResult, AuxiliarySegment } from '../../protocol/app-server/v90';
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.client.disconnect(); vi.useRealTimers(); });
 async function connected() {
@@ -37,15 +37,64 @@ it('keeps draft bytes across transport loss, clears on exact release and retires
 });
 it('bounds drafts by UTF-8 bytes and shares sixteen slots with submitted questions', async () => {
   const server = await connected(), questions = server.client.auxiliary;
-  questions.setDraft('A', 'é'.repeat(8192));
-  expect(() => questions.setDraft('A', 'é'.repeat(8193))).toThrow('16384 UTF-8 bytes');
-  expect(questions.draft('A')).toHaveLength(8192);
+  const exact = '🦀'.repeat(262_144);
+  questions.setDraft('A', exact);
+  expect(() => questions.setDraft('A', exact + 'x')).toThrow('1 MiB');
+  expect(() => questions.setDraft('A', '\ud800')).toThrow('UTF-8');
+  await expect(questions.submit('A', '\udfff')).rejects.toThrow('UTF-8');
+  expect(questions.draft('A')).toBe(exact);
+  await questions.submit('A', exact);
+  expect(questions.snapshot('A')?.phase).toBe('failed');
+  expect(server.requests.some(row => row.request.method === 'auxiliary/btw')).toBe(false);
+  expect(questions.draft('A')).toBe(exact);
   for (let index = 0; index < 16; index++) { const id = `draft-${index}`; server.snapshots.set(id, snapshot(id)); await server.client.attach(id); if (index < 15) questions.setDraft(id, 'Draft'); }
   expect(() => questions.setDraft('draft-15', 'Too many')).toThrow('capacity is full');
   await expect(questions.submit('draft-15', 'Too many')).rejects.toThrow('capacity is full');
   questions.setDraft('draft-0', ''); questions.setDraft('draft-15', 'Now fits');
   expect(questions.draft('draft-15')).toBe('Now fits');
 });
+it('uses exact UTF-8 frontiers beyond 8 KiB and repairs with a larger inline result', async () => {
+  const server = await connected(), questions = server.client.auxiliary;
+  vi.useFakeTimers();
+  const question = '界🦀'.repeat(4096) + '  ';
+  await questions.submit('A', question);
+  const request = server.requests.find(row => row.request.method === 'auxiliary/btw')!.request;
+  expect(request.params).toMatchObject({ submission: { question } });
+  const close = questions.observe('A');
+  const target = server.client.target('A'), identity = { call_id: 'call-A', request_id: 'request-A', attempt: 1 };
+  questions.segment(target, { kind: 'reset', ...identity });
+  const chunk = '🦀'.repeat(256);
+  for (let i = 0; i < 9; i++) questions.segment(target, { kind: 'text', ...identity, start: String(i * 1024), end: String((i + 1) * 1024), text: chunk });
+  expect(questions.snapshot('A')).toMatchObject({ phase: 'running', frontier: 9216, text: chunk.repeat(9) });
+  questions.segment(target, { kind: 'text', ...identity, start: '9216', end: '9217', text: '界' });
+  expect(questions.snapshot('A')?.phase).toBe('incomplete');
+  await vi.advanceTimersByTimeAsync(0);
+  server.handlers.set('auxiliary/status', () => ({ type: 'auxiliary_status', status: { call_id: 'call-A', executing: false, inference_stopped: true, settlement_confirmed: true, outcome: 'completed', result: 'retained' } }));
+  server.handlers.set('auxiliary/result', () => ({ type: 'auxiliary_result', result: { call_id: 'call-A', final_request_id: 'request-A', execution: 'completed', value: { kind: 'btw', text: chunk.repeat(50) } } }));
+  await questions.reconcile('A');
+  expect(questions.snapshot('A')).toMatchObject({ phase: 'complete', text: chunk.repeat(50), complete: true });
+  close();
+});
+
+it('keeps a verified page when a subsequent read has malformed UTF-8 or changed identity', async () => {
+  const server = await connected(), questions = server.client.auxiliary;
+  await questions.submit('A', 'Question');
+  server.handlers.set('auxiliary/status', () => ({ type: 'auxiliary_status', status: { call_id: 'call-A', executing: false, inference_stopped: true, settlement_confirmed: true, outcome: 'completed', result: 'retained' } }));
+  const answer = (page: number, text: string, request = 'request-A') => {
+    server.handlers.set('auxiliary/result', () => ({ type: 'auxiliary_result', result: { call_id: 'call-A', final_request_id: request, execution: 'completed', value: { kind: 'btw_page', text, page, pages: 2 } } }));
+  };
+  answer(0, 'First');
+  await questions.reconcile('A');
+  for (const invalid of [() => answer(1, '\ud800'), () => answer(1, 'Wrong attempt', 'request-B'), () => answer(0, 'Wrong page'), () => answer(1, '\0'.repeat(11_000))]) {
+    invalid();
+    await questions.reconcile('A', 1);
+    expect(questions.snapshot('A')).toMatchObject({ phase: 'paged', page: 0, text: 'First', diagnostic: expect.any(String) });
+  }
+  answer(1, 'Last🦀');
+  await questions.reconcile('A', 1);
+  expect(questions.snapshot('A')).toMatchObject({ phase: 'paged', page: 1, text: 'Last🦀', diagnostic: undefined });
+});
+
 it('attempt reset invalidates provisional output and a complete retained result repairs gaps', async () => {
   const server = await connected(), questions = server.client.auxiliary;
   vi.useFakeTimers(); await questions.submit('A', 'Question'); const close = questions.observe('A');

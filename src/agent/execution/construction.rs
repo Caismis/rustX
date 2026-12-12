@@ -153,8 +153,7 @@ impl<'a> AgentExecution<'a> {
                 .model
                 .primary()
                 .capabilities()
-                .input_modalities
-                .contains(&crate::model::catalog::Modality::Image),
+                .request_image_budget(),
         );
         #[cfg(test)]
         {

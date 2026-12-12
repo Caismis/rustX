@@ -1,8 +1,10 @@
-import type { TraceRecord } from '../../../protocol/app-server/v89.ts';
+import type { TraceRecord } from '../../../protocol/app-server/v90.ts';
+import type { InputSelection } from '../app-server/request-input.ts';
 import type { TranscriptEntry } from './state.ts';
 
 export interface InputBoundary {
   id: string;
+  selection?: InputSelection;
   label: string;
   checkpoint?: string;
   response?: string;
@@ -11,7 +13,7 @@ export interface InputBoundary {
   owner?: string;
 }
 
-export function inputBoundaries(records: readonly TraceRecord[]): InputBoundary[] {
+export function inputBoundaries(records: readonly TraceRecord[], choices: readonly InputSelection[] = []): InputBoundary[] {
   const rows: InputBoundary[] = [];
   let previous: string | undefined;
   let waiting: InputBoundary[] = [];
@@ -27,7 +29,7 @@ export function inputBoundaries(records: readonly TraceRecord[]): InputBoundary[
     const label = request.compaction_adoption ? 'Using compacted context'
       : relation.action === 'independent' && (relation.reason === 'header_changed' || relation.reason === 'input_shortened') ? 'Context updated' : undefined;
     if (!label) continue;
-    const row = { id: record.id, label, checkpoint: request.compaction_adoption?.checkpoint_id, owner: record.location.attempt_id ?? undefined, response: request.assistant_message_id ?? undefined, previous };
+    const row = { id: record.id, selection: choices.find(choice => choice.record.id === record.id), label, checkpoint: request.compaction_adoption?.checkpoint_id, owner: record.location.attempt_id ?? undefined, response: request.assistant_message_id ?? undefined, previous };
     rows.push(row);
     waiting.push(row);
   }

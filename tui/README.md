@@ -1,7 +1,10 @@
 # `rustx-tui`
 
-`/goal` shows authoritative Goal state. `/goal create <objective>` creates and
-automatically continues when runtime admission is eligible, with the native default budget; `/goal pause`, `/goal resume`,
+`/goal` shows authoritative Goal state. `/goal create <objective>` uses the native
+default of 10 autonomous rounds. To set the budget at creation, use
+`/goal create --budget 200 Verify the release`. The runtime continues when
+eligible. Budgets are positive integers up to 4294967295 and cannot drop below
+the rounds already consumed. `/goal pause`, `/goal resume`,
 `/goal edit <objective>`, and `/goal budget <rounds>` use typed App Server
 controls with the observed GoalRef. Stale controls fail without retry. Disabled
 Goal gives a feature-disabled response. The TUI owns no timer, admission loop,
@@ -465,7 +468,10 @@ does not implement a parallel Session system.
   a later resumed activation does not extend the wait.
 - `/interrupt-agent <agent-id>` — interrupt the current activation. The same
   Agent identity and canonical child conversation remain available for resume.
-- `/jobs`, `/job-status <job-id>`, `/job-wait <job-id>`, `/job-cancel <job-id>` —
+- `/jobs` or `/jobs active` — list up to 64 Jobs, newest first. Use `/jobs next`
+  to continue with the same membership and current states. Start again to see
+  new arrivals or refresh the active filter.
+- `/job-status <job-id>`, `/job-wait <job-id>`, `/job-cancel <job-id>` —
   inspect and synchronize with finite detached Tool executions. Status is a
   non-blocking snapshot; wait targets exact terminal physical settlement.
   Completion arrives proactively in native projections and canonical inbound.
@@ -1263,8 +1269,10 @@ shows the filename, type, description, original path and Conversation, its
 actions, or `s`/`o` directly. Escape cancels a running action. No file action sends
 a model request.
 
-- **Save** writes the original bytes (at most 512 KiB) to a path you type on the
-  **TUI machine**, exactly as typed (spaces included). It works the same on Linux
+- **Save** writes the original bytes to a path you type on the
+  **TUI machine**, exactly as typed (spaces included). Save reads one authorized
+  range of up to 64 KiB at a time and checks the file version again before
+  publishing the copy. Save works the same on Linux
   and macOS, for a local App Server child and a remote one. The file is created
   under a new hidden `.rustx-save-*` name beside the destination, written and
   synced, then appears at the destination in one step. Existing files,

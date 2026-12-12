@@ -519,7 +519,7 @@ impl CanonicalStore for SqliteConversationStore {
     }
     fn unsettled_canonical_tool_calls(
         &self,
-        limit: usize,
+        limit: Option<usize>,
     ) -> Result<
         Vec<(
             rustx_types::message::types::ToolCallOccurrenceRef,
@@ -527,7 +527,7 @@ impl CanonicalStore for SqliteConversationStore {
         )>,
         ConversationStoreError,
     > {
-        if limit == 0 || limit > 8192 {
+        if limit == Some(0) {
             return Err(crate::context_resources::bound(
                 "canonical unsettled occurrence read limit",
             ));
@@ -554,8 +554,25 @@ impl CanonicalStore for SqliteConversationStore {
             load_head(transaction)
         })
     }
-    fn validate_head(&self) -> Result<(), ConversationStoreError> {
+    fn validate_head(&self) -> Result<SurfaceRevision, ConversationStoreError> {
         self.read_transaction(|transaction| ledger::validate_head(transaction))
+    }
+    fn recovery_order(
+        &self,
+        mut unresolved: BTreeSet<MessageId>,
+    ) -> Result<Vec<MessageId>, ConversationStoreError> {
+        self.read_transaction(|transaction| {
+            let (frontier, checkpoint) = ledger::head_frontier(transaction)?;
+            let mut ordered = Vec::with_capacity(unresolved.len());
+            ledger::visit_active(transaction, frontier, checkpoint.as_ref(), |value| {
+                if let Some(id) = unresolved.take(&MessageId::new(value)) {
+                    ordered.push(id);
+                }
+                Ok(())
+            })?;
+            ordered.extend(unresolved);
+            Ok(ordered)
+        })
     }
     fn messages_are_human_inputs(&self, ids: &[MessageId]) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
@@ -988,8 +1005,8 @@ impl CanonicalStore for SqliteConversationStore {
     }
     fn load_inspection_seed(&self) -> Result<crate::InspectionSeed, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            let head = load_head(transaction)?;
-            let ids = reconstruct_surface(transaction, head.revision)?;
+            let revision = ledger::validate_head(transaction)?;
+            let ids = reconstruct_surface(transaction, revision)?;
             Ok(crate::InspectionSeed {
                 messages: ids
                     .iter()

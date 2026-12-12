@@ -10,6 +10,7 @@
 
 pub mod chat_completions;
 mod client;
+mod native_schema;
 pub use rustx_types::model::adapter::openai::config;
 pub(crate) mod mapping;
 pub(crate) use rustx_types::model::adapter::openai::qwen_xml;

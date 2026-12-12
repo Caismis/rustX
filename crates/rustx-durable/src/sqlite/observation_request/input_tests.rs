@@ -1,7 +1,16 @@
 use super::frozen_read::BUILDS;
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::SqliteConversationStore;
-use crate::sqlite::observation::tests::inspection::inspection_request_snapshot;
+use crate::sqlite::observation::tests::inspection::{
+    inspection_request_header, inspection_request_snapshot,
+};
+
+// Valid 1 × 1 grayscale PNG for the durable request and its trace byte counts.
+const FROZEN_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0,
+    0, 0, 58, 126, 155, 85, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 96, 0, 0, 0, 2, 0, 1, 72,
+    175, 164, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
 use crate::sqlite::test_support::{
     derived_enrichment_proposal, original_success_tool_result, store, user_message,
 };
@@ -115,7 +124,9 @@ fn history(store: &SqliteConversationStore, image: &ImageReference) -> ModelInpu
         ])
         .unwrap();
     raw.content[1] = ToolResultContent::Text(TextBlock {
-        text: "[Image artifact art_unavailable; image omitted from this request]".into(),
+        text:
+            "[Image artifact art_unavailable; image omitted from this request: image count budget]"
+                .into(),
     });
     ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::Tool {
@@ -138,8 +149,17 @@ fn frozen_fixture(store: &SqliteConversationStore) -> (RequestSnapshot, ModelReq
         alt: Some("figure".into()),
     };
     let derived = history(store, &image);
-    let mut frozen = inspection_request_snapshot(store, 0, "catalog entry");
-    let mut messages = store.projected_history().unwrap().messages.to_vec();
+    let mut frozen = inspection_request_header(store, 0, "catalog entry");
+    frozen
+        .invocation
+        .capabilities
+        .input_modalities
+        .insert(rustx_types::model::capabilities::Modality::Image);
+    frozen.invocation.capabilities.image_budget =
+        Some(rustx_types::model::images::ImageRequestBudget::default());
+    let history = store.projected_history().unwrap();
+    frozen.history_cut = history.cut.clone();
+    let mut messages = history.messages.to_vec();
     messages[4] = derived;
     messages.push(ModelInputMessage::RequestOnly(
         RequestOnlyModelContext::RuntimeFeedback {
@@ -151,7 +171,7 @@ fn frozen_fixture(store: &SqliteConversationStore) -> (RequestSnapshot, ModelReq
         messages: messages.into(),
         images: [(
             image.artifact_id,
-            serde_json::from_value(json!([17, 23])).unwrap(),
+            rustx_types::model::images::FrozenImage::new(FROZEN_PNG.to_vec()).unwrap(),
         )]
         .into(),
         effective_system_prompt: frozen.effective_system_prompt.clone(),
@@ -167,11 +187,12 @@ fn frozen_fixture(store: &SqliteConversationStore) -> (RequestSnapshot, ModelReq
         prompt_fallback_authorization:
             rustx_types::model::types::PromptFallbackAuthorization::default(),
     };
-    let associations = frozen.tool_associations.clone();
     frozen
         .freeze_input(store.conversation_id(), &request)
         .unwrap();
-    frozen.tool_associations = associations;
+    frozen.tool_associations =
+        crate::model::occurrence::freeze_associations(&history, &frozen.request_id, &request, None)
+            .unwrap();
     (frozen, request)
 }
 
@@ -244,7 +265,7 @@ fn assert_model_tool(block: &Value, message: &ModelInputMessage) {
                 match expected {
                     ModelToolResultPart::Image(image) => {
                         assert_eq!(part["artifact"]["artifact_id"], image.artifact_id.as_str());
-                        assert_eq!(part["frozen_bytes"], 2);
+                        assert_eq!(part["frozen_bytes"], FROZEN_PNG.len());
                     }
                     ModelToolResultPart::Text(text) => assert_eq!(part["text"]["text"], text),
                 }
@@ -309,7 +330,7 @@ fn frozen_occurrences_read_the_model_projection_across_pages_and_ranges() {
     assert_eq!(blocks[1]["artifact"]["artifact_id"], "art_frozen_file");
     assert_eq!(blocks[1]["description"], "frozen description");
     assert_eq!(blocks[2]["artifact"]["artifact_id"], "art_frozen_image");
-    assert_eq!(blocks[2]["frozen_bytes"], 2);
+    assert_eq!(blocks[2]["frozen_bytes"], FROZEN_PNG.len());
     assert_eq!(
         read(
             &store,

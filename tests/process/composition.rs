@@ -13,7 +13,9 @@ use std::sync::Arc;
 use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
 use rustx::model::ModelProtocol;
 use rustx::model::catalog::MapCredentialEnvironment;
+use rustx::observation::capability_source::RuntimeClientTool;
 use rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION;
+use rustx::runtime_client::checkpoint::{CheckpointPage, RuntimeClientCheckpoint};
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
 
 /// A catalog whose credential comes from the environment, exercising the
@@ -79,6 +81,49 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
+/// The bounded header can skip a large definition and retain later tools.
+/// A continuation at zero replaces that sparse header with the original rows.
+pub(super) async fn checkpoint_tools(
+    checkpoint: &RuntimeClientCheckpoint,
+    mut fetch: impl AsyncFnMut(String, u64) -> CheckpointPage,
+) -> Vec<RuntimeClientTool> {
+    let frontier = checkpoint
+        .collections
+        .iter()
+        .find(|row| row.domain == "capabilities.tools")
+        .expect("active tool collection");
+    let header = &checkpoint.snapshot.capabilities.tools;
+    assert_eq!(frontier.loaded, header.len() as u64);
+    let mut next = frontier.next_offset;
+    let mut tools = if next == Some(0) {
+        Vec::new()
+    } else {
+        header.clone()
+    };
+    while let Some(offset) = next {
+        assert_eq!(offset, tools.len() as u64);
+        let page = fetch(frontier.domain.clone(), offset).await;
+        assert_eq!(page.read_cut, checkpoint.read_cut);
+        assert_eq!(page.domain, frontier.domain);
+        assert_eq!(page.total, frontier.total);
+        for item in page.items {
+            assert_eq!(item.offset, tools.len() as u64);
+            assert!(!item.deferred, "fixture tool fits in an original page");
+            assert_ne!(item.body_complete, Some(false));
+            tools.push(
+                rustx::observation::bounded::decode_domain_value(
+                    item.value.expect("tool definition"),
+                )
+                .expect("typed native tool"),
+            );
+        }
+        next = page.next_offset;
+        assert!(next.is_none_or(|n| n > offset), "tool page advances");
+    }
+    assert_eq!(tools.len() as u64, frontier.total);
+    tools
+}
+
 /// The real composition owns exactly one of each semantic owner, and the
 /// initial capability candidate is committed before anything can serve
 /// protocol input.
@@ -104,21 +149,20 @@ async fn composition_owns_one_conversation_domain() {
     );
 
     // The initial capability candidate was committed *before* the host was
-    // constructed, so the very first thing a protocol client can observe —
-    // the `initialize` snapshot — already carries the active revision and the
-    // composed tool catalog. An uncommitted candidate would leave it empty.
-    let (_attachment, result) = runtime
+    // constructed, so the first checkpoint already exposes the active
+    // revision and the composed tool catalog.
+    let (attachment, result) = runtime
         .host()
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let RuntimeClientResult::Initialized { .. } = result else {
-        panic!("initialize returns the snapshot");
+        panic!("initialize returns the attachment receipt");
     };
-    let snapshot = runtime
+    let checkpoint = runtime
         .host()
         .checkpoint()
-        .expect("bounded native checkpoint")
-        .snapshot;
+        .expect("bounded native checkpoint");
+    let snapshot = &checkpoint.snapshot;
     assert_eq!(
         snapshot.capabilities.revision,
         capability.revision(),
@@ -131,12 +175,21 @@ async fn composition_owns_one_conversation_domain() {
 
     // The base registry really contains the native tool plane, including the
     // runtime intrinsic bound to *this* conversation's background registry.
-    let names: Vec<&str> = snapshot
-        .capabilities
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect();
+    let tools = checkpoint_tools(&checkpoint, async |domain, offset| {
+        let response = attachment.handle_request(RuntimeClientRequest::CheckpointPageGet {
+            id: RequestId::new(2),
+            cut: checkpoint.read_cut.clone(),
+            domain,
+            offset,
+            limit: 32,
+        });
+        let Some(RuntimeClientResult::CheckpointPage { page }) = response.result else {
+            panic!("active tool page: {:?}", response.error);
+        };
+        page
+    })
+    .await;
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     for expected in [
         "job_status",
         "read",
@@ -153,9 +206,7 @@ async fn composition_owns_one_conversation_domain() {
     }
 
     // The configured per-tool policy reached the registered definition.
-    let bash = snapshot
-        .capabilities
-        .tools
+    let bash = tools
         .iter()
         .find(|tool| tool.name == "bash")
         .expect("bash is registered");
@@ -165,9 +216,7 @@ async fn composition_owns_one_conversation_domain() {
         "the session's native tool policy is honoured"
     );
     // The runtime intrinsic keeps its fixed policy regardless of configuration.
-    let background = snapshot
-        .capabilities
-        .tools
+    let background = tools
         .iter()
         .find(|tool| tool.name == "job_status")
         .expect("Job status is registered");
@@ -232,7 +281,7 @@ async fn composition_owns_one_conversation_domain() {
             .request_params["temperature"],
         serde_json::json!(0.3)
     );
-    let serialized = serde_json::to_string(&snapshot).expect("serialize");
+    let serialized = serde_json::to_string(snapshot).expect("serialize");
     assert!(
         !serialized.contains("composed-secret"),
         "the resolved credential never reaches a client-visible value"

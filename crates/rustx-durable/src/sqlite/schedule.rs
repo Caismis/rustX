@@ -340,7 +340,10 @@ fn command_input_error(
         title, arguments, ..
     } = &command.mutation
         && (!bounded(title, "workflow")
-            || serde_json::to_vec(arguments).map_or(true, |json| json.len() > 16384))
+            || !rustx_bounded_file::json_fits(
+                arguments,
+                crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_VALUE_BYTES,
+            ))
     {
         return Some("invalid Workflow title or argument bounds");
     }
@@ -792,14 +795,9 @@ impl SqliteConversationStore {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the closed create inputs plus the counters it advances"
-)]
 fn create_schedule(
     tx: &Transaction<'_>,
     binding: &ScheduleBinding,
-    conversation: &ConversationId,
     counters: &mut Control,
     title: &str,
     target: ScheduleTarget,
@@ -815,17 +813,6 @@ fn create_schedule(
         Ok(spec) => spec,
         Err(reason) => return Ok(invalid(reason)),
     };
-    let live: u64 = tx
-        .query_row(
-            "SELECT count(*) FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule'
-         AND json_extract(content,'$.state')<>'completed'",
-            [conversation.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    if live >= 256 {
-        return Ok(ScheduleCommandResult::Capacity);
-    }
     // Ordinals are never reused: the counter only moves forward. Both counters
     // are persisted once, with the command's generation, by the caller.
     let ordinal = increment(counters.next_ordinal)?;
@@ -872,7 +859,6 @@ fn apply_command(
         return create_schedule(
             tx,
             binding,
-            conversation,
             counters,
             title,
             ScheduleTarget::ConversationInbound { text: text.clone() },
@@ -895,7 +881,6 @@ fn apply_command(
         return create_schedule(
             tx,
             binding,
-            conversation,
             counters,
             title,
             ScheduleTarget::Workflow {

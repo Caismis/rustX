@@ -19,6 +19,8 @@ pub(super) struct McpClientHandler {
     /// The legacy `tools/list_changed` entry point's sink: installed at most
     /// once, and only for a legacy-revision connection.
     tool_list_changed: Arc<std::sync::OnceLock<ToolListChangedSink>>,
+    /// A management connection owns one inventory traversal through close.
+    pub(super) resource_list_changed: crate::runtime::CancellationSignal,
 }
 
 impl McpClientHandler {
@@ -35,6 +37,7 @@ impl McpClientHandler {
             .with_protocol_version(legacy_handshake_version()),
             progress: Arc::new(McpProgressRouter::default()),
             tool_list_changed: Arc::new(std::sync::OnceLock::new()),
+            resource_list_changed: crate::runtime::CancellationSignal::new(),
         }
     }
 
@@ -64,6 +67,13 @@ impl ClientHandler for McpClientHandler {
         if let Some(admitted) = sink.admit().await {
             admitted.invalidate();
         }
+    }
+
+    async fn on_resource_list_changed(
+        &self,
+        _context: rmcp::service::NotificationContext<RoleClient>,
+    ) {
+        self.resource_list_changed.cancel();
     }
 
     fn get_info(&self) -> ClientInfo {

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from 'react';
-import type { FileComparison } from '../../../../protocol/app-server/v89';
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from 'react';
+import type { FileComparison } from '../../../../protocol/app-server/v90';
+import { useReadSnapshot } from '../useReadSnapshot';
 import type { ChangesReviewRequest } from '../changes-review';
 import { useTranslation } from '../../locale/react';
 import { diffCopyText, localDiffHunks } from '../../presentation/primitives/DiffBlock';
@@ -233,30 +234,17 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
 }) {
   const tx = useTranslation();
   const current = useSyncExternalStore(request.client.subscribe, request.owned, request.owned);
-  const identity = JSON.stringify([request.target, request.attemptId, index]);
-  const [read, setRead] = useState<{ identity: string; comparison?: FileComparison | null; error?: boolean }>();
+  const absoluteIndex = request.summary.offset + index;
+  const identity = JSON.stringify([request.target, request.attemptId, absoluteIndex]);
   const [retry, setRetry] = useState(0);
-  const fetched = useRef<{ key: string; owned: () => boolean } | undefined>(undefined);
-  const state: { comparison?: FileComparison | null; error?: boolean } = read?.identity === identity ? read : {};
-  const fetchKey = `${identity}:${retry}`;
-  useEffect(() => {
-    // A tab switch must not repeat a comparison already read for this row,
-    // while a replaced owner restarts the read.
-    if (!current || !visible || fetched.current?.key === fetchKey && fetched.current.owned === request.owned) return;
-    fetched.current = { key: fetchKey, owned: request.owned };
-    let live = true, settled = false;
-    const owned = () => live && request.owned();
-    setRead({ identity });
-    void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index } }, 'workspace_change_diff', undefined, owned)
-      .then(value => { settled = true; if (owned()) setRead({ identity, comparison: value.comparison }); }, () => { settled = true; if (owned()) setRead({ identity, error: true }); });
-    return () => {
-      live = false;
-      // A pending read abandoned by hiding or a replaced owner may run again.
-      // A settled read stays cached across a tab switch.
-      if ((!settled || !request.owned()) && fetched.current?.key === fetchKey && fetched.current.owned === request.owned) fetched.current = undefined;
-    };
-  }, [request.client, request.owned, identity, current, visible, retry, fetchKey]);
-  const comparison = state.comparison;
+  const state = useReadSnapshot<{ comparison?: FileComparison | null; error?: boolean }>((signal, publish, previous) => {
+    // A settled comparison survives tab switches. An abandoned read restarts on return.
+    if (previous) return;
+    const owned = () => !signal.aborted && request.owned();
+    void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index: absoluteIndex } }, 'workspace_change_diff', undefined, owned, signal)
+      .then(value => { if (owned()) publish({ comparison: value.comparison }); }, () => { if (owned()) publish({ error: true }); });
+  }, [request.client, request.owned, identity, current, retry], current && visible);
+  const comparison = state?.comparison;
   const file = request.summary.files[index];
   const diffs = useMemo(() => comparison && !comparison.binary && !comparison.oversized && file
     ? comparison.hunks.map(hunk => ({ path: `${file.display}:${hunk.new_start}`, oldText: hunk.old_text, newText: hunk.new_text })) : [], [comparison, file]);
@@ -265,7 +253,7 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   if (!file) return <p className={css.status}>{tx('artifacts:changes.missing')}</p>;
   return <div className={preview ? css.preview : css.comparison} data-change-comparison data-changes-hover-preview={preview || undefined}>
     {preview && <div className={css.previewHeader}><span className={css.path} data-changes-preview-path>{file.path}</span><PreviewCopy key={JSON.stringify([identity, copyText])} text={copyText}/></div>}
-    {state.error
+    {state?.error
       ? <div className={css.status} role="alert"><span>{tx('artifacts:changes.error')}</span><Button size="sm" onClick={() => setRetry(value => value + 1)}>{tx('artifacts:changes.retry')}</Button></div>
       : comparison === undefined
         ? <p className={css.status} role="status">{tx('artifacts:changes.loading')}</p>
@@ -279,6 +267,54 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   </div>;
 }
 
+/** Keep only the currently displayed page. The native manifest supplies both
+ * boundaries because the encoded byte budget can shorten any page. */
+export function useChangePage(request: ChangesReviewRequest) {
+  const tx = useTranslation();
+  const { client, target, attemptId, owned, summary: initial } = request;
+  const current = useSyncExternalStore(client.subscribe, owned, owned);
+  const [result, setResult] = useState<{ initial: typeof initial; summary: typeof initial }>();
+  const summary = result?.initial === initial ? result.summary : initial;
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    setResult(undefined);
+    setPending(false);
+    setFailed(false);
+    return () => { inFlight.current?.abort(); inFlight.current = undefined; };
+  }, [initial, owned, attemptId, client, current]);
+  const move = async (offset: number) => {
+    if (!owned() || inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const valid = () => !controller.signal.aborted && owned();
+    setFailed(false);
+    setPending(true);
+    try {
+      const { summary: page } = await client.request({ method: 'conversation/changes', params: { target, attempt_id: attemptId, offset } }, 'workspace_changes', undefined, valid, controller.signal);
+      if (!valid()) return;
+      if (!page || page.offset !== offset || page.total !== initial.total || !page.files.length) setFailed(true);
+      else setResult({ initial, summary: page });
+    } catch {
+      if (valid()) setFailed(true);
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = undefined;
+        setPending(false);
+      }
+    }
+  };
+  const previous = summary.previous_offset, next = summary.next_offset;
+  const controls = (previous != null || next != null) && <div className="flex items-center gap-2 text-xs">
+    <Button size="sm" disabled={!current || pending || previous == null} onClick={() => previous != null && move(previous)}>{tx('playground:previousPage')}</Button>
+    <span role="status">{pending ? tx('artifacts:changes.loading') : `${summary.offset + 1}–${summary.offset + summary.files.length} / ${summary.total}`}</span>
+    <Button size="sm" disabled={!current || pending || next == null} onClick={() => next != null && move(next)}>{tx('playground:nextPage')}</Button>
+    {(failed || !current) && <span role="alert">{tx('artifacts:changes.missing')}</span>}
+  </div>;
+  return { summary, controls };
+}
+
 export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
   request: ChangesReviewRequest;
   visible: boolean;
@@ -286,12 +322,14 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
   fileActions?: (path: string) => ReactNode;
 }) {
   const tx = useTranslation();
-  const [index, setIndex] = useState(request.index);
+  const [selection, setSelection] = useState<{summary: ChangesReviewRequest['summary']; index: number}>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useState(false);
-  useLayoutEffect(() => setIndex(request.index), [request]);
-  const files = request.summary.files;
+  const { summary, controls } = useChangePage(request);
+  useLayoutEffect(() => { setSelection(undefined); setMenuOpen(false); }, [request, summary]);
+  const index = selection?.summary === summary ? selection.index : summary === request.summary ? request.index : 0;
+  const files = summary.files;
   const safeIndex = files[index] !== undefined ? index : 0;
   const file = files[safeIndex];
   return <section className={css.root} aria-label={tx('artifacts:changes.open-review')} data-changes-review>
@@ -313,7 +351,7 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
             </span>,
           }))}
           selectedId={String(safeIndex)}
-          onSelect={id => { setIndex(Number(id)); setMenuOpen(false); }}/>}
+          onSelect={id => { setSelection({summary, index:Number(id)}); setMenuOpen(false); }}/>}
       {file !== undefined && <span className={css.counts}><FileCounts file={file}/></span>}
       <span className={css.tools}>
         <Tooltip label={tx(split ? 'artifacts:changes.unified' : 'artifacts:changes.split')} side="bottom" delayMs={500}>
@@ -337,6 +375,7 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
         {file !== undefined && fileActions?.(file.path)}
       </span>
     </div>
-    <ChangeComparison request={request} index={safeIndex} visible={visible} split={split} wrap={wrap}/>
+    {controls}
+    <ChangeComparison request={{...request, summary}} index={safeIndex} visible={visible} split={split} wrap={wrap}/>
   </section>;
 }

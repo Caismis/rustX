@@ -905,7 +905,7 @@ mod tests {
         Response::Success(Box::new(Success {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("correlation".into()),
-            result: MethodResult::ArtifactBytes { data },
+            result: MethodResult::ArtifactBytes { data, page: None },
         }))
     }
 
@@ -959,6 +959,7 @@ mod tests {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(i64::MAX),
                 result: MethodResult::ArtifactBytes {
+                    page: None,
                     data: "x".repeat(size),
                 },
             }));

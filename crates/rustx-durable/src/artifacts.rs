@@ -7,8 +7,8 @@
 //! [`FileReference`](rustx_types::message::content::FileReference) remains the
 //! model/runtime reference. Session-owned roots survive cold reopen and are
 //! removed by Session deletion. Existing artifact files are never truncated.
-//! The shared lifetime identity capacity is [`MAX_ARTIFACTS_PER_STORE`]; durable
-//! reservations consume slots even when the subsequent byte write is abandoned.
+//! Failed producers leave their ordinal reserved. Only checked integer exhaustion
+//! or a real storage error can prevent a subsequent allocation.
 
 #[cfg(test)]
 mod integrity_tests;
@@ -28,11 +28,8 @@ use rustx_identity::{ArtifactId, ConversationId};
 pub enum ArtifactError {
     /// The artifact root cannot be created.
     RootUnavailable(String),
-    /// The store's lifetime allocation capacity has been consumed.
-    CapacityExhausted {
-        /// Fixed maximum number of allocated identities per store.
-        max_artifacts: u64,
-    },
+    /// No further ordinal is representable.
+    IdentityExhausted,
     /// The artifact cannot be written.
     WriteFailed(String),
 }
@@ -41,12 +38,7 @@ impl core::fmt::Display for ArtifactError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::RootUnavailable(message) => write!(f, "artifact root unavailable: {message}"),
-            Self::CapacityExhausted { max_artifacts } => {
-                write!(
-                    f,
-                    "artifact capacity exhausted (maximum {max_artifacts} identities)"
-                )
-            }
+            Self::IdentityExhausted => f.write_str("artifact identity overflow"),
             Self::WriteFailed(message) => write!(f, "artifact write failed: {message}"),
         }
     }
@@ -124,6 +116,7 @@ impl ArtifactStore {
                 .and_then(|name| {
                     name.strip_suffix(".bin")
                         .or_else(|| name.strip_suffix(".reserved"))
+                        .or_else(|| name.strip_suffix(".owner"))
                 })
                 .and_then(|name| name.parse::<u64>().ok())
             {
@@ -158,18 +151,16 @@ impl ArtifactStore {
 
     /// Allocates one opaque monotonic artifact id.
     ///
-    /// The first allocation receives `artifact_1`. Reservations consume the
-    /// fixed lifetime capacity even if syncing or later byte writing fails.
-    /// Cold reopen recovers the same frontier from reserved/written ordinals.
-    ///
+    /// Reservations survive failed syncs, abandoned writers and cold reopen.
     /// # Errors
-    ///
-    /// Returns [`ArtifactError::CapacityExhausted`] without mutation at capacity,
-    /// or [`ArtifactError::WriteFailed`] if the reservation cannot be persisted.
+    /// Fails on ordinal overflow or when a reservation cannot be persisted.
     pub fn create_artifact(&self) -> Result<ArtifactId, ArtifactError> {
         let mut state = self.state();
-        while state.next < MAX_ARTIFACTS_PER_STORE {
-            let next = state.next + 1;
+        loop {
+            let next = state
+                .next
+                .checked_add(1)
+                .ok_or(ArtifactError::IdentityExhausted)?;
             let id = ArtifactId::new(format!("artifact_{next}"));
             let file = File::options()
                 .create_new(true)
@@ -205,9 +196,6 @@ impl ArtifactStore {
                 }
             }
         }
-        Err(ArtifactError::CapacityExhausted {
-            max_artifacts: MAX_ARTIFACTS_PER_STORE,
-        })
     }
 
     /// Opens a write handle for streaming bytes into an allocated artifact.
@@ -279,13 +267,13 @@ impl ArtifactStore {
         })
     }
 
-    /// Capture bounded native identity/settled-length facts. Reading unreferenced
-    /// artifacts must not turn their active writers into required export data.
-    pub fn archive_lengths(
+    /// Visit one byte file at a time. Active or abandoned writers have no seal.
+    pub fn visit_archive(
         root: &Path,
         check: impl Fn() -> std::io::Result<()>,
-    ) -> std::io::Result<std::collections::BTreeMap<ArtifactId, Option<u64>>> {
-        let mut lengths = std::collections::BTreeMap::new();
+        mut visit: impl FnMut(&ArtifactId, Option<&seal::Seal>) -> std::io::Result<()>,
+    ) -> std::io::Result<usize> {
+        let mut count = 0usize;
         for entry in std::fs::read_dir(root)? {
             check()?;
             let entry = entry?;
@@ -298,20 +286,13 @@ impl ArtifactStore {
             }
             let id = ArtifactId::new(id);
             validate_id(&id).map_err(std::io::Error::other)?;
-            if u64::try_from(lengths.len()).map_err(std::io::Error::other)?
-                >= MAX_ARTIFACTS_PER_STORE
-            {
-                return Err(std::io::Error::other("artifact identity capacity exceeded"));
-            }
-            // Successful shared admission proves the native one-shot writer has
-            // ended. Native create-new writers cannot replace them thereafter;
-            // callers freezing external-file bytes must also retain integrity evidence.
-            let len = Self::open_archive_reader(root, &id)
-                .ok()
-                .map(|reader| reader.len);
-            lengths.insert(id, len);
+            let reader = Self::open_archive_reader(root, &id).ok();
+            visit(&id, reader.as_ref().map(|reader| &reader.seal))?;
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| std::io::Error::other("artifact count overflow"))?;
         }
-        Ok(lengths)
+        Ok(count)
     }
 
     /// Open existing durable bytes without a presentation-size limit.
@@ -350,19 +331,9 @@ impl ArtifactStore {
         })
     }
 
-    /// Materialize one settled artifact in this Conversation, with a lineage-wide byte budget.
-    pub fn copy_from(
-        &self,
-        source: &Self,
-        id: &ArtifactId,
-        remaining: &mut u64,
-    ) -> std::io::Result<ArtifactId> {
+    /// Copy one immutable original into a fresh destination, one sealed chunk at a time.
+    pub fn copy_from(&self, source: &Self, id: &ArtifactId) -> std::io::Result<ArtifactId> {
         let mut reader = Self::open_archive_reader(source.root(), id)?;
-        if reader.len > *remaining {
-            return Err(std::io::Error::other(
-                "lineage artifact byte budget exceeded",
-            ));
-        }
         #[cfg(test)]
         let source_id = id;
         let id = self.create_artifact().map_err(std::io::Error::other)?;
@@ -387,11 +358,10 @@ impl ArtifactStore {
         writer
             .finish_copy(&reader.seal)
             .map_err(std::io::Error::other)?;
-        *remaining -= expected;
         Ok(id)
     }
 
-    /// Read a finite artifact through its conversation-owned identity.
+    /// Assemble a small inline payload for bounded image/preview consumers.
     /// # Errors
     /// Missing, invalid, non-regular or oversized artifacts are refused.
     pub fn read_bounded(&self, id: &ArtifactId) -> Result<Vec<u8>, ArtifactError> {
@@ -399,11 +369,11 @@ impl ArtifactStore {
     }
 
     /// Read bytes admitted for one agent through the agent-scoped endpoint.
-    pub fn read_owned_bounded_from(
+    pub fn open_owned_reader(
         root: &Path,
         conversation: &ConversationId,
         id: &ArtifactId,
-    ) -> Result<Vec<u8>, ArtifactError> {
+    ) -> Result<ArtifactReadHandle, ArtifactError> {
         validate_id(id)?;
         let owner = File::options()
             .read(true)
@@ -419,39 +389,21 @@ impl ArtifactStore {
             .ok()
             .filter(|_| actual == expected)
             .ok_or_else(|| ArtifactError::RootUnavailable("artifact owner unavailable".into()))?;
-        Self::read_bounded_from(root, id)
+        Self::open_archive_reader(root, id)
+            .map_err(|e| ArtifactError::RootUnavailable(e.to_string()))
     }
 
-    /// Read existing conversation-owned bytes without creating a store.
-    pub fn read_bounded_from(root: &Path, id: &ArtifactId) -> Result<Vec<u8>, ArtifactError> {
-        validate_id(id)?;
-        let read = || -> std::io::Result<Vec<u8>> {
-            let mut reader = Self::open_archive_reader(root, id)?;
-            let length = usize::try_from(reader.len).map_err(std::io::Error::other)?;
-            if length > ARTIFACT_TRANSFER_MAX {
-                return Err(std::io::Error::other("artifact exceeds read limit"));
-            }
-            let mut bytes = vec![0; length];
-            let mut verification = reader.verification();
-            for (index, chunk) in bytes.chunks_mut(seal::CHUNK).enumerate() {
-                reader.read_exact(chunk)?;
-                reader.verify_chunk(
-                    &mut verification,
-                    u64::try_from(index * seal::CHUNK).map_err(std::io::Error::other)?,
-                    chunk,
-                )?;
-            }
-            reader.finish_verification(verification)?;
-            Ok(bytes)
-        };
-        read().map_err(|error| ArtifactError::WriteFailed(error.to_string()))
+    fn read_bounded_from(root: &Path, id: &ArtifactId) -> Result<Vec<u8>, ArtifactError> {
+        Self::open_archive_reader(root, id)
+            .and_then(ArtifactReadHandle::read_inline)
+            .map_err(|e| ArtifactError::RootUnavailable(e.to_string()))
     }
 
     /// Publish one bounded byte payload. Never replaces an existing artifact.
     /// # Errors
     /// Oversized content, allocation and durable write failures are returned.
     pub fn put_bounded(&self, bytes: &[u8]) -> Result<ArtifactId, ArtifactError> {
-        if bytes.len() > ARTIFACT_TRANSFER_MAX {
+        if bytes.len() > ARTIFACT_INLINE_MAX {
             return Err(ArtifactError::WriteFailed(
                 "artifact exceeds write limit".into(),
             ));
@@ -471,13 +423,8 @@ impl ArtifactStore {
     }
 }
 
-/// One-shot carrier bound: base64 is at most 349,528 bytes, below 1 MiB ingress.
-pub const ARTIFACT_TRANSFER_MAX: usize = 256 * 1024;
-
-/// Lifetime capacity for native Tool/MCP artifacts. The monotonic reserved/
-/// written ordinal is the durable frontier, not a live-file count. Session
-/// deletion is the reclamation boundary. Workspace uploads use another owner.
-pub const MAX_ARTIFACTS_PER_STORE: u64 = 256;
+/// In-memory budget for small image and preview consumers only.
+pub const ARTIFACT_INLINE_MAX: usize = 256 * 1024;
 
 fn validate_id(id: &ArtifactId) -> Result<(), ArtifactError> {
     if id
@@ -548,6 +495,87 @@ pub struct ArtifactReadHandle {
     pub len: u64,
 }
 impl ArtifactReadHandle {
+    /// Stable identity of the sealed length and ordered chunk digests.
+    #[must_use]
+    pub fn version(&self) -> String {
+        use std::fmt::Write as _;
+        self.seal
+            .digest()
+            .iter()
+            .fold(String::with_capacity(64), |mut s, byte| {
+                let _ = write!(s, "{byte:02x}");
+                s
+            })
+    }
+
+    /// Read only the requested span, authenticating the containing native chunks.
+    /// An exact EOF offset yields an empty page. No allocation follows total size.
+    pub fn read_range(&self, offset: u64, limit: usize) -> std::io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        if offset > self.len || !(1..=seal::CHUNK).contains(&limit) {
+            return Err(std::io::Error::other("invalid artifact range"));
+        }
+        let size = usize::try_from((self.len - offset).min(limit as u64))
+            .map_err(std::io::Error::other)?;
+        let mut bytes = Vec::with_capacity(size);
+        let mut buffer = vec![0; seal::CHUNK];
+        let chunk = seal::CHUNK as u64;
+        let mut start = offset - offset % chunk;
+        while bytes.len() < size {
+            let count =
+                usize::try_from((self.len - start).min(chunk)).map_err(std::io::Error::other)?;
+            self.file.read_exact_at(&mut buffer[..count], start)?;
+            self.seal
+                .verify_range_chunk(&self.reservation, start, &buffer[..count])?;
+            let from =
+                usize::try_from(offset.saturating_sub(start)).map_err(std::io::Error::other)?;
+            let take = (size - bytes.len()).min(count - from);
+            bytes.extend_from_slice(&buffer[from..from + take]);
+            start += count as u64;
+        }
+        if self.len == 0 {
+            self.seal.check_complete(self.verification())?;
+        }
+        if self.file.metadata()?.len() != self.len {
+            return Err(std::io::Error::other("settled artifact length changed"));
+        }
+        Ok(bytes)
+    }
+
+    /// Stream the exact authenticated buffers. Only a successful return proves completion.
+    pub fn stream_verified(
+        mut self,
+        mut emit: impl FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut verification = self.verification();
+        let mut buffer = vec![0; seal::CHUNK];
+        let mut offset = 0;
+        while offset < self.len {
+            let count = usize::try_from((self.len - offset).min(seal::CHUNK as u64))
+                .map_err(std::io::Error::other)?;
+            self.read_exact(&mut buffer[..count])?;
+            self.verify_chunk(&mut verification, offset, &buffer[..count])?;
+            emit(&buffer[..count])?;
+            offset += count as u64;
+        }
+        self.finish_verification(verification)
+    }
+
+    pub fn read_inline(self) -> std::io::Result<Vec<u8>> {
+        if self.len > ARTIFACT_INLINE_MAX as u64 {
+            return Err(std::io::Error::other(
+                "artifact exceeds inline preview budget",
+            ));
+        }
+        let mut bytes =
+            Vec::with_capacity(usize::try_from(self.len).map_err(std::io::Error::other)?);
+        self.stream_verified(|chunk| {
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(bytes)
+    }
+
     #[must_use]
     pub fn verification(&self) -> seal::Verification {
         self.seal.verification()
@@ -618,10 +646,9 @@ mod tests {
             // reader must not acquire a reservation lock while bytes are absent.
             boundary.recv().unwrap();
             assert!(ArtifactStore::open_archive_reader(dir.path(), &id).is_err());
-            assert!(
-                !ArtifactStore::archive_lengths(dir.path(), || Ok(()))
-                    .unwrap()
-                    .contains_key(&id)
+            assert_eq!(
+                ArtifactStore::visit_archive(dir.path(), || Ok(()), |_, _| unreachable!()).unwrap(),
+                0
             );
             release.send(()).unwrap();
             // Exactly the old dangerous boundary: .bin is now visible and
@@ -630,8 +657,17 @@ mod tests {
             assert!(store.path_of(&id).is_file());
             assert!(ArtifactStore::open_archive_reader(dir.path(), &id).is_err());
             assert_eq!(
-                ArtifactStore::archive_lengths(dir.path(), || Ok(())).unwrap()[&id],
-                None
+                ArtifactStore::visit_archive(
+                    dir.path(),
+                    || Ok(()),
+                    |key, seal| {
+                        assert_eq!(key, &id);
+                        assert!(seal.is_none());
+                        Ok(())
+                    }
+                )
+                .unwrap(),
+                1
             );
             release.send(()).unwrap();
             writing.join().unwrap();
@@ -674,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_carrier_rejects_paths_missing_symlinks_and_oversize() {
+    fn inline_reads_reject_paths_missing_symlinks_and_oversize() {
         use rustx_identity::ArtifactId;
         let dir = tempfile::tempdir().unwrap();
         let store = ArtifactStore::new(
@@ -686,20 +722,20 @@ mod tests {
         assert!(store.read_bounded(&ArtifactId::new("artifact_99")).is_err());
         assert!(
             store
-                .put_bounded(&vec![0; super::ARTIFACT_TRANSFER_MAX + 1])
+                .put_bounded(&vec![0; super::ARTIFACT_INLINE_MAX + 1])
                 .is_err()
         );
         let id = store
-            .put_bounded(&vec![0; super::ARTIFACT_TRANSFER_MAX])
+            .put_bounded(&vec![0; super::ARTIFACT_INLINE_MAX])
             .unwrap();
         assert_eq!(
             store.read_bounded(&id).unwrap().len(),
-            super::ARTIFACT_TRANSFER_MAX
+            super::ARTIFACT_INLINE_MAX
         );
         let oversized = store.create_artifact().unwrap();
         let mut writer = store.open_writer(&oversized).unwrap();
         writer
-            .write_all(&vec![0; super::ARTIFACT_TRANSFER_MAX + 1])
+            .write_all(&vec![0; super::ARTIFACT_INLINE_MAX + 1])
             .unwrap();
         writer.finish().unwrap();
         assert!(store.read_bounded(&oversized).is_err());
@@ -729,134 +765,129 @@ mod tests {
         );
     }
 
-    fn root_contents(store: &ArtifactStore) -> std::collections::BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(store.root())
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (
-                    entry.file_name().into_string().unwrap(),
-                    std::fs::read(entry.path()).unwrap(),
-                )
-            })
-            .collect()
-    }
-
-    fn assert_capacity_noop(store: &ArtifactStore) {
-        let before = root_contents(store);
-        let frontier = store.state().next;
-        let error = ArtifactError::CapacityExhausted {
-            max_artifacts: super::MAX_ARTIFACTS_PER_STORE,
-        };
-        assert_eq!(store.create_artifact(), Err(error.clone()));
-        assert_eq!(store.put_bounded(b"rejected"), Err(error));
-        assert_eq!(store.state().next, frontier);
-        assert_eq!(
-            root_contents(store),
-            before,
-            "no reservation, bytes or overwrite"
-        );
-        assert!(!store.root().join("artifact_257.reserved").exists());
-        assert!(!store.root().join("artifact_257.bin").exists());
-    }
-
     #[test]
-    fn artifact_capacity_exact_boundary_is_mutation_free_and_survives_cold_reopen() {
+    fn allocation_and_enumeration_survive_failed_reservations_and_cold_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ArtifactStore::new(
-            ConversationId::new("conv_559aead0-8264-7579-8d39-09718cdd05ab"),
-            &dir,
-        )
-        .unwrap();
-        for ordinal in 1..=super::MAX_ARTIFACTS_PER_STORE {
-            let bytes = ordinal.to_le_bytes();
-            let id = store.put_bounded(&bytes).unwrap();
+        let conversation = ConversationId::generate();
+        let store = ArtifactStore::new(conversation.clone(), &dir).unwrap();
+        for ordinal in 1..=257u64 {
+            let id = store.put_bounded(&ordinal.to_le_bytes()).unwrap();
             assert_eq!(id.as_str(), format!("artifact_{ordinal}"));
         }
-        assert_capacity_noop(&store);
-        let before = root_contents(&store);
+        let abandoned = store.create_artifact().unwrap();
+        std::fs::create_dir(store.path_of(&abandoned)).unwrap();
+        assert!(store.open_writer(&abandoned).is_err());
+        std::fs::remove_dir(store.path_of(&abandoned)).unwrap();
         drop(store);
-        let reopened = ArtifactStore::new(
-            ConversationId::new("conv_559aead0-8264-7579-8d39-09718cdd05ab"),
-            &dir,
-        )
-        .unwrap();
-        assert_capacity_noop(&reopened);
-        assert_eq!(root_contents(&reopened), before);
-        for ordinal in 1..=super::MAX_ARTIFACTS_PER_STORE {
-            let id = rustx_identity::ArtifactId::new(format!("artifact_{ordinal}"));
-            assert_eq!(reopened.read_bounded(&id).unwrap(), ordinal.to_le_bytes());
-        }
+        let store = ArtifactStore::new(conversation, &dir).unwrap();
+        assert_eq!(store.put_bounded(b"next").unwrap().as_str(), "artifact_259");
+        assert_eq!(
+            ArtifactStore::visit_archive(
+                store.root(),
+                || Ok(()),
+                |id, seal| {
+                    assert!(seal.is_some());
+                    let ordinal = id.as_str()[9..].parse::<u64>().unwrap();
+                    if ordinal <= 257 {
+                        assert_eq!(store.read_bounded(id).unwrap(), ordinal.to_le_bytes());
+                    }
+                    Ok(())
+                }
+            )
+            .unwrap(),
+            258
+        );
+        assert!(
+            ArtifactStore::visit_archive(
+                store.root(),
+                || Ok(()),
+                |_, _| Err(std::io::Error::other("cancelled"))
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn artifact_capacity_counts_unwritten_and_failed_reserved_slots_after_reopen() {
+    fn owned_ranges_and_verified_stream_recover_large_original_or_fail_closed() {
+        use std::os::unix::fs::FileExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let store = ArtifactStore::new(
-            ConversationId::new("conv_559aead0-8264-7579-8d39-09718cdd05ab"),
-            &dir,
-        )
+        let owner = ConversationId::generate();
+        let store = ArtifactStore::new(owner.clone(), &dir).unwrap();
+        let id = store.create_artifact().unwrap();
+        let bytes: Vec<_> = (0..1_048_579usize)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let mut writer = store.open_writer(&id).unwrap();
+        writer.write_all(&bytes).unwrap();
+        let open = || ArtifactStore::open_owned_reader(dir.path(), &owner, &id);
+        assert!(open().is_err());
+        writer.finish().unwrap();
+        assert!(
+            ArtifactStore::open_owned_reader(dir.path(), &ConversationId::generate(), &id).is_err()
+        );
+        let file = open().unwrap();
+        assert_eq!(file.read_range(65535, 3).unwrap(), bytes[65535..65538]);
+        assert_eq!(file.read_range(file.len, 1).unwrap(), Vec::<u8>::new());
+        assert!(file.read_range(file.len + 1, 1).is_err());
+        assert!(file.read_range(0, 0).is_err());
+        assert!(file.read_range(0, 65537).is_err());
+        let mut offset = 0;
+        file.stream_verified(|chunk| {
+            assert!(chunk.len() <= 65536);
+            assert_eq!(chunk, &bytes[offset..offset + chunk.len()]);
+            offset += chunk.len();
+            Ok(())
+        })
         .unwrap();
-        let retained = store.put_bounded(b"retained").unwrap();
-        for _ in 1..super::MAX_ARTIFACTS_PER_STORE {
-            store.create_artifact().unwrap();
-        }
-        // The final identity has only a reservation; no byte writer ever ran.
-        assert!(store.root().join("artifact_256.reserved").exists());
-        assert!(!store.root().join("artifact_256.bin").exists());
-        let unwritten = rustx_identity::ArtifactId::new("artifact_256");
-        // Force a byte-open failure after successful reservation, then leave
-        // only the reservation as an abandoned producer would.
-        std::fs::create_dir(store.path_of(&unwritten)).unwrap();
-        assert!(store.open_writer(&unwritten).is_err());
-        std::fs::remove_dir(store.path_of(&unwritten)).unwrap();
-        assert_capacity_noop(&store);
-        drop(store);
-        let reopened = ArtifactStore::new(
-            ConversationId::new("conv_559aead0-8264-7579-8d39-09718cdd05ab"),
-            &dir,
-        )
-        .unwrap();
-        assert_capacity_noop(&reopened);
-        assert_eq!(reopened.read_bounded(&retained).unwrap(), b"retained");
+        assert_eq!(offset, bytes.len());
+        let mut calls = 0;
+        assert!(
+            open()
+                .unwrap()
+                .stream_verified(|_| {
+                    calls += 1;
+                    Err(std::io::Error::other("cancelled"))
+                })
+                .is_err()
+        );
+        assert_eq!(calls, 1);
+        let file = open().unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(store.path_of(&id))
+            .unwrap()
+            .write_all_at(b"!", 65536)
+            .unwrap();
+        assert!(file.read_range(65535, 3).is_err());
+        assert!(file.stream_verified(|_| Ok(())).is_err());
+        let cached = open().unwrap();
+        assert_eq!(cached.read_range(0, 1).unwrap(), &bytes[..1]);
+        // Changing an unrelated digest invalidates proof even for the first page.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join(format!("{id}.reserved")))
+            .unwrap()
+            .write_all_at(&[0; 32], 64 + 32)
+            .unwrap();
+        assert!(cached.read_range(0, 1).is_err());
+        assert!(open().unwrap().read_range(0, 1).is_err());
     }
 
     #[test]
-    fn artifact_capacity_old_stores_above_limit_remain_readable() {
-        for suffix in ["bin", "reserved"] {
-            for frontier in [super::MAX_ARTIFACTS_PER_STORE + 1, u64::MAX] {
-                let dir = tempfile::tempdir().unwrap();
-                let original = ArtifactStore::new(ConversationId::generate(), &dir).unwrap();
-                assert_eq!(
-                    original.put_bounded(b"retained").unwrap().as_str(),
-                    "artifact_1"
-                );
-                drop(original);
-                std::fs::write(
-                    dir.path().join(format!("artifact_{frontier}.{suffix}")),
-                    b"",
-                )
-                .unwrap();
-                let store = ArtifactStore::new(
-                    ConversationId::new("conv_559aead0-8264-7579-8d39-09718cdd05ab"),
-                    &dir,
-                )
-                .unwrap();
-                let before = root_contents(&store);
-                assert_eq!(store.state().next, frontier);
-                assert!(matches!(
-                    store.create_artifact(),
-                    Err(ArtifactError::CapacityExhausted { max_artifacts: 256 })
-                ));
-                assert_eq!(store.state().next, frontier);
-                assert_eq!(root_contents(&store), before);
-                assert_eq!(
-                    store
-                        .read_bounded(&rustx_identity::ArtifactId::new("artifact_1"))
-                        .unwrap(),
-                    b"retained"
-                );
-            }
+    fn allocation_fails_without_wrap_at_ordinal_exhaustion() {
+        for suffix in ["bin", "reserved", "owner"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join(format!("artifact_{}.{suffix}", u64::MAX)),
+                b"",
+            )
+            .unwrap();
+            let store = ArtifactStore::new(ConversationId::generate(), &dir).unwrap();
+            assert_eq!(
+                store.create_artifact(),
+                Err(ArtifactError::IdentityExhausted)
+            );
+            assert_eq!(std::fs::read_dir(store.root()).unwrap().count(), 1);
         }
     }
 

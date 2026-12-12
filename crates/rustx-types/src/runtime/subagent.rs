@@ -150,5 +150,50 @@ pub struct InheritedExecutionPolicy {
     pub tool_deadline: crate::tools::deadline::ToolExecutionDeadlinePolicy,
 }
 
-/// Maximum bytes of a subagent terminal result message before it is rejected.
-pub const MAX_RESULT_CONTENT_BYTES: usize = 64 * 1024;
+/// UTF-8 bytes carried inline on the child result channel and in the parent inbox.
+pub const REPORT_INLINE_BYTES: usize = 64 * 1024;
+
+/// The text blocks of one exact final assistant commit, in order, without separators.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChildReportSource {
+    pub attempt_id: crate::runtime::identity::AttemptId,
+    pub message_id: crate::runtime::identity::MessageId,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+impl ChildReportSource {
+    pub fn new(
+        attempt_id: crate::runtime::identity::AttemptId,
+        message_id: crate::runtime::identity::MessageId,
+        answer: &str,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        Self {
+            attempt_id,
+            message_id,
+            bytes: answer.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(answer.as_bytes())),
+        }
+    }
+
+    pub fn matches(&self, answer: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        self.bytes == answer.len() as u64
+            && self.sha256 == format!("{:x}", Sha256::digest(answer.as_bytes()))
+    }
+}
+
+/// Frozen by the parent before the first publication attempt. Large reports have
+/// a sealed, parent-owned copy that survives child shutdown and reactivation.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChildReport {
+    pub source: ChildReportSource,
+    pub artifact_id: Option<crate::runtime::identity::ArtifactId>,
+}

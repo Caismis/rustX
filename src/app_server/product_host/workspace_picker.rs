@@ -12,6 +12,9 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod settings;
+
+const MAX_PENDING: usize = 32;
 pub(crate) const PATH: &str = "/product-host/workspace-picker";
 pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v2";
 
@@ -51,10 +54,24 @@ enum Request {
     ReadSettings {
         workspace_id: Uuid,
     },
-    WriteSettings {
+    BeginSettings {
         workspace_id: Uuid,
         expected_revision: String,
-        mutation: Box<SourceMutation>,
+        byte_length: usize,
+        sha256: String,
+    },
+    WriteSettingsChunk {
+        upload_id: Uuid,
+        offset: usize,
+        data: String,
+    },
+    AbortSettings {
+        upload_id: Uuid,
+    },
+    CommitSettings {
+        workspace_id: Uuid,
+        upload_id: Uuid,
+        resource_transfer: bool,
     },
 }
 
@@ -80,7 +97,7 @@ impl From<WorkspaceRegistration> for Workspace {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct Failure {
     #[serde(skip_serializing_if = "Option::is_none")]
     registered_path: Option<PathBuf>,
@@ -127,6 +144,7 @@ impl From<serde_json::Error> for Failure {
 
 async fn manage(
     host: &AppServerHost,
+    uploads: &settings::Uploads,
     request: Request,
     cancelled: CancellationToken,
 ) -> Result<Value, Failure> {
@@ -179,13 +197,42 @@ async fn manage(
                 .map_err(settings_error)?;
             serde_json::to_value(settings)?
         }
-        Request::WriteSettings {
+        Request::BeginSettings {
             workspace_id,
             expected_revision,
-            mutation,
+            byte_length,
+            sha256,
         } => {
+            let upload_id = uploads.begin(workspace_id, expected_revision, byte_length, sha256)?;
+            serde_json::json!({"upload_id": upload_id})
+        }
+        Request::WriteSettingsChunk {
+            upload_id,
+            offset,
+            data,
+        } => {
+            uploads.write(upload_id, offset, &data)?;
+            Value::Null
+        }
+        Request::AbortSettings { upload_id } => {
+            uploads.abort(upload_id);
+            Value::Null
+        }
+        Request::CommitSettings {
+            workspace_id,
+            upload_id,
+            resource_transfer,
+        } => {
+            let upload = uploads.take(upload_id, workspace_id)?;
+            let (expected_revision, mutation) =
+                tokio::task::spawn_blocking(move || upload.decode(resource_transfer))
+                    .await
+                    .map_err(io::Error::other)??;
+            if cancelled.is_cancelled() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
             let receipt = manager
-                .write_registered_workspace_settings(workspace_id, expected_revision, *mutation)
+                .write_registered_workspace_settings(workspace_id, expected_revision, mutation)
                 .await
                 .map_err(settings_error)?;
             serde_json::json!({"revision": receipt.revision, "configuration_revision": receipt.configuration_revision})
@@ -233,13 +280,16 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     use crate::app_server::transport::websocket::HANDSHAKE_TIMEOUT;
-    const MAX_PENDING: usize = 32;
+    let uploads = settings::Uploads::default();
+    let mut cleanup = tokio::time::interval(settings::IDLE);
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut pending = HashMap::<u64, CancellationToken>::new();
     let mut work = FuturesUnordered::new();
     let outcome = loop {
         let response = tokio::select! {
             () = shutdown.cancelled() => break Ok(()),
             () = authority.cancelled() => break Ok(()),
+            _ = cleanup.tick() => { uploads.expire(); continue; }
             message = socket.next() => match message {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
                     Ok(Frame::Call { id, .. }) if pending.contains_key(&id) => {
@@ -253,7 +303,8 @@ where
                         let cancelled = CancellationToken::new();
                         pending.insert(id, cancelled.clone());
                         let host = &host;
-                        work.push(async move { Response { id, result: manage(host, request, cancelled).await } });
+                        let uploads = &uploads;
+                        work.push(async move { Response { id, result: manage(host, uploads, request, cancelled).await } });
                         continue;
                     }
                     Ok(Frame::Cancel { cancel }) => {

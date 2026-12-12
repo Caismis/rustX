@@ -7,8 +7,8 @@ mod leaf;
 mod programmatic;
 
 pub(crate) use leaf::{
-    InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationScope,
-    invoke_fixed_leaf,
+    FixedLeafArguments, InvocationControlFailure, LeafInvocationError, LeafInvocationEvent,
+    NativeInvocationScope, WorkflowBashIo, invoke_fixed_leaf,
 };
 #[allow(
     unused_imports,

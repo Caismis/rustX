@@ -166,8 +166,8 @@ fn key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 fn block_valid(block: &[WorkflowBlockStep]) -> bool {
-    block.len() <= rustx_types::runtime::workflow::MAX_BLOCK_DEPTH
-        && block.iter().all(|step| key(&step.node))
+    // Presentation bytes bound addresses. Executable depth belongs to compilation.
+    block.iter().all(|step| key(&step.node))
 }
 fn address_valid(address: &WorkflowNodeAddress) -> bool {
     block_valid(&address.block) && key(&address.node)

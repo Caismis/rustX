@@ -15,13 +15,12 @@ use crate::runtime::monotonic::MonotonicClock;
 /// Absolute operation eligibility, including preparation and persistence waits.
 pub const COMPACTION_DEADLINE_MILLIS: u64 = 300_000;
 pub use rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT;
-pub(crate) use rustx_types::context::operation::MAX_PLANNED_SUMMARY_STARTS;
 /// Extra elapsed time per planned start after the first.
 pub const COMPACTION_PER_START_MILLIS: u64 = 30_000;
 /// Absolute ceiling from original operation creation, independent of re-entry.
 pub const COMPACTION_MAX_DEADLINE_MILLIS: u64 = 7_200_000;
 /// Maximum input-budget reductions across all carryover degradation.
-pub const COMPACTION_SHRINK_LIMIT: u8 = 3;
+pub const COMPACTION_SHRINK_LIMIT: u8 = 2;
 
 #[derive(Debug, Default)]
 struct BudgetState {
@@ -172,7 +171,7 @@ impl CompactionBudget {
     /// the resulting limit must exclude that exact known-rejected request.
     ///
     /// # Errors
-    /// Refuses cancellation, expiry or a fourth shrink.
+    /// Refuses cancellation, expiry or a third shrink.
     /// # Panics
     /// A poisoned accounting mutex indicates an internal invariant violation.
     pub fn shrink_summary_input_limit(
@@ -186,7 +185,7 @@ impl CompactionBudget {
         self.check(cancellation)?;
         let mut counts = self.0.state.lock().expect("compaction budget lock");
         if counts.shrinks >= COMPACTION_SHRINK_LIMIT {
-            return Err(exhausted("compaction exhausted its three input shrinks"));
+            return Err(exhausted("compaction exhausted its two input shrinks"));
         }
         let limit = counts
             .summary_input_limit
@@ -262,11 +261,11 @@ mod tests {
         (budget, clock, cancellation)
     }
 
-    // Existing accounting tests exercise twelve physical slots with the
-    // original five-minute clock: one normal slot and eleven charged recoveries.
+    // Existing accounting tests exercise eight physical slots with the
+    // original five-minute clock: one normal slot and seven charged recoveries.
     fn admit_one_with_recoveries(budget: &CompactionBudget, cancellation: &CancellationSignal) {
         budget.admit_work(1).unwrap();
-        for _ in 0..11 {
+        for _ in 0..COMPACTION_RECOVERY_LIMIT {
             budget.charge_recovery(cancellation).unwrap();
         }
     }
@@ -355,7 +354,7 @@ mod tests {
             );
         }
         assert!(budget.charge_recovery(&cancel).is_err());
-        assert_eq!(counts(&budget), (0, 32, 0));
+        assert_eq!(counts(&budget), (0, 20 + COMPACTION_RECOVERY_LIMIT, 0));
     }
 
     #[test]
@@ -393,7 +392,7 @@ mod tests {
         clock.advance(50);
         let budget = CompactionBudget::new(CompactionOperationId::new("original"), clock.clone());
         assert!(budget.admit_work(0).is_err());
-        assert!(budget.admit_work(MAX_PLANNED_SUMMARY_STARTS + 1).is_err());
+        assert!(budget.admit_work(usize::MAX).is_err());
         clock.advance(1000);
         budget.admit_work(20).unwrap();
         let deadline = 50 + COMPACTION_DEADLINE_MILLIS + 19 * COMPACTION_PER_START_MILLIS;
@@ -408,7 +407,8 @@ mod tests {
             ContextErrorKind::AuxiliaryDeadlineExceeded
         );
         let max = CompactionBudget::new(CompactionOperationId::new("max"), clock.clone());
-        max.admit_work(MAX_PLANNED_SUMMARY_STARTS).unwrap();
+        max.admit_work(1025).unwrap();
+        assert_eq!(max.remaining_starts(), 1025);
         assert_eq!(
             max.deadline_millis(),
             clock.now_millis() + COMPACTION_MAX_DEADLINE_MILLIS
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(later.deadline_millis(), 300_000);
         assert_eq!(later.summary_input_limit(99_000), 32_000);
         assert_eq!(counts(&later), (1, 0, 1));
-        for index in 1..12 {
+        for index in 1..=COMPACTION_RECOVERY_LIMIT {
             drop(
                 later
                     .reserve_start(RequestId::new(format!("later-{index}")), &cancellation)
@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn reentry_and_lost_waiter_never_renew_start_allowances() {
         let (budget, _, cancellation) = budget();
-        for n in 0..12 {
+        for n in 0..=COMPACTION_RECOVERY_LIMIT {
             let child = budget.clone();
             drop(
                 child
@@ -476,7 +476,7 @@ mod tests {
         }
         assert_eq!(
             budget
-                .reserve_start(RequestId::new("thirteenth"), &cancellation)
+                .reserve_start(RequestId::new("ninth"), &cancellation)
                 .unwrap_err()
                 .kind,
             ContextErrorKind::CompactionBudgetExceeded
@@ -494,7 +494,7 @@ mod tests {
                 error: ConversationStoreError::InvalidReference("rejected before SQL".into()),
             })
             .unwrap();
-        for n in 0..12 {
+        for n in 0..=COMPACTION_RECOVERY_LIMIT {
             let reservation = budget
                 .reserve_start(RequestId::new(format!("unknown-{n}")), &cancellation)
                 .unwrap();
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn shrink_and_absolute_deadline_survive_cloning() {
         let (budget, clock, cancellation) = budget();
-        for expected in [32_000, 16_000, 8_000] {
+        for expected in [32_000, 16_000] {
             assert_eq!(
                 budget
                     .clone()
@@ -559,7 +559,7 @@ mod tests {
         let cancellation = CancellationSignal::new();
         admit_one_with_recoveries(&budget, &cancellation);
 
-        for reentry in 0..3 {
+        for reentry in 0..2 {
             let child = budget.clone();
             assert!(child.same_operation(&budget));
             assert_eq!(child.deadline_millis(), 337_000);
@@ -640,15 +640,15 @@ mod tests {
                     u8::try_from(reentry + 1).unwrap()
                 )
             );
-            clock.advance(99_999);
+            clock.advance(149_999);
         }
 
-        assert_eq!(counts(&budget), (6, 6, 3));
-        assert_eq!(clock.now_millis(), 336_997);
+        assert_eq!(counts(&budget), (4, 4, 2));
+        assert_eq!(clock.now_millis(), 336_998);
         budget.check(&cancellation).unwrap();
         assert_eq!(
             budget
-                .reserve_start(RequestId::new("thirteenth"), &cancellation)
+                .reserve_start(RequestId::new("ninth"), &cancellation)
                 .unwrap_err()
                 .kind,
             ContextErrorKind::CompactionBudgetExceeded
@@ -660,16 +660,16 @@ mod tests {
                 .kind,
             ContextErrorKind::CompactionBudgetExceeded
         );
-        clock.advance(3);
+        clock.advance(2);
         assert_eq!(
             budget.clone().check(&cancellation).unwrap_err().kind,
             ContextErrorKind::AuxiliaryDeadlineExceeded
         );
-        assert_eq!(counts(&budget), (6, 6, 3));
+        assert_eq!(counts(&budget), (4, 4, 2));
     }
 
     #[test]
-    fn simultaneous_reentries_admit_exactly_twelve_starts_and_three_shrinks() {
+    fn simultaneous_reentries_admit_exactly_eight_starts_and_two_shrinks() {
         let (budget, _, cancellation) = budget();
         let outcomes = std::thread::scope(|scope| {
             let mut releases = Vec::new();
@@ -719,11 +719,11 @@ mod tests {
         });
         assert_eq!(
             outcomes.iter().filter(|(start, _)| start.is_ok()).count(),
-            12
+            8
         );
         assert_eq!(
             outcomes.iter().filter(|(_, shrink)| shrink.is_ok()).count(),
-            3
+            2
         );
         for (start, shrink) in outcomes {
             if let Err(error) = start {
@@ -733,7 +733,7 @@ mod tests {
                 assert_eq!(error.kind, ContextErrorKind::CompactionBudgetExceeded);
             }
         }
-        assert_eq!(counts(&budget), (0, 12, 3));
+        assert_eq!(counts(&budget), (0, 8, 2));
         assert_eq!(budget.deadline_millis(), 300_000);
     }
 
@@ -745,7 +745,7 @@ mod tests {
         let receipt = store
             .commit_auxiliary_request_start(&unrelated, chrono::DateTime::UNIX_EPOCH)
             .unwrap();
-        for index in 0..11 {
+        for index in 0..COMPACTION_RECOVERY_LIMIT {
             drop(
                 budget
                     .reserve_start(RequestId::new(format!("lost-{index}")), &cancellation)
@@ -753,13 +753,13 @@ mod tests {
             );
         }
         let reservation = budget
-            .reserve_start(RequestId::new("twelfth"), &cancellation)
+            .reserve_start(RequestId::new("eighth"), &cancellation)
             .unwrap();
         assert_eq!(
             reservation.confirm(&receipt).unwrap_err().kind,
             ContextErrorKind::Internal
         );
-        assert_eq!(counts(&budget), (0, 12, 0));
+        assert_eq!(counts(&budget), (0, 8, 0));
         assert_eq!(
             budget
                 .reserve_start(RequestId::new("replacement"), &cancellation)

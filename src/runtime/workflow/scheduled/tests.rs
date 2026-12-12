@@ -41,6 +41,7 @@ impl ToolExecutor for NeverStart {
 #[derive(Clone, Copy)]
 enum NodeKind {
     PureReturn,
+    Report,
     Tool,
     Agent,
     Model,
@@ -92,9 +93,19 @@ fn program(input: &Inputs<'_>) -> WorkflowProgram {
             "input":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},
             "nodes": {"workflow_start":{"type":"start"},"done":{"type":"return","outputs":[{"variable":"answer","value_selector":["args","task"]}]}},"edges": [{"from":"workflow_start","to":"done"}],}})).unwrap()).unwrap();
     }
+    if matches!(input.kind, NodeKind::Report) {
+        return WorkflowProgram::compile(id(),serde_json::from_value(json!({"description":input.description,"block":{
+            "input":{"type":"object","properties":{"task":{"type":"object","x-rustx-content-ref":true}},"required":["task"],"additionalProperties":false},
+            "nodes": {"workflow_start":{"type":"start"},
+                "page":{"type":"read_content","source":{"type":"reference","path":["args","task"]},
+                    "offset":{"type":"literal","value":MAX_SCHEDULED_WORKFLOW_VALUE_BYTES},"limit":2},
+                "done":{"type":"return","outputs":[{"variable":"answer","value_selector":["args","task"]},
+                    {"variable":"tail","value_selector":["page","base64"]}]}},
+            "edges": [{"from":"workflow_start","to":"page"},{"from":"page","to":"done"}]}})).unwrap()).unwrap();
+    }
     let empty: Value = serde_json::from_str(EMPTY).unwrap();
     let work = match input.kind {
-        NodeKind::PureReturn => unreachable!("pure definition returned above"),
+        NodeKind::PureReturn | NodeKind::Report => unreachable!("pure definition returned above"),
         NodeKind::Model => {
             json!({"type":"model", "model":{"mode":"session"}, "messages":[{"role":"system","content":[{"type":"literal","value":"Review the task"}]},{"role":"user","content":[{"type":"literal","value":"Go."}]}],
             "output":{"type":"text"}})
@@ -328,6 +339,18 @@ fn scheduled_workflow_preparation_and_matching_reconstruction_have_zero_executio
             usize::from(matches!(kind, NodeKind::Agent))
         );
         assert_eq!(prepared.contract().dependencies.len(), 1);
+        assert_eq!(
+            prepared.contract().limits.policy,
+            prepared.program().policy()
+        );
+        let mut changed: PinnedScheduledWorkflow =
+            serde_json::from_slice(&serde_json::to_vec(prepared.contract()).unwrap()).unwrap();
+        assert_eq!(&changed, prepared.contract());
+        changed.limits.policy.run.parallel += 1;
+        assert!(matches!(
+            current.reconstruct(&changed, &args()),
+            Err(Error::ContractChanged)
+        ));
         let (reconstructed, effects) = crate::local_runtime::static_effects::measure(|| {
             current.reconstruct(prepared.contract(), &args()).unwrap()
         });
@@ -469,8 +492,8 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::ContractChanged
     );
-    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 3);
-    changed.compiler_contract = 2;
+    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 4);
+    changed.compiler_contract = 3;
     assert_eq!(
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::UnsupportedCompilerContract
@@ -485,7 +508,7 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
         current
             .prepare(
                 &id(),
-                &json!({"task":"x".repeat(MAX_SCHEDULED_WORKFLOW_ARGUMENT_BYTES)})
+                &json!({"task":"x".repeat(MAX_SCHEDULED_WORKFLOW_VALUE_BYTES)})
             )
             .unwrap_err(),
         Error::InvalidArguments

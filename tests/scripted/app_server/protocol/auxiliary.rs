@@ -122,6 +122,7 @@ async fn auxiliary_receipt_returns_before_provider_and_result_is_repeatable_afte
         ));
         f.gates[0].release();
         let read = Method::AuxiliaryResult {
+            page: 0,
             target: successor.clone(),
             call_id: receipt.call_id.clone(),
         };

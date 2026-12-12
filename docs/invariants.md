@@ -37,6 +37,11 @@
 - Native file tools resolve paths in the Client filesystem and deny writes
   to the official User Skill collection. Stdio starts and settles on that
   same Client. A lost mutation receipt retains its unknown outcome.
+- Each binding generation keeps Process and stdio MCP replay evidence through
+  reattachment. A matching UUID and fingerprint cannot trigger another spawn.
+  A cold cancellation fences START until the Client resolves prior evidence or
+  records cancellation. An index fault blocks fresh launches. Releasing output
+  or losing a Close receipt cannot substitute for physical settlement.
 
 ## Environment service ownership (#533)
 
@@ -440,9 +445,8 @@ owner retains the exact submitted intent, completion evidence and real thread
 join; a lost reply cannot release its permits or establish noncommit.
 
 One Compaction budget spans all input shrink, technical retry and carryover
-re-entry, including repeated entry in one logical Agent step. A finite plan
-permits at most 256 normal starts, plus twelve shared recovery actions and at
-most three input shrinks. The original monotonic deadline is five minutes plus
+re-entry, including repeated entry in one logical Agent step. Normal starts are bounded by progress through the frozen rendering.
+The operation permits seven shared recovery actions and at most two input shrinks. The original monotonic deadline is five minutes plus
 30 seconds for each planned start after the first, capped at two hours. Its learned Summary input limit is retained across re-entry and
 reduced atomically with its shrink count; carryover degradation cannot restore
 the configured limit or charge again for the same reduction. A matching Store receipt confirms a start; only Store-proven
@@ -4904,13 +4908,13 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   (`ToolExecutionResult::managed_output`, never a magic tool-JSON key,
   never a `FileReference`, never a semantic artifact, and never a model
   `File` modality); on that path allocation failure is `Unavailable` and a
-  write failure retains the locator as `Partial`. A foreground MCP result
-  instead has no eligible Execution Client save binding: its capture is
-  preview-only, so crossing the threshold publishes the bounded preview
-  plus a typed `Unavailable` continuation with an explicit not-saved
-  diagnostic — no spill, no locator, no Read/Grep promise, no Client
-  launch/query/wait and no local retention of the complete output; the
-  remote `is_error` verdict is never rewritten by the absent optional save.
+  write failure retains the locator as `Partial`. When a foreground MCP
+  preview omits content, the Session stores the complete redacted MCP
+  response as a sealed JSON artifact. The model can page through it with
+  `Read` using the artifact ID. A separate Execution Client capture may
+  supply a normalized text copy. If that capture is unavailable, the
+  artifact remains readable and the remote `is_error` verdict is preserved.
+  Failure to store a required original is reported explicitly.
   Result size alone never turns semantic
   success into failure. Failing tool results are intentionally passed back
   to the model as bounded correction evidence. `ToolExecutionStatus` remains
@@ -8016,7 +8020,7 @@ Anthropic Messages, OpenAI Responses and Chat Completions advertise that same
 capability. The frozen model declaration remains authoritative. Chat follows the
 extended OpenAI-compatible/vLLM multimodal Tool message contract; endpoint
 incompatibility is a provider error, never a capability downgrade or synthetic
-User fallback. All adapters consume the same newest-16 request projection and
+User fallback. All adapters consume the same route-budgeted request projection and
 Conversation-owned immutable PNG snapshots. See [image reading](image-reading.md).
 
 ## Web authority retirement and Workspace display demand
@@ -8116,10 +8120,9 @@ per-message rounded token sums: deleting a prefix with fixed core inputs cannot
 increase primary/recent prices. Summary chunks are priced separately. Primary
 image/upload capture freezes validated resources for the logical generation;
 Compaction capture freezes its own resources for the operation lifetime. Shared upload-then-image
-materialization preserves surviving message bytes under prefix deletion: newest-16
-cannot promote an older omitted occurrence whose sixteen newer occurrences survive.
-Historical-only and complete-primary image unions are frozen separately for slot
-coverage. Nonnegative immutable PNG occurrence charges preserve monotonicity.
+materialization preserves surviving message bytes under prefix deletion. An
+omitted occurrence still has the same newer images and the same first exhausted
+budget dimension. Capture covers both historical-only and complete-primary views. Nonnegative immutable PNG occurrence charges preserve monotonicity.
 Candidate prices perform no resource reads; final request staging uses the same
 capture and still validates complete frozen input before request-start admission.
 Unknown, corrupt, unauthorized or excessive required resources fail explicitly.
@@ -8321,8 +8324,8 @@ confirmed `CallStarted`, without waiting for inference or retirement.
 - Capacity waits subscribe before reservation, are bounded by the Workflow
   deadline and propagate cancellation. Model nodes use ordinary general
   Auxiliary permits, never Agent slots or Compaction-protected capacity.
-- Worst-case expanded Model demand is at most 256 independently of Agent and
-  step limits. The 64 KiB value and 4 MiB aggregate retained-byte limits remain
+- The default expanded Model budget is 256 calls, independent of Agent and
+  step limits. The 1 MiB value and 4 MiB aggregate retained-byte limits remain
   authoritative. Parallel joins every keyed settlement before its parent settles.
 - Prompts and generated outputs never enter incidental diagnostics or a second
   transcript. Node observation exposes only a bounded Auxiliary CallId link.

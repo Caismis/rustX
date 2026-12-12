@@ -105,6 +105,12 @@ mod tests {
             );
         }
         assert!(
+            BashInput::parse(&serde_json::json!({
+                "command": command, "stdin": {"code": "print(1)", "inputs": {}}
+            }))
+            .is_err()
+        );
+        assert!(
             BashInput::parse(&serde_json::json!({"command": command, "justification": "please"}))
                 .is_err()
         );

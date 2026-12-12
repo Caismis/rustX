@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircleIcon, RefreshCwIcon, WebhookIcon } from 'lucide-react';
-import type { CatalogRule } from '../../../../protocol/app-server/v89';
+import type { CatalogRule } from '../../../../protocol/app-server/v90';
 import type { AppServerClient } from '../../client/app-server';
 import { RpcFailure } from '../../client/errors';
 import { useTranslation } from '../../locale/react';

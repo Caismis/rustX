@@ -28,7 +28,7 @@ const native = vi.hoisted(() => {
       const request = message as ObservedRequest;
       state.requests.push(request);
       for (const waiter of state.waiters.splice(0)) waiter();
-      if (request.method === 'initialize') queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result: { type: 'initialized', authority_id: 'fixture-app-server-authority', protocol_version: 89, capabilities: nativeCapabilities } }));
+      if (request.method === 'initialize') queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result: { type: 'initialized', authority_id: 'fixture-app-server-authority', protocol_version: 90, capabilities: nativeCapabilities } }));
       return Promise.resolve();
     }
     onMessage(listener: (record: unknown) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -60,7 +60,9 @@ function fixture() {
     switch (request.operation) {
       case 'list-workspaces': return removed ? [] : [{ id: 'a', path: a, display_name: 'Alpha' }];
       case 'remove': removed = true; return null;
-      case 'write-settings':
+      case 'begin-settings': return { upload_id: 'pending' };
+      case 'write-settings-chunk': return null;
+      case 'commit-settings':
         writes.push(request);
         for (const wake of waiters.splice(0)) wake();
         await release;

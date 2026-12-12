@@ -36,6 +36,9 @@ pub enum Modality {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct ModelCapabilities {
+    /// Request-only limits declared by this provider/model binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_budget: Option<super::images::ImageRequestBudget>,
     /// The accepted input modalities.
     pub input_modalities: BTreeSet<Modality>,
     /// The produced output modalities.
@@ -53,7 +56,17 @@ impl ModelCapabilities {
         Self {
             input_modalities: BTreeSet::from([Modality::Text]),
             output_modalities: BTreeSet::from([Modality::Text]),
+            image_budget: None,
             json_schema_output: false,
+        }
+    }
+
+    #[must_use]
+    pub fn request_image_budget(&self) -> super::images::ImageRequestBudget {
+        if self.input_modalities.contains(&Modality::Image) {
+            self.image_budget.unwrap_or_default()
+        } else {
+            super::images::ImageRequestBudget::TEXT_ONLY
         }
     }
 
@@ -71,6 +84,16 @@ impl ModelCapabilities {
                 .intersection(&other.output_modalities)
                 .copied()
                 .collect(),
+            image_budget: if self.input_modalities.contains(&Modality::Image)
+                && other.input_modalities.contains(&Modality::Image)
+            {
+                match (self.image_budget, other.image_budget) {
+                    (Some(a), Some(b)) => Some(a.intersect(b)),
+                    (a, b) => a.or(b),
+                }
+            } else {
+                None
+            },
             json_schema_output: self.json_schema_output && other.json_schema_output,
         }
     }

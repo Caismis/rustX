@@ -61,11 +61,20 @@ fn compaction_resource_memory_bounds_include_all_pages_and_oversized_single_reco
     store
         .append_canonical(&user_message("two", "second"))
         .unwrap();
+    let mut probe = CompactionResources::capture(
+        &store,
+        ResourceLimits {
+            page_items: 1,
+            ..ResourceLimits::default()
+        },
+    )
+    .unwrap();
+    let first_bytes = probe.messages(LedgerFrontier(0)).unwrap().bytes;
     let mut resources = CompactionResources::capture(
         &store,
         ResourceLimits {
             page_items: 1,
-            total_items: 1,
+            total_bytes: first_bytes,
             ..ResourceLimits::default()
         },
     )
@@ -423,7 +432,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                 "projection never fabricates recovery results"
             );
             assert_eq!(
-                store.unsettled_canonical_tool_calls(1).unwrap(),
+                store.unsettled_canonical_tool_calls(Some(1)).unwrap(),
                 [] as [(
                     rustx_types::message::types::ToolCallOccurrenceRef,
                     rustx_types::runtime::identity::ToolCallId

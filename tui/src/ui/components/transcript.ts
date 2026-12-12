@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation } from '../../../../protocol/app-server/v89.ts';
+import type { CodeModeObservation } from '../../../../protocol/app-server/v90.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
@@ -177,7 +177,7 @@ export function renderTranscript(
   }).map(head => ({ kind: 'compaction', background: 'compaction', key: `compaction:${compactionKey(head)}`, head,
     receipt: state.context.latest_compaction, expanded: preferences.expandedCompactions.has(compactionKey(head)) }));
   const addBoundaries = (index: number) => {
-    for (const row of seats.get(index) ?? []) blocks.push({ kind: 'text', key: `request-input:${row.id}`, text: role.compactionText(`${row.label} · /context input history`) });
+    for (const row of seats.get(index) ?? []) blocks.push({ kind: 'text', key: `request-input:${row.id}`, text: role.compactionText(`${row.label} · /context input ${row.id}`) });
   };
   let nextMarker = 0;
   for (const [index, entry] of state.transcript.entries()) {

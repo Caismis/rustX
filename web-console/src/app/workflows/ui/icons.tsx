@@ -51,6 +51,7 @@ export const IconBraces = glyph(<path d="M8 3H6a2 2 0 0 0-2 2v4a3 3 0 0 1-2 3 3 
 
 const KIND_ICONS = {
   start: IconEntry,
+  read_content: IconFile,
   template: iconify(nodeIcons.braces),
   list: iconify(nodeIcons['list-filter']),
   classifier: iconify(nodeIcons.tags),

@@ -19,7 +19,8 @@ pub use domain::LocalDomainGrant;
 
 const DIRECTORY: &str = "execution-pending";
 const MAX_MARKER_BYTES: usize = 8192;
-const MAX_INVENTORY_ENTRIES: usize = 4096;
+// A cancellation checkpoint at most every 1 MiB of valid marker payload.
+const INVENTORY_BATCH_ENTRIES: usize = 128;
 const STAGED_OWNER: &str = ".staged-owner";
 const PUBLICATION_LOCK: &str = ".publication-lock";
 
@@ -38,6 +39,21 @@ fn pending_directory(root: &File) -> io::Result<File> {
         ));
     }
     Ok(directory)
+}
+
+// Readers hold a shared lock on the pinned directory through EOF. Every
+// committed marker link/unlink takes this exclusive lock, independently of
+// the staging lock and of any one Server's workspace registry. Open a fresh
+// description so dropping it unlocks even when a fence retains `directory`.
+fn inventory_writer(directory: &File) -> io::Result<File> {
+    let guard = File::from(openat(
+        directory,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?);
+    guard.lock()?;
+    Ok(guard)
 }
 
 fn marker_name(session: &rustx_execution_protocol::SessionId) -> std::ffi::OsString {
@@ -88,6 +104,7 @@ fn publish_marker(
         #[cfg(test)]
         before_publish()?;
         // Publish the complete record without replacing an admitted owner.
+        let _writer = inventory_writer(directory)?;
         linkat(
             directory,
             STAGED_OWNER,
@@ -100,6 +117,73 @@ fn publish_marker(
     let _ = unlinkat(directory, STAGED_OWNER, UnlinkatFlags::NoRemoveDir);
     published?;
     Ok(file)
+}
+
+fn verify_marker_identity(directory: &File, name: &std::ffi::OsStr, file: &File) -> io::Result<()> {
+    let retained = fstat(file)?;
+    let current = fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if current.st_dev != retained.st_dev || current.st_ino != retained.st_ino {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "execution recovery marker identity changed",
+        ));
+    }
+    Ok(())
+}
+
+fn marker_matches(
+    directory: &File,
+    name: &std::ffi::OsStr,
+    workspace: &Path,
+    machine_owners: &[&str],
+) -> io::Result<bool> {
+    if Path::new(name).extension().is_none_or(|ext| ext != "json") {
+        return Ok(false);
+    }
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid execution recovery owner",
+        )
+    };
+    // A committed name cannot legitimately disappear under the shared lock.
+    let file = domain::private_file(directory, name)?.ok_or_else(invalid)?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_MARKER_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MARKER_BYTES {
+        return Err(invalid());
+    }
+    let owner: rustx_execution_protocol::Admission =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if marker_name(&owner.session) != name {
+        return Err(invalid());
+    }
+    verify_marker_identity(directory, name, &file)?;
+    Ok(owner.workspace.as_os_str() == workspace.as_os_str()
+        && !machine_owners.contains(&owner.session.as_str()))
+}
+
+// Keep one live iterator across checkpoints. A full batch says nothing about
+// absence, even when every entry in it was a non-marker.
+fn scan_inventory(
+    mut entries: impl Iterator<Item = io::Result<bool>>,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
+    loop {
+        check()?;
+        for _ in 0..INVENTORY_BATCH_ENTRIES {
+            match entries.next().transpose()? {
+                Some(true) => return Ok(true),
+                Some(false) => (),
+                None => {
+                    check()?;
+                    return Ok(false);
+                }
+            }
+        }
+    }
 }
 
 /// An exclusive durable reservation for one Session's possible physical work.
@@ -142,74 +226,54 @@ impl RecoveryFence {
     /// Checks authored Workspace authority without consuming any settlement.
     ///
     /// # Errors
-    /// Refuses an unreadable owner record or inventory beyond the scan bound.
+    /// Refuses an unreadable or invalid owner record.
     pub fn workspace_pending(product_root: &Path, workspace: &Path) -> io::Result<bool> {
-        Self::workspace_pending_except(product_root, workspace, &[])
+        Self::workspace_pending_except(product_root, workspace, &[], || Ok(()))
     }
 
     /// Checks for an unsettled physical owner other than the supplied machine owners.
+    /// `check` may interrupt the scan before each batch and before reporting absence.
+    /// It must not mutate the inventory or wait for a writer.
     ///
     /// # Errors
-    /// Returns an error if the recovery inventory cannot be validated or read.
+    /// Propagates cancellation and any failure to read or validate the inventory.
     pub fn workspace_pending_except(
         product_root: &Path,
         workspace: &Path,
         machine_owners: &[&str],
+        mut check: impl FnMut() -> io::Result<()>,
     ) -> io::Result<bool> {
+        check()?;
         let root = rustx_execution_transport::open_dir_nofollow(product_root)?;
         let directory = match pending_directory(&root) {
             Ok(directory) => directory,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                check()?;
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         };
-        let mut entries = nix::dir::Dir::from_fd(directory.try_clone()?.into())?;
-        for (index, entry) in entries.iter().enumerate() {
-            if index == MAX_INVENTORY_ENTRIES {
-                return Err(io::Error::other(
-                    "execution recovery inventory exceeds scan bound",
-                ));
-            }
-            let entry = entry?;
-            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
-            if Path::new(name)
-                .extension()
-                .is_none_or(|extension| extension != "json")
-            {
-                continue;
-            }
-            let invalid = || {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid execution recovery owner",
-                )
-            };
-            let Some(file) = domain::private_file(&directory, name)? else {
-                if matches!(
-                    fstatat(&directory, name, AtFlags::AT_SYMLINK_NOFOLLOW),
-                    Err(nix::errno::Errno::ENOENT)
-                ) {
-                    continue;
+        // A writer can be waiting on durable I/O. Keep cancellation live
+        // during contention as well as between batches.
+        loop {
+            match directory.try_lock_shared() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                return Err(invalid());
-            };
-            let mut bytes = Vec::new();
-            file.take(MAX_MARKER_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > MAX_MARKER_BYTES {
-                return Err(invalid());
-            }
-            let owner: rustx_execution_protocol::Admission =
-                serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-            if marker_name(&owner.session) != name {
-                return Err(invalid());
-            }
-            if owner.workspace.as_os_str() == workspace.as_os_str()
-                && !machine_owners.contains(&owner.session.as_str())
-            {
-                return Ok(true);
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
             }
         }
-        Ok(false)
+        let entries = nix::dir::Dir::from_fd(directory.try_clone()?.into())?;
+        scan_inventory(
+            entries.into_iter().map(|entry| {
+                let entry = entry?;
+                let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
+                marker_matches(&directory, name, workspace, machine_owners)
+            }),
+            check,
+        )
     }
 
     pub(super) fn create(
@@ -355,19 +419,7 @@ impl RecoveryFence {
     }
 
     fn verify_marker(&self) -> io::Result<()> {
-        let retained = fstat(&self.file)?;
-        let current = fstatat(
-            &self.directory,
-            self.name.as_os_str(),
-            AtFlags::AT_SYMLINK_NOFOLLOW,
-        )?;
-        if current.st_dev != retained.st_dev || current.st_ino != retained.st_ino {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "execution recovery marker identity changed",
-            ));
-        }
-        Ok(())
+        verify_marker_identity(&self.directory, &self.name, &self.file)
     }
 
     pub(super) fn remove(&self) -> io::Result<()> {
@@ -378,6 +430,7 @@ impl RecoveryFence {
     }
 
     fn remove_locked(&self) -> io::Result<()> {
+        let _writer = inventory_writer(&self.directory)?;
         self.verify_marker()?;
         unlinkat(
             &self.directory,
@@ -391,6 +444,9 @@ impl RecoveryFence {
 }
 
 #[cfg(test)]
+mod inventory_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rustx_execution_protocol::{
@@ -399,15 +455,13 @@ mod tests {
     };
     use std::os::unix::fs::DirBuilderExt as _;
 
-    #[test]
-    fn unpublished_owner_never_fences_an_unrelated_workspace() {
+    pub(super) fn fixture() -> (tempfile::TempDir, File, Admission) {
         let root = tempfile::tempdir().unwrap();
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(root.path().join(DIRECTORY))
             .unwrap();
         let directory = pending_directory(&File::open(root.path()).unwrap()).unwrap();
-        let other = root.path().join("other-workspace");
         let admission = Admission {
             version: PROTOCOL_VERSION,
             server_incarnation: ServerIncarnation::generate(),
@@ -417,6 +471,13 @@ mod tests {
             generation: Generation::new(std::num::NonZeroU64::MIN),
             workspace: root.path().join("owner-workspace"),
         };
+        (root, directory, admission)
+    }
+
+    #[test]
+    fn unpublished_owner_never_fences_an_unrelated_workspace() {
+        let (root, directory, admission) = fixture();
+        let other = root.path().join("other-workspace");
         let name = marker_name(&admission.session);
         let bytes = serde_json::to_vec(&admission).unwrap();
         assert_eq!(

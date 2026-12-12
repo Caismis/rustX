@@ -46,11 +46,11 @@ pub(crate) async fn summary_prefix(
         limit = correction.apply(limit);
     }
     let mut positions = BTreeMap::new();
-    for (index, message) in input.iter().enumerate() {
+    for (index, id) in input.canonical_ids().enumerate() {
         if index % 64 == 0 {
             cancellation_point(cancellation).await?;
         }
-        if let Some(id) = message.canonical_id() {
+        if let Some(id) = id {
             positions.entry(id).or_insert(index);
         }
     }
@@ -92,23 +92,20 @@ pub(crate) async fn summary_prefix(
             "protected Fresh Inbound or current Context begins before any eligible historical source",
         ));
     }
-    let first_new = input.iter().take(max).position(|message| !matches!(
-        message,
-        ModelInputMessage::Derived(derived)
-            if derived.transformations.contains(&crate::model::projected::SemanticTransformation::Summary)
-    ));
-    // Prefer retiring new source when available. A Summary alone can still
-    // need reduction after a smaller primary is selected or a provider
-    // reports overflow.
-    if let Some(first_new) = first_new {
-        min = min.max(first_new + 1);
-    }
+    let mut first_new = None;
     let mut pending = BTreeMap::<String, usize>::new();
     let mut pending_count = 0;
     let mut boundaries = Vec::new();
-    for (i, message) in input.iter().enumerate().take(max) {
+    for (i, message) in input.try_shared_iter().enumerate().take(max) {
+        let message = message.map_err(|e| failure(ContextErrorKind::Internal, &e.to_string()))?;
         if i % 64 == 0 {
             cancellation_point(cancellation).await?;
+        }
+        if first_new.is_none()
+            && !matches!(message.as_ref(), ModelInputMessage::Derived(derived)
+            if derived.transformations.contains(&crate::model::projected::SemanticTransformation::Summary))
+        {
+            first_new = Some(i + 1);
         }
         match message.view() {
             ModelMessageView::Assistant(content) => {
@@ -138,6 +135,12 @@ pub(crate) async fn summary_prefix(
         if n >= min && pending_count == 0 {
             boundaries.push(n);
         }
+    }
+    // Prefer new source when available, while allowing a Summary alone to
+    // be reduced when a smaller primary or provider overflow requires it.
+    if let Some(first_new) = first_new {
+        min = min.max(first_new);
+        boundaries.retain(|&n| n >= min);
     }
     let complete = assemble_context_input(
         input,
@@ -280,12 +283,9 @@ pub(super) fn primary_fit_evidence(
         protected_ids.extend(fresh.message_ids().iter().cloned());
     }
     let mut protected = SelectedModelInput::default();
-    for message in input {
-        if message
-            .canonical_id()
-            .is_some_and(|id| protected_ids.contains(id))
-        {
-            protected.push(message.clone());
+    for (index, id) in input.canonical_ids().enumerate() {
+        if id.is_some_and(|id| protected_ids.contains(id)) {
+            protected.push(input[index].clone());
         }
     }
     for message in constraints.staged_request_context {

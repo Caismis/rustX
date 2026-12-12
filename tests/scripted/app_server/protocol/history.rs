@@ -824,7 +824,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         }).await else { panic!("composed lineage trace") };
         assert_ne!(lineage_page.records.len(), 0);
         assert!(lineage_page.records.iter().all(|record| record.id.strip_prefix("trace:")
-            .and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value >= 1 << 48)));
+            .and_then(|value| value.parse::<u128>().ok()).is_some_and(|value| value >= 1 << 64)));
         let selected_cut = lineage_page.read_cut.clone().unwrap();
         assert_eq!(selected_cut.conversation_id, retry_conversation);
         assert_eq!(

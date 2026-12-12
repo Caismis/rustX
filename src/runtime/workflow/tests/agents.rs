@@ -207,6 +207,60 @@ fn only_the_fail_path_sees_the_error_and_defaults_satisfy_the_node_value() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
+    use crate::runtime::subagent::ipc::{
+        ChildResultStatus, ParentFrame, WireText, read_parent_frame,
+    };
+    let plane = workflow_test_plane(1);
+    let mut child = stage_workflow_child(&plane);
+    let runtime = workflow_runtime(&plane);
+    let context = workflow_test_context(&plane);
+    let (_, cancellation) = workflow_cancellation();
+    let definition = agent(
+        node(&json!({"task":[{"type":"literal","value":"Review: "},
+        {"type":"reference","path":["args","task"]}]})),
+        &[("done", None, "triage.text")],
+    );
+    let program = Arc::new(compile_test(definition).unwrap());
+    let task = format!("{}\r\n🦀  ", "原文".repeat(8192));
+    let expected = format!("Review: {task}");
+    let mut run = tokio::spawn(async move {
+        runtime
+            .run_test_foreground(
+                program,
+                ToolCallId::new("long-agent-task"),
+                context,
+                json!({"task":task}),
+                cancellation,
+            )
+            .await
+    });
+    let frame = tokio::select! {
+        frame = read_parent_frame(&mut child.peer) => frame.unwrap(),
+        result = &mut run => panic!("Agent stopped before delegation: {result:?}"),
+    };
+    let Some(ParentFrame::Delegate(delegate)) = frame else {
+        panic!("expected delegation")
+    };
+    assert!(matches!(delegate.task, WireText::Reference(_)));
+    let owner = plane
+        .registry
+        .all_snapshots()
+        .pop()
+        .unwrap()
+        .child_conversation_id;
+    let blocks = delegate.materialize(&child.root, &owner).await.unwrap();
+    assert!(
+        matches!(blocks.as_slice(), [crate::message::types::UserContentBlock::Text(text)] if text.text == expected)
+    );
+    child
+        .send_result(ChildResultStatus::Succeeded, Some("reviewed"))
+        .await;
+    assert_eq!(run.await.unwrap().unwrap(), json!({"result":"reviewed"}));
+}
+
 /// Runs `definition` with one scripted child answering `result`.
 #[cfg(unix)]
 async fn run(
@@ -237,6 +291,96 @@ async fn run(
     let outcome = task.await.unwrap();
     let events = observations.borrow().clone();
     (outcome, events)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sibling_agents_share_one_budget_across_serial_graph_waves() {
+    let plane = workflow_test_plane(2);
+    let mut alpha = stage_workflow_child(&plane);
+    let runtime = workflow_runtime(&plane);
+    let native = runtime.read_model.clone();
+    let context = workflow_test_context(&plane);
+    let source = parallel_test_program(&["alpha", "zulu"]);
+    let mut policy = WorkflowPolicy::default();
+    policy.run.parallel = 1;
+    policy.run.agent_runs = 1;
+    let program = WorkflowProgram::compile_with_policy(
+        source.id().clone(),
+        source.run_snapshot().document.definition.clone(),
+        policy,
+    )
+    .unwrap();
+    let (_, cancellation) = workflow_cancellation();
+    let task = tokio::spawn(async move {
+        runtime
+            .run_test_foreground(
+                Arc::new(program),
+                ToolCallId::new("serial-agents"),
+                context,
+                json!({"task":"parallel"}),
+                cancellation,
+            )
+            .await
+    });
+    alpha.expect_delegate().await;
+    assert_eq!(native.snapshot().runs[0].agents_consumed, 1);
+    alpha
+        .send_result(
+            crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
+            Some(r#"{"summary":"alpha"}"#),
+        )
+        .await;
+    assert_eq!(
+        task.await.unwrap(),
+        Err(WorkflowRunError::LimitExceeded(WorkflowLimit::Agents))
+    );
+    assert_eq!(plane.registry.all_snapshots().len(), 1);
+    let snapshot = native.snapshot();
+    let run = &snapshot.runs[0];
+    assert_eq!(run.steps_consumed, 2);
+    assert_eq!(run.steps_max, policy.run.steps as usize);
+    assert!(
+        !run.instances
+            .iter()
+            .any(|row| row.node.as_deref() == Some("zulu"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wide_agent_routes_reach_the_child_switch_and_last_exit() {
+    use crate::runtime::subagent::ipc::ChildResultStatus;
+    for count in [32, 33] {
+        let ids = (1..=count)
+            .map(|i| format!("route_{i}"))
+            .collect::<Vec<_>>();
+        let routes = ids
+            .iter()
+            .map(|id| json!({"id":id,"description":id}))
+            .collect::<Vec<_>>();
+        let exits = ids
+            .iter()
+            .map(|id| ("done", Some(WorkflowPort::case(id)), "triage.switch"))
+            .collect::<Vec<_>>();
+        let definition = agent(node(&json!({"routes":routes})), &exits);
+        let compiled = compile_test(definition.clone()).unwrap();
+        assert_eq!(
+            compiled.node_outputs()["block.nodes.triage"]["properties"]["switch"]["enum"],
+            json!(ids)
+        );
+        let last = ids.last().unwrap();
+        let result = json!({"text":"done","switch":last}).to_string();
+        let (outcome, events) = run(definition, ChildResultStatus::Succeeded, Some(&result)).await;
+        assert_eq!(outcome.unwrap(), json!({"result":last}));
+        assert!(events.iter().any(|event| matches!(event,
+            RuntimeEvent::WorkflowBranchSelected { port, .. } if *port == WorkflowPort::case(last))));
+        let missing = agent(node(&json!({"routes":routes})), &exits[..exits.len() - 1]);
+        assert!(matches!(
+            compile_test(missing).unwrap_err().cause(),
+            WorkflowCompileError::InvalidBranch(_)
+        ));
+    }
 }
 
 #[cfg(unix)]
@@ -427,15 +571,18 @@ async fn agent_admit_denies_when_named_profile_entry_permission_denies_without_n
         Some(profile_permissions),
     );
     let (_, cancellation) = workflow_cancellation();
-    let program =
-        Arc::new(compile_test(agent(node(&json!({})), &[("done", None, "triage.text")])).unwrap());
+    let definition = agent(
+        node(&json!({"task":[{"type":"reference","path":["args","task"]}]})),
+        &[("done", None, "triage.text")],
+    );
+    let program = Arc::new(compile_test(definition).unwrap());
     let task = tokio::spawn(async move {
         runtime
             .run_test_foreground(
                 program,
                 ToolCallId::new("agent-profile-deny"),
                 context,
-                json!({"task":"Ship it?"}),
+                json!({"task":"Ship it?".repeat(5000)}),
                 cancellation,
             )
             .await

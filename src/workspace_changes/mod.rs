@@ -25,17 +25,51 @@ pub(crate) struct ChangesStore {
 
 struct Record {
     source: Arc<ClientRecord>,
+    workspace: PathBuf,
     summary: ChangesSummary,
     comparison: tokio::sync::Mutex<()>,
 }
 
+fn valid_paths(summary: &ChangesSummary, workspace: &Path) -> bool {
+    summary.files.iter().all(|file| {
+        let path = Path::new(&file.path);
+        rustx_execution_protocol::is_normalized_absolute_path(path) && path.starts_with(workspace)
+    })
+}
+
 impl ChangesStore {
-    pub(crate) fn summary(&self, attempt: &AttemptId) -> Option<ChangesSummary> {
-        self.records
+    pub(crate) async fn page(&self, attempt: &AttemptId, offset: usize) -> Option<ChangesSummary> {
+        let record = self
+            .records
             .lock()
             .expect("Workspace changes")
             .get(attempt.as_str())
-            .map(|record| record.summary.clone())
+            .cloned()?;
+        if offset == 0 {
+            return Some(record.summary.clone());
+        }
+        if offset >= record.summary.total {
+            return None;
+        }
+        let source = &record.source;
+        let response = source
+            .send(
+                ChangeRequest::Summary {
+                    key: source.key.clone(),
+                    offset,
+                },
+                &cancellation(CancellationSignal::new()),
+            )
+            .await?;
+        let ChangeReply::Summary(Some(page)) = response else {
+            return None;
+        };
+        (page.offset == offset
+            && page.total == record.summary.total
+            && page.added == record.summary.added
+            && page.deleted == record.summary.deleted
+            && valid_paths(&page, &record.workspace))
+        .then_some(page)
     }
 
     pub(crate) async fn comparison(
@@ -52,7 +86,7 @@ impl ChangesStore {
         let Some(record) = record else {
             return Ok(None);
         };
-        if index >= record.summary.files.len() {
+        if index >= record.summary.total {
             return Err("invalid changed file index".to_owned());
         }
         let _comparison = record.comparison.lock().await;
@@ -341,6 +375,7 @@ impl ChangeRecording {
             .wait(
                 || ChangeRequest::Summary {
                     key: source.key.clone(),
+                    offset: 0,
                 },
                 &self.cancellation,
             )
@@ -348,11 +383,7 @@ impl ChangeRecording {
         else {
             return;
         };
-        if summary.files.iter().any(|file| {
-            let path = Path::new(&file.path);
-            !rustx_execution_protocol::is_normalized_absolute_path(path)
-                || !path.starts_with(&self.workspace)
-        }) {
+        if !valid_paths(&summary, &self.workspace) {
             return;
         }
         let _ = self.cancellation.with_active(|| {
@@ -360,6 +391,7 @@ impl ChangeRecording {
                 &self.attempt,
                 Record {
                     source,
+                    workspace: self.workspace.clone(),
                     summary,
                     comparison: tokio::sync::Mutex::new(()),
                 },

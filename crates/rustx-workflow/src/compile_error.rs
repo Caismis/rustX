@@ -6,6 +6,8 @@ use std::fmt;
 pub enum WorkflowCompileError {
     /// Authored field context supplied by the compiler, never inferred from prose.
     At { path: String, cause: Box<Self> },
+    /// The trusted compiler cannot admit this graph or activation proof.
+    Capacity(String),
     /// A required textual field is empty or over its bound.
     InvalidField(String),
     /// A JSON Schema is invalid or not a root object schema.
@@ -32,6 +34,9 @@ impl fmt::Display for WorkflowCompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::At { path, cause } => write!(formatter, "{path}: {cause}"),
+            Self::Capacity(detail) => {
+                write!(formatter, "workflow compiler capacity exceeded: {detail}")
+            }
             Self::InvalidField(detail)
             | Self::InvalidSchema(detail)
             | Self::DanglingReference(detail)

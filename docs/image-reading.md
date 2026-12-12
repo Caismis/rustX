@@ -1,7 +1,8 @@
 # Native image reading and Bash presentation
 
 `read_image` reads a filesystem snapshot into a genuine managed Tool artifact.
-It performs no OCR, model inference, conversion, network access, or upload.
+It performs no OCR, model inference, network access, or upload. It can derive
+an oriented, scaled PNG for the model while retaining the exact source file.
 Session uploads remain mutable Session-owned files; reading one with this Tool
 creates an independent immutable output under the conversation's `ArtifactStore`.
 
@@ -27,25 +28,36 @@ admission owner alongside the frozen model and resource revision.
 
 Input is `{ "path": "screenshot.png" }`. Relative paths use the execution cwd;
 absolute paths must stay within the Session's admitted Client workspace. The
-physical bytes cross the Session's admitted Execution Client, assembled from
-at most four bounded `ReadRange` exchanges under one pinned source stamp — a
-Session without an admitted Client answers `Session execution unavailable`,
-never a Server-local open. Only `.png` (case insensitive) or extensionless
-PNG files are accepted. Both the signature and complete decoding are checked
-Agent-side on the assembled bytes; an extension cannot grant support.
+physical bytes cross the Session's admitted Execution Client in 64 KiB
+`ReadRange` chunks under one pinned source stamp. A Session without an
+admitted Client answers `Session execution unavailable`. Static PNG, JPEG and
+WebP inputs are identified by content. Any file extension must agree. A failed
+conversion leaves the workspace file unchanged and returns no image block.
 
-- Encoded snapshot: at most 256 KiB, enforced by the pinned source stamp: a
-  file stamped over the bound is refused after one range request.
-- Dimensions: at most 4096 pixels per side and 4,194,304 pixels total.
-- Output decode allocation: at most 16 MiB, checked before allocation.
-- Decoder internal allocation budget: 32 MiB using `png::Limits` (the decoder
-  documents this as best effort, excluding caller-owned output buffers).
-- Animated PNG is rejected. JPEG, WebP, GIF and every other format are rejected.
-- A model request retains at most 16 image occurrences (including repeated references).
+The tool admits two concurrent reads before fetching source bytes. Its source
+read budget is 16 MiB per slot. The execution connection refuses larger files
+from the first stamped range. Source dimensions must fit 16,384 pixels per
+side and 16,777,216 pixels overall. These working limits allow a half-size
+decode of a 4000×3000 JPEG and a quarter-size decode of a narrow panorama.
+They apply to this conversion operation. Session file upload is independent.
 
-The decoder validates CRCs and completes the PNG stream, including the end
-marker. Validation and artifact creation consume the same encoded byte vector.
-There is no second read of the source: the pinned stamp authorizes every
+- Sequential grayscale and RGB JPEGs use scaled IDCT before raster allocation.
+  Progressive scans have an additional 32 MiB coefficient budget. Lossless
+  and CMYK JPEGs are unsupported.
+- Large non-interlaced PNGs are sampled by scanline. Interlaced PNG and WebP
+  require a full frame within the normalized raster budget. Animated images
+  are rejected. PNG decoder internals use a best-effort 32 MiB budget.
+- The normalized raster fits 4096 pixels per side, 4,194,304 pixels overall
+  and 16 MiB of decoded pixels. EXIF orientation is applied before encoding.
+  The encoder reduces dimensions until the PNG fits the 256 KiB request
+  carrier. Frozen snapshot validation still enforces all four limits.
+- A suitable PNG needs only one artifact. For conversions, the Tool result's
+  `artifacts` list owns the original file reference and its dimensions. The
+  image block points at the derived PNG. Only that PNG is selected for visual
+  input and measured for context. Retry reuses the frozen bytes.
+
+The conversion worker holds its slot through physical settlement. There is no
+second read of the source. The pinned stamp authorizes every
 later chunk, a mid-fetch replacement conflicts, and a contradictory stamp
 can never publish assembled bytes. Cancellation before dispatch writes no
 request; a cancelled post-dispatch fetch is still awaited to wire settlement
@@ -59,30 +71,39 @@ is independent of subsequent modification or deletion of the original path.
 
 ## Lineage ownership and request budgets
 
-The Conversation carrying a canonical reference owns its immutable bytes. Clone,
-Fork and Branch materialize every managed Image/File reference in the exact
-prepared canonical cut, including retired canonical content, into the new
-Conversation's existing ArtifactStore. The lineage layer allocates destination
-identities and remaps only artifact references before SQLite seeding and catalog
-publication. It copies each distinct artifact once, through settled-writer
-admission, with a 256-artifact / 64 MiB aggregate preparation bound. Failed
-preparation removes its private allocation through Session preparation cleanup;
-failed publication uses the existing discard owner. Independent destinations
-survive source Session deletion. A same-Session Branch owns its own bytes but
-naturally shares its Session's deletion lifetime. Archive reads the resulting
-Conversation-owned references; no source path or cross-Conversation lookup is
-retained. Child Agents start independent canonical input rather than inheriting
+The Session owns the immutable bytes behind a canonical reference. A same-Session
+Branch shares the originals. An independent fork copies each distinct managed
+Image/File in its frozen canonical and projected history once. A temporary
+SQLite index records the remapping and preserves lexical source-ID order.
+Copying verifies each 64 KiB chunk and the complete seal before publication.
+There is no cumulative artifact count or byte limit. Failed preparation
+removes the private allocation and failed publication discards the candidate.
+Independent destinations survive source Session deletion. Child Agents start independent canonical input rather than inheriting
 the parent's image references.
 
-Request projection retains the newest 16 User/Tool image occurrences in message
-and content order. Every older occurrence becomes an opaque textual artifact
-reference for that request. This bounds actual transport blocks, even when one
-artifact is referenced repeatedly. Canonical history remains unchanged. Parallel
-successful reads cannot oversubscribe this budget: projection happens over the
-settled canonical batch, rather than through Tool-time count admission. Initial
-requests, continuations and durable reconstruction apply the same policy from
-the frozen invocation. Retrying retains the same projected input; a new cut can
-select an older artifact again. Text-only requests project every image to text.
+The model's `capabilities.image_budget` table limits the images in one request.
+For example, this TOML declares the defaults for an image-capable route.
+
+```toml
+[models."provider/model".capabilities.image_budget]
+max_images = 50
+max_base64_bytes = 20971520
+max_pixels = 67108864
+max_tokens = 327680
+```
+
+Each omitted setting uses its default. Resolution also caps image tokens at the
+context window less the output allowance and automatic safety margin. Each
+User or Tool occurrence consumes one slot, its padded base64 length, its PNG
+pixel count and its estimated input tokens, even for repeated references.
+The engine scans newest first and stops at the first occurrence that cannot
+fit. It renders that occurrence and all older ones as text with the artifact ID
+and limiting dimension. Text-only routes omit all images without reading them.
+
+Projection runs after parallel reads settle. Canonical history retains every
+reference. The snapshot freezes the effective budget, ordered projected input
+and exact selected PNG bytes. Retries and reconstruction reuse that selection.
+A new request can select an older artifact again.
 
 Context accounting uses that same request projection. Each retained image adds
 `1024 + ceil(width * height / 256)` input tokens to the normal neutral text and

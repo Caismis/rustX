@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use rustx_execution_protocol::DecimalU64;
 use rustx_execution_protocol::process::{
-    BashCaptureResult, BashCaptureState, OperationId, OperationState, ProcessOperationKey,
-    ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin, ProcessStream,
-    SettledDisposition, SettledSnapshot,
+    BashCaptureResult, BashCaptureState, MAX_IMMUTABLE_STDIN_BYTES, MAX_PROCESS_DATA_BYTES,
+    OperationId, OperationState, ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
+    ProcessSpec, ProcessStdin, SettledDisposition, SettledSnapshot,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -27,6 +27,8 @@ use crate::tools::types::{
     ToolInvocation, TruncationState,
 };
 use crate::tools::workspace::Workspace;
+
+mod stdout;
 
 const POLL: Duration = Duration::from_millis(20);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
@@ -117,6 +119,36 @@ impl BashCaptureOwner {
         }
     }
 
+    async fn rollback(&self) {
+        let endpoint = &self.endpoint;
+        let key = &self.key;
+        deliver_cancel(endpoint.clone(), key.clone(), Arc::default()).await;
+        if let Ok(ProcessReply::State {
+            state: OperationState::Settled(snapshot),
+            ..
+        }) = exchange(endpoint, ProcessRequest::Query { key: key.clone() }, None).await
+        {
+            let release = exchange(
+                endpoint,
+                ProcessRequest::ReleaseOutput {
+                    key: key.clone(),
+                    final_sequence: snapshot.final_sequence,
+                },
+                None,
+            )
+            .await;
+            if !matches!(release, Ok(ProcessReply::OutputReleased { .. })) {
+                endpoint.cut_pair_if_open();
+            } else if !self.published.load(Ordering::Acquire)
+                && let Some(discard) = self.discard()
+            {
+                let _ = discard.await;
+            }
+        } else {
+            endpoint.cut_pair_if_open();
+        }
+    }
+
     pub(crate) fn publish(&self) {
         self.published.store(true, Ordering::Release);
     }
@@ -155,7 +187,7 @@ impl PreparedBash {
             environment,
             cancellation,
             true,
-            false,
+            None,
         )
         .await?;
         Ok(Self {
@@ -217,7 +249,7 @@ pub(super) async fn run(
         context.environment,
         &context.cancellation,
         false,
-        context.stdout_capture.is_some(),
+        context.stdout_capture.as_ref(),
     )
     .await
     {
@@ -245,6 +277,24 @@ struct RemoteBash {
     )>,
 }
 
+fn workflow_stdin(
+    workflow: Option<&crate::tools::invocation::WorkflowBashIo<'_>>,
+) -> io::Result<(Option<Vec<u8>>, ProcessStdin)> {
+    let payload = workflow
+        .and_then(|io| io.stdin)
+        .map(|input| rustx_bounded_json::encode_capped_bytes(input, MAX_IMMUTABLE_STDIN_BYTES))
+        .transpose()
+        .map_err(io::Error::other)?;
+    let stdin = match &payload {
+        Some(bytes) => ProcessStdin::Immutable {
+            length: u32::try_from(bytes.len()).map_err(io::Error::other)?,
+            sha256: Sha256::digest(bytes).into(),
+        },
+        None => ProcessStdin::Closed,
+    };
+    Ok((payload, stdin))
+}
+
 impl RemoteBash {
     #[allow(clippy::too_many_arguments)]
     async fn register(
@@ -254,7 +304,7 @@ impl RemoteBash {
         environment: &ToolEnvironment,
         cancellation: &ExecutionCancellation,
         live_output: bool,
-        raw_stdout: bool,
+        workflow: Option<&crate::tools::invocation::WorkflowBashIo<'_>>,
     ) -> io::Result<Self> {
         if cancellation.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -281,6 +331,7 @@ impl RemoteBash {
                 "the admitted Client owns a different workspace root",
             ));
         }
+        let (payload, stdin) = workflow_stdin(workflow)?;
         let key = endpoint.process_key(OperationId::new())?;
         let spec = ProcessSpec {
             cwd: PathBuf::new(),
@@ -296,14 +347,10 @@ impl RemoteBash {
                 .collect(),
             timeout_ms,
             pty: None,
-            stdin: ProcessStdin::Closed,
-            capture: raw_stdout,
-            output_cap: if raw_stdout {
-                u32::try_from(crate::runtime::workflow::MAX_VALUE_BYTES)
-                    .expect("stdout capture bound")
-            } else {
-                0
-            },
+            stdin,
+            capture: workflow.is_some(),
+            // Workflow stdout uses sealed file pages, never the live journal.
+            output_cap: 0,
         };
         spec.validate()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -331,7 +378,18 @@ impl RemoteBash {
             )
             .await?
         {
-            ProcessReply::Registered { .. } => Ok(operation),
+            ProcessReply::Registered { .. } => {
+                if let Some(bytes) = payload
+                    && let Err(error) = operation.stage_stdin(&bytes, cancellation).await
+                {
+                    // No START was sent. Reclaim the registered operation and its
+                    // capture before a Workflow retry can consume another slot.
+                    operation.capture.rollback().await;
+                    operation.cleanup = false;
+                    return Err(error);
+                }
+                Ok(operation)
+            }
             ProcessReply::Refused { reason, .. } => {
                 operation.cleanup = false;
                 Err(io::Error::other(reason))
@@ -346,6 +404,37 @@ impl RemoteBash {
                 "the Execution Client did not register Agent Bash",
             )),
         }
+    }
+
+    /// A failed upload never sends START. The existing registration guard
+    /// cancels and releases the Client's private state on every early return.
+    async fn stage_stdin(
+        &self,
+        payload: &[u8],
+        cancellation: &ExecutionCancellation,
+    ) -> io::Result<()> {
+        let mut offset = 0;
+        for page in payload.chunks(MAX_PROCESS_DATA_BYTES) {
+            let end = offset + u32::try_from(page.len()).map_err(io::Error::other)?;
+            let reply = self
+                .exchange(
+                    ProcessRequest::StageStdin {
+                        key: self.capture.key.clone(),
+                        offset,
+                        delta_base64: base64::engine::general_purpose::STANDARD.encode(page),
+                    },
+                    Some(cancellation),
+                )
+                .await?;
+            if !matches!(reply, ProcessReply::StdinStaged { next_offset, .. } if next_offset == end)
+            {
+                return Err(io::Error::other(
+                    "the Execution Client refused Workflow Code stdin",
+                ));
+            }
+            offset = end;
+        }
+        Ok(())
     }
 
     async fn run(mut self, context: &ToolExecutionContext<'_>) -> ToolExecutionResult {
@@ -390,36 +479,10 @@ impl RemoteBash {
         }
     }
 
-    async fn run_to_settlement(
-        &self,
-        context: &ToolExecutionContext<'_>,
-        settled: &std::sync::atomic::AtomicBool,
-    ) -> io::Result<ToolExecutionResult> {
-        let mut before_start = false;
-        let started = self
-            .exchange(
-                ProcessRequest::Start {
-                    key: self.capture.key.clone(),
-                },
-                Some(&context.cancellation),
-            )
-            .await;
-        let mut state = match started {
-            Ok(ProcessReply::State { state, .. }) => state,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                before_start = true;
-                OperationState::Registered
-            }
-            Ok(_) => {
-                return Err(io::Error::other(
-                    "the Client could not identify the registered operation",
-                ));
-            }
-            Err(error) => return Err(error),
-        };
-        let snapshot = loop {
+    async fn wait_for_settlement(&self, mut state: OperationState) -> io::Result<SettledSnapshot> {
+        loop {
             if let OperationState::Settled(snapshot) = state {
-                break snapshot;
+                return Ok(snapshot);
             }
             tokio::time::sleep(POLL).await;
             state = match self
@@ -438,31 +501,79 @@ impl RemoteBash {
                     ));
                 }
             };
+        }
+    }
+
+    async fn run_to_settlement(
+        &self,
+        context: &ToolExecutionContext<'_>,
+        settled: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<ToolExecutionResult> {
+        let mut before_start = false;
+        let started = self
+            .exchange(
+                ProcessRequest::Start {
+                    key: self.capture.key.clone(),
+                },
+                Some(&context.cancellation),
+            )
+            .await;
+        let state = match started {
+            Ok(ProcessReply::State { state, .. }) => state,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                before_start = true;
+                OperationState::Registered
+            }
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "the Client could not identify the registered operation",
+                ));
+            }
+            Err(error) => return Err(error),
         };
+        let snapshot = self.wait_for_settlement(state).await?;
         settled.store(
             snapshot.physical_settlement_proven,
             std::sync::atomic::Ordering::Release,
         );
         let (mut capture, client_unavailable) = self.collect_capture(&snapshot).await;
-        if let Some(stdout) = &context.stdout_capture
-            && self.receive_raw_stdout(stdout, &snapshot).await.is_err()
+        if let Some(workflow) = &context.stdout_capture {
+            let output = capture.as_ref().map(|capture| capture.output);
+            let result = project(
+                snapshot,
+                capture,
+                before_start,
+                false,
+                &self.capture.key,
+                &context.cancellation,
+            );
+            return Ok(self
+                .deliver_stdout(context, &workflow.stdout, &snapshot, output, result)
+                .await);
+        }
+        let mut discard_after_release = client_unavailable;
+        if let Some(projection) = capture.as_mut()
+            && matches!(
+                projection.output,
+                BashCaptureState::Complete | BashCaptureState::Partial
+            )
         {
-            self.capture.endpoint.cut_pair_if_open();
+            // Once promotion has settled, the Session receipt or the explicit
+            // failure is final. Neither outcome needs a live capture slot.
+            discard_after_release = true;
+            if !snapshot.physical_settlement_proven
+                || self.promote_text(context, projection).await.is_err()
+            {
+                projection.output = BashCaptureState::Unavailable;
+                projection.text_seal = None;
+                projection.total = None;
+                projection.truncated = true;
+            }
         }
         let released = self.release(&snapshot).await;
         if !released {
-            // Release does not rewrite the known business outcome. Retiring
-            // the pair does make the continuation unavailable.
+            // A lost journal receipt cannot invalidate a sealed Session copy.
             self.capture.endpoint.cut_pair_if_open();
-            if let Some(projection) = capture.as_mut() {
-                if projection.output != BashCaptureState::None {
-                    projection.output = BashCaptureState::Unavailable;
-                    projection.total = None;
-                    projection.truncated = true;
-                }
-            } else if self.live_output {
-                capture = Some(unavailable_capture());
-            }
         }
         let result = project(
             snapshot,
@@ -473,18 +584,67 @@ impl RemoteBash {
             &context.cancellation,
         );
         if released
-            && matches!(
-                result.managed_output.as_deref(),
-                Some(ManagedOutputContinuation::Unavailable { .. })
-            )
-            && (client_unavailable || !self.live_output)
+            && snapshot.physical_settlement_proven
+            // A private stage with a failed capture query may still be adopted.
+            // Its handoff owner decides when to discard the readable file.
+            && (discard_after_release
+                || ((!self.live_output || self.capture.published.load(Ordering::Acquire))
+                    && matches!(
+                        result.managed_output.as_deref(),
+                        Some(ManagedOutputContinuation::Unavailable { .. })
+                    )))
             && let Some(discard) = self.capture.discard()
         {
-            // A promotable capture with a failed query is still readable.
-            // The registry decides whether the foreground keeps cleanup ownership.
             let _ = discard.await;
         }
         Ok(result)
+    }
+
+    async fn promote_text(
+        &self,
+        context: &ToolExecutionContext<'_>,
+        projection: &BashCaptureResult,
+    ) -> io::Result<()> {
+        let seal = projection.text_seal.ok_or(io::ErrorKind::InvalidData)?;
+        let complete = projection.output == BashCaptureState::Complete;
+        let owner = self.capture.clone();
+        let store = context.artifacts.clone();
+        let conversation = context.conversation_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = locator(&owner.key);
+            let length = seal.length.get();
+            if store.conversation_id() != &conversation {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if crate::tools::capture::settled(&store, &path, length, seal.sha256, complete)? {
+                return Ok(());
+            }
+            let mut publication = crate::tools::capture::Publication::start(store)?;
+            let mut offset = 0;
+            while offset < length {
+                let deadline = Instant::now() + EXCHANGE_BUDGET;
+                let page = owner.endpoint.sealed_bash_page(
+                    &owner.key,
+                    conversation.as_str(),
+                    offset,
+                    deadline,
+                )?;
+                let end = offset + page.bytes.len() as u64;
+                if page.offset != offset
+                    || page.metadata.size != seal.length
+                    || page.bytes.is_empty()
+                    || end > length
+                    || page.next_offset != (end < length).then_some(end)
+                {
+                    return Err(io::Error::other("discontinuous Bash capture"));
+                }
+                publication.append(&page.bytes)?;
+                offset = end;
+            }
+            publication.finish(&path, Some((length, seal.sha256)), complete)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     async fn collect_capture(
@@ -515,65 +675,6 @@ impl RemoteBash {
             }
             _ => (Some(unavailable_capture()), false),
         }
-    }
-
-    async fn receive_raw_stdout(
-        &self,
-        capture: &crate::tools::output::BoundedStdoutCapture,
-        snapshot: &SettledSnapshot,
-    ) -> io::Result<()> {
-        if snapshot.disposition == SettledDisposition::Known
-            && capture.finish_if_overflowed(snapshot.stdout_total.get())
-        {
-            return Ok(());
-        }
-        let mut cursor = 0;
-        let mut stdout = 0;
-        while cursor < snapshot.final_sequence.get() {
-            match self
-                .exchange(
-                    ProcessRequest::OutputPage {
-                        key: self.capture.key.clone(),
-                        cursor: DecimalU64::new(cursor),
-                        max_bytes: 8192,
-                    },
-                    None,
-                )
-                .await?
-            {
-                ProcessReply::Output {
-                    stream,
-                    offset,
-                    delta_base64,
-                    sequence,
-                    ..
-                } => {
-                    if stream == ProcessStream::Stdout {
-                        if offset.get() != stdout {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "discontinuous Bash stdout",
-                            ));
-                        }
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(delta_base64)
-                            .map_err(io::Error::other)?;
-                        capture.push(&bytes);
-                        stdout += bytes.len() as u64;
-                    }
-                    cursor = sequence.get();
-                }
-                _ => return Err(io::Error::other("Bash stdout could not be read")),
-            }
-        }
-        if cursor == snapshot.final_sequence.get()
-            && stdout == snapshot.stdout_total.get()
-            && !snapshot.stdout_truncated
-            && snapshot.disposition == SettledDisposition::Known
-        {
-            capture.finish();
-        }
-        Ok(())
     }
 
     async fn release(&self, snapshot: &SettledSnapshot) -> bool {
@@ -612,35 +713,7 @@ impl Drop for RemoteBash {
         // fences a late START and waits for Client-owned shutdown on failure.
         let capture = self.capture.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let endpoint = &capture.endpoint;
-                let key = &capture.key;
-                deliver_cancel(endpoint.clone(), key.clone(), Arc::default()).await;
-                if let Ok(ProcessReply::State {
-                    state: OperationState::Settled(snapshot),
-                    ..
-                }) = exchange(endpoint, ProcessRequest::Query { key: key.clone() }, None).await
-                {
-                    let release = exchange(
-                        endpoint,
-                        ProcessRequest::ReleaseOutput {
-                            key: key.clone(),
-                            final_sequence: snapshot.final_sequence,
-                        },
-                        None,
-                    )
-                    .await;
-                    if !matches!(release, Ok(ProcessReply::OutputReleased { .. })) {
-                        endpoint.cut_pair_if_open();
-                    } else if !capture.published.load(Ordering::Acquire)
-                        && let Some(discard) = capture.discard()
-                    {
-                        let _ = discard.await;
-                    }
-                } else {
-                    endpoint.cut_pair_if_open();
-                }
-            });
+            runtime.spawn(async move { capture.rollback().await });
         } else {
             self.capture.endpoint.cut_pair_if_open();
         }
@@ -746,6 +819,7 @@ fn unavailable_capture() -> BashCaptureResult {
         truncated: true,
         total: None,
         output: BashCaptureState::Unavailable,
+        text_seal: None,
         started: true,
         signal: None,
     }
@@ -815,9 +889,9 @@ fn project(
         },
         |capture| capture.output,
     );
-    let diagnostic = "the Client could not retain all Bash output".to_owned();
+    let diagnostic = "Bash output could not be retained in full".to_owned();
     result.managed_output = match output {
-        BashCaptureState::None => None,
+        BashCaptureState::None | BashCaptureState::Stdout { .. } => None,
         BashCaptureState::Complete => Some(ManagedOutputContinuation::Complete { locator: path }),
         BashCaptureState::Partial => Some(ManagedOutputContinuation::Partial {
             locator: path,

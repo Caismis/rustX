@@ -44,12 +44,11 @@ pub(crate) fn assemble_context_input(
             .ok_or_else(|| "request-only carryover has no frozen insertion anchor".to_owned())?
         {
             RequestOnlyInsertionAnchor::AfterCanonical => historical.len(),
-            RequestOnlyInsertionAnchor::BeforeMessage(id) => messages
-                .iter()
-                .position(|message| message.canonical_id() == Some(id))
-                .ok_or_else(|| {
+            RequestOnlyInsertionAnchor::BeforeMessage(id) => {
+                messages.canonical_position(id).ok_or_else(|| {
                     format!("request-only carryover anchor message {id} is absent from the request")
-                })?,
+                })?
+            }
         };
         let item = crate::model::ModelInputMessage::RequestOnly(
             crate::model::RequestOnlyModelContext::UnresolvedOutputCarryover(carryover.clone()),
@@ -199,7 +198,7 @@ impl EstimateCorrection {
 /// The deterministic context engine.
 #[derive(Clone)]
 pub struct ContextEngine {
-    image_input: Option<bool>,
+    image_input: Option<crate::model::images::ImageRequestBudget>,
     artifacts: Option<crate::tools::artifacts::ArtifactStore>,
     media: Option<Arc<crate::model::media::MediaSnapshot>>,
     uploads: Option<Arc<dyn crate::model::uploads::UploadProjectionResolver>>,
@@ -255,10 +254,10 @@ impl ContextEngine {
     pub(crate) fn set_image_projection(
         &mut self,
         artifacts: crate::tools::artifacts::ArtifactStore,
-        enabled: bool,
+        budget: crate::model::images::ImageRequestBudget,
     ) {
         self.artifacts = Some(artifacts);
-        self.image_input = Some(enabled);
+        self.image_input = Some(budget);
         self.media = None;
     }
 

@@ -92,7 +92,6 @@ pub(in crate::sqlite) fn progress_call(
     scope: &ConversationId,
     operation: &rustx_types::runtime::identity::CompactionOperationId,
     reference: &SummaryGenerationRef,
-    remaining_records: &mut usize,
     remaining_bytes: &mut usize,
 ) -> Result<AuxiliaryCallAudit, ConversationStoreError> {
     let call = summary_call(connection, scope, reference)?;
@@ -104,11 +103,6 @@ pub(in crate::sqlite) fn progress_call(
             "compaction progress requires a completed operation-owned Summary with Compaction input",
         ));
     }
-    *remaining_records = remaining_records.checked_sub(1).ok_or_else(|| {
-        ConversationStoreError::ResourceBoundExceeded(
-            "compaction progress calls exceed bound".into(),
-        )
-    })?;
     *remaining_bytes -= bounded_encoded_len(&call, *remaining_bytes)?;
     Ok(call)
 }

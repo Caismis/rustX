@@ -112,7 +112,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "hold the committed configuration".to_owned(),
+                            task: "hold the committed configuration".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-busy-subagent"),
@@ -179,6 +179,7 @@ async fn subagent_settlement_commits_the_current_staged_configuration() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("done".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source("done")),
                 diagnostic: None,
             },
         ),

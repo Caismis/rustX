@@ -1,5 +1,6 @@
 //! Immutable request-preparation media resources. Pure materialization is shared
 //! by hypothetical context prices and the final frozen provider-neutral request.
+use super::images::ImageRequestBudget;
 use crate::message::types::{MessageBlock, UserContentBlock};
 use crate::model::uploads::{UploadProjection, UploadProjectionResolver};
 use crate::model::{
@@ -10,7 +11,9 @@ use crate::runtime::{
     CancellationSignal,
     identity::{ArtifactId, ConversationId},
 };
-use crate::tools::{artifacts::ArtifactStore, types::ToolResultContent};
+use crate::tools::artifacts::ArtifactStore;
+#[cfg(test)]
+use crate::tools::types::ToolResultContent;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Scoped to one logical generation (or idle compaction operation), never history.
@@ -18,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct MediaSnapshot {
     uploads: UploadProjection,
     images: super::images::ResolvedImages,
-    enabled: Option<bool>,
+    budget: Option<ImageRequestBudget>,
     conversation: Option<ConversationId>,
 }
 
@@ -32,97 +35,37 @@ pub(crate) fn check_cancelled(signal: &CancellationSignal) -> Result<(), String>
 fn image_ids<'a>(
     messages: impl IntoIterator<Item = &'a ModelInputMessage>,
 ) -> BTreeSet<ArtifactId> {
-    let mut ids = BTreeSet::new();
-    for message in messages {
-        match message.view() {
-            ModelMessageView::User(content) => {
-                for block in content {
-                    if let UserContentBlock::Image(image) = block {
-                        ids.insert(image.artifact_id.clone());
-                    }
-                }
-            }
-            ModelMessageView::Tool(_, result) => {
-                for block in &result.content {
-                    if let ToolResultContent::Image(image) = block {
-                        ids.insert(image.artifact_id.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    ids
-}
-// A fixed occurrence frontier, including duplicates, implements the exact
-// reverse image-budget rule without copying any User/Tool message body.
-fn newest_image_ids<'a>(
-    messages: impl IntoIterator<Item = &'a ModelInputMessage>,
-) -> BTreeSet<ArtifactId> {
-    let mut newest = std::collections::VecDeque::with_capacity(16);
-    let mut remember = |id: &ArtifactId| {
-        if newest.len() == 16 {
-            newest.pop_front();
-        }
-        newest.push_back(id.clone());
-    };
-    for message in messages {
-        match message.view() {
-            ModelMessageView::User(content) => {
-                for block in content {
-                    if let UserContentBlock::Image(image) = block {
-                        remember(&image.artifact_id);
-                    }
-                }
-            }
-            ModelMessageView::Tool(_, result) => {
-                for block in &result.content {
-                    if let ToolResultContent::Image(image) = block {
-                        remember(&image.artifact_id);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    newest.into_iter().collect()
+    messages
+        .into_iter()
+        .flat_map(super::images::image_ids)
+        .cloned()
+        .collect()
 }
 impl MediaSnapshot {
-    /// Capture the union needed by historical-only and complete primary views.
-    /// Prefix deletion cannot promote an omitted image: its newer sixteen
-    /// occurrences also survive. Fixed core inputs keep their surviving order.
-    /// Upload rendering is message-local. Neither pure transform resamples I/O.
+    /// Keep each newest suffix and its first non-fitting candidate so pure
+    /// suffix pricing can reproduce the precise omission reason without I/O.
     pub(crate) fn capture<'a, H, C>(
         previous: Option<&Self>,
         historical: H,
         complete: C,
         artifacts: Option<&ArtifactStore>,
-        enabled: Option<bool>,
+        budget: Option<ImageRequestBudget>,
         owner: Option<&dyn UploadProjectionResolver>,
         signal: &CancellationSignal,
     ) -> Result<Self, String>
     where
         H: Clone + IntoIterator<Item = &'a ModelInputMessage>,
         C: Clone + IntoIterator<Item = &'a ModelInputMessage>,
-        H::IntoIter: ExactSizeIterator,
-        C::IntoIter: ExactSizeIterator,
+        H::IntoIter: DoubleEndedIterator,
+        C::IntoIter: DoubleEndedIterator,
     {
         check_cancelled(signal)?;
-        if historical
-            .clone()
-            .into_iter()
-            .len()
-            .max(complete.clone().into_iter().len())
-            > 8192
-        {
-            return Err("media input exceeds item budget".into());
-        }
         let conversation = artifacts.map(|store| store.conversation_id().clone());
-        if previous.is_some_and(|p| p.conversation != conversation || p.enabled != enabled) {
+        if previous.is_some_and(|p| p.conversation != conversation || p.budget != budget) {
             return Err("media snapshot ownership changed".into());
         }
         let mut snapshot = previous.cloned().unwrap_or_default();
-        snapshot.enabled = enabled;
+        snapshot.budget = budget;
         snapshot.conversation = conversation;
         snapshot.capture_uploads(historical.clone(), complete.clone(), owner, signal)?;
         check_cancelled(signal)?;
@@ -132,23 +75,14 @@ impl MediaSnapshot {
         snapshot.validate_render_budget(complete.clone())?;
         snapshot.uploads.validate(complete.clone())?;
         check_cancelled(signal)?;
-        let mut required_images = BTreeSet::new();
-        if enabled == Some(true) {
-            // Upload rendering preserves every User image and its order. The
-            // image transform retains exactly the newest sixteen User/Tool
-            // occurrences; its resource set needs no rendered history copy.
-            required_images.extend(newest_image_ids(historical));
-            check_cancelled(signal)?;
-            required_images.extend(newest_image_ids(complete));
-        }
-        check_cancelled(signal)?;
-        if required_images.len() > 32 {
-            return Err("media snapshot exceeds image union budget".into());
-        }
-        snapshot.images.retain(|id, _| required_images.contains(id));
-        for id in required_images {
-            check_cancelled(signal)?;
-            if let std::collections::btree_map::Entry::Vacant(image) = snapshot.images.entry(id) {
+        if let Some(budget) = budget {
+            let mut required = BTreeSet::new();
+            let mut lookup = |id: &ArtifactId| {
+                check_cancelled(signal)?;
+                required.insert(id.clone());
+                if let Some(image) = snapshot.images.get(id) {
+                    return Ok(image.clone());
+                }
                 #[cfg(test)]
                 WORK.with(|work| {
                     let mut value = work.get();
@@ -157,11 +91,16 @@ impl MediaSnapshot {
                 });
                 let bytes = artifacts
                     .ok_or("image artifact owner unavailable")?
-                    .read_bounded(image.key())
+                    .read_bounded(id)
                     .map_err(|e| e.to_string())?;
                 check_cancelled(signal)?;
-                image.insert(super::images::FrozenImage::new(bytes)?);
-            }
+                let image = super::images::FrozenImage::new(bytes)?;
+                snapshot.images.insert(id.clone(), image.clone());
+                Ok(image)
+            };
+            budget.select(historical, &mut lookup)?;
+            budget.select(complete, &mut lookup)?;
+            snapshot.images.retain(|id, _| required.contains(id));
         }
         check_cancelled(signal)?;
         Ok(snapshot)
@@ -180,10 +119,7 @@ impl MediaSnapshot {
             if let ModelMessageView::User(content) = message.view() {
                 for block in content {
                     if let UserContentBlock::UploadedFile(file) = block {
-                        needed.insert(file.clone());
-                        if needed.len() > 1024 {
-                            return Err("media upload references exceed item budget".into());
-                        }
+                        needed.insert(file);
                     }
                 }
             }
@@ -197,7 +133,11 @@ impl MediaSnapshot {
             .iter()
             .map(|file| file.file.clone())
             .collect();
-        let missing: BTreeSet<_> = needed.difference(&existing).cloned().collect();
+        let missing: BTreeSet<_> = needed
+            .into_iter()
+            .filter(|file| !existing.contains(*file))
+            .cloned()
+            .collect();
         if !missing.is_empty() {
             let owner = owner.ok_or("unresolved Session upload")?;
             // Pass only newly needed real references to the same Session owner.
@@ -308,14 +248,11 @@ impl MediaSnapshot {
         historical: &super::SelectedModelInput,
         complete: &super::SelectedModelInput,
         artifacts: Option<&ArtifactStore>,
-        enabled: Option<bool>,
+        budget: Option<ImageRequestBudget>,
         owner: Option<&dyn UploadProjectionResolver>,
         signal: &CancellationSignal,
     ) -> Result<Self, String> {
         check_cancelled(signal)?;
-        if historical.len().max(complete.len()) > 8192 {
-            return Err("media input exceeds item budget".into());
-        }
         let historical_ranks = historical.media_indices();
         let complete_ranks = complete.media_indices();
         Self::capture(
@@ -323,7 +260,7 @@ impl MediaSnapshot {
             historical_ranks.iter().map(|index| &historical[*index]),
             complete_ranks.iter().map(|index| &complete[*index]),
             artifacts,
-            enabled,
+            budget,
             owner,
             signal,
         )
@@ -361,37 +298,30 @@ impl MediaSnapshot {
         messages: &super::SelectedModelInput,
     ) -> Result<super::images::ResolvedImages, String> {
         let ranks = messages.media_indices();
-        let mut count = 0usize;
-        for message in ranks.iter().map(|index| &messages[*index]) {
-            count += match message.view() {
-                ModelMessageView::User(content) => content
-                    .iter()
-                    .filter(|block| matches!(block, UserContentBlock::Image(_)))
-                    .count(),
-                ModelMessageView::Tool(_, result) => result
-                    .content
-                    .iter()
-                    .filter(|block| matches!(block, ToolResultContent::Image(_)))
-                    .count(),
-                _ => 0,
-            };
-        }
-        if count > 16 {
-            return Err("request exceeds the 16-image limit".into());
-        }
-        image_ids(ranks.iter().map(|index| &messages[*index]))
+        self.selected_bindings(ranks.iter().map(|index| &messages[*index]))
+    }
+    fn selected_bindings<'a, I>(&self, messages: I) -> Result<super::images::ResolvedImages, String>
+    where
+        I: Clone + IntoIterator<Item = &'a ModelInputMessage>,
+        I::IntoIter: DoubleEndedIterator,
+    {
+        let images = image_ids(messages.clone())
             .into_iter()
             .map(|id| {
                 self.images
                     .get(&id)
                     .cloned()
                     .map(|bytes| (id, bytes))
-                    .ok_or_else(|| "image is outside frozen media resources".into())
+                    .ok_or_else(|| "image is outside frozen media resources".to_owned())
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        if let Some(budget) = self.budget {
+            budget.validate(messages, &images)?;
+        }
+        Ok(images)
     }
     pub(crate) fn image_cost_input(&self, messages: &super::SelectedModelInput) -> u64 {
-        if self.enabled.is_none() {
+        if self.budget.is_none() {
             return 0;
         }
         image_cost_input(messages, |id| {
@@ -445,8 +375,14 @@ impl MediaSnapshot {
         }
         mark_transformed(messages, originals, SemanticTransformation::UploadRendering);
         let mut originals = BTreeMap::new();
-        if let Some(enabled) = self.enabled {
-            super::images::project_with_changes(messages, enabled, |index, before| {
+        if let Some(budget) = self.budget {
+            let selection = budget.select(messages.iter(), |id| {
+                self.images
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| "image is outside frozen media resources".to_owned())
+            })?;
+            super::images::project_with_changes(messages, selection, |index, before| {
                 changed.insert(index);
                 match self.original_source(
                     ranks.map_or(index, |ranks| ranks[index]),
@@ -465,14 +401,6 @@ impl MediaSnapshot {
             return Err(error);
         }
         mark_transformed(messages, originals, SemanticTransformation::ImageDowngrade);
-        // Never price a newly introduced/unfrozen reference as zero cost.
-        if self.enabled.is_some()
-            && image_ids(messages.iter())
-                .iter()
-                .any(|id| !self.images.contains_key(id))
-        {
-            return Err("image is outside frozen media resources".into());
-        }
         #[cfg(test)]
         WORK.with(|work| {
             let mut current = work.get();
@@ -518,23 +446,11 @@ impl MediaSnapshot {
         &self,
         messages: &[ModelInputMessage],
     ) -> Result<super::images::ResolvedImages, String> {
-        if super::images::image_count(messages) > 16 {
-            return Err("request exceeds the 16-image limit".into());
-        }
-        image_ids(messages)
-            .into_iter()
-            .map(|id| {
-                self.images
-                    .get(&id)
-                    .cloned()
-                    .map(|bytes| (id, bytes))
-                    .ok_or("image is outside frozen media resources".into())
-            })
-            .collect()
+        self.selected_bindings(messages)
     }
     #[cfg(test)]
     pub(crate) fn image_cost(&self, messages: &[ModelInputMessage]) -> u64 {
-        if self.enabled.is_none() {
+        if self.budget.is_none() {
             return 0;
         }
         image_cost(messages, |id| {
@@ -589,27 +505,12 @@ fn image_cost_iter<'a>(
     messages: impl IntoIterator<Item = &'a ModelInputMessage>,
     mut cost: impl FnMut(&ArtifactId) -> Option<u64>,
 ) -> u64 {
-    let mut total = 0u64;
-    for message in messages {
-        match message.view() {
-            ModelMessageView::User(content) => {
-                for block in content {
-                    if let UserContentBlock::Image(image) = block {
-                        total = total.saturating_add(cost(&image.artifact_id).unwrap_or(u64::MAX));
-                    }
-                }
-            }
-            ModelMessageView::Tool(_, result) => {
-                for block in &result.content {
-                    if let ToolResultContent::Image(image) = block {
-                        total = total.saturating_add(cost(&image.artifact_id).unwrap_or(u64::MAX));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    total
+    messages
+        .into_iter()
+        .flat_map(super::images::image_ids)
+        .fold(0u64, |total, id| {
+            total.saturating_add(cost(id).unwrap_or(u64::MAX))
+        })
 }
 
 #[cfg(test)]
@@ -742,6 +643,36 @@ mod tests {
             name: "file&.txt".into(),
         })
     }
+    #[test]
+    fn distinct_uploads_cross_1024_and_reuse_the_frozen_projection() {
+        let owner = Uploads {
+            calls: Arc::new(AtomicUsize::new(0)),
+            signal: None,
+            path: "/session/file.txt".into(),
+        };
+        let history: Vec<_> = (0..1025)
+            .map(|n| {
+                user(
+                    n,
+                    vec![UserContentBlock::UploadedFile(UploadedFileRef {
+                        batch_id: format!("batch-{n}"),
+                        name: "file.txt".into(),
+                    })],
+                )
+            })
+            .collect();
+        let signal = CancellationSignal::new();
+        let first =
+            MediaSnapshot::capture(None, &history, &history, None, None, Some(&owner), &signal)
+                .unwrap();
+        assert_eq!(first.uploads.files.len(), 1025);
+        let suffix = &history[1000..];
+        let second =
+            MediaSnapshot::capture(Some(&first), suffix, suffix, None, None, None, &signal)
+                .unwrap();
+        assert_eq!(second.uploads.files.len(), 25);
+        assert_eq!(owner.calls.load(Ordering::SeqCst), 1);
+    }
     #[tokio::test]
     #[allow(
         clippy::too_many_lines,
@@ -779,19 +710,27 @@ mod tests {
             path: "/session/file&.txt".into(),
         };
         for enabled in [true, false] {
+            let budget = if enabled {
+                ImageRequestBudget {
+                    max_images: 17,
+                    ..Default::default()
+                }
+            } else {
+                ImageRequestBudget::TEXT_ONLY
+            };
             take_work();
             let snapshot = MediaSnapshot::capture(
                 None,
                 &history,
                 &complete,
                 Some(&artifacts),
-                Some(enabled),
+                Some(budget),
                 Some(&owner),
                 &CancellationSignal::new(),
             )
             .unwrap();
             let captured = take_work();
-            assert_eq!(captured.reads, if enabled { 16 } else { 0 });
+            assert_eq!(captured.reads, if enabled { 17 } else { 0 });
             assert_eq!(captured.resolutions, 1);
             let frozen_calls = calls.load(Ordering::SeqCst);
             let mut previous = u64::MAX;
@@ -803,11 +742,11 @@ mod tests {
                     }
                     let mut oracle = input.clone();
                     owner.resolve(&oracle).unwrap().apply(&mut oracle).unwrap();
-                    super::super::images::project(&mut oracle, enabled);
-                    let images = super::super::images::resolve(&oracle, |id| {
-                        artifacts.read_bounded(id).map_err(|e| e.to_string())
-                    })
-                    .unwrap();
+                    let images =
+                        super::super::images::resolve_and_project(&mut oracle, budget, |id| {
+                            artifacts.read_bounded(id).map_err(|e| e.to_string())
+                        })
+                        .unwrap();
                     let costs: BTreeMap<_, _> = images
                         .iter()
                         .map(|(id, b)| {
@@ -857,7 +796,7 @@ mod tests {
                 &history,
                 &complete,
                 Some(&artifacts),
-                Some(enabled),
+                Some(budget),
                 Some(&owner),
                 &CancellationSignal::new(),
             )
@@ -949,7 +888,7 @@ mod tests {
             Arc::new(DefaultTokenEstimator),
         )
         .unwrap();
-        engine.set_image_projection(artifacts.clone(), true);
+        engine.set_image_projection(artifacts.clone(), ImageRequestBudget::default());
         engine.set_upload_resolver(owner.clone());
         engine
             .prepare_media(&input, &input, &CancellationSignal::new())
@@ -977,7 +916,7 @@ mod tests {
             })),
         )
         .unwrap();
-        arbitrary.set_image_projection(artifacts, true);
+        arbitrary.set_image_projection(artifacts, ImageRequestBudget::default());
         arbitrary.set_upload_resolver(owner);
         arbitrary
             .prepare_media(&input, &input, &CancellationSignal::new())
@@ -996,7 +935,7 @@ mod tests {
                 &missing,
                 &missing,
                 Some(&artifacts),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 None,
                 &CancellationSignal::new()
             )
@@ -1012,7 +951,7 @@ mod tests {
                 &corrupt,
                 &corrupt,
                 Some(&artifacts),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 None,
                 &CancellationSignal::new()
             )
@@ -1025,7 +964,7 @@ mod tests {
                 &input,
                 &input,
                 Some(&artifacts),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 None,
                 &CancellationSignal::new()
             )
@@ -1048,7 +987,7 @@ mod tests {
                     &many,
                     &many,
                     Some(&artifacts),
-                    Some(true),
+                    Some(ImageRequestBudget::default()),
                     Some(&owner),
                     &CancellationSignal::new()
                 )
@@ -1077,7 +1016,7 @@ mod tests {
                 &input,
                 &input,
                 Some(&artifacts),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 Some(&owner),
                 &signal
             )
@@ -1100,7 +1039,7 @@ mod tests {
             &input,
             &input,
             Some(&artifacts),
-            Some(true),
+            Some(ImageRequestBudget::default()),
             None,
             &CancellationSignal::new(),
         )
@@ -1122,7 +1061,7 @@ mod tests {
             &input,
             &input,
             Some(&artifacts),
-            Some(true),
+            Some(ImageRequestBudget::default()),
             None,
             &CancellationSignal::new(),
         )
@@ -1135,7 +1074,7 @@ mod tests {
                 &input,
                 &input,
                 Some(&artifacts),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 None,
                 &CancellationSignal::new()
             )
@@ -1149,7 +1088,7 @@ mod tests {
                 &input,
                 &input,
                 Some(&foreign),
-                Some(true),
+                Some(ImageRequestBudget::default()),
                 None,
                 &CancellationSignal::new()
             )
@@ -1167,7 +1106,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let artifacts = ArtifactStore::new(ConversationId::generate(), root.path()).unwrap();
         let id = artifacts.put_bounded(&png()).unwrap();
-        let history: Vec<_> = (0..17)
+        let history: Vec<_> = (0..20)
             .map(|n| {
                 let mut result =
                     crate::scripted_suites::support::fake::success_result(&"text".repeat(10_000));
@@ -1193,13 +1132,21 @@ mod tests {
             })
             .collect();
         for enabled in [true, false] {
+            let budget = if enabled {
+                ImageRequestBudget {
+                    max_images: 17,
+                    ..Default::default()
+                }
+            } else {
+                ImageRequestBudget::TEXT_ONLY
+            };
             take_work();
             let snapshot = MediaSnapshot::capture(
                 None,
                 &history,
                 &history,
                 Some(&artifacts),
-                Some(enabled),
+                Some(budget),
                 None,
                 &CancellationSignal::new(),
             )
@@ -1208,8 +1155,7 @@ mod tests {
             let mut previous = u64::MAX;
             for boundary in 0..=history.len() {
                 let mut oracle = history[boundary..].to_vec();
-                crate::model::images::project(&mut oracle, enabled);
-                let images = crate::model::images::resolve(&oracle, |id| {
+                let images = crate::model::images::resolve_and_project(&mut oracle, budget, |id| {
                     artifacts.read_bounded(id).map_err(|e| e.to_string())
                 })
                 .unwrap();

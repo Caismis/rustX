@@ -55,7 +55,7 @@ export function ModelPicker({ state, close, chosen }: { state: ModelPickerState;
  if (event.nativeEvent.isComposing) return;
  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
  if (rows.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); setActive(rows[(index + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length].key); }
- if (event.key === 'Enter') { event.preventDefault(); if (rows[index]) void select(rows[index]); }
+ if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); if (rows[index]) void select(rows[index]); }
  }}>
  <TextInput unstyled autoFocus className="block w-full p-[8px] border-0 outline-none bg-transparent [color:var(--dsw-alias-label-primary)] text-[13px] placeholder:[color:var(--dsw-alias-label-tertiary)] focus-visible:outline-none" aria-label={tx('agent:model-picker.search')} placeholder={tx('agent:model-picker.search')} value={query} onChange={event => { setQuery(event.target.value); setActive(undefined); }} role="combobox" aria-expanded="true" aria-controls="composer-models" aria-activedescendant={rows[index] ? `composer-model-${index}` : undefined}/>
  <div id="composer-models" role="listbox" aria-label={tx('agent:model-select.model')} className="relative max-h-[min(320px,40vh)] overflow-y-auto overscroll-contain">
@@ -67,6 +67,7 @@ export function ModelPicker({ state, close, chosen }: { state: ModelPickerState;
  {!rows.length && <p role="status">{tx(state.loading ? 'agent:model-select.reading-native-models' : 'agent:model-picker.empty')}</p>}
  </div>
  {!state.loading && stale && <p role="status">{tx('agent:model-select.effort')}{' '}{state.profile} {tx('agent:model-select.is-unavailable-for')}{' '}{state.current} {tx('agent:model-select.in-this-workspace')}</p>}
+ {state.choices.filter(choice => choice.nextProfiles).map(choice => <button key={choice.id} type="button" disabled={state.loading || pending} onClick={() => void choice.nextProfiles!()}>{tx('common:activity.show-more')} · {choice.id}</button>)}
  {state.nextPage && <button type="button" disabled={state.loading || pending} onClick={() => void state.nextPage!()}>{tx('common:activity.show-more')}</button>}
  {state.error && <p role="alert">{state.error}</p>}
  </div>;

@@ -399,7 +399,7 @@ pub struct AgentExecution<'a> {
     pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
     /// One consumable authorization owned by the current Human request.
     /// Foreground Goal Tools borrow it to consume only after create commits.
-    goal_creation_authorization: std::sync::Mutex<Option<crate::goal::GoalOrigin>>,
+    goal_creation_authorization: std::sync::Mutex<Option<crate::goal::GoalCreationAuthorization>>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,
     /// The attempt-local marker installed after one complete canonical
     /// `ToolResult` batch settles, together with the durable transcript

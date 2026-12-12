@@ -9,7 +9,7 @@ import { viewId } from '../src/app/workflows/ui/editor/selection';
 import { codeDocument } from './workflow-code-document';
 import { statusSource } from './workflow-fixtures';
 import { WorkflowAnalysisSession } from '../src/app/workflows/document/analysis';
-import type { WorkflowAnalysisReport } from '../../protocol/app-server/v89';
+import type { WorkflowAnalysisReport } from '../../protocol/app-server/v90';
 import { blockAt, type BlockPath, type NodeDefinition, type WorkflowDocument } from '../src/app/workflows/document/model';
 import { chooseCossOption } from './coss-select';
 

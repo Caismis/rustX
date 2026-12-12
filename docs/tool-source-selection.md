@@ -108,6 +108,7 @@ JavaScript computation and the following host APIs.
 | `await api({source, query?, cursor?})` | Lists Tool names, descriptions and `{source, tool}` references for that source. `query` is a case-insensitive substring match on name or description. Continue with the same source and query. |
 | `await api({source, tool})` | Returns the exact Tool declaration with `inputSchema` and `outputSchema` when the peer provides one. |
 | `await tools.call({source, tool}, args)` | Calls a granted Tool with an arguments object. A typed result includes `status`, `settlement` and `projection`. A `complete` projection includes `content` and any `structuredContent`. Each call uses native validation, approval, scheduling, cancellation and observation. |
+| `await tools.readResult({artifact_id, byte_offset?})` | Reads up to 64 KiB of UTF-8 JSON from an original returned during this script. Start at zero, append each page's `text`, and follow `next_byte_offset` until it is null. |
 | `text(value)` or `return value` | Emits a selected JSON-compatible value to the Agent. An undefined return emits nothing. |
 | `image({artifact_id, alt?})` | Emits a managed image from a Tool result produced in this script. |
 
@@ -119,10 +120,12 @@ return { name: declaration.name, status: result.status, data: result.structuredC
 ```
 
 Catalog cursors are opaque and scoped to the issuing directory or query.
-Pages target 256 KiB, subject to the 1 MiB bridge frame limit. If a Tool result
-cannot fit in its reply frame, it reports `projection: "programmatic_result_too_large"`
-and includes `managedOutput` when the Execution Client saves its text or
-structured content. Settled Tool failures are represented by their typed status.
+Catalog pages target 256 KiB within the 1 MiB bridge frame limit. A result
+outside the inline window returns `projection: "referenced"`. Pass
+`result.original.artifact_id` to `tools.readResult` for the ordered MCP response,
+including `structuredContent` and every content block. An optional
+`managedOutput` references the separately normalized text. Settled Tool failures
+retain their typed status.
 A bridge rejection carries a bounded error with `code` and `message`. Await
 calls before returning. Use `Promise.all` for up to four pending Tool calls.
 Each script is limited to 256

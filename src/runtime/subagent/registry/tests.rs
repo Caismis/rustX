@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use super::super::SubagentTerminalState;
 use super::super::catalog::SubagentExecutionDeadline;
-use super::super::ipc::DelegationFrame;
 use super::super::ipc::{ChildFrame, ChildResultStatus, ParentFrame, ResultFrame};
+use super::super::ipc::{DelegationFrame, WireText};
 use super::super::process::StagedChild;
 use super::*;
 use crate::capabilities::selection::AgentToolSelection;
@@ -188,6 +188,7 @@ impl ScriptedChild {
             &ChildFrame::Result(ResultFrame {
                 status,
                 content: content.map(str::to_owned),
+                report: content.map(crate::runtime::subagent::report::fixture_source),
                 diagnostic: None,
             }),
         )
@@ -277,7 +278,7 @@ fn spec(task: &str) -> SubagentStartSpec {
         },
         admission: crate::runtime::subagent::ActivationAdmission {
             attachments: Vec::new(),
-            task: task.to_owned(),
+            task: task.into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 tool_call_id: ToolCallId::new("call-1"),

@@ -49,7 +49,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<ReadInput>(
         TOOL_ID,
         NAME,
-        "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+        "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
         policy,
     )
 }
@@ -87,7 +87,12 @@ async fn run_read(
         Ok(input) => input,
         Err(error) => return failed_result(error),
     };
-    let target = match interpret_file_path(context.workspace.root(), &input.path) {
+    if let Some(id) = input.artifact_id {
+        let offset = input.byte_offset.unwrap_or(0);
+        return read_artifact(id, input.artifact_version, offset, context).await;
+    }
+    let path = input.path.as_deref().expect("validated path source");
+    let target = match interpret_file_path(context.workspace.root(), path) {
         Ok(target) => target,
         Err(error) => return failed_result(error),
     };
@@ -105,10 +110,12 @@ async fn run_read(
     if context.cancellation.is_cancelled() {
         return cancelled_result(context.cancellation.reason());
     }
-    // There is no Server-local read path: the Session's admitted
-    // Execution Client is the only physical reader, reached through the
-    // non-owning route composition bound to this workspace. An unbound
-    // route is an honest refusal, never a fallback.
+    let continuation = crate::tools::managed_import::locator_at(&target).is_some()
+        || crate::tools::native::bash_operation_at(&target).is_some();
+    if continuation && let Some(result) = read_published(&target, &input, context).await {
+        return result;
+    }
+    // Workspace files, live Bash output and Hosted Saves are Client-owned.
     let Some(scope) = context.workspace.execution_scope().cloned() else {
         return failed_result("Session execution unavailable: no admitted Execution Client");
     };
@@ -123,16 +130,10 @@ async fn run_read(
             return failed_result("saved output is unavailable for this Conversation");
         };
         if let Some(offset) = input.byte_offset {
-            return match scope
+            let range = scope
                 .read_saved_output_range(locator, conversation, offset, &context.cancellation)
-                .await
-            {
-                Ok(range) => project_saved_bytes(&range),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                    cancelled_result(context.cancellation.reason())
-                }
-                Err(error) => failed_result(read_failure(&target, None, &error)),
-            };
+                .await;
+            return project_range(range, &target, context);
         }
         scope
             .read_saved_output(
@@ -143,8 +144,16 @@ async fn run_read(
                 &context.cancellation,
             )
             .await
-    } else if input.byte_offset.is_some() {
-        return failed_result("byte_offset requires a saved output locator");
+    } else if let Some(offset) = input.byte_offset {
+        if continuation || format.is_some() {
+            return failed_result(
+                "byte_offset requires workspace text, a settled output or an artifact",
+            );
+        }
+        let range = scope
+            .read_workspace_text_range(&target, offset, &context.cancellation)
+            .await;
+        return project_range(range, &target, context);
     } else if let Some(operation) = crate::tools::native::bash_operation_at(&target) {
         scope
             .read_bash_output(
@@ -171,29 +180,133 @@ async fn run_read(
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
             return cancelled_result(context.cancellation.reason());
         }
-        Err(error) => return failed_result(read_failure(&target, format, &error)),
+        Err(error) => {
+            // The first lookup may have raced promotion and physical discard.
+            if continuation && let Some(result) = read_published(&target, &input, context).await {
+                return result;
+            }
+            return failed_result(read_failure(&target, format, &error));
+        }
     };
     project_page(&page, &input)
 }
 
-fn project_saved_bytes(page: &rustx_execution_server::RangeRead) -> ToolExecutionResult {
-    let text = match std::str::from_utf8(&page.bytes) {
+async fn read_artifact(
+    id: String,
+    expected_version: Option<String>,
+    offset: u64,
+    context: &ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    if context.cancellation.is_cancelled() {
+        return cancelled_result(context.cancellation.reason());
+    }
+    let store = context.artifacts.clone();
+    let conversation = context.conversation_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        use base64::Engine as _;
+        let id = crate::runtime::ArtifactId::new(id);
+        let Ok(file) =
+            crate::tools::ArtifactStore::open_owned_reader(store.root(), &conversation, &id)
+        else {
+            return failed_result("artifact unavailable for this conversation");
+        };
+        let version = file.version();
+        if expected_version.is_some_and(|expected| expected != version) {
+            return failed_result("artifact version changed");
+        }
+        // Leave room for the metadata inside the native text projection.
+        let limit = (NATIVE_FILE_TOOL_MAX_BYTES - 512) / 4 * 3;
+        let Ok(bytes) = file.read_range(offset, limit) else {
+            return failed_result("artifact range unavailable or corrupt");
+        };
+        let end = offset + bytes.len() as u64;
+        success_text(
+            serde_json::json!({
+                "artifact_version": version, "bytes": file.len, "byte_offset": offset,
+                "next_byte_offset": (end < file.len).then_some(end), "eof": end == file.len,
+                "base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            })
+            .to_string(),
+            None,
+        )
+    })
+    .await;
+    if context.cancellation.is_cancelled() {
+        cancelled_result(context.cancellation.reason())
+    } else {
+        result.unwrap_or_else(|_| failed_result("artifact reader failed"))
+    }
+}
+
+fn project_range(
+    range: std::io::Result<rustx_execution_server::RangeRead>,
+    target: &std::path::Path,
+    context: &ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    match range {
+        Ok(range) => project_saved_bytes(&range.bytes, range.offset, range.metadata.size.get()),
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+            cancelled_result(context.cancellation.reason())
+        }
+        Err(error) => failed_result(read_failure(target, None, &error)),
+    }
+}
+
+async fn read_published(
+    target: &std::path::Path,
+    input: &ReadInput,
+    context: &ToolExecutionContext<'_>,
+) -> Option<ToolExecutionResult> {
+    enum Page {
+        Bytes(ToolExecutionResult),
+        Lines(rustx_confined_fs::TextPage),
+    }
+
+    let reader =
+        match crate::tools::capture::open(context.artifacts, target, &context.cancellation).await {
+            Ok(reader) => reader?,
+            Err(error) => return Some(failed_result(read_failure(target, None, &error))),
+        };
+    let offset = input.offset();
+    let limit = input.limit;
+    let byte_offset = input.byte_offset;
+    let result = tokio::task::spawn_blocking(move || {
+        if let Some(offset) = byte_offset {
+            let (bytes, size) = reader.bytes(offset)?;
+            Ok(Page::Bytes(project_saved_bytes(&bytes, offset, size)))
+        } else {
+            reader.lines(offset, limit).map(Page::Lines)
+        }
+    })
+    .await;
+    Some(if context.cancellation.is_cancelled() {
+        cancelled_result(context.cancellation.reason())
+    } else {
+        match result {
+            Ok(Ok(Page::Bytes(result))) => result,
+            Ok(Ok(Page::Lines(page))) => project_page(&page, input),
+            Ok(Err(error)) => failed_result(read_failure(target, None, &error)),
+            Err(_) => failed_result("saved output reader failed"),
+        }
+    })
+}
+
+fn project_saved_bytes(bytes: &[u8], offset: u64, size: u64) -> ToolExecutionResult {
+    let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
-        Err(error) if error.error_len().is_none() && page.next_offset.is_some() => {
-            std::str::from_utf8(&page.bytes[..error.valid_up_to()]).expect("validated UTF-8 prefix")
+        Err(error) if error.error_len().is_none() && offset + (bytes.len() as u64) < size => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("validated UTF-8 prefix")
         }
         Err(_) => return failed_result("byte_offset must start at a valid UTF-8 boundary"),
     };
-    let end = page.offset + text.len() as u64;
-    let size = page.metadata.size.get();
+    let end = offset + text.len() as u64;
     if end == size {
         return success_text(text.to_owned(), None);
     }
     let mut output = text.to_owned();
     let _ = write!(
         output,
-        "\n\n[Showing bytes {}–{end} of {size}. Use byte_offset={end} to continue.]",
-        page.offset
+        "\n\n[Showing bytes {offset}–{end} of {size}. Use byte_offset={end} to continue.]"
     );
     success_text(
         output,
@@ -275,17 +388,26 @@ fn project_page(page: &rustx_confined_fs::TextPage, input: &ReadInput) -> ToolEx
         }
         rustx_confined_fs::PageEnd::FirstLineTooLarge { bytes } => {
             let size = format_size(bytes);
-            let target = std::path::Path::new(&input.path);
+            let path = input.path.as_deref().expect("validated path source");
+            let target = std::path::Path::new(path);
             let text = if crate::tools::managed_import::locator_at(target).is_some() {
                 format!(
                     "[Line {offset} is {size}, exceeds 50.0KB limit. Use Read with byte_offset=0 to page through this saved output.]"
                 )
             } else if crate::tools::native::bash_operation_at(target).is_some() {
-                format!("[Line {offset} is {size}, exceeds 50.0KB limit]")
+                format!(
+                    "[Line {offset} is {size}, exceeds 50.0KB limit. Use Read with byte_offset=0 for settled output.]"
+                )
+            } else if matches!(
+                rustx_execution_protocol::classify_source(target),
+                rustx_execution_protocol::SourceKind::Text
+            ) {
+                format!(
+                    "[Line {offset} is {size}, exceeds 50.0KB limit. For workspace text, use Read with byte_offset=0 and follow the byte continuation.]"
+                )
             } else {
                 format!(
-                    "[Line {offset} is {size}, exceeds 50.0KB limit. Use bash: sed -n '{offset}p' {} | head -c {}]",
-                    input.path, NATIVE_FILE_TOOL_MAX_BYTES
+                    "[Line {offset} is {size}, exceeds 50.0KB limit. Extracted document lines have no byte offsets. Inspect the original document.]"
                 )
             };
             return success_text(
@@ -763,6 +885,76 @@ mod tests {
             std::fs::write(&target, bytes).expect("fixture copy");
             target.to_str().expect("workspace path is UTF-8").to_owned()
         }
+    }
+
+    #[tokio::test]
+    async fn artifact_read_recovers_original_bytes_and_requires_a_matching_version() {
+        use base64::Engine as _;
+        use serde_json::json;
+        let reader = TestRead::new();
+        let bytes = vec![0xff; 1024 * 1024 + 1];
+        let id = reader.artifacts.create_artifact().unwrap();
+        let mut writer = reader.artifacts.open_writer(&id).unwrap();
+        writer.write_all(&bytes).unwrap();
+        writer.finish().unwrap();
+        let mut args = json!({"artifact_id": id});
+        let mut actual = Vec::new();
+        loop {
+            let result = reader.read("managed", args.clone()).await;
+            assert_eq!(result.status, ToolExecutionStatus::Success);
+            let [ToolResultContent::Text(text)] = result.content.as_slice() else {
+                panic!("artifact page")
+            };
+            assert!(text.text.len() <= super::NATIVE_FILE_TOOL_MAX_BYTES);
+            let page: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+            assert_eq!(page["byte_offset"], actual.len());
+            actual.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(page["base64"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if page["eof"] == true {
+                break;
+            }
+            assert_eq!(page["next_byte_offset"], actual.len());
+            args["byte_offset"] = page["next_byte_offset"].clone();
+            args["artifact_version"] = page["artifact_version"].clone();
+        }
+        assert_eq!(actual, bytes);
+        for args in [
+            json!({"artifact_id":id,"byte_offset":1}),
+            json!({"artifact_id":id,"artifact_version":"stale"}),
+            json!({"artifact_id":id,"path":"anything"}),
+        ] {
+            assert!(matches!(
+                reader.read("invalid", args).await.status,
+                ToolExecutionStatus::Failed { .. }
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_long_line_continues_at_a_scalar_boundary() {
+        let reader = TestRead::new();
+        let boundary = rustx_execution_protocol::MAX_TEXT_BYTES - 1;
+        let prefix = "x".repeat(boundary);
+        let path = reader.write("long.txt", format!("{prefix}🦀tail").as_bytes());
+        let notice = reader
+            .read("notice", serde_json::json!({"path":path}))
+            .await;
+        assert!(text_of(&notice).contains("byte_offset=0"));
+        let page = reader
+            .read("first", serde_json::json!({"path":path,"byte_offset":0}))
+            .await;
+        assert!(text_of(&page).starts_with(&prefix));
+        assert!(text_of(&page).contains(&format!("byte_offset={boundary}")));
+        let end = reader
+            .read(
+                "last",
+                serde_json::json!({"path":path,"byte_offset":boundary}),
+            )
+            .await;
+        assert_eq!(text_of(&end), "🦀tail");
     }
 
     #[tokio::test]

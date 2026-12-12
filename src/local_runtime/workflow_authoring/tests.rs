@@ -1278,8 +1278,6 @@ fn diagnostics_and_listings_stay_bounded_for_oversized_invalid_identities() {
     assert_eq!(valid.description.as_deref(), Some("Still listed in full."));
     assert!(valid.diagnostic.is_none());
 
-    // At the 128-file capacity every entry keeps its share, so the listing
-    // fits the App Server message bound however its entries are authored.
     for index in 6..127 {
         std::fs::write(
             directory.join(format!("big{index}.yaml")),
@@ -1476,15 +1474,6 @@ fn seed(directory: &Path, prefix: &str, valid: usize, invalid_names: usize, cont
     }
 }
 
-fn capacity_refusal(result: Result<String, SettingsError>) -> WorkflowDiagnostic {
-    match result {
-        Err(SettingsError::InvalidWorkflow(diagnostic)) if diagnostic.category == "capacity" => {
-            *diagnostic
-        }
-        other => panic!("expected a capacity refusal, got {other:?}"),
-    }
-}
-
 impl Roots {
     fn workspace_directory(&self) -> PathBuf {
         self.a.join(".agents/workflows")
@@ -1520,133 +1509,37 @@ impl Roots {
 }
 
 #[test]
-fn a_global_addition_is_admitted_up_to_64_identities_and_refused_before_publication_after() {
+fn creation_copy_and_shadowing_preserve_large_workflow_catalogs() {
     let roots = Roots::new();
     let bytes = roots.minimal_bytes();
-    // 62 valid files and one valid identity with invalid content: an
-    // identity is occupied before anything is compiled.
-    seed(&roots.user_directory(), "g", 62, 0, &bytes);
-    std::fs::write(roots.user_directory().join("broken.yaml"), "description: [").unwrap();
-    roots.create(&SourceTarget::User, "sixty_four", "The 64th identity.");
-    assert_eq!(roots.discover(None).locations.len(), 64);
-
-    let refused = capacity_refusal(roots.write(
-        &SourceTarget::User,
-        "sixty_five",
-        "missing",
-        WorkflowEdit::Create {
-            description: "One too many.".into(),
-            display: None,
-        },
-    ));
-    assert_eq!(
-        refused.reason,
-        "Global already defines the maximum of 64 Workflow IDs"
-    );
-    capacity_refusal(roots.copy(&SourceTarget::User, "g000", "sixty_five"));
-    assert!(!roots.user_directory().join("sixty_five.yaml").exists());
-    // Discovery of the existing files is untouched.
+    seed(&roots.user_directory(), "g", 129, 0, &bytes);
+    let user = &SourceTarget::User;
+    roots.create(user, "fresh", "Added beyond the old catalog ceiling.");
+    roots.copy(user, "g128", "copied").unwrap();
     let catalog = roots.discover(None);
-    assert!(catalog.get(&id("sixty_four")).is_some());
-    assert_eq!(
-        catalog.discovery_diagnostics,
-        [] as [crate::runtime::resources::RuntimeResourceLoadError; 0]
-    );
-}
-
-#[test]
-fn a_workspace_addition_counts_its_union_with_global_and_an_override_adds_no_identity() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
+    assert_eq!(catalog.locations.len(), 131);
+    assert_eq!(catalog.discovery_diagnostics.len(), 0);
+    for name in ["g000", "g064", "g128", "fresh", "copied"] {
+        assert!(catalog.get(&id(name)).is_some(), "{name}");
+    }
     let target = workspace(&roots.a);
-    seed(&roots.user_directory(), "u", 40, 0, &bytes);
-    seed(&roots.workspace_directory(), "w", 23, 0, &bytes);
-    roots.create(&target, "workspace_last", "The 64th composed identity.");
-    let refused = capacity_refusal(roots.write(
-        &target,
-        "workspace_more",
-        "missing",
-        WorkflowEdit::Create {
-            description: "x".into(),
-            display: None,
-        },
-    ));
-    assert!(
-        refused
-            .reason
-            .contains("Global and this Workspace together"),
-        "{}",
-        refused.reason
-    );
-    capacity_refusal(roots.copy(&target, "w000", "workspace_more"));
-    assert!(
-        !roots
-            .workspace_directory()
-            .join("workspace_more.yaml")
-            .exists()
-    );
-    // Overriding a Global ID keeps the union at 64.
-    roots.create(&target, "u000", "A Workspace override.");
-    let catalog = roots.discover(Some(&roots.a));
-    assert_eq!(catalog.locations.len(), 64);
+    seed(&roots.workspace_directory(), "w", 65, 0, &bytes);
+    roots.create(&target, "g000", "Workspace override.");
+    roots.copy(&target, "w064", "another").unwrap();
+    let composed = roots.discover(Some(&roots.a));
+    assert_eq!(composed.locations.len(), 197);
     assert_eq!(
-        catalog.discovery_diagnostics,
-        [] as [crate::runtime::resources::RuntimeResourceLoadError; 0]
+        composed.locations[&id("g000")].shadowed,
+        Some(roots.user_directory().join("g000.yaml"))
     );
-    assert!(catalog.get(&id("workspace_last")).is_some());
-    // A Global addition counts the User-only catalog it is authorized for:
-    // it cannot know every Workspace a later session composes with.
-    roots.create(
-        &SourceTarget::User,
-        "global_more",
-        "Within Global's own bound.",
-    );
-    assert_eq!(roots.discover(None).locations.len(), 41);
+    assert!(composed.get(&id("another")).is_some());
 }
 
 #[test]
-fn a_directory_admits_up_to_128_yaml_entries_and_refuses_the_next() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
-    // Entries without a Workflow identity count toward the physical bound
-    // only, isolating it from the 64-identity bound.
-    seed(&roots.user_directory(), "p", 2, 125, &bytes);
-    roots.create(&SourceTarget::User, "entry_128", "The 128th entry.");
-    let refused = capacity_refusal(roots.write(
-        &SourceTarget::User,
-        "entry_129",
-        "missing",
-        WorkflowEdit::Create {
-            description: "x".into(),
-            display: None,
-        },
-    ));
-    assert!(
-        refused.reason.contains("128 YAML files"),
-        "{}",
-        refused.reason
-    );
-    assert!(!roots.user_directory().join("entry_129.yaml").exists());
-    let library = roots.manager.workflow_library(&SourceTarget::User).unwrap();
-    assert!(library.diagnostic.is_none());
-    assert_eq!(library.files.len(), 128);
-    assert!(roots.discover(None).get(&id("entry_128")).is_some());
-}
-
-#[test]
-fn an_externally_over_full_scope_still_allows_guarded_replace_and_delete() {
+fn a_large_scope_still_allows_guarded_replace_and_delete() {
     let roots = Roots::new();
     let bytes = roots.minimal_bytes();
     seed(&roots.user_directory(), "o", 65, 0, &bytes);
-    capacity_refusal(roots.write(
-        &SourceTarget::User,
-        "more",
-        "missing",
-        WorkflowEdit::Create {
-            description: "x".into(),
-            display: None,
-        },
-    ));
     let replaced = roots.read(&SourceTarget::User, "o000");
     let mut document = replaced.document.clone().unwrap();
     document.description = "Repaired in place.".into();
@@ -1689,113 +1582,6 @@ fn an_externally_over_full_scope_still_allows_guarded_replace_and_delete() {
     );
 }
 
-/// Wait until some writer blocks on the lock file `lock` (Linux `/proc/locks`).
-/// Reading `/proc/locks` takes the kernel's lock-list locks every other lock
-/// operation on the machine contends with, so it is polled at an interval,
-/// never spun on while a writer (or its process) is still starting.
-#[cfg(target_os = "linux")]
-fn await_waiter(lock: &Path) {
-    use std::os::unix::fs::MetadataExt;
-    let inode = format!(":{} ", std::fs::metadata(lock).unwrap().ino());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !std::fs::read_to_string("/proc/locks")
-        .unwrap()
-        .lines()
-        .any(|line| line.contains("->") && line.contains(&inode))
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the second writer never waited for the capacity lock"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
-/// Run `first` until it holds its capacity locks, start `second`, wait until
-/// it blocks on the User capacity lock, then let both finish.
-fn race(
-    roots: &Roots,
-    first: impl FnOnce(UserConfigManager) -> Result<String, SettingsError> + Send + 'static,
-    second: impl FnOnce(UserConfigManager) -> Result<String, SettingsError> + Send + 'static,
-) -> (Result<String, SettingsError>, Result<String, SettingsError>) {
-    let (held, holding) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    roots
-        .manager
-        .test_hooks
-        .insert("workflow_capacity_locked", move || {
-            held.send(()).unwrap();
-            released.recv().unwrap();
-        });
-    let manager = roots.manager.clone();
-    let first = std::thread::spawn(move || first(manager));
-    holding.recv().unwrap();
-    let manager = roots.manager.clone();
-    let second = std::thread::spawn(move || second(manager));
-    #[cfg(target_os = "linux")]
-    await_waiter(&crate::local_runtime::settings::lock_path_of(
-        &roots.user_directory().join("workflow-capacity"),
-    ));
-    release.send(()).unwrap();
-    (first.join().unwrap(), second.join().unwrap())
-}
-
-fn creating(
-    target: SourceTarget,
-    name: &'static str,
-) -> impl FnOnce(UserConfigManager) -> Result<String, SettingsError> + Send + 'static {
-    move |manager| {
-        manager.write_source_settings(
-            &target,
-            "missing",
-            SourceMutation::Workflow {
-                id: id(name),
-                edit: WorkflowEdit::Create {
-                    description: "Racing.".into(),
-                    display: None,
-                },
-            },
-        )
-    }
-}
-
-#[test]
-fn two_additions_competing_for_the_last_slot_admit_at_most_one() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
-    seed(&roots.user_directory(), "s", 63, 0, &bytes);
-    let (first, second) = race(
-        &roots,
-        creating(SourceTarget::User, "first_racer"),
-        creating(SourceTarget::User, "second_racer"),
-    );
-    assert!(first.is_ok());
-    capacity_refusal(second);
-    assert!(!roots.user_directory().join("second_racer.yaml").exists());
-    assert_eq!(roots.discover(None).locations.len(), 64);
-}
-
-#[test]
-fn a_workspace_addition_waits_for_and_counts_a_concurrent_global_addition() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
-    seed(&roots.user_directory(), "u", 40, 0, &bytes);
-    seed(&roots.workspace_directory(), "w", 23, 0, &bytes);
-    let (global, local) = race(
-        &roots,
-        creating(SourceTarget::User, "global_last"),
-        creating(workspace(&roots.a), "workspace_late"),
-    );
-    assert!(global.is_ok());
-    capacity_refusal(local);
-    let catalog = roots.discover(Some(&roots.a));
-    assert_eq!(catalog.locations.len(), 64);
-    assert_eq!(
-        catalog.discovery_diagnostics,
-        [] as [crate::runtime::resources::RuntimeResourceLoadError; 0]
-    );
-}
-
 /// Run `operation` on its own thread and require it to finish in time: a
 /// writer waiting for a lock it already holds fails the test instead of
 /// hanging the suite.
@@ -1808,7 +1594,7 @@ fn bounded<T: Send + 'static>(operation: impl FnOnce() -> T + Send + 'static) ->
 }
 
 #[test]
-fn a_workspace_whose_workflow_directory_is_global_holds_its_one_capacity_lock_once() {
+fn coincident_workspace_and_user_scopes_allow_creation_and_copy() {
     let roots = Roots::new();
     // A Workspace at `~/rustx`: its Workflow directory is the User one.
     let coincident = roots.home.join("rustx");
@@ -1874,152 +1660,6 @@ fn a_workspace_whose_workflow_directory_is_global_holds_its_one_capacity_lock_on
     );
 }
 
-/// The child half of the cross-process race below: open the session of
-/// `RUSTX_491_CAPACITY_HOME`, add `RUSTX_491_CAPACITY_ID` to its target
-/// (`user`, or the Workspace directory given), and print the outcome. With
-/// `RUSTX_491_CAPACITY_HOLD`, it reports holding its capacity locks and
-/// waits for a byte on stdin before going on.
-#[test]
-#[ignore = "fixture subprocess, invoked by its parent test"]
-fn capacity_process_writer_gate() {
-    use std::io::{Read, Write};
-    let home = std::env::var("RUSTX_491_CAPACITY_HOME")
-        .expect("fixture parent must provide its environment");
-    let home = PathBuf::from(home);
-    let session = PathBuf::from(std::env::var("RUSTX_491_CAPACITY_SESSION").unwrap());
-    let manager = manager_at(&home, &session);
-    if std::env::var_os("RUSTX_491_CAPACITY_HOLD").is_some() {
-        manager.test_hooks.insert("workflow_capacity_locked", || {
-            println!("CAPACITY_LOCKED");
-            std::io::stdout().flush().unwrap();
-            std::io::stdin().read_exact(&mut [0]).unwrap();
-        });
-    }
-    let target = match std::env::var("RUSTX_491_CAPACITY_TARGET").unwrap().as_str() {
-        "user" => SourceTarget::User,
-        directory => workspace(Path::new(directory)),
-    };
-    let result = manager.write_source_settings(
-        &target,
-        "missing",
-        SourceMutation::Workflow {
-            id: id(&std::env::var("RUSTX_491_CAPACITY_ID").unwrap()),
-            edit: WorkflowEdit::Create {
-                description: "Racing from another process.".into(),
-                display: None,
-            },
-        },
-    );
-    let outcome = match result {
-        Ok(_) => "admitted".to_owned(),
-        Err(SettingsError::InvalidWorkflow(diagnostic)) if diagnostic.category == "capacity" => {
-            "capacity".to_owned()
-        }
-        Err(error) => format!("{error:?}"),
-    };
-    println!("OUTCOME {outcome}");
-}
-
-/// One child writer process; it is killed and reaped whatever happens.
-struct Writer {
-    process: std::process::Child,
-    lines: std::sync::mpsc::Receiver<String>,
-}
-
-impl Writer {
-    fn spawn(roots: &Roots, target: &str, name: &str, hold: bool) -> Self {
-        use std::io::BufRead;
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "local_runtime::workflow_authoring::tests::capacity_process_writer_gate",
-                "--ignored",
-                "--nocapture",
-                "--format=terse",
-                "--test-threads=1",
-            ])
-            .env("RUSTX_491_CAPACITY_HOME", &roots.home)
-            .env("RUSTX_491_CAPACITY_SESSION", &roots.a)
-            .env("RUSTX_491_CAPACITY_TARGET", target)
-            .env("RUSTX_491_CAPACITY_ID", name)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
-        if hold {
-            command.env("RUSTX_491_CAPACITY_HOLD", "1");
-        }
-        let mut process = command.spawn().unwrap();
-        let output = std::io::BufReader::new(process.stdout.take().unwrap());
-        let (sent, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
-                if sent.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Self { process, lines }
-    }
-
-    /// The first line starting with `prefix`, within a bounded wait.
-    fn expect(&self, prefix: &str) -> String {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let line = self
-                .lines
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("the writer never printed {prefix}"));
-            if let Some(rest) = line.strip_prefix(prefix) {
-                return rest.trim().to_owned();
-            }
-        }
-    }
-
-    fn release(&mut self) {
-        use std::io::Write;
-        let stdin = self.process.stdin.as_mut().unwrap();
-        stdin.write_all(&[0]).unwrap();
-        stdin.flush().unwrap();
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-#[test]
-fn writers_in_two_processes_competing_for_the_last_slot_of_one_shared_directory_admit_one() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
-    seed(&roots.user_directory(), "s", 63, 0, &bytes);
-    // One writer adds through a Workspace at `~/rustx`, whose Workflow
-    // directory is the User one; the other adds to Global directly.
-    let coincident = roots.home.join("rustx");
-    let mut first = Writer::spawn(&roots, coincident.to_str().unwrap(), "first_racer", true);
-    first.expect("CAPACITY_LOCKED");
-    let second = Writer::spawn(&roots, "user", "second_racer", false);
-    #[cfg(target_os = "linux")]
-    await_waiter(&crate::local_runtime::settings::lock_path_of(
-        &roots.user_directory().join("workflow-capacity"),
-    ));
-    first.release();
-    assert_eq!(first.expect("OUTCOME"), "admitted");
-    assert_eq!(second.expect("OUTCOME"), "capacity");
-    drop((first, second));
-    assert!(roots.user_directory().join("first_racer.yaml").exists());
-    assert!(!roots.user_directory().join("second_racer.yaml").exists());
-    let catalog = roots.discover(None);
-    assert_eq!(catalog.locations.len(), 64);
-    assert_eq!(
-        catalog.discovery_diagnostics,
-        [] as [crate::runtime::resources::RuntimeResourceLoadError; 0]
-    );
-}
-
 /// The names directly in `directory`.
 fn names(directory: &Path) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(directory)
@@ -2078,75 +1718,7 @@ fn writer_lock_history_never_counts_toward_discovery_of_a_directory() {
     assert!(catalog.get(&id("copied_after")).is_some());
 }
 
-#[test]
-fn refused_additions_leave_no_entry_that_discovery_counts() {
-    let roots = Roots::new();
-    let bytes = roots.minimal_bytes();
-    seed(&roots.user_directory(), "f", 64, 0, &bytes);
-    let before = names(&roots.user_directory());
-    for index in 0..40 {
-        let name = format!("refused_{index}");
-        capacity_refusal(roots.write(
-            &SourceTarget::User,
-            &name,
-            "missing",
-            WorkflowEdit::Create {
-                description: "x".into(),
-                display: None,
-            },
-        ));
-        capacity_refusal(roots.copy(&SourceTarget::User, "f000", &format!("copy_{index}")));
-    }
-    assert_eq!(names(&roots.user_directory()), before);
-    let library = roots.manager.workflow_library(&SourceTarget::User).unwrap();
-    assert!(library.diagnostic.is_none());
-    assert_eq!(library.files.len(), 64);
-    assert!(roots.read(&SourceTarget::User, "f063").document.is_some());
-    assert_eq!(
-        roots.discover(None).discovery_diagnostics,
-        [] as [crate::runtime::resources::RuntimeResourceLoadError; 0]
-    );
-}
-
-#[test]
-fn an_addition_is_refused_when_its_publication_would_pass_the_entry_bound() {
-    let roots = Roots::new();
-    let directory = roots.user_directory();
-    roots.create(&SourceTarget::User, "kept", "Present before the clutter.");
-    // External files that are no Workflows: with `kept`, 1022 authored
-    // entries beside the uncounted lock directory. A publication briefly
-    // holds its staged candidate beside the published file, so 1022 + 2 is
-    // the last fit.
-    for index in 0..1021 {
-        std::fs::write(directory.join(format!("note-{index:04}.txt")), b"").unwrap();
-    }
-    assert_eq!(names(&directory).len(), 1023);
-    roots.create(&SourceTarget::User, "last_fit", "Fits the entry bound.");
-    let refused = capacity_refusal(roots.write(
-        &SourceTarget::User,
-        "past_bound",
-        "missing",
-        WorkflowEdit::Create {
-            description: "x".into(),
-            display: None,
-        },
-    ));
-    assert!(
-        refused.reason.contains("1024 entries"),
-        "{}",
-        refused.reason
-    );
-    capacity_refusal(roots.copy(&SourceTarget::User, "kept", "past_copy"));
-    assert_eq!(names(&directory).len(), 1024);
-    let library = roots.manager.workflow_library(&SourceTarget::User).unwrap();
-    assert!(library.diagnostic.is_none());
-    assert_eq!(library.files.len(), 2);
-    assert!(roots.discover(None).get(&id("last_fit")).is_some());
-}
-
-/// Canonical bytes of a valid minimal Workflow, written by native code in a
-/// separate fixture: any write of this one would take its User capacity lock
-/// and initialize the lock metadata the first-use tests must not have.
+/// Use another fixture so the first write here still initializes lock metadata.
 fn external_bytes(_roots: &Roots) -> Vec<u8> {
     Roots::new().minimal_bytes()
 }
@@ -2180,30 +1752,14 @@ fn a_first_write_into_an_externally_full_directory_keeps_its_catalog_readable() 
     let kept = external_bytes(&roots);
     seed_first_use(&roots.user_directory(), &kept);
     assert_kept(&roots, &SourceTarget::User, &kept);
-    let refused = capacity_refusal(roots.write(
-        &SourceTarget::User,
-        "fresh",
-        "missing",
-        WorkflowEdit::Create {
-            description: "No room.".into(),
-            display: None,
-        },
-    ));
-    assert!(
-        refused.reason.contains("1024 entries"),
-        "{}",
-        refused.reason
-    );
-    capacity_refusal(roots.copy(&SourceTarget::User, "kept", "kept_copy"));
-    // The refusals initialized the lock metadata; it is not counted, and the
-    // catalog and the file are exactly what they were.
-    assert!(roots.user_directory().join(".rustx-locks").is_dir());
-    assert!(!roots.user_directory().join("fresh.yaml").exists());
-    assert!(!roots.user_directory().join("kept_copy.yaml").exists());
-    assert_eq!(
-        std::fs::read(roots.user_directory().join("kept.yaml")).unwrap(),
-        kept
-    );
+    roots.create(&SourceTarget::User, "fresh", "Created beyond 1024 entries.");
+    roots
+        .copy(&SourceTarget::User, "kept", "kept_copy")
+        .unwrap();
+    let catalog = roots.discover(None);
+    for name in ["fresh", "kept", "kept_copy"] {
+        assert!(catalog.get(&id(name)).is_some());
+    }
     assert_kept(&roots, &SourceTarget::User, &kept);
     assert_eq!(
         roots.discover(None).discovery_diagnostics,
@@ -2260,12 +1816,10 @@ fn a_workspace_addition_never_makes_a_full_global_directory_unreadable() {
     let kept = external_bytes(&roots);
     seed_first_use(&roots.user_directory(), &kept);
     assert_kept(&roots, &SourceTarget::User, &kept);
-    // The addition takes the User capacity lock, initializing User's lock
-    // metadata, and counts the composition: it fits, and Global stays whole.
     let target = workspace(&roots.a);
     roots.create(&target, "local", "Added beside a full Global.");
     roots.copy(&target, "local", "local_copy").unwrap();
-    assert!(roots.user_directory().join(".rustx-locks").is_dir());
+    assert!(!roots.user_directory().join(".rustx-locks").exists());
     assert_kept(&roots, &SourceTarget::User, &kept);
     let composed = roots.discover(Some(&roots.a));
     assert_eq!(

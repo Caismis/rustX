@@ -25,8 +25,11 @@ pub(crate) use rustx_types::tools::invocation::{
     ProgrammaticInvocationResult, ProgrammaticResultContent,
 };
 
-const MAX_CHILDREN: u32 = 256;
-const MAX_IN_FLIGHT: usize = 4;
+use rustx_types::tools::invocation::PROGRAMMATIC_CALL_BUDGET;
+
+const _: () =
+    assert!(PROGRAMMATIC_CALL_BUDGET as usize == rustx_code_mode_protocol::MAX_TOOL_CALLS);
+
 pub(crate) fn programmatic_result_fits(
     id: RequestId,
     result: &ProgrammaticInvocationResult,
@@ -64,7 +67,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             attempt: attempt_id,
             parent,
             sequence: AtomicU32::new(0),
-            slots: Semaphore::new(MAX_IN_FLIGHT),
+            slots: Semaphore::new(rustx_code_mode_protocol::MAX_PENDING_TOOL_CALLS),
             stop,
             cancellation,
         })
@@ -124,7 +127,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             .with_active(|| {
                 self.sequence
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                        (current < MAX_CHILDREN).then_some(current + 1)
+                        (current < PROGRAMMATIC_CALL_BUDGET).then_some(current + 1)
                     })
             })
             .ok_or_else(closed)?
@@ -230,7 +233,12 @@ impl ProgrammaticOutput {
         if matches!(result.output, ProgrammaticResultContent::Complete { .. })
             && !programmatic_result_fits(self.reply_id, &result)
         {
-            result.output = ProgrammaticResultContent::ProgrammaticResultTooLarge;
+            // MCP preflights the exact reply before dropping its original. A
+            // changed settlement envelope must never claim complete delivery.
+            result.status = crate::tools::types::ToolExecutionStatus::Failed {
+                error: "settled programmatic reply exceeds the bridge frame limit".into(),
+            };
+            result.output = ProgrammaticResultContent::Unavailable;
         }
         result
     }

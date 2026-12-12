@@ -98,14 +98,20 @@ impl Record {
                 .is_none_or(|comparison| !comparison.owns_delivery(now))
     }
 
-    fn claim_summary(&self, id: OperationId) -> ChangeReply {
+    fn claim_summary(&self, id: OperationId, offset: usize) -> ChangeReply {
         match &mut *self.phase.lock().expect("Workspace observation") {
             Phase::Finalizing => ChangeReply::Pending,
             Phase::Complete {
                 summary_claim_until,
             } => {
-                *summary_claim_until = None;
-                ChangeReply::Summary(self.scope.summary(&format!("{:032x}", id.as_u128())))
+                let Ok(page) = self.scope.page(&format!("{:032x}", id.as_u128()), offset) else {
+                    return ChangeReply::Unavailable;
+                };
+                *summary_claim_until = page
+                    .as_ref()
+                    .and_then(|page| page.next_offset)
+                    .map(|_| Instant::now() + RESULT_CLAIM_TIMEOUT);
+                ChangeReply::Summary(page)
             }
             _ => ChangeReply::Unavailable,
         }
@@ -181,7 +187,7 @@ impl Changes {
                 Self::capture(workspace, &record, &path)
             }
             ChangeRequest::Finish { .. } => Self::finish(operations, &record),
-            ChangeRequest::Summary { .. } => record.claim_summary(id),
+            ChangeRequest::Summary { offset, .. } => record.claim_summary(id, offset),
             ChangeRequest::Compare { index, .. } => Self::compare(operations, &record, index, id),
             ChangeRequest::Comparison { index, .. } => record.claim_comparison(index),
             ChangeRequest::Begin { .. } | ChangeRequest::Release { .. } => unreachable!(),
@@ -364,8 +370,12 @@ mod tests {
         changes: &Changes,
         finished: OperationId,
         scratch: &Path,
+        count: usize,
     ) -> rustx_execution_protocol::changes::ChangesSummary {
         let summary = rustx_execution_protocol::changes::ChangesSummary {
+            offset: 0,
+            previous_offset: None,
+            next_offset: None,
             files: vec![rustx_execution_protocol::changes::ChangedFile {
                 path: "/workspace/changed.bin".into(),
                 display: "changed.bin".into(),
@@ -381,11 +391,21 @@ mod tests {
         changes.scope.records.lock().unwrap().insert(
             format!("{:032x}", finished.as_u128()),
             Arc::new(super::super::Recorded {
-                summary: summary.clone(),
-                sources: vec![super::super::FileSource::Captured(
-                    super::super::capture::Capture::Missing,
-                    super::super::capture::Capture::Missing,
-                )],
+                manifest: super::super::Manifest::write(
+                    scratch,
+                    (0..count)
+                        .map(|_| {
+                            (
+                                summary.files[0].clone(),
+                                super::super::FileSource::Captured(
+                                    super::super::capture::Capture::Missing,
+                                    super::super::capture::Capture::Missing,
+                                ),
+                            )
+                        })
+                        .collect(),
+                )
+                .unwrap(),
                 repository: None,
                 trees: None,
                 _directory: Arc::new(super::super::SnapshotDirectory::create(scratch).unwrap()),
@@ -393,6 +413,44 @@ mod tests {
             }),
         );
         summary
+    }
+
+    #[test]
+    fn summary_continuation_renews_protection_until_the_last_page() {
+        let changes = Changes::default();
+        let id = OperationId::new();
+        let scratch = tempfile::tempdir().unwrap();
+        retain_summary(
+            &changes,
+            id,
+            scratch.path(),
+            rustx_execution_protocol::changes::CHANGE_PAGE_FILES + 1,
+        );
+        let record = Record {
+            phase: Mutex::new(Phase::Complete {
+                summary_claim_until: None,
+            }),
+            scope: changes.scope.clone(),
+            comparison: Mutex::new(None),
+            signal: rustx_process_supervisor::signal::ProcessSignal::new(),
+            created: Instant::now(),
+            _slot: changes.slots.clone().try_acquire_owned().unwrap(),
+        };
+        let ChangeReply::Summary(Some(first)) = record.claim_summary(id, 0) else {
+            panic!()
+        };
+        assert_eq!(
+            record.claim_summary(id, usize::MAX),
+            ChangeReply::Unavailable
+        );
+        assert!(!record.is_history(Instant::now()));
+        assert!(record.is_history(Instant::now() + RESULT_CLAIM_TIMEOUT));
+        let ChangeReply::Summary(Some(last)) = record.claim_summary(id, first.next_offset.unwrap())
+        else {
+            panic!()
+        };
+        assert!(last.next_offset.is_none());
+        assert!(record.is_history(Instant::now()));
     }
 
     #[test]
@@ -418,7 +476,7 @@ mod tests {
         let finished = OperationId::new();
         let history = OperationId::new();
         let scratch = tempfile::tempdir().unwrap();
-        let summary = retain_summary(&changes, finished, scratch.path());
+        let summary = retain_summary(&changes, finished, scratch.path(), 1);
         let exact = ChangeReply::Comparison {
             index: 3,
             comparison: Some(rustx_execution_protocol::changes::FileComparison {
@@ -483,7 +541,7 @@ mod tests {
         );
         assert_eq!(records[&compared].claim_comparison(3), exact);
         assert_eq!(
-            records[&finished].claim_summary(finished),
+            records[&finished].claim_summary(finished, 0),
             ChangeReply::Summary(Some(summary))
         );
         changes.evict_completed(&mut records);
@@ -523,7 +581,7 @@ mod tests {
             created: Instant::now(),
             _slot: Arc::clone(&changes.slots).try_acquire_owned().unwrap(),
         });
-        retain_summary(&changes, id, scratch.path());
+        retain_summary(&changes, id, scratch.path(), 1);
 
         assert_eq!(
             Changes::compare(&operations, &record, 0, id),

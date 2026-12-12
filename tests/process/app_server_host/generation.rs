@@ -737,6 +737,10 @@ async fn upload(peer: &mut Peer, verb: &str, params: Value) -> usize {
     bytes
 }
 
+fn host_output() -> String {
+    format!("{START}{}{END}", "x".repeat(FILL))
+}
+
 async fn upload_result(
     peer: &mut Peer,
     request: &ServerRequest,
@@ -751,7 +755,7 @@ async fn upload_result(
     candidate["turnId"] = json!(call.turn_id);
     candidate["callId"] = json!(call.call_id);
     candidate["uploadId"] = json!(uuid::Uuid::new_v4().to_string());
-    let body = format!("{START}{}{END}", "x".repeat(FILL));
+    let body = host_output();
     let items = json!([{"typeTag": 1, "length": body.len().to_string()}]);
     let mut host_request_bytes = upload(
         peer,
@@ -1080,7 +1084,7 @@ async fn crash_during_output(cut: CrashCut) {
         drop(peer);
         shutdown(server, diagnostics).await;
         relay.await.unwrap();
-        if let Some((artifact, bytes)) = delivered {
+        let exported = if let Some((artifact, bytes)) = delivered {
             std::fs::rename(&workspace, root.path().join("retired-workspace")).unwrap();
             let (_bin, binary) = super::super::app_server::isolated_server_bin();
             let (cold, endpoint, diagnostics) = launch(server_command(root.path(), binary)).await;
@@ -1105,28 +1109,20 @@ async fn crash_during_output(cut: CrashCut) {
                 .bytes()
                 .await
                 .unwrap();
-            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
-            let path = format!("artifacts/{thread}/{artifact}/content");
-            let mut stored = Vec::new();
-            std::io::Read::read_to_end(&mut zip.by_name(&path).unwrap(), &mut stored).unwrap();
-            assert_eq!(stored, bytes);
-            assert_eq!(
-                zip.file_names()
-                    .filter(|name| name.starts_with("artifacts/"))
-                    .count(),
-                1
-            );
             assert!(!workspace.exists());
             assert!(!old.scratch.exists());
             drop(peer);
             shutdown(cold, diagnostics).await;
-        }
+            Some((artifact, bytes, archive))
+        } else {
+            None
+        };
         let sessions = SessionController::open(&root.path().join("runtime")).unwrap();
         let access = sessions
             .acquire_session(&session, Some(&node))
             .await
             .unwrap();
-        let store = SqliteConversationStore::open_existing(thread, &access.database_path).unwrap();
+        let store = SqliteConversationStore::open_existing(thread.clone(), &access.database_path).unwrap();
         let canonical = store.load_canonical().unwrap();
         let tools = canonical
             .iter()
@@ -1144,6 +1140,32 @@ async fn crash_during_output(cut: CrashCut) {
                 result.managed_output.as_deref(),
                 Some(ManagedOutputContinuation::Complete { .. })
             ));
+
+            let (image, bytes, archive) = exported.expect("cold Session export");
+            let [original] = result.artifacts.as_slice() else {
+                panic!("expected one canonical Hosted result artifact");
+            };
+            assert_eq!(original.name.as_deref(), Some("hosted-result.json"));
+            assert_eq!(original.mime_type.as_deref(), Some("application/json"));
+            assert_ne!(original.artifact_id, image);
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+            assert_eq!(
+                zip.file_names()
+                    .filter(|name| name.starts_with("artifacts/"))
+                    .count(),
+                2
+            );
+            let path = format!("artifacts/{thread}/{image}/content");
+            let mut stored = Vec::new();
+            std::io::Read::read_to_end(&mut zip.by_name(&path).unwrap(), &mut stored).unwrap();
+            assert_eq!(stored, bytes);
+            let path = format!("artifacts/{thread}/{}/content", original.artifact_id);
+            let response: HostToolResponse = serde_json::from_reader(zip.by_name(&path).unwrap()).unwrap();
+            assert!(response.success);
+            let [HostToolContent::Text { text }] = response.content_items.as_slice() else {
+                panic!("expected exactly one uploaded text item");
+            };
+            assert!(text == &host_output(), "export must preserve the full uploaded text");
         } else {
             assert!(matches!(
                 result.managed_output.as_deref(),

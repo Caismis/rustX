@@ -854,6 +854,7 @@ async fn launch_wired_child_for_approval(
         plane,
         child,
         task,
+        None,
         "true",
         ObservationWiring::Live,
         rustx::runtime::ApprovalMode::Plan,
@@ -871,6 +872,7 @@ async fn launch_wired_child_with_shell(
         plane,
         child,
         task,
+        None,
         shell,
         ObservationWiring::Live,
         rustx::runtime::ApprovalMode::FullAccess,
@@ -882,6 +884,7 @@ async fn launch_wired_child_full(
     plane: &ParentPlane,
     child: &ChildFixture,
     task: &str,
+    context: Option<&str>,
     shell: &str,
     observation_wiring: ObservationWiring,
     approval_mode: rustx::runtime::ApprovalMode,
@@ -919,7 +922,7 @@ async fn launch_wired_child_full(
         process,
         driver_end,
         observation_driver_end,
-        child_root,
+        child_root.clone(),
     ));
     plane.identities.0.lock().unwrap().push_back(
         uuid::Uuid::parse_str(
@@ -943,8 +946,8 @@ async fn launch_wired_child_full(
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
-                    task: task.to_owned(),
-                    context: None,
+                    task: task.into(),
+                    context: context.map(Into::into),
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                         tool_call_id: ToolCallId::new("call-138"),
                     },
@@ -982,6 +985,7 @@ async fn launch_wired_child_full(
                 &mut dispatcher,
                 &handle,
                 parent_agent_id,
+                &child_root,
                 child_runtime,
                 None,
             ) => result,
@@ -1445,6 +1449,49 @@ async fn the_child_spec_carries_the_frozen_timeout_policy() {
 // ---------------------------------------------------------------------------
 // Invariants 1/14/15: retry stays child-local; one parent terminal
 // ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request() {
+    let dir = inspection_tempdir().unwrap();
+    let plane = standalone_parent_plane(&dir, "conv_8922ca62-7b5e-701f-ba4e-201ed534db9e");
+    let child = child_fixture(
+        &dir,
+        &ConversationId::new("conv_c959e31c-c2f7-79e0-81c4-69631cbd39ee"),
+        vec![answer_script("done")],
+        ToolRegistry::new(),
+        Vec::new(),
+    )
+    .await;
+    let task = format!("  {}🚀\r\n", "t".repeat(32 * 1024));
+    let context = format!("{}材料\n", "c".repeat(64 * 1024));
+    let wired = launch_wired_child_full(
+        &plane,
+        &child,
+        &task,
+        Some(&context),
+        "true",
+        ObservationWiring::Live,
+        rustx::runtime::ApprovalMode::FullAccess,
+    )
+    .await;
+    let settled = plane
+        .registry
+        .wait_until_settled(&wired.accepted.subagent_id)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, SubagentState::Succeeded);
+    await_serve(wired.serve).await;
+    let prefixed = format!("Context supplied by the delegating agent:\n{context}");
+    assert_eq!(
+        child_parent_authored_texts(&child),
+        vec![format!("{prefixed}{task}")]
+    );
+    let requests = child.model.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(request_carries_user_text(&requests[0], &prefixed));
+    assert!(request_carries_user_text(&requests[0], &task));
+    child.runtime.shutdown().await.unwrap();
+}
 
 /// A child logical model step R0 (transient), R1 (transient), R2 (success)
 /// produces exactly one parent-facing success. The parent journal contains
@@ -4581,6 +4628,7 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             &plane,
             &child,
             "inspect the workspace",
+            None,
             "true",
             wiring,
             rustx::runtime::ApprovalMode::FullAccess,

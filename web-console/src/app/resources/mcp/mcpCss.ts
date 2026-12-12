@@ -2,7 +2,7 @@ export const mcpCss = {
   page: 'w-full min-w-0 flex flex-col gap-4 [container:mcp-editor/inline-size]',
   actions: 'flex gap-2 items-center shrink-0',
   icon: 'w-full h-full grid place-items-center relative z-1',
-  dot: 'absolute right-[-2px] bottom-[-2px] w-2 h-2 border-2 border-card rounded-full bg-muted-foreground box-content data-[status=reachable]:bg-success data-[status=invalid]:bg-destructive data-[status=connection_failed]:bg-destructive data-[status=list_failed]:bg-destructive data-[status=timed_out]:bg-destructive data-[status=settlement_failed]:bg-destructive data-[status=checking]:bg-transparent data-[status=checking]:border-2 data-[status=checking]:border-warning data-[status=checking]:border-r-transparent data-[status=checking]:animate-[mcp-spin_.8s_linear_infinite] data-[status=checking]:motion-reduce:animate-none',
+  dot: 'absolute right-[-2px] bottom-[-2px] w-2 h-2 border-2 border-card rounded-full bg-muted-foreground box-content data-[status=reachable]:bg-success data-[status=incomplete]:bg-warning data-[status=invalid]:bg-destructive data-[status=connection_failed]:bg-destructive data-[status=list_failed]:bg-destructive data-[status=timed_out]:bg-destructive data-[status=settlement_failed]:bg-destructive data-[status=checking]:bg-transparent data-[status=checking]:border-2 data-[status=checking]:border-warning data-[status=checking]:border-r-transparent data-[status=checking]:animate-[mcp-spin_.8s_linear_infinite] data-[status=checking]:motion-reduce:animate-none',
   editorHeader: 'flex items-center justify-between flex-wrap gap-3',
   editorHeading: 'mt-0 mb-1 text-[20px] leading-[28px] font-medium text-foreground wrap-anywhere',
   editorSubheading: 'm-0 text-[13px] leading-5 text-muted-foreground',

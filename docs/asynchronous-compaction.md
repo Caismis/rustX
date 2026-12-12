@@ -15,8 +15,9 @@ allowance. Generation accepts ordered, fully priced source fragments and
 returns a detached result. Intermediate JSON grants no projection authority.
 
 Context renders each retired source once. Tool calls keep their full JSON
-arguments. Each result shares one 2,000 UTF-16 unit prefix across its bounded
-text and JSON blocks, including the LF separators. The omission count measures
+arguments. Each result joins projected text and JSON blocks with LF. Up to 2,000 UTF-16
+units survive intact. Longer results keep up to 1,000 units at each end,
+stopping at Unicode scalar boundaries. The omission count measures
 UTF-8 bytes left out of that projected stream. Status, exit code, upstream
 truncation, artifact and media references, and managed output feedback survive
 separately. The complete rendering, including the notice, enters fragment
@@ -83,8 +84,9 @@ Exact receipt reconciliation precedes any interpretation of a write failure.
 
 ## Limits, timing and lifecycle
 
-The shared generator retains the source/resource limits, at most 256 normal
-fragment starts, twelve shared exceptional recovery actions and at most three
+The frozen source bounds normal fragment starts. Each accepted fragment consumes
+at least one rendered byte or one empty occurrence. All attempts share seven
+exceptional recovery actions and at most two
 input reductions. Accepted fragments are not replayed on ordinary re-entry.
 Each physical Call retains frozen strategy, actual request/usage settlement
 and its preceding-Call chain.
@@ -135,6 +137,11 @@ actual committed checkpoint creates the durable summary marker; chunks and
 superseded results do not. Late callbacks cannot complete or clear another
 operation's progress.
 
+Fragment ordinals start at one and advance by exactly one per accepted Summary.
+The journal and live projection require contiguous source ranges. A status may
+report zero before the first acceptance. Recovery reads the latest positive
+`u32` ordinal from the journal. After `u32::MAX`, another fragment cannot start.
+
 Foreground progress retains its native manual, primary-admission or actual
 overflow mode across accepted chunks. The Trace owner joins every terminal and
 status fact by exact OperationId at its Journal cut; concurrent operations cannot
@@ -158,7 +165,7 @@ interruption without asserting that unresolved provider work never executed.
 Primary occupancy and separately attributed Auxiliary usage retain their
 measurement provenance; absent usage is unknown.
 
-The integrated contract uses App Server v89, Runtime Client v93, SQLite schema
-116 and Child IPC v40.
+The integrated contract uses App Server v90, Runtime Client v94, SQLite schema
+116 and Child IPC v45.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.

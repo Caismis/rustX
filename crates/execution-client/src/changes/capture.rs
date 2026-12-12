@@ -1,16 +1,14 @@
 //! Bounded whole-file captures outside Git's coverage.
 use sha2::{Digest, Sha256};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, io::Read, path::Path};
 
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Capture {
     Missing,
-    Blob(PathBuf),
+    // Preserve non-UTF-8 scratch roots in the private manifest.
+    Blob(OsString),
     Oversized,
 }
 
@@ -54,7 +52,7 @@ impl Capture {
         if !blob.exists() {
             std::fs::write(&blob, bytes).map_err(|error| error.to_string())?;
         }
-        Ok(Some(Self::Blob(blob)))
+        Ok(Some(Self::Blob(blob.into_os_string())))
     }
 
     pub fn bytes(&self) -> Result<Option<Vec<u8>>, String> {

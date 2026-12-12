@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v89';
+import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v90';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';

@@ -5057,19 +5057,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v93. Full Model catalog views
+The current internal envelope is Runtime Client v94. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v89 records first-submission intent
+source state; App Server v90 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v89, the only external product control protocol, and
+console speak App Server v90, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7674,7 +7674,7 @@ See [Model contracts and examples](workflow-programs.md#direct-model-nodes-issue
 
 ## Scheduler product projection
 
-App Server v89 provides a bounded, read-only task catalog over the existing
+App Server v90 provides a bounded, read-only task catalog over the existing
 Session catalog and exact-node schedule readers. Keyset traversal, instruction
 search and unavailable-source reporting stay native; the browser does not walk
 Session trees or load runtimes to discover tasks. A coalesced native watch hint
@@ -7764,7 +7764,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v89 carries references to Workflow documents.
+App Server v90 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7967,17 +7967,16 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   revision-checked `read_range`, the `entry_metadata` /
   `directory_page` queries, the streaming `scan_text` logical-page
   scanner, and the `WriteTarget`/`StagedWrite` commit kernel —
-  including `read_original_bounded`, the retained-descriptor source
-  read the conditional edit runs on. Root
-  `rustx`
-  and the client both depend on it; the server does not.
+  including `with_original` for repeated streaming reads of the verified
+  source during a conditional edit. Root `rustx` and the client depend
+  on it.
 - `rustx-text-edit` is the pure multi-edit algorithm — BOM and line-
   ending preservation, exact-then-NFKC-fuzzy anchors resolved in the
   original snapshot, disjoint/overlap/no-change semantics, and the
-  typed `EditFailure` bounds (2 MiB source and result, 128
-  replacements, 64 KiB request, capped fuzzy provenance). The root
-  Edit tool and the client's `PrepareEdit` both run it; it depends on
-  neither side.
+  typed `EditFailure` bounds (128 replacements, 64 KiB request,
+  capped fuzzy provenance). The Client's `PrepareEdit` scans exact
+  anchors in bounded windows and streams the result into an anonymous
+  file. The root Edit tool renders its typed refusals.
 - `rustx-document-reader` is the physical structured-document decoder —
   the rustX-owned format whitelist, classification, bounded source
   acquisition, and parser-only xberg decode factored out of the native
@@ -8008,7 +8007,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   synchronous exchange run to settlement on a blocking worker. The
   native `read_image` tool routes through the same scope and admission:
   its bytes are assembled from at most four pinned-stamp `ReadRange`
-  exchanges under the 256 KiB artifact transfer bound, with the PNG
+  exchanges under the 256 KiB inline image bound, with the PNG
   constraint and the `with_active`-gated artifact commit kept on the
   Agent side — there is no whole-image wire operation. A
   Session without an admitted Client —

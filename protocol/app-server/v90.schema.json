@@ -169,6 +169,35 @@
           ]
         },
         {
+          "description": "Read an exact byte range from a declared content value or native Bash stdout.",
+          "type": "object",
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/WorkflowValue"
+            },
+            "offset": {
+              "$ref": "#/$defs/WorkflowValue"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "type": {
+              "type": "string",
+              "const": "read_content"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source",
+            "offset",
+            "limit"
+          ]
+        },
+        {
           "description": "Jinja-style text transformation with explicit lexical inputs.",
           "type": "object",
           "properties": {
@@ -471,7 +500,7 @@
               "type": "boolean"
             },
             "parallel_nums": {
-              "description": "Rounds run at once in parallel mode.",
+              "description": "Requested maximum rounds, subject to the run policy and live working set.",
               "type": "integer",
               "format": "uint32",
               "minimum": 0,
@@ -7621,6 +7650,7 @@
       "description": "The fixed Workflow node kinds.",
       "type": "string",
       "enum": [
+        "read_content",
         "template",
         "list",
         "aggregate",
@@ -9896,6 +9926,49 @@
             "file": {
               "$ref": "#/$defs/SessionFileReference"
             },
+            "version": {
+              "type": "string"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "eof": {
+              "type": "boolean"
+            },
+            "data": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_file_range"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "file",
+            "version",
+            "bytes",
+            "offset",
+            "eof",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/SessionFileReference"
+            },
             "data": {
               "type": "string"
             },
@@ -9999,6 +10072,16 @@
             "data": {
               "type": "string"
             },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArtifactPage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "type": "string",
               "const": "artifact_bytes"
@@ -10008,6 +10091,23 @@
           "required": [
             "type",
             "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "download": {
+              "$ref": "#/$defs/ArchiveDownloadDescriptor"
+            },
+            "type": {
+              "type": "string",
+              "const": "artifact_download"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "download"
           ]
         },
         {
@@ -10377,6 +10477,23 @@
             "type",
             "text",
             "truncated"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/RuntimeClientJobPage"
+            },
+            "type": {
+              "type": "string",
+              "const": "job_page"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "page"
           ]
         },
         {
@@ -11408,8 +11525,11 @@
                 "$ref": "#/$defs/ResourceDefinition"
               }
             },
-            "plugins_truncated": {
-              "type": "boolean"
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "source": {
               "anyOf": [
@@ -14019,19 +14139,6 @@
           "properties": {
             "status": {
               "type": "string",
-              "const": "capacity"
-            }
-          },
-          "required": [
-            "status"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
               "const": "mutation_budget_exhausted"
             }
           },
@@ -14119,6 +14226,31 @@
       "description": "Bounded paths and counts from one completed observation.",
       "type": "object",
       "properties": {
+        "offset": {
+          "description": "Absolute index of the first file. Comparisons use offset + row.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "previous_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "files": {
           "type": "array",
           "items": {
@@ -14146,6 +14278,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "offset",
         "files",
         "total",
         "added",
@@ -14395,6 +14528,38 @@
           "required": [
             "kind",
             "text"
+          ]
+        },
+        {
+          "description": "Zero-based page of an immutable temporary answer, addressed by `CallId`.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "page": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "pages": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "kind": {
+              "type": "string",
+              "const": "btw_page"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text",
+            "page",
+            "pages"
           ]
         },
         {
@@ -14746,6 +14911,26 @@
       "description": "The identity of one exact historical Conversation Surface state.\n\nA revision is a monotonic counter in its own identity domain. The empty\nSurface of a new conversation is [`SurfaceRevision::INITIAL`] (`0`), and\nevery accepted [`SurfaceOp`] advances it by exactly one, so revision `n`\nis precisely \"the Surface after the first `n` accepted operations\".\n\nA revision is deliberately **not** a `MessageId`, an `AttemptId`, a\n`RuntimeClientCursor`, an `InboundSequence`, an Event Journal sequence,\nor a `CapabilityRevision`: none of those identify a Surface state, and\nnone of them may be substituted for one.",
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+    },
+    "ArtifactPage": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "offset",
+        "bytes"
+      ]
     },
     "UploadDescriptor": {
       "type": "object",
@@ -17720,7 +17905,7 @@
           ]
         },
         {
-          "description": "No managed-output file exists for the result — output storage\nfailed before or without allocation — so the bounded result content\nis the only record.",
+          "description": "No managed-output file exists. Separate Session artifacts may still\ncontain the complete result.",
           "type": "object",
           "properties": {
             "diagnostic": {
@@ -19057,6 +19242,147 @@
         "ordinal",
         "prompt",
         "response"
+      ]
+    },
+    "RuntimeClientJobPage": {
+      "description": "One newest-first Job page. Membership is fixed across continuations,\nwhile each row observes lifecycle and result at this page's read.",
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimeClientJob"
+          }
+        },
+        "returned": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "matched": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "jobs",
+        "returned",
+        "matched",
+        "limit",
+        "truncated"
+      ]
+    },
+    "RuntimeClientJob": {
+      "description": "The external background execution read model.\n\nProjected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the\ncontainer shape belongs to the Runtime Client protocol while the\nlifecycle, progress, and result leaf types are stable runtime-owned\nvalue contracts. No internal task handles or process ids ever appear.",
+      "type": "object",
+      "properties": {
+        "deferred_fields": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "bash": {
+          "description": "Native Bash presentation, derived from the canonical invocation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BashPresentation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_id": {
+          "description": "The detached runtime execution identity.",
+          "$ref": "#/$defs/ToolExecutionId"
+        },
+        "tool_id": {
+          "description": "The canonical tool identity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_name": {
+          "description": "The model-facing tool name.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The authoritative lifecycle state.",
+          "$ref": "#/$defs/BackgroundLifecycle"
+        },
+        "progress": {
+          "description": "The latest bounded progress, when any was reported.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "description": "The bounded terminal result, when terminal.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExecutionResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "tool_name",
+        "state"
+      ]
+    },
+    "BashPresentation": {
+      "description": "Presentation metadata derived from canonical native Bash arguments.\nCommand remains the authoritative execution fact.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command"
       ]
     },
     "AgentObservation": {
@@ -20763,6 +21089,17 @@
       "description": "The semantic capability set of a model, an adapter/protocol, or the\nruntime.\n\nModalities are structured sets rather than one boolean per modality, so\nadding a modality never reshapes the contract. The client-visible\ncapability is always an [`intersection`](ModelCapabilities::intersect) of\nthe model claim, the adapter/protocol capability, and the current runtime\ncapability — a raw catalog claim is never advertised.\nTool calls are supported by every model and are not a configurable capability.",
       "type": "object",
       "properties": {
+        "imageBudget": {
+          "description": "Request-only limits declared by this provider/model binding.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageRequestBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "inputModalities": {
           "description": "The accepted input modalities.",
           "type": "array",
@@ -20790,6 +21127,36 @@
         "inputModalities",
         "outputModalities"
       ]
+    },
+    "ImageRequestBudget": {
+      "type": "object",
+      "properties": {
+        "max_images": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 50,
+          "maximum": 9007199254740991
+        },
+        "max_base64_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 20971520,
+          "maximum": 9007199254740991
+        },
+        "max_pixels": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])",
+          "default": "67108864"
+        },
+        "max_tokens": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])",
+          "default": "327680"
+        }
+      },
+      "additionalProperties": false
     },
     "Modality": {
       "description": "One semantic content modality of a model capability set.",
@@ -21098,102 +21465,6 @@
         "reason",
         "mode",
         "deferred_fields"
-      ]
-    },
-    "RuntimeClientJob": {
-      "description": "The external background execution read model.\n\nProjected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the\ncontainer shape belongs to the Runtime Client protocol while the\nlifecycle, progress, and result leaf types are stable runtime-owned\nvalue contracts. No internal task handles or process ids ever appear.",
-      "type": "object",
-      "properties": {
-        "deferred_fields": {
-          "type": "array",
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "bash": {
-          "description": "Native Bash presentation, derived from the canonical invocation.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BashPresentation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "job_id": {
-          "description": "The detached runtime execution identity.",
-          "$ref": "#/$defs/ToolExecutionId"
-        },
-        "tool_id": {
-          "description": "The canonical tool identity.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "tool_name": {
-          "description": "The model-facing tool name.",
-          "type": "string"
-        },
-        "state": {
-          "description": "The authoritative lifecycle state.",
-          "$ref": "#/$defs/BackgroundLifecycle"
-        },
-        "progress": {
-          "description": "The latest bounded progress, when any was reported.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolProgress"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "result": {
-          "description": "The bounded terminal result, when terminal.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolExecutionResult"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "job_id",
-        "tool_name",
-        "state"
-      ]
-    },
-    "BashPresentation": {
-      "description": "Presentation metadata derived from canonical native Bash arguments.\nCommand remains the authoritative execution fact.",
-      "type": "object",
-      "properties": {
-        "command": {
-          "type": "string"
-        },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "command"
       ]
     },
     "RuntimeClientAgent": {
@@ -31149,6 +31420,17 @@
     "Capabilities": {
       "type": "object",
       "properties": {
+        "image_budget": {
+          "description": "Per-request limits for this provider and model, after PNG conversion.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageRequestBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "input_modalities": {
           "type": "array",
           "uniqueItems": true,
@@ -32632,15 +32914,24 @@
       ]
     },
     "McpProbeOutcome": {
-      "type": "string",
-      "enum": [
-        "reachable",
-        "preparation_failed",
-        "connection_failed",
-        "list_failed",
-        "timed_out",
-        "cancelled",
-        "settlement_failed"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "reachable",
+            "preparation_failed",
+            "connection_failed",
+            "list_failed",
+            "timed_out",
+            "cancelled",
+            "settlement_failed"
+          ]
+        },
+        {
+          "description": "Connected, but no complete observation is available. Restart mcp/catalog.",
+          "type": "string",
+          "const": "incomplete"
+        }
       ]
     },
     "CatalogPage": {
@@ -32679,6 +32970,17 @@
           "items": {
             "$ref": "#/$defs/TemplateDescriptor"
           }
+        },
+        "next": {
+          "description": "Continue with `tools_page`, `resources_page` or `templates_page` matching `kind`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCatalogCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -32709,11 +33011,84 @@
       ]
     },
     "CatalogKind": {
-      "type": "string",
-      "enum": [
-        "tools",
-        "resources",
-        "templates"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "tools",
+            "resources",
+            "templates"
+          ]
+        },
+        {
+          "description": "Continue a completed local snapshot without replaying a remote cursor.",
+          "type": "object",
+          "properties": {
+            "tools_page": {
+              "$ref": "#/$defs/ToolCatalogCursor"
+            }
+          },
+          "required": [
+            "tools_page"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "resources_page": {
+              "$ref": "#/$defs/ToolCatalogCursor"
+            }
+          },
+          "required": [
+            "resources_page"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "templates_page": {
+              "$ref": "#/$defs/ToolCatalogCursor"
+            }
+          },
+          "required": [
+            "templates_page"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ToolCatalogCursor": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "domain": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 32,
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "offset",
+        "domain"
       ]
     },
     "McpServerDisplay": {
@@ -34610,6 +34985,20 @@
             "kind": {
               "type": "string",
               "const": "transform_input"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Byte offset for a `read_content` page, including a previous page's `next_offset`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "content_offset"
             }
           },
           "required": [
@@ -36537,11 +36926,6 @@
           "const": "reserved-tag"
         },
         {
-          "description": "More than [`MAX_ITEMS`] descriptors.",
-          "type": "string",
-          "const": "too-many-items"
-        },
-        {
           "description": "The declared total exceeds [`MAX_TOTAL_BYTES`] or overflows.",
           "type": "string",
           "const": "total-too-large"
@@ -37845,6 +38229,39 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "fs/move"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "sourcePath": {
+                  "type": "string"
+                },
+                "destinationPath": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "sourcePath",
+                "destinationPath"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "fs/copy"
             },
             "params": {
@@ -38217,12 +38634,20 @@
                 },
                 "call_id": {
                   "$ref": "#/$defs/AuxiliaryCallId"
+                },
+                "page": {
+                  "description": "Zero for inline results and the first temporary answer page.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "maximum": 4294967295
                 }
               },
               "additionalProperties": false,
               "required": [
                 "target",
-                "call_id"
+                "call_id",
+                "page"
               ]
             }
           },
@@ -38347,6 +38772,16 @@
                 },
                 "artifact_id": {
                   "$ref": "#/$defs/ArtifactId"
+                },
+                "continuation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ArtifactContinuation"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -38457,12 +38892,83 @@
                 },
                 "artifact_id": {
                   "$ref": "#/$defs/ArtifactId"
+                },
+                "continuation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ArtifactContinuation"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false,
               "required": [
                 "target",
                 "artifact_id"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "One independently authorized delivery page. Compare the source version across reads.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "delivery/range"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/AttachmentTarget"
+                },
+                "agent_id": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AgentId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "locator": {
+                  "$ref": "#/$defs/CanonicalContentLocator"
+                },
+                "delivery_index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "length": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 1,
+                  "maximum": 65536
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "locator",
+                "delivery_index",
+                "offset",
+                "length"
               ]
             }
           },
@@ -39565,6 +40071,16 @@
               "properties": {
                 "target": {
                   "$ref": "#/$defs/AttachmentTarget"
+                },
+                "active_only": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "cursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -41781,6 +42297,12 @@
                 "target": {
                   "$ref": "#/$defs/AttachmentTarget"
                 },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "attempt_id": {
                   "$ref": "#/$defs/AttemptId"
                 }
@@ -41788,6 +42310,7 @@
               "additionalProperties": false,
               "required": [
                 "target",
+                "offset",
                 "attempt_id"
               ]
             }
@@ -41817,7 +42340,7 @@
                   "type": "integer",
                   "format": "uint",
                   "minimum": 0,
-                  "maximum": 499
+                  "maximum": 9007199254740991
                 }
               },
               "additionalProperties": false,
@@ -42730,6 +43253,12 @@
             "params": {
               "type": "object",
               "properties": {
+                "cursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "target": {
                   "$ref": "#/$defs/SourceTarget"
                 },
@@ -43893,6 +44422,28 @@
       "required": [
         "correlation",
         "question"
+      ]
+    },
+    "ArtifactContinuation": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "string"
+        },
+        "download_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "offset"
       ]
     },
     "UploadMetadata": {
@@ -46466,12 +47017,11 @@
           "type": "boolean"
         },
         "items": {
-          "description": "The ordered item descriptors, at most [`MAX_ITEMS`].",
+          "description": "The ordered item descriptors.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/HostUploadItem"
-          },
-          "maxItems": 1024
+          }
         }
       },
       "additionalProperties": false,
@@ -46620,8 +47170,7 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/HostUploadItem"
-          },
-          "maxItems": 1024
+          }
         },
         "total": {
           "description": "The declared total length, which must equal the sum of the items.",
@@ -46929,6 +47478,10 @@
         "stage": {
           "type": "string"
         },
+        "policy_source": {
+          "description": "Origin of the compile and execution limits reported in caps.",
+          "type": "string"
+        },
         "input_schema": true,
         "output_schema": true,
         "configured_timeout_ms": {
@@ -46992,6 +47545,7 @@
       "required": [
         "identity",
         "stage",
+        "policy_source",
         "input_schema",
         "output_schema",
         "configured_timeout_ms",

@@ -12,6 +12,7 @@ use rustx_execution_protocol::process::{
     MAX_BASH_CAPTURES, OperationId, ProcessStream,
 };
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -42,6 +43,7 @@ pub(crate) struct CaptureFile {
     name: std::ffi::OsString,
     directory: Arc<Directory>,
     _slot: OwnedSemaphorePermit,
+    pub(crate) raw_stdout: bool,
     /// Readers and appends observe whole decoded fragments, including the rollback
     /// of a failed write. This lock is independent of process cancellation.
     removed: tokio::sync::Mutex<bool>,
@@ -111,7 +113,39 @@ impl Captures {
         *self.append_failure.lock().unwrap() = Some(operation);
     }
 
+    /// A settled Hosted Save no longer needs an open descriptor or capture
+    /// permit. Reopen only its indexed inode under the retained private root.
+    pub(crate) fn with_retired<T>(
+        &self,
+        operation: OperationId,
+        identity: &str,
+        read: impl FnOnce(&PackageDirectory, &Path, std::fs::File) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let directory = self
+            .directory
+            .lock()
+            .expect("capture directory")
+            .clone()
+            .ok_or(io::ErrorKind::NotFound)?;
+        directory.root.verify()?;
+        let name = format!("{:032x}.output", operation.as_u128());
+        let path = Path::new(&name);
+        let file = directory.root.file(path)?;
+        if rustx_confined_fs::FileMetadata::of(&file)?.identity != identity {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        read(&directory.root, path, file)
+    }
+
     pub(crate) fn create(&self, operation: OperationId) -> io::Result<Arc<CaptureFile>> {
+        self.allocate(operation, false)
+    }
+
+    pub(crate) fn allocate(
+        &self,
+        operation: OperationId,
+        raw_stdout: bool,
+    ) -> io::Result<Arc<CaptureFile>> {
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
             io::Error::new(io::ErrorKind::WouldBlock, "capture file capacity exhausted")
         })?;
@@ -164,6 +198,7 @@ impl Captures {
             name,
             directory,
             _slot: slot,
+            raw_stdout,
             removed: tokio::sync::Mutex::new(false),
             readable: AtomicBool::new(true),
             #[cfg(test)]
@@ -278,6 +313,24 @@ impl CaptureFile {
         Ok(())
     }
 
+    pub(crate) fn stdout_page(
+        &self,
+        length: u64,
+        offset: u64,
+        limit: usize,
+    ) -> io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt as _;
+        self.read_verified(|_, _, file| {
+            if !self.raw_stdout || file.metadata()?.len() != length || offset >= length {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut bytes =
+                vec![0; limit.min(usize::try_from(length - offset).unwrap_or(usize::MAX))];
+            file.read_exact_at(&mut bytes, offset)?;
+            Ok(bytes)
+        })?
+    }
+
     pub(crate) fn tail(&self) -> io::Result<(String, bool)> {
         use std::os::unix::fs::FileExt as _;
         self.read(|root, name| {
@@ -313,6 +366,8 @@ pub(crate) struct Capture {
     file: Option<Arc<CaptureFile>>,
     writer: Option<tokio::fs::File>,
     stored: u64,
+    raw_stdout: bool,
+    hash: Sha256,
     failed: bool,
 }
 
@@ -337,6 +392,8 @@ impl Capture {
             stderr: Stream::new(),
             combined: TextPreviewCapture::new(BASH_PREVIEW_BYTES),
             prefix: file.is_none().then(String::new),
+            raw_stdout: file.as_ref().is_some_and(|file| file.raw_stdout),
+            hash: Sha256::new(),
             file,
             writer: None,
             stored: 0,
@@ -350,6 +407,17 @@ impl Capture {
         bytes: Option<&[u8]>,
         allocate: impl FnOnce() -> tokio::task::JoinHandle<io::Result<Arc<CaptureFile>>>,
     ) {
+        // Hash and store the original bytes, even when the decoder is still
+        // waiting for a continuation byte or replaces an invalid scalar.
+        if self.raw_stdout
+            && !self.failed
+            && stream == ProcessStream::Stdout
+            && let Some(bytes) = bytes
+            && let Err(error) = self.append(&[], bytes).await
+        {
+            tracing::warn!(%error, "Bash stdout capture failed");
+            self.failed = true;
+        }
         let lane = match stream {
             ProcessStream::Stdout | ProcessStream::Pty => &mut self.stdout,
             ProcessStream::Stderr => &mut self.stderr,
@@ -363,7 +431,7 @@ impl Capture {
         }
         lane.preview.push(&text);
         self.combined.push(&text);
-        if self.failed {
+        if self.failed || self.raw_stdout {
             return;
         }
         let mut previous = String::new();
@@ -375,12 +443,13 @@ impl Capture {
             previous = self.prefix.take().expect("retained prefix");
             self.file = allocate().await.ok().and_then(Result::ok);
         }
-        if self.append(&previous, &text).await.is_err() {
+        if let Err(error) = self.append(previous.as_bytes(), text.as_bytes()).await {
+            tracing::warn!(%error, "Bash output capture failed");
             self.failed = true;
         }
     }
 
-    async fn append(&mut self, prefix: &str, text: &str) -> io::Result<()> {
+    async fn append(&mut self, prefix: &[u8], text: &[u8]) -> io::Result<()> {
         let file = self
             .file
             .as_ref()
@@ -405,13 +474,17 @@ impl Capture {
         let fail = false;
         let result = async {
             if fail {
-                let first = prefix.as_bytes().first().unwrap_or(&text.as_bytes()[0]);
+                let first = prefix.first().unwrap_or(&text[0]);
                 writer.write_all(std::slice::from_ref(first)).await?;
                 writer.flush().await?;
-                return Err(io::Error::other("injected Bash capture append failure"));
+                return Err(if file.raw_stdout {
+                    io::ErrorKind::StorageFull.into()
+                } else {
+                    io::Error::other("injected Bash capture append failure")
+                });
             }
-            writer.write_all(prefix.as_bytes()).await?;
-            writer.write_all(text.as_bytes()).await?;
+            writer.write_all(prefix).await?;
+            writer.write_all(text).await?;
             writer.flush().await
         }
         .await;
@@ -419,17 +492,26 @@ impl Capture {
             let rolled_back = !fail && writer.set_len(self.stored).await.is_ok();
             file.readable.store(rolled_back, Ordering::Release);
         } else {
+            self.hash.update(prefix);
+            self.hash.update(text);
             self.stored += size;
         }
         result
     }
 
-    pub(crate) fn finish(
-        self,
+    pub(crate) async fn finish(
+        mut self,
         streams_complete: bool,
         started: bool,
         signal: Option<i32>,
     ) -> (BashCaptureResult, bool) {
+        if (!self.raw_stdout || (!self.failed && streams_complete))
+            && let Some(writer) = &self.writer
+            && let Err(error) = writer.sync_all().await
+        {
+            tracing::warn!(%error, "Bash capture seal failed");
+            self.failed = true;
+        }
         let readable = self
             .file
             .as_ref()
@@ -439,11 +521,19 @@ impl Capture {
         let (combined, combined_truncated) = self.combined.finish();
         let (stdout, stdout_truncated) = self.stdout.preview.finish();
         let (stderr, stderr_truncated) = self.stderr.preview.finish();
-        let output = match (complete, readable) {
-            (true, true) => BashCaptureState::Complete,
-            (true, false) => BashCaptureState::None,
-            (false, true) => BashCaptureState::Partial,
-            (false, false) => BashCaptureState::Unavailable,
+        let sha256 = self.hash.finalize().into();
+        let text_seal = (readable && !self.raw_stdout).then_some(
+            rustx_execution_protocol::process::BashTextSeal {
+                length: self.stored.into(),
+                sha256,
+            },
+        );
+        let output = match (complete, readable, self.raw_stdout) {
+            (true, true, true) => BashCaptureState::Stdout { sha256 },
+            (true, true, false) => BashCaptureState::Complete,
+            (true, false, _) => BashCaptureState::None,
+            (false, true, _) => BashCaptureState::Partial,
+            (false, false, _) => BashCaptureState::Unavailable,
         };
         (
             BashCaptureResult {
@@ -453,10 +543,69 @@ impl Capture {
                 truncated: combined_truncated || stdout_truncated || stderr_truncated || !complete,
                 total: complete.then(|| total.into()),
                 output,
+                text_seal,
                 started,
                 signal,
             },
             complete,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thirty_two_active_bash_captures_block_the_next_allocation_until_discard() {
+        let captures = Captures::new();
+        let mut active = (0..32)
+            .map(|_| captures.create(OperationId::new()).unwrap())
+            .collect::<Vec<_>>();
+        let next = OperationId::new();
+        assert!(
+            matches!(captures.create(next), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        active.pop().unwrap().discard().unwrap();
+        active.push(captures.create(next).unwrap());
+        assert_eq!(captures.available(), 0);
+        for file in active {
+            file.discard().unwrap();
+        }
+        assert_eq!(captures.available(), MAX_BASH_CAPTURES);
+        captures.close().unwrap();
+    }
+
+    #[test]
+    fn workflow_stdout_capture_limit_is_physical_and_overflow_cannot_seal() {
+        let captures = Captures::new();
+        let file = captures.allocate(OperationId::new(), true).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (result, complete) = runtime.block_on(async {
+            let mut capture = Capture::new(Some(file.clone()));
+            let page = vec![b'a'; rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES];
+            for _ in 0..MAX_BASH_CAPTURE_BYTES / page.len() as u64 {
+                capture
+                    .push(ProcessStream::Stdout, Some(&page), || unreachable!())
+                    .await;
+            }
+            assert_eq!(capture.stored, MAX_BASH_CAPTURE_BYTES);
+            assert!(!capture.failed);
+            capture
+                .push(ProcessStream::Stdout, Some(b"x"), || unreachable!())
+                .await;
+            capture.finish(true, true, None).await
+        });
+        assert!(!complete);
+        assert_eq!(result.output, BashCaptureState::Partial);
+        assert!(result.total.is_none() && result.truncated);
+        assert_eq!(file.file.metadata().unwrap().len(), MAX_BASH_CAPTURE_BYTES);
+        file.discard().unwrap();
+        drop(file);
+        assert_eq!(captures.available(), MAX_BASH_CAPTURES);
+        captures.close().unwrap();
     }
 }

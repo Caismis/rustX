@@ -190,7 +190,7 @@ Playwright Docker runner because no Browser plugin is available in this session.
 | Agent | Profile picked from the scope's profiles, task in the prompt editor with variables, structured output fields |
 | Tool | Exact selector, arguments and text/JSON result projection |
 | Template | Inline reference bindings, numbered Jinja editor with `/` / `{` insertion, binding reuse and generated-token renames, copy/resize/expand, folded `output:string`; native bounded rendering |
-| List Operator | Array input, type-directed conditions with variable tokens, 1-based extraction, 1–20 limit slider, sort cards, required JSON field selectors and nullable endpoint outputs |
+| List Operator | Array input, type-directed conditions with variable tokens, 1-based extraction, optional unsigned result count (0 returns an empty list), sort cards, required JSON field selectors and nullable endpoint outputs |
 | Question Classifier | Session/registered model, text/numeric input variable, variable-aware topic cards with separate labels and stable exits, sortable classes and folded instructions; `class_name`, `class_label`, `usage` outputs |
 | Variable Aggregator | Empty ungrouped default, inferred type badges, same-type source pickers, optional retained groups with group.output paths, first-available selection, and confirmed reference cleanup |
 | Code Execution | Named input selectors, Python3/JavaScript defaults, main-parameter synchronization, a language-aware editor with line numbers/copy/expand, typed output rows, retry and error handling; one native workspace Bash invocation |
@@ -210,6 +210,9 @@ uses those same exits. Empty conditions remain unfinished and cannot be saved.
 
 Visual schema fields cover scalars, objects, arrays, requiredness, descriptions,
 supported enum/const and display order. Advanced JSON edits the same value.
+String input defaults are checked on save by Unicode code point, including
+pasted text. The editor preserves the full text for correction. An empty
+length field omits `maxLength` and a zero permits only the empty string.
 Opening an imported schema does not normalize it. Array items are optional;
 removing them retains unfinished child text as a detached draft.
 

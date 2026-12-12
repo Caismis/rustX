@@ -1,6 +1,5 @@
 //! Attachment admission and the control surface forwarded to native owners.
 //! Detach is never cancellation; read-only attachments never control.
-#[cfg(test)]
 use super::super::projection::views::background_view;
 use super::{
     Arc, AttachmentId, AttachmentState, CancelAttemptError, ClientInner, InboundAdmissionError,
@@ -855,8 +854,30 @@ impl ClientInner {
         self.domain_page(&format!("jobs.{id}"), 0, 32)
     }
 
-    pub(crate) fn job_list(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
-        self.domain_page("jobs", 0, 32)
+    pub(crate) fn job_list(
+        &self,
+        active_only: bool,
+        cursor: Option<&str>,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        let listing = self
+            .runtime
+            .as_ref()
+            .ok_or(RuntimeClientError::RuntimeShutdown)?
+            .background_registry()
+            .listing_page(active_only, cursor)
+            .map_err(|message| RuntimeClientError::InvalidRequest {
+                message: message.into(),
+            })?;
+        Ok(RuntimeClientResult::JobPage {
+            page: super::super::snapshot::RuntimeClientJobPage {
+                jobs: listing.snapshots.iter().map(background_view).collect(),
+                returned: listing.returned,
+                matched: listing.matched as u64,
+                limit: listing.limit,
+                truncated: listing.truncated,
+                next_cursor: listing.next_cursor,
+            },
+        })
     }
 
     pub(crate) fn job_cancel_intent(

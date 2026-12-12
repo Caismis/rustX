@@ -4,8 +4,8 @@ use super::configuration::{
     UserConfigManager,
     settings::{SettingsError, SourceTarget},
 };
-use super::mcp_probe::{CancelOnDrop, McpProbeOutcome, ToolCatalogRead};
-use super::probes::{PROBE_TIMEOUT, ProbeState, await_owned};
+use super::mcp_probe::{CancelOnDrop, McpProbeOutcome, ToolCatalogMode, ToolCatalogRead};
+use super::probes::{ProbeState, await_owned};
 use super::session_runtime_manager::{
     SessionExecutionScope, SessionRuntimeManager, SourceCatalogExecution,
 };
@@ -13,7 +13,7 @@ use crate::runtime::resources::SourceScope;
 use crate::runtime::workflow::WorkflowToolChoice;
 use crate::runtime::{CancellationSignal, identity::McpServerId};
 use crate::tools::mcp::catalog::McpServerDisplay;
-use crate::tools::mcp::catalog_store::{self, CatalogKey, McpCatalogSnapshot};
+use crate::tools::mcp::catalog_store::{self, CatalogKey};
 use crate::tools::mcp::{McpNegotiatedCapabilities, McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
 use std::collections::BTreeMap;
@@ -76,7 +76,7 @@ pub struct WorkflowToolCatalogCursor {
     pub domain: String,
 }
 
-const MAX_CATALOG_PAGE_BYTES: usize = 256 * 1024;
+const MAX_CATALOG_PAGE_BYTES: usize = crate::tools::mcp::catalog::TOOL_PAGE_BYTES;
 // Leave room for the JSON-RPC result tag, correlation and framing.
 const MAX_CATALOG_ITEM_ENVELOPE: usize = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
 
@@ -89,21 +89,20 @@ fn single(source: WorkflowToolSource) -> WorkflowToolCatalog {
 
 fn page(
     mut source: WorkflowToolSource,
-    snapshot: &McpCatalogSnapshot,
+    discovery: catalog_store::ToolWindow,
     domain: Option<String>,
     cursor: Option<&WorkflowToolCatalogCursor>,
 ) -> Result<WorkflowToolCatalog, SettingsError> {
-    let offset = cursor.map_or(0, |cursor| cursor.offset as usize);
-    let discovery = &snapshot.discovery;
     if cursor.is_some_and(|cursor| {
         domain.as_ref() != Some(&cursor.domain)
-            || cursor.version != snapshot.version
-            || offset == 0
-            || offset >= discovery.tools.len()
+            || cursor.version != discovery.version
+            || cursor.offset as usize != discovery.offset
+            || discovery.offset == 0
+            || discovery.offset >= discovery.total
     }) {
         return Err(SettingsError::CatalogExpired);
     }
-    source.server = Some(discovery.server.clone());
+    source.server = Some(discovery.server);
     source.capabilities = Some(discovery.capabilities);
     source.state = if discovery.capabilities.tools {
         WorkflowToolSourceState::Listed
@@ -111,29 +110,27 @@ fn page(
         WorkflowToolSourceState::Unsupported
     };
     let mut result = single(source);
+    result.next = domain.map(|domain| WorkflowToolCatalogCursor {
+        offset: u32::MAX,
+        version: discovery.version,
+        domain,
+    });
     let mut bytes = serde_json::to_vec(&result)
         .expect("catalog envelope encodes")
-        .len()
-        + 128;
-    let page_limit = if domain.is_some() {
+        .len();
+    let page_limit = if result.next.is_some() {
         MAX_CATALOG_PAGE_BYTES
     } else {
         MAX_CATALOG_ITEM_ENVELOPE
     };
-    for (tool, tool_bytes) in discovery.tools[offset..]
-        .iter()
-        .zip(&snapshot.tool_bytes[offset..])
-    {
+    for tool in discovery.tools {
         let tools = &mut result.sources[0].tools;
-        if domain.is_some() && !tools.is_empty() && bytes + tool_bytes > page_limit {
-            break;
-        }
         let entry = WorkflowToolChoice {
-            name: tool.name.clone(),
-            description: tool.description.clone(),
-            title: tool.title.clone(),
-            icons: tool.icons.clone(),
-            input_schema: Arc::new(tool.input_schema.clone()),
+            name: tool.name,
+            description: tool.description,
+            title: tool.title,
+            icons: tool.icons,
+            input_schema: Arc::new(tool.input_schema),
             result: crate::runtime::workflow::tool::tool_result_declared(
                 tool.output_schema.as_ref(),
             ),
@@ -141,20 +138,22 @@ fn page(
         let size = serde_json::to_vec(&entry)
             .expect("catalog entry encodes")
             .len()
-            + 1;
+            + usize::from(!tools.is_empty());
         if !tools.is_empty() && bytes + size > page_limit {
             break;
         }
         bytes += size;
         tools.push(entry);
     }
-    let end = offset + result.sources[0].tools.len();
-    if end < discovery.tools.len() {
-        result.next = Some(WorkflowToolCatalogCursor {
-            offset: u32::try_from(end).expect("bounded MCP tool catalog"),
-            version: snapshot.version,
-            domain: domain.ok_or(SettingsError::CatalogItemTooLarge)?,
-        });
+    let end = discovery.offset + result.sources[0].tools.len();
+    if end == discovery.total {
+        result.next = None;
+    } else {
+        let next = result
+            .next
+            .as_mut()
+            .ok_or(SettingsError::CatalogItemTooLarge)?;
+        next.offset = u32::try_from(end).map_err(|_| SettingsError::CatalogItemTooLarge)?;
     }
     if !rustx_bounded_file::json_fits(&result, MAX_CATALOG_ITEM_ENVELOPE) {
         return Err(SettingsError::CatalogItemTooLarge);
@@ -212,7 +211,8 @@ impl SessionRuntimeManager {
         let _cancel = CancelOnDrop(cancellation.clone());
         tokio::spawn(async move {
             let _request_owner = request_owner;
-            let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+            let deadline =
+                tokio::time::Instant::now() + crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE;
             let capture_manager = manager.clone();
             let capture_target = target.clone();
             let (plans, workspace) = tokio::task::spawn_blocking(move || {
@@ -305,10 +305,15 @@ impl SessionRuntimeManager {
             serde_json::to_vec(&(&target, state.scope, &revision)).expect("catalog scope encodes");
         let domain = key.map(|key| key.cursor_domain(&reading_scope));
         if let Some(cursor) = query.cursor.as_ref() {
-            let snapshot = key
-                .and_then(catalog_store::get)
+            if domain.as_ref() != Some(&cursor.domain) {
+                return Err(SettingsError::CatalogExpired);
+            }
+            let key = key.ok_or(SettingsError::CatalogExpired)?;
+            let window = catalog_store::continuation(key, cursor.version, cursor.offset as usize)
+                .await
+                .map_err(SettingsError::Io)?
                 .ok_or(SettingsError::CatalogExpired)?;
-            return page(state, &snapshot, domain, Some(cursor));
+            return page(state, window, domain, Some(cursor));
         }
         let scope = workspace.execution_scope().cloned();
         let verify_scope = state.scope;
@@ -336,32 +341,34 @@ impl SessionRuntimeManager {
             binding: &binding,
             workspace: &workspace,
             key,
-            refresh: query.refresh,
+            mode: ToolCatalogMode::listing(query.refresh),
             cancellation,
             deadline,
             #[cfg(test)]
             close: None,
         };
         match self.mcp_probes.tool_catalog(read, prepare, verify).await? {
-            Ok(snapshot) => {
-                let retained = key
-                    .and_then(catalog_store::get)
-                    .is_some_and(|current| current.version == snapshot.version);
-                page(state, &snapshot, domain.filter(|_| retained), None)
+            Ok(window) => {
+                let retained = key.is_some_and(|key| catalog_store::retained(key, window.version));
+                page(state, window, domain.filter(|_| retained), None)
             }
             Err(outcome) => {
-                use WorkflowToolSourceState as State;
-                state.state = match outcome {
-                    McpProbeOutcome::ListFailed => State::ListFailed,
-                    McpProbeOutcome::TimedOut => State::TimedOut,
-                    McpProbeOutcome::Cancelled => State::Cancelled,
-                    McpProbeOutcome::SettlementFailed => State::SettlementFailed,
-                    McpProbeOutcome::PreparationFailed => State::PreparationFailed,
-                    _ => State::ConnectionFailed,
-                };
+                state.state = probe_failure_state(&outcome);
                 Ok(single(state))
             }
         }
+    }
+}
+
+fn probe_failure_state(outcome: &McpProbeOutcome) -> WorkflowToolSourceState {
+    use WorkflowToolSourceState as State;
+    match outcome {
+        McpProbeOutcome::ListFailed => State::ListFailed,
+        McpProbeOutcome::TimedOut => State::TimedOut,
+        McpProbeOutcome::Cancelled => State::Cancelled,
+        McpProbeOutcome::SettlementFailed => State::SettlementFailed,
+        McpProbeOutcome::PreparationFailed => State::PreparationFailed,
+        _ => State::ConnectionFailed,
     }
 }
 
@@ -620,6 +627,7 @@ fn mcp_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::mcp::catalog_store::McpCatalogSnapshot;
     use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome};
 
     fn large_catalog() -> Arc<McpCatalogSnapshot> {
@@ -661,11 +669,18 @@ mod tests {
     #[test]
     fn catalog_continuation_reads_one_byte_bounded_snapshot() {
         let snapshot = large_catalog();
-        let mut cursor = None;
+        let mut cursor: Option<WorkflowToolCatalogCursor> = None;
         let mut names = Vec::new();
         let mut pages = 0;
         loop {
-            let catalog = page(source(), &snapshot, Some("scope".into()), cursor.as_ref()).unwrap();
+            let offset = cursor.as_ref().map_or(0, |cursor| cursor.offset as usize);
+            let catalog = page(
+                source(),
+                snapshot.window(offset, MAX_CATALOG_PAGE_BYTES),
+                Some("scope".into()),
+                cursor.as_ref(),
+            )
+            .unwrap();
             assert!(serde_json::to_vec(&catalog).unwrap().len() <= MAX_CATALOG_PAGE_BYTES);
             assert_eq!(catalog.sources[0].server.as_ref().unwrap().name, "fixture");
             names.extend(
@@ -697,10 +712,15 @@ mod tests {
     fn catalog_continuation_refuses_different_scope_version_and_offset() {
         let snapshot = large_catalog();
         let replacement = large_catalog();
-        let cursor = page(source(), &snapshot, Some("scope".into()), None)
-            .unwrap()
-            .next
-            .unwrap();
+        let cursor = page(
+            source(),
+            snapshot.window(0, MAX_CATALOG_PAGE_BYTES),
+            Some("scope".into()),
+            None,
+        )
+        .unwrap()
+        .next
+        .unwrap();
         for (snapshot, domain, offset) in [
             (&replacement, "scope", cursor.offset),
             (&snapshot, "different", cursor.offset),
@@ -712,11 +732,25 @@ mod tests {
                 ..cursor.clone()
             };
             assert!(matches!(
-                page(source(), snapshot, Some(domain.into()), Some(&cursor)),
+                page(
+                    source(),
+                    snapshot.window(
+                        (offset as usize).min(snapshot.discovery.tools.len()),
+                        MAX_CATALOG_PAGE_BYTES
+                    ),
+                    Some(domain.into()),
+                    Some(&cursor)
+                ),
                 Err(SettingsError::CatalogExpired)
             ));
         }
-        let one_off = page(source(), &snapshot, None, None).unwrap();
+        let one_off = page(
+            source(),
+            snapshot.window(0, MAX_CATALOG_ITEM_ENVELOPE),
+            None,
+            None,
+        )
+        .unwrap();
         assert!(one_off.next.is_none());
         assert_eq!(
             one_off.sources[0].tools.len(),

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-jobs JobsSection.tsx; see PROVENANCE.md. */
 import { useEffect, useState } from 'react';
-import type { RuntimeClientJob, TraceRecord } from '../../../../protocol/app-server/v89';
+import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v90';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
@@ -40,16 +40,69 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
 /** Background jobs section mounted inside SessionPanel while the panel shows. */
 export function BackgroundJobs({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
   const jobs = useClientSelector(client, state => state.views[sessionId]?.snapshot?.jobs) ?? NO_JOBS;
-  const conversation = useClientSelector(client, state => state.views[sessionId]?.target?.conversation_id);
+  const target = useClientSelector(client, state => state.views[sessionId]?.target);
+  const total = useClientSelector(client, state => state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.jobs?.total);
   const generation = useClientSelector(client, state => state.generation);
   const records = useClientSelector(client, state => state.views[sessionId]?.snapshot?.trace.records);
-  const storeKey = `${generation}:${sessionId}:${conversation ?? ''}`;
-  return <BackgroundJobsSection key={storeKey} jobs={jobs} records={records} client={client} sessionId={sessionId} storeKey={storeKey}/>;
+  const storeKey = `${generation}:${sessionId}:${target?.conversation_id ?? ''}`;
+  return <JobBrowser key={`${storeKey}:${target?.runtime_incarnation}:${target?.attachment_id}`} client={client} sessionId={sessionId} storeKey={storeKey}
+    preview={jobs} total={total} records={records}/>;
+}
+
+/** Keep one page in memory. Live preview updates never move the membership boundary. */
+function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
+  client: AppServerClient; sessionId: string; storeKey: string;
+  preview: readonly RuntimeClientJob[]; total?: number; records?: readonly TraceRecord[];
+}) {
+  const tx = useTranslation();
+  const [listing, setListing] = useState<{ page: RuntimeClientJobPage; activeOnly: boolean }>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const proof = useClientSelector(client, state => state.views[sessionId]?.attachmentObservation);
+  const current = () => client.isAttachmentObservationCurrent(sessionId, proof);
+  async function load(activeOnly: boolean, cursor?: string) {
+    if (pending || !current()) return;
+    setPending(true);
+    setError(undefined);
+    try {
+      const { page } = await client.request({ method: 'job/list', params: {
+        target: client.target(sessionId), active_only: activeOnly, ...(cursor ? { cursor } : {}),
+      } }, 'job_page', undefined, current);
+      if (current()) setListing({ page, activeOnly });
+    } catch (cause) {
+      if (current()) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+  if (!listing && !preview.length && !total) return null;
+  const disabled = pending || !current();
+  const page = listing?.page;
+  const jobs = page ? page.jobs.map(job => {
+    const updated = preview.find(row => row.job_id === job.job_id);
+    return updated && !jobActive(updated) && jobActive(job) ? updated : job;
+  }) : preview;
+  return <>
+    {listing && page && <p role="status" className={backgroundJobsCss.notice}>
+      {tx(listing.activeOnly ? 'common:activity.jobs-active-page' : 'common:activity.jobs-page', { count: page.returned, total: page.matched })}
+    </p>}
+    {error && <p role="alert" className={backgroundJobsCss.noticeError}>{error}</p>}
+    <div className={`${backgroundJobsCss.sectionHeader} flex-wrap gap-2`} aria-busy={pending}>
+      <button type="button" className={backgroundJobsCss.sectionClear} disabled={disabled} onClick={() => void load(false)}>{tx('common:activity.jobs-all')}</button>
+      <button type="button" className={backgroundJobsCss.sectionClear} disabled={disabled} onClick={() => void load(true)}>{tx('common:activity.jobs-browse-active')}</button>
+      {listing && page?.next_cursor && <button type="button" className={backgroundJobsCss.sectionClear} disabled={disabled}
+        onClick={() => void load(listing.activeOnly, page.next_cursor!)}>{tx('common:activity.jobs-next')}</button>}
+      {listing && <button type="button" className={backgroundJobsCss.sectionClear} disabled={pending}
+        onClick={() => { setListing(undefined); setError(undefined); }}>{tx('common:activity.jobs-preview')}</button>}
+    </div>
+    <BackgroundJobsSection jobs={jobs} paged={!!page} records={records} client={client} sessionId={sessionId} storeKey={storeKey}/>
+  </>;
 }
 
 /** Ordered running + finished background jobs list with 5-row folds and session-persisted clear. */
-export function BackgroundJobsSection({ jobs, records, client, sessionId, storeKey }: {
+export function BackgroundJobsSection({ jobs, paged = false, records, client, sessionId, storeKey }: {
   jobs: readonly RuntimeClientJob[];
+  paged?: boolean;
   records?: readonly TraceRecord[];
   client?: AppServerClient;
   sessionId?: string;
@@ -127,7 +180,7 @@ export function BackgroundJobsSection({ jobs, records, client, sessionId, storeK
     if (expandedKey && !ordered.some(job => job.job_id === expandedKey)) setExpandedKey(undefined);
   }, [ordered, expandedKey]);
 
-  if (!visible) return null;
+  if (paged ? !jobs.length : !visible) return null;
 
   const item = (job: RuntimeClientJob) => (
     <BackgroundJobItem
@@ -145,6 +198,13 @@ export function BackgroundJobsSection({ jobs, records, client, sessionId, storeK
       sessionId={sessionId}
     />
   );
+
+  // Explicit pages preserve registry order and include rows cleared from the live preview.
+  if (paged) return <HoverCardGroup>
+    <ul className={backgroundJobsCss.list} data-jobs-section="" aria-label={tx('common:activity.background-jobs')}>
+      {jobs.map(item)}
+    </ul>
+  </HoverCardGroup>;
 
   const fold = (group: JobGroup, hidden: number) => {
     const expanded = unfolded[group];

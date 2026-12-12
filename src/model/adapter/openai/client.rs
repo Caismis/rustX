@@ -33,6 +33,13 @@ impl OpenAiTransport {
         }
     }
 
+    pub(super) fn validate_schema(
+        &self,
+        output: Option<&crate::model::structured::PreparedResponseSchema>,
+    ) -> Result<(), &'static str> {
+        super::native_schema::validate(self.config.api_base(), output)
+    }
+
     async fn send(
         &self,
         path: &str,

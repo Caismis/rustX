@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use rustx_types::runtime::workflow::{WorkflowId, WorkflowRunId};
+use rustx_types::runtime::workflow::{WorkflowId, WorkflowPolicy, WorkflowRunId};
 use rustx_workflow::workflow_file::{MAX_WORKFLOW_DOCUMENT_BYTES, WorkflowFileDocument};
 
 /// Maximum bytes transferred in one snapshot chunk read, matching native `ContentRead`.
@@ -19,6 +19,7 @@ pub const WORKFLOW_SNAPSHOT_CHUNK_BYTES: usize = 65_536;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRunDefinitionSnapshot {
+    pub policy: WorkflowPolicy,
     pub workflow_id: WorkflowId,
     pub program_digest: String,
     pub source_revision: String,
@@ -52,6 +53,20 @@ pub struct WorkflowRunSnapshotChunk {
     pub next_offset: Option<u64>,
 }
 
+/// Program identity commits to executable source and trusted policy. Presentation
+/// metadata remains outside the executable digest.
+#[must_use]
+pub fn program_digest(
+    definition: &rustx_workflow::definition::WorkflowDefinition,
+    policy: WorkflowPolicy,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rustx-workflow-policy-v1\0");
+    serde_json::to_writer(&mut hasher, &(policy, definition))
+        .expect("serializable workflow program");
+    format!("{:x}", hasher.finalize())
+}
+
 /// Canonical SHA-256 hex digest of an arbitrary byte slice.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -69,6 +84,9 @@ pub fn encode_snapshot_document(
     snapshot: &WorkflowRunDefinitionSnapshot,
 ) -> Result<(Vec<u8>, String, String), String> {
     snapshot.document.validate().map_err(|error| error.reason)?;
+    if program_digest(&snapshot.document.definition, snapshot.policy) != snapshot.program_digest {
+        return Err("Workflow snapshot does not match its frozen program and policy".into());
+    }
     let mut writer =
         rustx_bounded_file::LimitedWriter::new(Vec::new(), MAX_WORKFLOW_DOCUMENT_BYTES);
     serde_json::to_writer(&mut writer, &snapshot.document).map_err(|error| error.to_string())?;
@@ -113,8 +131,9 @@ pub fn test_run_snapshot(workflow_id: WorkflowId) -> std::sync::Arc<WorkflowRunD
     ))
     .expect("visual authoring fixture");
     std::sync::Arc::new(WorkflowRunDefinitionSnapshot {
+        policy: WorkflowPolicy::default(),
         workflow_id,
-        program_digest: "digest-test".to_owned(),
+        program_digest: program_digest(&document.definition, WorkflowPolicy::default()),
         source_revision: "rev-test".to_owned(),
         has_source_presentation: false,
         document,

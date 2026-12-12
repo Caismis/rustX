@@ -4,7 +4,7 @@ use super::{
 use crate::capabilities::{ToolSourceId, selection::SourcePolicyDocument};
 use crate::local_runtime::{
     agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
-    plugin_management::directory, resource_directory, resource_directory::BoundDefinitions,
+    plugin_management::directory, resource_directory::BoundDefinitions,
     session_runtime_manager::LocalExecutionEndpoint, workflow_authoring, workflow_resources,
 };
 use crate::runtime::{
@@ -13,7 +13,6 @@ use crate::runtime::{
     workflow::{WorkflowCatalog, WorkflowId, WorkflowProgram},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -208,11 +207,6 @@ impl ResourceTransfer {
                 }
                 resolve_mcp_entry(name, &definition.clone().resolve())
                     .map_err(|_| SettingsError::Invalid)?;
-                if target.mcp_servers.len()
-                    >= crate::local_runtime::mcp_resources::MAX_MCP_DEFINITIONS
-                {
-                    return Err(SettingsError::Invalid);
-                }
                 target.mcp_servers.insert(name.clone(), definition);
                 let encode = |document: &McpDocument| {
                     crate::toml_authoring::write(document)
@@ -296,13 +290,7 @@ impl UserConfigManager {
             directory: endpoint.workspace().to_path_buf(),
         };
         let target = if to_workspace { &workspace } else { &user };
-        let capacity = match (resource, to_workspace) {
-            (ResourceTransfer::Workflow { destination, .. }, false) => Some((
-                workflow_authoring::Capacity::lock(self, &user)?,
-                destination,
-            )),
-            _ => None,
-        };
+
         let user_path = resource.path(self, &user, !to_workspace);
         let project_path = resource.path(self, &workspace, to_workspace);
         let source_path = if to_workspace {
@@ -397,10 +385,7 @@ impl UserConfigManager {
                 ));
             }
         }
-        if let Some((capacity, id)) = capacity {
-            capacity.admit(id)?;
-        }
-        self.admit_bound_transfer(endpoint, resource, to_workspace, moving)?;
+        self.admit_bound_transfer(endpoint, resource, moving)?;
         let read_source_again = if to_workspace {
             read_user(user_leaf)?
         } else {
@@ -469,44 +454,12 @@ impl UserConfigManager {
         &self,
         endpoint: &LocalExecutionEndpoint,
         resource: &ResourceTransfer,
-        to_workspace: bool,
         moving: bool,
     ) -> Result<(), SettingsError> {
-        use resource_directory::MAX_RESOURCE_FILES;
         let user_root = self.resource_root(&SourceTarget::User);
         let workspace = endpoint.workspace();
         let captured = BoundDefinitions::capture(endpoint).map_err(|_| SettingsError::Invalid)?;
-        let (collection, extension, maximum) = match resource {
-            ResourceTransfer::Agent { .. } => (
-                "agents",
-                "toml",
-                crate::runtime::subagent::MAX_SUBAGENT_DEFINITIONS,
-            ),
-            ResourceTransfer::Workflow { .. } => (
-                "workflows",
-                "yaml",
-                crate::runtime::workflow::MAX_WORKFLOW_DEFINITIONS,
-            ),
-            _ => ("", "", 0),
-        };
-        if maximum != 0 {
-            let user =
-                resource_directory::files(&user_root, &user_root.join(collection), extension)
-                    .map_err(|_| SettingsError::Invalid)?;
-            let project = captured
-                .files(&workspace.join(".agents").join(collection))
-                .map_err(|_| SettingsError::Invalid)?;
-            let target = if to_workspace { &project } else { &user };
-            let definition_count = user
-                .iter()
-                .chain(&project)
-                .filter_map(|path| path.file_stem())
-                .collect::<BTreeSet<_>>()
-                .len();
-            if target.len() >= MAX_RESOURCE_FILES || definition_count >= maximum {
-                return Err(SettingsError::Invalid);
-            }
-        }
+
         if moving {
             return Ok(());
         }
@@ -562,36 +515,6 @@ impl UserConfigManager {
             }
         }
         captured.verify().map_err(|_| SettingsError::Invalid)
-    }
-
-    fn admit_agent_transfer(
-        &self,
-        workspace: &SourceTarget,
-        to: SourceScope,
-        name: &SubagentName,
-    ) -> Result<(), SettingsError> {
-        let mut names = BTreeSet::from([name.clone()]);
-        for target in [&SourceTarget::User, workspace] {
-            let root = self.resource_root(target);
-            let entries = resource_directory::entries(&root, &root.join("agents"))
-                .map_err(|_| SettingsError::Invalid)?;
-            let profiles = entries
-                .iter()
-                .filter(|path| path.extension().is_some_and(|ext| ext == "toml"));
-            if target.scope() == to
-                && (entries.len() + 2 > resource_directory::MAX_DIRECTORY_ENTRIES
-                    || profiles.clone().count() >= resource_directory::MAX_RESOURCE_FILES)
-            {
-                return Err(SettingsError::Invalid);
-            }
-            names.extend(
-                profiles.filter_map(|path| SubagentName::parse(path.file_stem()?.to_str()?).ok()),
-            );
-        }
-        if names.len() > crate::runtime::subagent::MAX_SUBAGENT_DEFINITIONS {
-            return Err(SettingsError::Invalid);
-        }
-        Ok(())
     }
 
     /// Whether a copy would satisfy a consumer the root switch does not name.
@@ -673,13 +596,7 @@ impl UserConfigManager {
                 expected,
             );
         }
-        let capacity = match resource {
-            ResourceTransfer::Workflow { destination, .. } => Some((
-                workflow_authoring::Capacity::lock(self, destination_target)?,
-                destination,
-            )),
-            _ => None,
-        };
+
         let source_path = resource.path(self, source_target, false);
         let destination_path = resource.path(self, destination_target, true);
         let source_name = source_path.file_name().ok_or(SettingsError::Invalid)?;
@@ -742,12 +659,7 @@ impl UserConfigManager {
                 TransferRejection::NameTaken,
             ));
         }
-        if let Some((capacity, id)) = &capacity {
-            capacity.admit(id)?;
-        }
-        if let ResourceTransfer::Agent { destination, .. } = resource {
-            self.admit_agent_transfer(workspace, destination_target.scope(), destination)?;
-        }
+
         if !moving {
             let (global, _) = self.capture_authored_settings(user, None)?;
             let (workspace_layer, _) = self.capture_authored_settings(workspace, None)?;
@@ -986,6 +898,29 @@ block:
             source: crate::runtime::identity::McpServerId::new("review"),
             destination: crate::runtime::identity::McpServerId::new("review-copy"),
         }
+    }
+
+    #[test]
+    fn mcp_transfer_preserves_all_existing_definitions() {
+        let source = b"[mcp_servers.review]\nurl = 'https://example.invalid/review'\n";
+        let target = crate::local_runtime::mcp_resources::test_catalog(128);
+        let (original, merged) = mcp_transfer()
+            .candidates(
+                source,
+                Some(target.as_bytes()),
+                Path::new("mcp.toml"),
+                SourceScope::Workspace,
+                false,
+            )
+            .unwrap();
+        assert!(original.is_none());
+        let document: super::McpDocument = crate::toml_authoring::parse(&merged).unwrap();
+        assert_eq!(document.mcp_servers.len(), 129);
+        assert!(
+            document
+                .mcp_servers
+                .contains_key(&crate::runtime::identity::McpServerId::new("review-copy"))
+        );
     }
 
     fn agent_transfer() -> ResourceTransfer {

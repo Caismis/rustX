@@ -41,11 +41,18 @@ fn verify_resource_lineage(uri: &str) {
     );
     let result = crate::tools::mcp::translate_fixture_resource(uri, &context);
     assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert_eq!(result.artifacts.len(), 10);
-    assert_eq!(result.artifacts[1].artifact_id.as_str(), "artifact_2");
-    assert_eq!(result.artifacts[9].artifact_id.as_str(), "artifact_10");
-    assert_eq!(result.managed_output.is_some(), uri.ends_with("-spilled"));
-    assert_resource_descriptors(&result);
+    let offset = usize::from(uri.ends_with("-spilled"));
+    assert_eq!(result.artifacts.len(), 10 + offset);
+    assert_eq!(
+        result.artifacts[offset + 1].artifact_id.as_str(),
+        "artifact_2"
+    );
+    assert_eq!(
+        result.artifacts[offset + 9].artifact_id.as_str(),
+        "artifact_10"
+    );
+    assert_eq!(result.truncation.is_some(), offset != 0);
+    assert_resource_descriptors(&result, &artifacts);
     let mut history = source_history();
     let MessageBlock::Tool(tool) = &mut history[2] else {
         panic!()
@@ -80,13 +87,19 @@ fn verify_resource_lineage(uri: &str) {
         panic!()
     };
     verify_copied_references(&tool.result, &fork);
-    assert_resource_descriptors(&tool.result);
 }
 
 fn verify_copied_references(result: &ToolExecutionResult, destination: &PreparedLineage) {
-    // Lexical source-ID traversal copies 1, 10, 2, ... into consecutive IDs.
-    assert_eq!(result.artifacts[1].artifact_id.as_str(), "artifact_3");
-    assert_eq!(result.artifacts[9].artifact_id.as_str(), "artifact_2");
+    // Lexical source-ID traversal copies 1, 10, [11,] 2, ... into consecutive IDs.
+    let offset = usize::from(result.truncation.is_some());
+    assert_eq!(
+        result.artifacts[offset + 1].artifact_id.as_str(),
+        format!("artifact_{}", 3 + offset)
+    );
+    assert_eq!(
+        result.artifacts[offset + 9].artifact_id.as_str(),
+        "artifact_2"
+    );
     let owner = ArtifactStore::new(
         destination.conversation_id.clone(),
         ArtifactStore::session_root(&destination.database_path),
@@ -99,7 +112,8 @@ fn verify_copied_references(result: &ToolExecutionResult, destination: &Prepared
         .map(|json| serde_json::from_str(json).unwrap())
         .collect();
     assert_eq!(references, result.artifacts);
-    for (index, reference) in references.iter().enumerate() {
+    assert_resource_descriptors(result, &owner);
+    for (index, reference) in references.iter().skip(offset).enumerate() {
         assert_eq!(
             reference.name.as_deref(),
             Some(format!("fixture://blob-{index}").as_str())
@@ -111,30 +125,12 @@ fn verify_copied_references(result: &ToolExecutionResult, destination: &Prepared
     }
 }
 
-fn assert_resource_descriptors(result: &ToolExecutionResult) {
-    let value = if let Some(crate::tools::types::ManagedOutputContinuation::Complete { locator }) =
-        result.managed_output.as_deref()
-    {
-        serde_json::from_str(&fs::read_to_string(locator).unwrap()).unwrap()
-    } else if let Some(crate::tools::types::ManagedOutputContinuation::Unavailable { diagnostic }) =
-        result.managed_output.as_deref()
-    {
-        // Foreground results are preview-only — no save binding exists
-        // anywhere in the product — so the spilled variant honestly
-        // carries only the bounded preview. Prove the diagnostic says
-        // exactly that and the preview still shows descriptor JSON.
-        assert_eq!(
-            diagnostic.as_str(),
-            "Full output was not saved: no eligible Execution Client save binding at the preview threshold."
-        );
-        let ToolResultContent::Text(preview) = &result.content[0] else {
-            panic!("the spilled descriptor JSON must surface as the bounded preview")
-        };
-        assert!(
-            preview.text.contains("\"artifactId\"") && preview.text.contains("remote-artifact-0"),
-            "descriptor _meta is absent from the bounded preview"
-        );
-        return;
+fn assert_resource_descriptors(result: &ToolExecutionResult, owner: &ArtifactStore) {
+    let value: serde_json::Value = if result.truncation.is_some() {
+        let original = &result.artifacts[0];
+        assert_eq!(original.name.as_deref(), Some("mcp-resource.json"));
+        let bytes = owner.read_bounded(&original.artifact_id).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
     } else if let ToolResultContent::Json { value } = &result.content[0] {
         value.clone()
     } else {

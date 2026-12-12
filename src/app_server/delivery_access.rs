@@ -60,7 +60,7 @@ pub(crate) enum Access {
     Bytes,
     /// The verified absolute path and leaf identity; no bytes.
     Location,
-    /// Private preview transport carries native bytes rather than an RPC string.
+    /// Descriptor-verified reads for both native previews and public byte ranges.
     Preview {
         agent_id: Option<crate::runtime::identity::AgentId>,
         options: crate::tools::session_files::preview::ReadOptions,
@@ -106,6 +106,22 @@ pub(super) async fn request(
     access: Access,
     authorization: CancellationToken,
 ) -> Result<MethodResult, RpcError> {
+    if let Access::Preview { options, .. } = &access {
+        let crate::tools::session_files::preview::ReadOptions::Bytes {
+            range: Some(range), ..
+        } = options
+        else {
+            return Err(domain(ErrorData::InvalidParams));
+        };
+        if !(1..=65_536).contains(&range.length)
+            || range
+                .offset
+                .checked_add(range.length as u64)
+                .is_none_or(|end| end > crate::observation::content::CONTENT_SAFE_INTEGER_MAX)
+        {
+            return Err(domain(ErrorData::InvalidParams));
+        }
+    }
     let result = request_data(
         host,
         route,
@@ -131,7 +147,21 @@ pub(super) async fn request(
             device: location.device.to_string(),
             inode: location.inode.to_string(),
         },
-        Resolved::Preview(_) => return Err(domain(ErrorData::InvalidParams)),
+        Resolved::Preview(page) => {
+            if page.bytes > crate::observation::content::CONTENT_SAFE_INTEGER_MAX
+                || page.offset > page.bytes
+            {
+                return Err(domain(ErrorData::InvalidParams));
+            }
+            MethodResult::SessionFileRange {
+                file: result.file,
+                version: page.version,
+                bytes: page.bytes,
+                offset: page.offset,
+                eof: page.eof,
+                data: base64::engine::general_purpose::STANDARD.encode(page.data),
+            }
+        }
     })
 }
 

@@ -41,6 +41,31 @@ pub(super) fn fragment_fixture() -> SqliteConversationStore {
     store.initialize(&messages).unwrap();
     store
 }
+fn fragment_images(
+    snapshot: &mut RequestSnapshot,
+    messages: &[rustx_types::model::input::ModelInputMessage],
+) -> rustx_types::model::images::ResolvedImages {
+    let mut images = rustx_types::model::images::ResolvedImages::new();
+    for id in messages.iter().flat_map(crate::model::images::image_ids) {
+        snapshot
+            .invocation
+            .capabilities
+            .input_modalities
+            .insert(crate::model::Modality::Image);
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 1, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0])
+            .unwrap();
+        images.insert(
+            id.clone(),
+            crate::model::images::FrozenImage::new(bytes).unwrap(),
+        );
+    }
+    images
+}
+
 pub(super) fn fragment_snapshot(
     store: &SqliteConversationStore,
     turn: u32,
@@ -60,8 +85,8 @@ pub(super) fn fragment_snapshot(
         prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
+        images: fragment_images(&mut snapshot, &history.messages.to_vec()),
         messages: history.messages,
-        images: rustx_types::model::images::ResolvedImages::new(),
         invocation: snapshot.invocation.clone(),
         tools: snapshot.tool_definitions.clone(),
         effective_system_prompt: snapshot.effective_system_prompt.clone(),
@@ -322,13 +347,13 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
         prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
+        images: fragment_images(&mut reordered, &messages),
         invocation: reordered.invocation.clone(),
         messages: messages.into(),
         tools: reordered.tool_definitions.clone(),
         effective_system_prompt: reordered.effective_system_prompt.clone(),
         continuation: None,
         continuation_source: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
     };
     reordered
         .freeze_input(store.conversation_id(), &request)

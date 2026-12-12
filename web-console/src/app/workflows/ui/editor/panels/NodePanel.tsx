@@ -11,11 +11,13 @@ import { ToolPanel } from './ToolPanel';
 import { TemplatePanel } from './TemplatePanel';
 import { AggregatePanel } from './AggregatePanel';
 import { ListPanel } from './ListPanel';
+import { ReadContentPanel } from './ReadContentPanel';
 import { type PanelProps } from './shared';
 import { NextStep } from '../NextStep';
 import { editorCss } from '../editorCss';
 
 const PANELS: Record<NodeKind, ComponentType<PanelProps>> = { code: CodePanel, agent: AgentPanel, model: ModelPanel, tool: ToolPanel, branch: BranchPanel, loop: LoopPanel,
+  read_content: ReadContentPanel,
   template:TemplatePanel,list:ListPanel,classifier:ClassifierPanel,aggregate:AggregatePanel,
   iteration: IterationPanel, loop_end: LoopEndPanel, assigner: AssignerPanel, return: ReturnPanel, review: ReviewPanel };
 export function NodePanel(props: PanelProps) {

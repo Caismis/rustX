@@ -277,7 +277,7 @@ async fn job_list_reports_newest_bounded_results_and_all_omission_metadata() {
     let fixture = common::native_fixture();
     let registry = fixture.runtime.background();
     let mut ids = Vec::new();
-    for _ in 0..rustx::tools::background::MAX_JOB_LIST_LIMIT + 3 {
+    for _ in 0..129 {
         let (tool, release) = support::fake::FakeTool::parking(
             common::tool_policies("bash", "tool-bash", ToolExecutionPolicy::BackgroundOnly),
             support::fake::success_result("done"),
@@ -311,6 +311,41 @@ async fn job_list_reports_newest_bounded_results_and_all_omission_metadata() {
     for (job, id) in jobs.iter().zip(ids.iter().rev()) {
         assert_eq!(job["job_id"], id.as_str());
     }
+    let cursor = list["next_cursor"].as_str().unwrap();
+    let rejected = common::run_tool(
+        &fixture,
+        "job_list",
+        serde_json::json!({"active_only": true, "cursor": cursor}),
+    )
+    .await;
+    assert!(matches!(
+        rejected.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
+    let mut page = list;
+    for offset in [64, 128] {
+        let cursor = page["next_cursor"].as_str().unwrap();
+        page = json_content(
+            &common::run_tool(&fixture, "job_list", serde_json::json!({"cursor": cursor})).await,
+        );
+        assert_eq!(page["returned"], (ids.len() - offset).min(limit));
+        assert_eq!(page["matched"], ids.len());
+        assert_eq!(page["truncated"], offset + limit < ids.len());
+        assert!(
+            page["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|job| job["job_id"].as_str().unwrap())
+                .eq(ids
+                    .iter()
+                    .rev()
+                    .skip(offset)
+                    .take(limit)
+                    .map(rustx_identity::ToolExecutionId::as_str))
+        );
+    }
+    assert_eq!(page.get("next_cursor"), Some(&serde_json::Value::Null));
 }
 
 fn failure_json(result: &rustx::tools::types::ToolExecutionResult) -> &serde_json::Value {

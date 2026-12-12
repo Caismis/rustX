@@ -29,6 +29,7 @@ use super::subagent::SubagentName;
 mod admission;
 pub mod authoring;
 mod code;
+mod content;
 mod context;
 pub use authoring::{WorkflowModelPolicy, WorkflowToolSelector};
 pub use code::WorkflowCodeLanguage;
@@ -63,20 +64,18 @@ pub use snapshot::{
 mod expressions;
 pub(crate) mod model;
 pub(crate) mod tool;
-use expressions::{
-    evaluate_predicate, evaluate_value, valid_local_key, validate_predicate, value_schema,
-};
+#[cfg(test)]
+use expressions::evaluate_predicate;
+use expressions::{evaluate_value, valid_local_key, validate_predicate, value_schema};
 pub use tool::{WorkflowToolChoice, WorkflowToolResult, selectable_builtin_tools};
 
 pub use rustx_types::runtime::workflow::{
-    LOOP_NODE_MAX_COUNT, MAX_BLOCK_DEPTH, MAX_LOCAL_BYTES, MAX_MODEL_MESSAGE_BYTES,
-    MAX_MODEL_MESSAGE_PARTS, MAX_MODEL_MESSAGES, MAX_PARALLEL_LIMIT, MAX_REFERENCE_COMPONENTS,
-    MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_WORKFLOW_AGENTS,
-    MAX_WORKFLOW_BYTES, MAX_WORKFLOW_DEFINITIONS, MAX_WORKFLOW_DIAGNOSTIC_BYTES,
-    MAX_WORKFLOW_MODEL_CALLS, MAX_WORKFLOW_NODES, MAX_WORKFLOW_STEPS, WORKFLOW_TOOL_ID_PREFIX,
-    WorkflowBlockInstance, WorkflowDefinitionPath, WorkflowExecutionOutcome, WorkflowId,
-    WorkflowIdError, WorkflowLimit, WorkflowLoopExit, WorkflowNodeInstance, WorkflowRunId,
-    WorkflowRunOrigin, WorkflowToolIdentity,
+    MAX_BLOCK_DEPTH, MAX_LOCAL_BYTES, MAX_REFERENCE_COMPONENTS, MAX_RUN_ID_COMPONENT_BYTES,
+    MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_DIAGNOSTIC_BYTES,
+    MAX_WORKFLOW_NODES, WORKFLOW_TOOL_ID_PREFIX, WorkflowBlockInstance, WorkflowCompilePolicy,
+    WorkflowDefinitionPath, WorkflowExecutionOutcome, WorkflowId, WorkflowIdError, WorkflowLimit,
+    WorkflowLoopExit, WorkflowNodeInstance, WorkflowPolicy, WorkflowRunId, WorkflowRunOrigin,
+    WorkflowRunPolicy, WorkflowToolIdentity,
 };
 #[cfg(test)]
 pub(crate) use rustx_types::runtime::workflow::{test_body, test_instance};
@@ -113,6 +112,10 @@ pub struct WorkflowBlockProgram {
     entry: String,
     nodes: BTreeMap<String, WorkflowNodeProgram>,
     outgoing: BTreeMap<String, Vec<WorkflowEdgeProgram>>,
+    /// Distinct lexical producers needed by each consumer, including nested bodies.
+    reads: BTreeMap<String, BTreeSet<String>>,
+    /// Values read at body exit by the enclosing Loop or Iteration.
+    exports: BTreeSet<String>,
 }
 
 impl WorkflowProgram {
@@ -127,6 +130,12 @@ impl WorkflowProgram {
     #[must_use]
     pub fn run_snapshot(&self) -> &Arc<WorkflowRunDefinitionSnapshot> {
         &self.snapshot
+    }
+
+    /// Owner-selected policy captured with this exact executable revision.
+    #[must_use]
+    pub fn policy(&self) -> WorkflowPolicy {
+        self.snapshot.policy
     }
 
     /// The configured identity.
@@ -216,6 +225,11 @@ impl WorkflowProgram {
 #[derive(Debug, Clone)]
 pub enum WorkflowNodeProgram {
     Start,
+    ReadContent {
+        source: WorkflowValue,
+        offset: WorkflowValue,
+        limit: u32,
+    },
     Template {
         variables: BTreeMap<String, WorkflowValue>,
         template: String,
@@ -493,7 +507,7 @@ impl WorkflowOutputTerminal for WorkflowOutputLatch {
                 );
             }
         };
-        if serialized_size > crate::runtime::subagent::MAX_RESULT_CONTENT_BYTES {
+        if serialized_size > MAX_VALUE_BYTES {
             return WorkflowOutputSubmission::Invalid(
                 "workflow_output exceeds the bounded value size".to_owned(),
             );
@@ -538,7 +552,7 @@ pub struct WorkflowRun {
     program: Arc<WorkflowProgram>,
     model_invocations: BTreeMap<Vec<String>, crate::model::ResolvedModelInvocation>,
     run_id: WorkflowRunId,
-    budgets: std::sync::Mutex<execution::RunBudgets>,
+    budgets: Arc<std::sync::Mutex<execution::RunBudgets>>,
     effects: Option<Arc<scheduled::effects::ScheduledEffects>>,
     terminal: Option<WorkflowTerminalState>,
     tools: BTreeMap<
@@ -562,12 +576,12 @@ impl fmt::Debug for WorkflowRun {
 
 impl WorkflowRun {
     fn new(program: Arc<WorkflowProgram>, run_id: WorkflowRunId) -> Self {
-        let budgets = execution::RunBudgets::reserved(program.retained_bound);
+        let budgets = execution::RunBudgets::for_program(&program);
         Self {
             program,
             model_invocations: BTreeMap::new(),
             run_id,
-            budgets: std::sync::Mutex::new(budgets),
+            budgets: Arc::new(std::sync::Mutex::new(budgets)),
             effects: None,
             terminal: None,
             tools: BTreeMap::new(),
@@ -745,9 +759,13 @@ impl WorkflowRuntime {
     ) -> Result<Value, WorkflowRunError> {
         if context.agent.origin() != &claim.start.head.run_id.origin
             || prepared.contract().binding != claim.start.head.binding
+            || claim.start.contract.as_ref().is_none_or(|saved| {
+                saved.definition != prepared.contract().definition
+                    || saved.limits != prepared.contract().limits
+            })
         {
             return Err(WorkflowRunError::InvocationAuthority(
-                "scheduled origin or binding mismatch".into(),
+                "scheduled origin, binding or frozen program mismatch".into(),
             ));
         }
         let input =
@@ -797,7 +815,7 @@ impl WorkflowRuntime {
             instances: Vec::new(),
             omitted_instances: 0,
             steps_consumed: 0,
-            steps_max: program.execution_bound,
+            steps_max: program.policy().run.steps as usize,
             agents_consumed: 0,
             model_calls_consumed: 0,
         });
@@ -966,8 +984,7 @@ impl WorkflowRuntime {
         &self,
         run: &WorkflowRun,
         context: &WorkflowExecutionContext,
-        input: &Value,
-        values: &imbl::OrdMap<String, Value>,
+        task: String,
         node_id: &WorkflowNodeInstance,
         agent: &WorkflowAgentProgram,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
@@ -984,7 +1001,6 @@ impl WorkflowRuntime {
                 node: node_id.to_string(),
                 detail: bound_workflow_diagnostic(error.to_string()),
             })?;
-        let task = model::render_parts(&agent.task, |part| evaluate_value(part, input, values))?;
         let spec = crate::runtime::subagent::SubagentStartSpec {
             authority: crate::runtime::subagent::DurableAgentAuthority {
                 title: node_id.node.clone().into(),
@@ -993,7 +1009,7 @@ impl WorkflowRuntime {
             },
             admission: crate::runtime::subagent::ActivationAdmission {
                 attachments: Vec::new(),
-                task,
+                task: task.into(),
                 context: None,
                 origin: crate::runtime::subagent::AgentActivationOrigin::Workflow {
                     node_id: Box::new(node_id.clone()),
@@ -1033,8 +1049,10 @@ impl WorkflowRuntime {
             node: Box::new(node_id.clone()),
             retry: 0,
         };
-        let arguments =
-            admission::agent_entry_authorize_arguments(&agent.profile, &spec.admission.task);
+        let arguments = admission::agent_entry_authorize_arguments(
+            &agent.profile,
+            spec.admission.task.as_str(),
+        );
         let workspace_root = services.runtime.workspace().root();
         let view = crate::agent::PreToolView {
             task: services.task.as_deref(),
@@ -1222,7 +1240,6 @@ impl WorkflowRuntime {
         agent: &WorkflowAgentProgram,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
-        use crate::runtime::subagent::{SubagentPhysicalSettlement, SubagentPublication};
         use crate::tools::types::{ToolCancellationPhase, ToolExecutionStatus as Status};
         if !snapshot.is_settled()
             && let Some(effects) = &run.effects
@@ -1232,23 +1249,7 @@ impl WorkflowRuntime {
                 "native Agent publication or physical proof is pending",
             );
         }
-        let settlement_failure = match snapshot.settlement.publication {
-            SubagentPublication::Pending => {
-                Some(WorkflowChildSettlementFailure::PublicationPending)
-            }
-            SubagentPublication::Abandoned => {
-                Some(WorkflowChildSettlementFailure::PublicationAbandoned)
-            }
-            SubagentPublication::Committed if !snapshot.state.is_terminal() => {
-                Some(WorkflowChildSettlementFailure::LogicalTerminalMissing)
-            }
-            SubagentPublication::Committed
-                if snapshot.settlement.physical == SubagentPhysicalSettlement::Unproven =>
-            {
-                Some(WorkflowChildSettlementFailure::PhysicalContainmentUnproven)
-            }
-            SubagentPublication::Committed => None,
-        };
+        let settlement_failure = child_settlement_failure(&snapshot);
         if let Some(failure) = settlement_failure {
             return Err(WorkflowRunError::ChildSettlement {
                 node: node_id.to_string(),
@@ -1295,6 +1296,12 @@ impl WorkflowRuntime {
                         node: node_id.to_string(),
                         detail: "workflow Agent output does not match its output mode".to_owned(),
                     })?;
+                expressions::bounded_value_bytes(&value).map_err(|error| {
+                    WorkflowRunError::ChildFailed {
+                        node: node_id.to_string(),
+                        detail: error.to_string(),
+                    }
+                })?;
                 // The native SubagentRegistry already committed the value
                 // fact atomically with the child's terminal lifecycle fact.
                 // Do not append a second observability event here: the
@@ -1338,6 +1345,27 @@ impl WorkflowRuntime {
                 ),
             }),
         }
+    }
+}
+
+fn child_settlement_failure(
+    snapshot: &crate::runtime::subagent::SubagentSnapshot,
+) -> Option<WorkflowChildSettlementFailure> {
+    use crate::runtime::subagent::{SubagentPhysicalSettlement, SubagentPublication};
+    match snapshot.settlement.publication {
+        SubagentPublication::Pending => Some(WorkflowChildSettlementFailure::PublicationPending),
+        SubagentPublication::Abandoned => {
+            Some(WorkflowChildSettlementFailure::PublicationAbandoned)
+        }
+        SubagentPublication::Committed if !snapshot.state.is_terminal() => {
+            Some(WorkflowChildSettlementFailure::LogicalTerminalMissing)
+        }
+        SubagentPublication::Committed
+            if snapshot.settlement.physical == SubagentPhysicalSettlement::Unproven =>
+        {
+            Some(WorkflowChildSettlementFailure::PhysicalContainmentUnproven)
+        }
+        SubagentPublication::Committed => None,
     }
 }
 
@@ -1558,7 +1586,7 @@ impl fmt::Display for WorkflowRunError {
 impl std::error::Error for WorkflowRunError {}
 
 fn bound_workflow_text(value: String) -> String {
-    crate::runtime::subagent::bound_utf8(value, crate::runtime::subagent::MAX_RESULT_CONTENT_BYTES)
+    crate::runtime::subagent::bound_utf8(value, crate::runtime::subagent::MAX_DIAGNOSTIC_BYTES)
 }
 
 fn bound_workflow_diagnostic(value: impl AsRef<str>) -> String {

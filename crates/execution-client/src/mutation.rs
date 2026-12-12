@@ -1,5 +1,5 @@
-//! The per-connection conditional-write owner: one outstanding staged
-//! preparation at a time, Client-assigned tickets, and the shared physical
+//! The per-connection conditional-write owner: bounded live preparations,
+//! Client-assigned tickets, and the shared physical
 //! commit kernel.
 //!
 //! Tickets are nonzero `u64` scalars issued monotonically on this
@@ -11,16 +11,16 @@
 //! stage, and a `CommitWrite` crossing that publishes but then fails is
 //! reported as `CommitUnknown`, never as a pre-commit denial.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rustx_confined_fs::{CommitUnknown, Expectation, PackageDirectory, WriteTarget};
+use rustx_confined_fs::{CommitUnknown, Expectation, FileMetadata, PackageDirectory, WriteTarget};
 use rustx_execution_protocol::{
-    CancelDisposition, ClientReply, DecimalU64, EditRefusal, MAX_EDIT_FILE_BYTES,
-    MAX_EDIT_REPLACEMENTS, MAX_EDIT_REQUEST_BYTES, MAX_PREPARATIONS_PER_CONNECTION,
+    CancelDisposition, ClientReply, DecimalU64, MAX_PREPARATIONS_PER_CONNECTION,
     MAX_RAW_CHUNK_BYTES, MAX_WRITE_BYTES, ReadError, TextReplacement, WriteExpectation,
 };
+use rustx_text_edit::StreamError;
 
 /// The per-ticket publish arbitration shared between the data lane's
 /// `CommitWrite` crossing and the control lane's `CancelMutation`.
@@ -342,12 +342,10 @@ impl Drop for WriteReservation {
 
 /// The staged-write state of one execution context.
 ///
-/// A preparation retains the verified `WriteTarget` and keeps its
-/// bounded planned bytes in memory — nothing is staged on disk before
-/// the authorization grant, so a preapproval payload is never
-/// enumerable by search, metadata, reads, or another mutation. At most
-/// `MAX_PREPARATIONS_PER_CONNECTION` preparations are live per context.
-/// Planned payloads draw from both its own and the shared machine budget.
+/// Preparations retain the verified target plus inline write bytes or an
+/// anonymous, descriptor-owned edit result. Neither creates a workspace
+/// name before the commit grant. Both share the live ticket budget and
+/// reserve their publication buffers against the context and machine.
 pub(super) struct Writes {
     /// The next ticket to issue; tickets start at 1 and only ever grow.
     next: u64,
@@ -739,15 +737,52 @@ fn separated_from_unreadable_collection(
     Err(ReadError::SkillCollectionUnavailable)
 }
 
-/// One live ticketed preparation: the retained target plus the planned
-/// payload in memory — complete for a `PrepareWrite`/`PrepareEdit`,
-/// accumulating for a `BeginWrite`/`WriteChunk` sequence.
+/// The reservation covers an inline write's declared total or the single
+/// transfer buffer required to publish an anonymous edit result.
 struct Preparation {
     target: WriteTarget,
-    payload: Vec<u8>,
-    /// The declared complete payload length.
-    expected: usize,
+    payload: Payload,
     reservation: WriteReservation,
+}
+
+enum Payload {
+    Inline(Vec<u8>),
+    Edit {
+        file: std::fs::File,
+        stamp: FileMetadata,
+    },
+}
+
+impl Payload {
+    fn stage(
+        self,
+        output: &mut std::fs::File,
+        mut check: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Inline(bytes) => output.write_all(&bytes),
+            Self::Edit { mut file, stamp } => {
+                if FileMetadata::of(&file)? != stamp {
+                    return Err(io::Error::other("prepared edit changed"));
+                }
+                let mut buffer = vec![0; MAX_RAW_CHUNK_BYTES];
+                let mut remaining = stamp.size;
+                while remaining != 0 {
+                    check()?;
+                    let count = usize::try_from(remaining)
+                        .unwrap_or(usize::MAX)
+                        .min(buffer.len());
+                    file.read_exact(&mut buffer[..count])?;
+                    output.write_all(&buffer[..count])?;
+                    remaining -= count as u64;
+                }
+                if FileMetadata::of(&file)? != stamp {
+                    return Err(io::Error::other("prepared edit changed during transfer"));
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Writes {
@@ -844,22 +879,27 @@ impl Writes {
             .map_err(|source| crate::read_error(&source))
     }
 
-    /// Registers `preparation` under a fresh ticket, refusing when the
-    /// bounded map or the payload budget is full.
+    /// Acquire the slot and byte budget before any edit scan or stage.
+    /// Failed builds release the reservation without spending a ticket.
     fn admit(
         &mut self,
         target: WriteTarget,
-        payload: Vec<u8>,
-        expected: usize,
-        reply: impl FnOnce(DecimalU64, Option<rustx_execution_protocol::FileStamp>) -> ClientReply,
+        resident: usize,
+        build: impl FnOnce(&WriteTarget) -> Result<Payload, StreamError>,
     ) -> ClientReply {
         if self.prepared.len() >= MAX_PREPARATIONS_PER_CONNECTION
-            || self.payload_bytes + expected > MAX_WRITE_BYTES
+            || self.payload_bytes + resident > MAX_WRITE_BYTES
         {
             return error(ReadError::Busy);
         }
-        let Some(reservation) = self.budget.reserve(expected) else {
+        let Some(reservation) = self.budget.reserve(resident) else {
             return error(ReadError::Busy);
+        };
+        let payload = match build(&target) {
+            Ok(payload) => payload,
+            Err(StreamError::InvalidUtf8) => return error(ReadError::InvalidUtf8),
+            Err(StreamError::Refused(reason)) => return ClientReply::EditRefused { reason },
+            Err(StreamError::Io(source)) => return error(crate::read_error(&source)),
         };
         let Some(ticket) = self.next_ticket() else {
             return error(ReadError::Unavailable);
@@ -867,18 +907,25 @@ impl Writes {
         let original = target
             .original()
             .map(|metadata| crate::stamp(metadata).stamp);
-        self.payload_bytes += expected;
+        let reply = match &payload {
+            Payload::Inline(_) => ClientReply::WritePrepared { ticket, original },
+            Payload::Edit { stamp, .. } => ClientReply::EditPrepared {
+                ticket,
+                original: original.expect("edits require a retained original"),
+                published_size: DecimalU64::new(stamp.size),
+            },
+        };
+        self.payload_bytes += resident;
         self.prepared.insert(
             ticket.get(),
             Preparation {
                 target,
                 payload,
-                expected,
                 reservation,
             },
         );
         self.arbitration.prepared(ticket);
-        reply(ticket, original)
+        reply
     }
 
     /// Handles a `PrepareWrite`: validates the relative leaf, bounds and
@@ -908,10 +955,7 @@ impl Writes {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
-        let expected = bytes.len();
-        self.admit(target, bytes, expected, |ticket, original| {
-            ClientReply::WritePrepared { ticket, original }
-        })
+        self.admit(target, bytes.len(), |_| Ok(Payload::Inline(bytes)))
     }
 
     /// Handles a `BeginWrite`: retains the target and opens a ticket whose
@@ -935,9 +979,7 @@ impl Writes {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
-        self.admit(target, Vec::new(), expected, |ticket, original| {
-            ClientReply::WritePrepared { ticket, original }
-        })
+        self.admit(target, expected, |_| Ok(Payload::Inline(Vec::new())))
     }
 
     /// Handles a `WriteChunk`: appends the decoded bytes at the ticket's
@@ -963,22 +1005,20 @@ impl Writes {
         let Some(preparation) = self.prepared.get_mut(&ticket.get()) else {
             return error(ReadError::Invalid);
         };
-        if offset.get() != preparation.payload.len() as u64
-            || preparation.payload.len() + chunk.len() > preparation.expected
+        let Payload::Inline(bytes) = &mut preparation.payload else {
+            return error(ReadError::Invalid);
+        };
+        if offset.get() != bytes.len() as u64
+            || bytes.len() + chunk.len() > preparation.reservation.bytes
         {
             return error(ReadError::Invalid);
         }
-        preparation.payload.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&chunk);
         ClientReply::WriteChunkReceived { ticket, offset }
     }
 
-    /// Handles a `PrepareEdit`: retains the named original, reads it back
-    /// through the retained descriptor — never the name — applies the
-    /// bounded text-edit algorithm, and holds the planned result bytes in
-    /// memory under the ticket. A malformed request is an `Error`; a
-    /// semantic `rustx_text_edit` failure is an `EditRefused` carrying
-    /// only the typed reason — no path or anchor text. Either way no
-    /// ticket is spent and the authorization gate is never reached.
+    /// Scan and replay the retained descriptor into an anonymous temporary
+    /// file. Only that handle and the verified target survive approval.
     pub(super) fn prepare_edit(
         &mut self,
         root: &PackageDirectory,
@@ -986,16 +1026,8 @@ impl Writes {
         expectation: &WriteExpectation,
         replacements: &[TextReplacement],
     ) -> ClientReply {
-        let request_bytes = replacements.iter().fold(0_usize, |total, edit| {
-            total
-                .saturating_add(edit.old_text.len())
-                .saturating_add(edit.new_text.len())
-        });
         if matches!(expectation, WriteExpectation::Absent)
-            || replacements.is_empty()
-            || replacements.len() > MAX_EDIT_REPLACEMENTS
-            || request_bytes > MAX_EDIT_REQUEST_BYTES
-            || replacements.iter().any(|edit| edit.old_text.is_empty())
+            || rustx_execution_protocol::validate_edit_request(replacements).is_err()
         {
             return error(ReadError::Invalid);
         }
@@ -1009,41 +1041,23 @@ impl Writes {
         if target.original().is_none() {
             return error(ReadError::NotFound);
         }
-        let original = crate::stamp(
-            target
-                .original()
-                .expect("an edit always requires an existing original"),
-        )
-        .stamp;
-        let bytes = match target.read_original_bounded(MAX_EDIT_FILE_BYTES as u64) {
-            Ok(bytes) => bytes,
-            Err(source) if source.kind() == std::io::ErrorKind::FileTooLarge => {
-                return ClientReply::EditRefused {
-                    reason: EditRefusal::TooLarge,
-                };
-            }
-            Err(source) => return error(crate::read_error(&source)),
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            return error(ReadError::InvalidUtf8);
-        };
-        // `TextReplacement`/`EditRefusal` are the kernel's own public
-        // types — the same definitions, never a second shape.
-        let updated = match rustx_text_edit::apply(&text, replacements) {
-            Ok(updated) => updated,
-            Err(failure) => {
-                return ClientReply::EditRefused { reason: failure };
-            }
-        };
-        let published_size = DecimalU64::new(updated.len() as u64);
-        let payload = updated.into_bytes();
-        let expected = payload.len();
-        self.admit(target, payload, expected, |ticket, _| {
-            ClientReply::EditPrepared {
-                ticket,
-                original,
-                published_size,
-            }
+        let arbitration = self.arbitration.clone();
+        self.admit(target, MAX_RAW_CHUNK_BYTES, |target| {
+            let mut file = tempfile::tempfile()?;
+            let stamp = target.with_original(|mut source, size| {
+                let published =
+                    rustx_text_edit::apply(&mut source, size, replacements, &mut file, || {
+                        arbitration.check_grant()
+                    })?;
+                file.sync_data()?;
+                arbitration.check_grant()?;
+                let stamp = FileMetadata::of(&file)?;
+                if stamp.size != published {
+                    return Err(StreamError::Io(io::Error::other("incomplete edit stage")));
+                }
+                Ok(stamp)
+            })?;
+            Ok(Payload::Edit { file, stamp })
         })
     }
 
@@ -1065,7 +1079,9 @@ impl Writes {
         let Some(preparation) = self.prepared.get(&ticket.get()) else {
             return error(ReadError::Invalid);
         };
-        if preparation.payload.len() != preparation.expected {
+        if let Payload::Inline(bytes) = &preparation.payload
+            && bytes.len() != preparation.reservation.bytes
+        {
             return error(ReadError::Invalid);
         }
         let Some(cell) = self.arbitration.begin_commit(ticket) else {
@@ -1073,6 +1089,7 @@ impl Writes {
             // fenced the arbitration — the commit is cancelled, never
             // malformed, and nothing ever crosses.
             if self.arbitration.is_revoked() {
+                self.abort(ticket);
                 return ClientReply::WriteCancelled { ticket };
             }
             return error(ReadError::Invalid);
@@ -1080,17 +1097,33 @@ impl Writes {
         let Preparation {
             target,
             payload,
-            expected,
-            reservation: _reservation,
+            reservation,
         } = self
             .prepared
             .remove(&ticket.get())
             .expect("live ticket checked");
-        self.payload_bytes = self.payload_bytes.saturating_sub(expected);
+        self.payload_bytes -= reservation.bytes;
         // Private staging first — nothing named is written, and no
         // shared arbitration lock is held while the kernel works.
         let mut cancelled = false;
-        let result = stage_mutation(target, |file| file.write_all(&payload)).and_then(|staged| {
+        let result = stage_mutation(target, |file| {
+            payload.stage(file, || {
+                if self.arbitration.is_revoked()
+                    || matches!(
+                        *cell.state.lock().expect("ticket cell"),
+                        TicketState::Cancelled
+                    )
+                {
+                    cancelled = true;
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "cancelled while staging",
+                    ));
+                }
+                Ok(())
+            })
+        })
+        .and_then(|staged| {
             // Only the actual crossing enters the ticket's publish gate.
             let arbitration = self.arbitration.clone();
             let published =
@@ -1132,7 +1165,7 @@ impl Writes {
         }
         self.arbitration.remove(ticket);
         if let Some(preparation) = self.prepared.remove(&ticket.get()) {
-            self.payload_bytes = self.payload_bytes.saturating_sub(preparation.expected);
+            self.payload_bytes -= preparation.reservation.bytes;
         }
         ClientReply::WriteAborted { ticket }
     }
@@ -2014,6 +2047,109 @@ mod tests {
         assert_eq!(reply, ClientReply::WriteAborted { ticket });
         assert!(!dir.path().join("file").exists());
         assert_eq!(stage_names(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn edit_tickets_reserve_one_buffer_and_release_on_every_terminal_path() {
+        let (dir, root) = fixture();
+        let arbitration = std::sync::Arc::new(Arbitration::new());
+        let mut writes = Writes::new(arbitration.clone(), None);
+        let path = dir.path().join("source");
+        let edits = [TextReplacement {
+            old_text: "original".into(),
+            new_text: "changed".into(),
+        }];
+        let size = 3 * 1024 * 1024_u64;
+        for outcome in [
+            "abort",
+            "cancel",
+            "conflict",
+            "short stage",
+            "restamped stage",
+            "commit",
+            "revoke",
+        ] {
+            let mut source = fs::File::create(&path).unwrap();
+            source.write_all(b"original").unwrap();
+            source.set_len(size).unwrap();
+            drop(source);
+            let ClientReply::EditPrepared {
+                ticket,
+                published_size,
+                ..
+            } = writes.prepare_edit(
+                &root,
+                Path::new("source"),
+                &WriteExpectation::Current,
+                &edits,
+            )
+            else {
+                panic!("expected an edit ticket")
+            };
+            assert_eq!(published_size.get(), size - 1);
+            assert_eq!(writes.payload_bytes, MAX_RAW_CHUNK_BYTES);
+            assert_eq!(*writes.budget.0.lock().unwrap(), MAX_RAW_CHUNK_BYTES);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(
+                writes.chunk(ticket, DecimalU64::new(0), &encode(b"foreign")),
+                error(ReadError::Invalid)
+            );
+            match outcome {
+                "abort" => assert_eq!(writes.abort(ticket), ClientReply::WriteAborted { ticket }),
+                "cancel" => {
+                    assert_eq!(
+                        arbitration.cancel(ticket),
+                        CancelDisposition::CancelledBeforeCommit
+                    );
+                    assert_eq!(
+                        writes.commit(ticket),
+                        ClientReply::WriteCancelled { ticket }
+                    );
+                }
+                "conflict" => {
+                    let other = dir.path().join("outside");
+                    fs::write(&other, b"external").unwrap();
+                    fs::rename(other, &path).unwrap();
+                    assert_eq!(writes.commit(ticket), error(ReadError::Conflict));
+                }
+                "short stage" | "restamped stage" => {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let Payload::Edit { file, .. } = &writes.prepared[&ticket.get()].payload else {
+                        panic!()
+                    };
+                    if outcome == "short stage" {
+                        file.set_len(MAX_RAW_CHUNK_BYTES as u64).unwrap();
+                    } else {
+                        let mut permissions = file.metadata().unwrap().permissions();
+                        permissions.set_mode(permissions.mode() ^ 0o200);
+                        file.set_permissions(permissions).unwrap();
+                    }
+                    assert_eq!(writes.commit(ticket), error(ReadError::Unavailable));
+                }
+                "revoke" => {
+                    arbitration.revoke();
+                    assert_eq!(
+                        writes.commit(ticket),
+                        ClientReply::WriteCancelled { ticket }
+                    );
+                }
+                _ => assert!(matches!(writes.commit(ticket), ClientReply::Written { .. })),
+            }
+            let mut prefix = [0; 8];
+            fs::File::open(&path)
+                .unwrap()
+                .read_exact(&mut prefix)
+                .unwrap();
+            match outcome {
+                "conflict" => assert_eq!(&prefix, b"external"),
+                "commit" => assert_eq!(&prefix, b"changed\0"),
+                _ => assert_eq!(&prefix, b"original"),
+            }
+            assert_eq!(stage_names(dir.path()).len(), 0);
+            assert!(writes.prepared.is_empty());
+            assert_eq!(writes.payload_bytes, 0);
+            assert_eq!(*writes.budget.0.lock().unwrap(), 0);
+        }
     }
 
     #[test]

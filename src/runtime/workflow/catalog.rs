@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_WORKFLOW_DEFINITIONS, WorkflowId, WorkflowProgram, WorkflowRunError};
+use super::{WorkflowId, WorkflowProgram, WorkflowRunError};
 
 /// A discovered source and its generation-owned admission decision.
 #[derive(Debug, Clone)]
@@ -63,6 +63,8 @@ impl WorkflowAdmissionDiagnostic {
 /// One immutable catalog; enabled identities are derived, never separately authored.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCatalog {
+    /// Authority for additional session sources, even in an empty generation.
+    deployment_policy: super::WorkflowPolicy,
     pub(crate) locations: BTreeMap<WorkflowId, crate::runtime::resources::ResourceLocation>,
     pub(crate) discovery_diagnostics: Vec<crate::runtime::resources::RuntimeResourceLoadError>,
     /// Source diagnostics only: never part of a program, Tool schema or run.
@@ -90,12 +92,26 @@ impl WorkflowCatalog {
     /// Discovers structurally compiled sources. Admission is a separate candidate phase.
     ///
     /// # Errors
-    /// Rejects duplicate identities or an oversized catalog.
+    /// Rejects duplicate identities or inconsistent deployment policies.
     pub fn new(
         programs: impl IntoIterator<Item = WorkflowProgram>,
     ) -> Result<Self, WorkflowCatalogError> {
+        let mut programs = programs.into_iter().peekable();
+        let policy = programs
+            .peek()
+            .map_or_else(Default::default, WorkflowProgram::policy);
+        Self::with_policy(programs, policy)
+    }
+
+    pub(crate) fn with_policy(
+        programs: impl IntoIterator<Item = WorkflowProgram>,
+        deployment_policy: super::WorkflowPolicy,
+    ) -> Result<Self, WorkflowCatalogError> {
         let mut entries = BTreeMap::new();
         for program in programs {
+            if program.policy() != deployment_policy {
+                return Err(WorkflowCatalogError::InconsistentPolicy);
+            }
             if entries
                 .insert(
                     program.id.clone(),
@@ -111,11 +127,9 @@ impl WorkflowCatalog {
             {
                 return Err(WorkflowCatalogError::DuplicateDefinition);
             }
-            if entries.len() > MAX_WORKFLOW_DEFINITIONS {
-                return Err(WorkflowCatalogError::TooManyDefinitions);
-            }
         }
         Ok(Self {
+            deployment_policy,
             entries,
             session_grants: BTreeSet::new(),
             locations: BTreeMap::new(),
@@ -123,6 +137,10 @@ impl WorkflowCatalog {
             discovery_diagnostics: Vec::new(),
             presentation_diagnostics: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn deployment_policy(&self) -> super::WorkflowPolicy {
+        self.deployment_policy
     }
 
     #[must_use]
@@ -217,13 +235,13 @@ impl WorkflowCatalog {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowCatalogError {
     DuplicateDefinition,
-    TooManyDefinitions,
+    InconsistentPolicy,
 }
 impl fmt::Display for WorkflowCatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::DuplicateDefinition => "duplicate workflow definition id",
-            Self::TooManyDefinitions => "too many Workflow definitions",
+            Self::InconsistentPolicy => "inconsistent Workflow deployment policies",
         })
     }
 }

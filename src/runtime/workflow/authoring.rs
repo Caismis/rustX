@@ -2,9 +2,9 @@
 //! and structural compatibility proofs. This module cannot construct a program.
 use super::expressions::{InferenceError, Schema, SchemaBudget, SchemaInference};
 use super::{
-    BTreeMap, SchemaMap, Value, WorkflowBlock, WorkflowCompileError, WorkflowDefinition,
-    WorkflowNodeDefinition, WorkflowPredicate, WorkflowValue, control_flow, validate_root_schema,
-    validate_workflow_schema,
+    BTreeMap, SchemaMap, Value, WorkflowBlock, WorkflowCompileError, WorkflowCompilePolicy,
+    WorkflowDefinition, WorkflowNodeDefinition, WorkflowPredicate, WorkflowValue, control_flow,
+    validate_root_schema, validate_workflow_schema,
 };
 use serde::Serialize;
 use std::borrow::Cow;
@@ -32,6 +32,7 @@ pub fn declared_output(
     node: &WorkflowNodeDefinition,
 ) -> Result<Option<Value>, WorkflowCompileError> {
     let schema = match node {
+        WorkflowNodeDefinition::ReadContent { .. } => super::content::page_schema(),
         WorkflowNodeDefinition::Template { .. } => super::transform::text_schema(),
         WorkflowNodeDefinition::Code { outputs, .. } => super::code::output_schema(outputs)?,
         WorkflowNodeDefinition::Classifier { .. } => super::transform::classifier_result_schema(),
@@ -48,8 +49,11 @@ pub fn declared_output(
             super::validate_agent_output(output, routes, "candidate")?;
             super::agent_value_schema(output, routes)
         }
-        WorkflowNodeDefinition::Tool { result, .. } => {
-            let schema = super::tool::tool_result_schema(result);
+        WorkflowNodeDefinition::Tool {
+            selector, result, ..
+        } => {
+            let result = super::tool::typed_result(selector, result);
+            let schema = super::tool::tool_result_schema(&result);
             validate_workflow_schema(&schema, "result")?;
             schema
         }
@@ -96,25 +100,16 @@ fn produced(output: &WorkflowValue, body: &WorkflowBlock) -> Option<Value> {
 /// Validate candidate traversal independently of whether the graph is finished.
 /// # Errors
 /// Rejects aggregate executable bytes, block depth or node count over native bounds.
-pub fn validate_candidate(definition: &WorkflowDefinition) -> Result<(), &'static str> {
-    fn walk(block: &WorkflowBlock, depth: usize, count: &mut usize) -> Result<(), &'static str> {
-        *count += block.nodes.len();
-        if depth > super::MAX_BLOCK_DEPTH || *count > super::MAX_WORKFLOW_NODES {
-            return Err("candidate exceeds native block depth or node bound");
-        }
-        for node in block.nodes.values() {
-            if let WorkflowNodeDefinition::Loop { body, .. }
-            | WorkflowNodeDefinition::Iteration { body, .. } = node
-            {
-                walk(body, depth + 1, count)?;
-            }
-        }
-        Ok(())
-    }
+pub fn validate_candidate(
+    definition: &WorkflowDefinition,
+    policy: WorkflowCompilePolicy,
+) -> Result<(), &'static str> {
+    super::compiler::validate_graph_capacity(&definition.block, policy)
+        .map_err(|_| "candidate exceeds native compiler graph capacity")?;
     if !rustx_bounded_file::json_fits(definition, super::MAX_WORKFLOW_BYTES) {
         return Err("executable candidate exceeds 16 MiB");
     }
-    walk(&definition.block, 0, &mut 0)
+    Ok(())
 }
 
 /// The position of a Model message variable, whichever one is selected.
@@ -199,6 +194,7 @@ fn consumer<'a>(
     use rustx_workflow::definition::WorkflowNodeDefinition as N;
     use rustx_workflow::nav::WorkflowConsumerField as F;
     let node = block.nodes.get(&address.address.node)?;
+    let typed = |value, schema| (Expression::Value(value), Some(Cow::Owned(schema)), false);
     let (expression, expected, result_scope) = match (node, &address.field) {
         // The template editor queries the input scope before inserting a
         // binding. It uses the same consumer contract as an existing input.
@@ -209,6 +205,12 @@ fn consumer<'a>(
         ),
         (N::Code { variables, .. }, F::CodeVariable { name }) => {
             (Expression::Value(variables.get(name)?), None, false)
+        }
+        (N::ReadContent { source, .. }, F::TransformInput) => {
+            typed(source, super::content::schema())
+        }
+        (N::ReadContent { offset, .. }, F::ContentOffset) => {
+            typed(offset, serde_json::json!({"type":"integer"}))
         }
         (N::List { input, .. }, F::TransformInput)
         | (
@@ -471,10 +473,11 @@ fn containment_item_schema<'a>(
 /// Shared native lexical proof, independent of unfinished bindings/instructions.
 fn entry_scopes(
     block: &WorkflowBlock,
+    policy: WorkflowCompilePolicy,
     declarations: &SchemaMap,
     base: &SchemaMap,
 ) -> Option<BTreeMap<String, SchemaMap>> {
-    let flow = control_flow(block).ok()?;
+    let flow = control_flow(block, policy).ok()?;
     // A Return cannot be a predecessor even in an unfinished candidate.
     if block.nodes.iter().any(|(id, node)| {
         matches!(node, WorkflowNodeDefinition::Return { .. }) && !flow.outgoing[id].is_empty()
@@ -736,18 +739,45 @@ pub fn analyze(
     query: Option<&WorkflowAnalysisQuery>,
     title_matches: &BTreeSet<WorkflowNodeAddress>,
 ) -> Result<WorkflowCandidateAnalysis, &'static str> {
-    analyze_with_schema_budget(definition, query, title_matches, SchemaBudget::default())
+    analyze_with_policy(
+        definition,
+        query,
+        title_matches,
+        WorkflowCompilePolicy::default(),
+    )
+}
+
+/// Analyze a partial candidate under the same capacity as its resource owner.
+/// # Errors
+/// Rejects requests outside the analysis envelope or deployment capacity.
+pub fn analyze_with_policy(
+    definition: &WorkflowDefinition,
+    query: Option<&WorkflowAnalysisQuery>,
+    title_matches: &BTreeSet<WorkflowNodeAddress>,
+    policy: WorkflowCompilePolicy,
+) -> Result<WorkflowCandidateAnalysis, &'static str> {
+    analyze_with_schema_budget(
+        definition,
+        query,
+        title_matches,
+        policy,
+        SchemaBudget::default(),
+    )
 }
 
 fn analyze_with_schema_budget(
     definition: &WorkflowDefinition,
     query: Option<&WorkflowAnalysisQuery>,
     title_matches: &BTreeSet<WorkflowNodeAddress>,
+    policy: WorkflowCompilePolicy,
     schema_budget: SchemaBudget,
 ) -> Result<WorkflowCandidateAnalysis, &'static str> {
-    validate_candidate(definition)?;
+    validate_candidate(definition, policy)?;
     if let Some(query) = query {
         query.validate()?;
+        if query.consumer.address.block.len() > policy.block_depth {
+            return Err("analysis address exceeds compiler block depth");
+        }
     }
     let mut analysis = WorkflowCandidateAnalysis {
         outputs: Vec::new(),
@@ -768,6 +798,7 @@ fn analyze_with_schema_budget(
             title_matches,
             &mut analysis,
             &mut budget,
+            policy,
             schema_budget,
         );
     }
@@ -778,6 +809,7 @@ fn analyze_with_schema_budget(
     };
     collect_outputs(
         &definition.block,
+        policy,
         &mut Vec::new(),
         &mut SchemaMap::from_schema(input),
         &mut analysis,
@@ -791,12 +823,13 @@ fn analyze_with_schema_budget(
 
 fn collect_outputs(
     block: &WorkflowBlock,
+    policy: WorkflowCompilePolicy,
     path: &mut Vec<WorkflowBlockStep>,
     declarations: &mut SchemaMap,
     analysis: &mut WorkflowCandidateAnalysis,
     budget: &mut Budget,
 ) {
-    let declared = declare(block, declarations);
+    let declared = declare(block, declarations, policy);
     for (id, node) in &block.nodes {
         let Some(schema) = declared.get(id) else {
             continue;
@@ -815,7 +848,7 @@ fn collect_outputs(
         if let Some((body, entry)) = container(node, declarations) {
             let mut inside = declarations.with_prefix(id, &entry);
             path.push(WorkflowBlockStep { node: id.clone() });
-            collect_outputs(body, path, &mut inside, analysis, budget);
+            collect_outputs(body, policy, path, &mut inside, analysis, budget);
             path.pop();
         }
     }
@@ -824,7 +857,11 @@ fn collect_outputs(
 /// Add the declarations of `block`'s nodes, returning each declared node's
 /// schema (`Null` when incomplete). An Iteration whose output is its own
 /// `item` or `index` is typed from its iterator, as the compiler types it.
-fn declare(block: &WorkflowBlock, declarations: &mut SchemaMap) -> BTreeMap<String, Value> {
+fn declare(
+    block: &WorkflowBlock,
+    declarations: &mut SchemaMap,
+    policy: WorkflowCompilePolicy,
+) -> BTreeMap<String, Value> {
     let mut declared = BTreeMap::new();
     for (id, node) in &block.nodes {
         match declared_output(node) {
@@ -838,7 +875,7 @@ fn declare(block: &WorkflowBlock, declarations: &mut SchemaMap) -> BTreeMap<Stri
         }
     }
     declarations.0.extend(declared.clone());
-    let order = control_flow(block).map_or_else(
+    let order = control_flow(block, policy).map_or_else(
         |_| block.nodes.keys().cloned().collect(),
         |flow| flow.topological,
     );
@@ -848,15 +885,13 @@ fn declare(block: &WorkflowBlock, declarations: &mut SchemaMap) -> BTreeMap<Stri
             input,
             filter,
             sort,
-            limit,
             ..
         } = node
         {
             let schema = super::value_schema(input, declarations, &id, 0)
                 .ok()
                 .and_then(|array| {
-                    super::transform::list_schema(&array, filter.as_ref(), sort.as_ref(), *limit)
-                        .ok()
+                    super::transform::list_schema(&array, filter.as_ref(), sort.as_ref()).ok()
                 })
                 .unwrap_or(Value::Null);
             declarations.0.insert(id.clone(), schema.clone());
@@ -871,7 +906,7 @@ fn declare(block: &WorkflowBlock, declarations: &mut SchemaMap) -> BTreeMap<Stri
             && let Some((body, entry)) = container(node, declarations)
         {
             let mut inside = declarations.with_prefix(&id, &entry);
-            declare(body, &mut inside);
+            declare(body, &mut inside, policy);
             let produced = super::value_schema(output, &inside, &id, 0).ok();
             let schema = super::execution::iteration_result_schema(
                 produced.as_ref(),
@@ -947,6 +982,7 @@ struct BlockContext<'a> {
 fn block_context<'a>(
     definition: &'a WorkflowDefinition,
     path: &[WorkflowBlockStep],
+    policy: WorkflowCompilePolicy,
 ) -> Option<BlockContext<'a>> {
     let root = &definition.block;
     let input = if validate_root_schema(&root.input, "input").is_ok() {
@@ -965,10 +1001,10 @@ fn block_context<'a>(
         for id in block.nodes.keys() {
             owners.insert(id.clone(), at.clone());
         }
-        declare(block, &mut declarations);
+        declare(block, &mut declarations, policy);
         let scopes = base
             .as_ref()
-            .and_then(|base| entry_scopes(block, &declarations, base));
+            .and_then(|base| entry_scopes(block, policy, &declarations, base));
         if at.len() == path.len() {
             return Some(BlockContext {
                 block,
@@ -996,10 +1032,11 @@ fn analyze_query(
     title_matches: &BTreeSet<WorkflowNodeAddress>,
     analysis: &mut WorkflowCandidateAnalysis,
     budget: &mut Budget,
+    policy: WorkflowCompilePolicy,
     schema_budget: SchemaBudget,
 ) {
     let address = &query.consumer.address;
-    let Some(context) = block_context(definition, &address.block) else {
+    let Some(context) = block_context(definition, &address.block, policy) else {
         analysis.diagnostic = Some("consumer Block does not exist".into());
         analysis.incomplete = true;
         return;
@@ -1018,7 +1055,7 @@ fn analyze_query(
         path.push(WorkflowBlockStep {
             node: address.node.clone(),
         });
-        block_context(definition, &path)
+        block_context(definition, &path, policy)
     });
     let BlockContext {
         mut declarations,
@@ -1037,7 +1074,7 @@ fn analyze_query(
     };
     let scope = if consumer.result_scope {
         base.and_then(|base| {
-            control_flow(block)
+            control_flow(block, policy)
                 .ok()
                 .map(|flow| flow.scopes.completion_scope(&declarations, &base))
         })

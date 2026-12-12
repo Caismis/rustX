@@ -241,7 +241,11 @@ impl AgentExecution<'_> {
             *self
                 .goal_creation_authorization
                 .get_mut()
-                .expect("Goal authorization mutex poisoned") = Some(origin);
+                .expect("Goal authorization mutex poisoned") =
+                Some(crate::goal::GoalCreationAuthorization {
+                    origin,
+                    budget: crate::goal::DEFAULT_ROUND_BUDGET,
+                });
         }
         let input = match self.contributor_input_snapshot() {
             Ok(input) => input,

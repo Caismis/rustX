@@ -34,9 +34,14 @@ pub struct ArchiveDownloadDescriptor {
     pub expires_in_seconds: u16,
     pub loopback_port: Option<u16>,
 }
+enum Download {
+    Archive(Box<SessionArchiveCut>),
+    Artifact(rustx_durable::artifacts::ArtifactReadHandle),
+}
 struct Prepared {
     _permit: tokio::sync::OwnedSemaphorePermit,
-    cut: SessionArchiveCut,
+    cut: Download,
+    filename: String,
     expires: Instant,
 }
 pub(crate) struct ArchiveDownloads {
@@ -87,6 +92,46 @@ pub(crate) async fn prepare(
         .prepare_archive(session, cancel)
         .await?;
     let filename = cut.filename();
+    publish(host, permit, Download::Archive(Box::new(cut)), filename).await
+}
+
+pub(crate) async fn prepare_artifact(
+    host: &AppServerHost,
+    file: rustx_durable::artifacts::ArtifactReadHandle,
+    name: &str,
+) -> Result<ArchiveDownloadDescriptor, SessionArchivePrepareError> {
+    let permit = host
+        .archives()
+        .capacity
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| SessionArchivePrepareError::Busy)?;
+    // A display label never supplies an HTTP header or a filesystem path.
+    let filename: String = name
+        .chars()
+        .take(180)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let filename = if filename.trim_matches('.').is_empty() {
+        "artifact.bin".to_owned()
+    } else {
+        filename
+    };
+    publish(host, permit, Download::Artifact(file), filename).await
+}
+
+async fn publish(
+    host: &AppServerHost,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    cut: Download,
+    filename: String,
+) -> Result<ArchiveDownloadDescriptor, SessionArchivePrepareError> {
     let mut secret = [0; 32];
     getrandom::fill(&mut secret).map_err(|_| SessionArchivePrepareError::Storage)?;
     let path = format!(
@@ -108,6 +153,7 @@ pub(crate) async fn prepare(
             path.clone(),
             Prepared {
                 _permit: permit,
+                filename: filename.clone(),
                 cut,
                 expires: Instant::now() + TTL,
             },
@@ -246,15 +292,27 @@ async fn download(
     host: &AppServerHost,
     path: &str,
 ) -> io::Result<()> {
-    let Some(Prepared { cut, _permit, .. }) = host.archives().take(path) else {
+    let Some(Prepared {
+        cut,
+        filename,
+        _permit,
+        ..
+    }) = host.archives().take(path)
+    else {
         return socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").await;
     };
+    let mime = match &cut {
+        Download::Archive(_) => "application/zip",
+        Download::Artifact(_) => "application/octet-stream",
+    };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"{}\"\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-        cut.filename()
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
     );
     socket.write_all(header.as_bytes()).await?;
-    let mut stream = cut.stream();
+    let mut stream = match cut {
+        Download::Archive(cut) => cut.stream(),
+        Download::Artifact(file) => crate::session_archive::SessionArchiveStream::artifact(file),
+    };
     while let Some(bytes) = stream.recv().await {
         let bytes = bytes?;
         if bytes.is_empty() {

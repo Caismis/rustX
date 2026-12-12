@@ -1,4 +1,5 @@
 //! Finite, read-only packaging of native Session history. No runtime is loaded.
+mod artifacts;
 mod prepare_error;
 mod projection;
 use crate::durable::SqliteConversationStore;
@@ -12,11 +13,9 @@ use crate::tools::types::{ToolExecutionResult, ToolResultContent};
 pub use prepare_error::SessionArchivePrepareError;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -37,9 +36,7 @@ struct ConversationManifest {
 struct ConversationCut {
     manifest: ConversationManifest,
     store: SqliteConversationStore,
-    root: PathBuf,
     _access: ConversationAccess,
-    artifact_lengths: Arc<BTreeMap<ArtifactId, Option<u64>>>,
 }
 #[derive(Serialize)]
 struct ArtifactManifest {
@@ -74,7 +71,9 @@ pub struct SessionArchiveCut {
     cwd: PathBuf,
     nodes: Vec<SessionNode>,
     conversations: Vec<ConversationCut>,
-    artifacts: Vec<ArtifactCut>,
+    artifacts: artifacts::ArtifactIndex,
+    #[cfg(test)]
+    read_hook: Option<ArtifactReadHook>,
 }
 
 /// Reusable native producer: catalog/lineage + durable history + artifact bytes.
@@ -145,10 +144,8 @@ impl SessionArchiveProducer {
                     parent_conversation: owned.parent_conversation,
                     frontiers: ConversationArchiveFrontiers::default(),
                 },
-                root: artifact_root.clone(),
                 store,
                 _access: access,
-                artifact_lengths: Arc::default(),
             });
         }
         conversations.sort_by(|a, b| a.manifest.conversation_id.cmp(&b.manifest.conversation_id));
@@ -161,14 +158,11 @@ impl SessionArchiveProducer {
             .clone();
         // One lock excludes all writers to the Session SQLite file.
         barrier.archive_barrier()?;
-        let artifact_lengths = Arc::new(ArtifactStore::archive_lengths(&artifact_root, || {
-            check_cancel(cancel)
-        })?);
+        let artifacts = artifacts::ArtifactIndex::capture(artifact_root, cancel)?;
         for conversation in &mut conversations {
             check_cancel(cancel)?;
             let (frontiers, _) = conversation.store.archive_frontiers()?;
             conversation.manifest.frontiers = frontiers;
-            conversation.artifact_lengths = artifact_lengths.clone();
             #[cfg(test)]
             capture_probe::observed(&conversation.manifest.conversation_id);
         }
@@ -176,12 +170,14 @@ impl SessionArchiveProducer {
         // The settled artifact reference set follows from these frozen prefixes.
         barrier.archive_release()?;
         drop(ownership);
-        let mut cut = SessionArchiveCut {
+        let cut = SessionArchiveCut {
             session: snapshot,
             cwd,
             nodes,
             conversations,
-            artifacts: Vec::new(),
+            artifacts,
+            #[cfg(test)]
+            read_hook: None,
         };
         cut.preflight(cancel)?;
         Ok(cut)
@@ -193,59 +189,63 @@ impl SessionArchiveCut {
         format!("rustx-session-{}.zip", self.session.id)
     }
 
-    fn preflight(&mut self, cancel: &CancellationToken) -> Result<(), SessionArchivePrepareError> {
+    fn preflight(&self, cancel: &CancellationToken) -> Result<(), SessionArchivePrepareError> {
+        let mut insert = self
+            .artifacts
+            .db
+            .prepare("INSERT OR IGNORE INTO refs VALUES (?1, ?2, ?3)")
+            .map_err(error)?;
         for conversation in &self.conversations {
             check_cancel(cancel)?;
-            let mut refs = BTreeMap::<ArtifactId, Value>::new();
+            let mut storage_failure = false;
+            // Retain the first descriptor. All occurrence metadata remains in
+            // the native records even when the same ID is referenced repeatedly.
             conversation
                 .records(cancel, |_, record| {
-                    collect_record_artifacts(record, &mut refs);
-                    Ok(())
+                    collect_record_artifacts(record, &mut |id, metadata| {
+                        check_cancel(cancel)?;
+                        insert
+                            .execute(rusqlite::params![
+                                conversation.manifest.conversation_id.as_str(),
+                                id.as_str(),
+                                metadata.to_string()
+                            ])
+                            .map_err(|e| {
+                                storage_failure = true;
+                                error(e)
+                            })?;
+                        Ok(())
+                    })
                 })
                 .map_err(|_| {
                     if cancel.is_cancelled() {
                         SessionArchivePrepareError::Cancelled
+                    } else if storage_failure {
+                        SessionArchivePrepareError::Storage
                     } else {
                         SessionArchivePrepareError::CorruptAuthority
                     }
                 })?;
-            for (id, metadata) in refs {
-                check_cancel(cancel)?;
-                let bytes = conversation
-                    .artifact_lengths
-                    .get(&id)
-                    .copied()
-                    .flatten()
-                    .ok_or(SessionArchivePrepareError::ArtifactUnavailable)?;
-                let file = ArtifactStore::open_archive_reader(&conversation.root, &id)
-                    .map_err(|_| SessionArchivePrepareError::ArtifactUnavailable)?;
-                if file.len != bytes {
-                    return Err(SessionArchivePrepareError::ArtifactUnavailable);
-                }
-                self.artifacts.push(ArtifactCut {
-                    manifest: ArtifactManifest {
-                        entry: format!(
-                            "artifacts/{}/{}/content",
-                            conversation.manifest.conversation_id, id
-                        ),
-                        conversation_id: conversation.manifest.conversation_id.clone(),
-                        artifact_id: id,
-                        metadata,
-                        bytes,
-                    },
-                    file,
-                    #[cfg(test)]
-                    read_hook: None,
-                });
-            }
         }
-        Ok(())
+        self.artifacts.freeze(cancel)
     }
 
     /// Start ZIP generation behind a fixed-capacity byte channel. Dropping the
     /// stream cancels production, including a producer waiting for capacity.
     #[must_use]
     pub fn stream(self) -> SessionArchiveStream {
+        SessionArchiveStream::produce(move |writer, cancel| self.write_zip(writer, cancel))
+    }
+}
+
+impl SessionArchiveStream {
+    pub(crate) fn artifact(file: rustx_durable::artifacts::ArtifactReadHandle) -> Self {
+        Self::produce(move |mut writer, _| file.stream_verified(|chunk| writer.write_all(chunk)))
+    }
+
+    fn produce(
+        write: impl FnOnce(ChannelWriter, &CancellationToken) -> io::Result<()> + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel(STREAM_CAPACITY);
         let cancel = CancellationToken::new();
         let producer_cancel = cancel.clone();
@@ -254,9 +254,7 @@ impl SessionArchiveCut {
                 sender: sender.clone(),
                 cancel: producer_cancel.clone(),
             };
-            let result = self
-                .write_zip(writer, &producer_cancel)
-                .map(|()| ArchiveChunk::Complete);
+            let result = write(writer, &producer_cancel).map(|()| ArchiveChunk::Complete);
             let _ = sender.blocking_send(result);
         });
         SessionArchiveStream {
@@ -266,7 +264,9 @@ impl SessionArchiveCut {
             producer: Some(producer),
         }
     }
+}
 
+impl SessionArchiveCut {
     #[cfg(test)]
     pub(crate) fn write_test(self, writer: impl Write) -> io::Result<()> {
         self.write_zip(writer, &CancellationToken::new())
@@ -277,27 +277,40 @@ impl SessionArchiveCut {
         mut self,
         hook: impl FnMut(ArtifactReadStage, u64) + Send + 'static,
     ) -> Self {
-        assert_eq!(self.artifacts.len(), 1);
-        self.artifacts[0].read_hook = Some(Box::new(hook));
+        self.read_hook = Some(Box::new(hook));
         self
     }
 
-    fn write_zip(mut self, writer: impl Write, cancel: &CancellationToken) -> io::Result<()> {
+    fn write_zip(self, writer: impl Write, cancel: &CancellationToken) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Manifest<'a> {
+            #[serde(flatten)]
+            header: Value,
+            artifacts: artifacts::ManifestRows<'a>,
+        }
+
         let mut zip = zip::ZipWriter::new_stream(writer);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .large_file(true);
         zip.start_file("manifest.json", options).map_err(error)?;
-        serde_json::to_writer(&mut zip, &json!({
+        let header = json!({
             "format": FORMAT, "rustx_version": env!("CARGO_PKG_VERSION"),
             "session": self.session, "cwd": self.cwd, "nodes": self.nodes,
             "conversations": self.conversations.iter().map(|c| &c.manifest).collect::<Vec<_>>(),
-            "artifacts": self.artifacts.iter().map(|a| &a.manifest).collect::<Vec<_>>(),
             "schemas": {"messages":1,"surface":1,"requests":5,"projections":2},
             "integrity": "ZIP CRC32 per entry",
             "excluded": ["provider-private continuation state", "infrastructure configuration and credentials", "opaque request parameters outside the inspection allowlist", "provider and runtime diagnostic prose/codes", "workflow recovery comparison guards", "the event journal and its derived generation, auxiliary-audit and publication-audit streams", "lineage provenance streams"],
             "unavailable": ["historical workspace-upload bytes are not immutable durable artifacts; recorded references remain in history"]
-        })).map_err(error)?;
+        });
+        serde_json::to_writer(
+            &mut zip,
+            &Manifest {
+                header,
+                artifacts: artifacts::ManifestRows(&self.artifacts, cancel),
+            },
+        )
+        .map_err(error)?;
         for conversation in &self.conversations {
             for (authority, name, through) in conversation.authorities() {
                 check_cancel(cancel)?;
@@ -316,12 +329,19 @@ impl SessionArchiveCut {
             }
         }
         let mut buffer = vec![0; CHUNK_BYTES];
-        for artifact in &mut self.artifacts {
-            check_cancel(cancel)?;
-            zip.start_file(&artifact.manifest.entry, options)
-                .map_err(error)?;
-            artifact.write_verified(&mut zip, &mut buffer, cancel)?;
-        }
+        #[cfg(test)]
+        let mut read_hook = self.read_hook;
+        self.artifacts.each(cancel, |manifest, digest| {
+            let file = self.artifacts.open(&manifest, digest)?;
+            zip.start_file(&manifest.entry, options).map_err(error)?;
+            let mut artifact = ArtifactCut {
+                manifest,
+                file,
+                #[cfg(test)]
+                read_hook: read_hook.take(),
+            };
+            artifact.write_verified(&mut zip, &mut buffer, cancel)
+        })?;
         check_cancel(cancel)?;
         zip.finish().map_err(error)?;
         Ok(())
@@ -430,13 +450,16 @@ impl Record {
         }
     }
 }
-fn collect_record_artifacts(record: &Record, refs: &mut BTreeMap<ArtifactId, Value>) {
+fn collect_record_artifacts(
+    record: &Record,
+    refs: &mut impl FnMut(&ArtifactId, Value) -> io::Result<()>,
+) -> io::Result<()> {
     match record {
         Record::Messages(MessageBlock::User(user)) => {
             for block in &user.content {
                 match block {
-                    UserContentBlock::File(r) => insert_ref(refs, &r.artifact_id, json!(r)),
-                    UserContentBlock::Image(r) => insert_ref(refs, &r.artifact_id, json!(r)),
+                    UserContentBlock::File(r) => refs(&r.artifact_id, json!(r))?,
+                    UserContentBlock::Image(r) => refs(&r.artifact_id, json!(r))?,
                     _ => {}
                 }
             }
@@ -444,11 +467,11 @@ fn collect_record_artifacts(record: &Record, refs: &mut BTreeMap<ArtifactId, Val
         Record::Messages(MessageBlock::Assistant(a)) => {
             for block in &a.content {
                 if let AssistantContentBlock::Image(r) = block {
-                    insert_ref(refs, &r.artifact_id, json!(r));
+                    refs(&r.artifact_id, json!(r))?;
                 }
             }
         }
-        Record::Messages(MessageBlock::Tool(t)) => collect_tool(&t.result, refs),
+        Record::Messages(MessageBlock::Tool(t)) => collect_tool(&t.result, refs)?,
         Record::Projection(checkpoint) => {
             for item in &checkpoint.candidate.items {
                 if let crate::context::checkpoint::CheckpointMessage::Derived(derived) =
@@ -460,10 +483,10 @@ fn collect_record_artifacts(record: &Record, refs: &mut BTreeMap<ArtifactId, Val
                             for block in content {
                                 match block {
                                     UserContentBlock::Image(r) => {
-                                        insert_ref(refs, &r.artifact_id, json!(r));
+                                        refs(&r.artifact_id, json!(r))?;
                                     }
                                     UserContentBlock::File(r) => {
-                                        insert_ref(refs, &r.artifact_id, json!(r));
+                                        refs(&r.artifact_id, json!(r))?;
                                     }
                                     _ => {}
                                 }
@@ -472,34 +495,34 @@ fn collect_record_artifacts(record: &Record, refs: &mut BTreeMap<ArtifactId, Val
                         ProjectedMessage::Assistant { content } => {
                             for block in content {
                                 if let AssistantContentBlock::Image(r) = block {
-                                    insert_ref(refs, &r.artifact_id, json!(r));
+                                    refs(&r.artifact_id, json!(r))?;
                                 }
                             }
                         }
-                        ProjectedMessage::Tool { result, .. } => collect_tool(result, refs),
+                        ProjectedMessage::Tool { result, .. } => collect_tool(result, refs)?,
                     }
                 }
             }
         }
         _ => {}
     }
+    Ok(())
 }
-fn collect_tool(tool: &ToolExecutionResult, refs: &mut BTreeMap<ArtifactId, Value>) {
+fn collect_tool(
+    tool: &ToolExecutionResult,
+    refs: &mut impl FnMut(&ArtifactId, Value) -> io::Result<()>,
+) -> io::Result<()> {
     for r in &tool.artifacts {
-        insert_ref(refs, &r.artifact_id, json!(r));
+        refs(&r.artifact_id, json!(r))?;
     }
     for block in &tool.content {
         match block {
-            ToolResultContent::File(r) => insert_ref(refs, &r.artifact_id, json!(r)),
-            ToolResultContent::Image(r) => insert_ref(refs, &r.artifact_id, json!(r)),
+            ToolResultContent::File(r) => refs(&r.artifact_id, json!(r))?,
+            ToolResultContent::Image(r) => refs(&r.artifact_id, json!(r))?,
             _ => {}
         }
     }
-}
-fn insert_ref(refs: &mut BTreeMap<ArtifactId, Value>, id: &ArtifactId, metadata: Value) {
-    // One recorded display descriptor per identity; all occurrence metadata
-    // remains losslessly available in the native logical records.
-    refs.entry(id.clone()).or_insert(metadata);
+    Ok(())
 }
 fn check_cancel(cancel: &CancellationToken) -> io::Result<()> {
     if cancel.is_cancelled() {

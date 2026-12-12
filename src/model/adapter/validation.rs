@@ -133,21 +133,8 @@ pub fn validate_request(
     // Capability-independent certificates survive changes of model capabilities.
     let (required, images) = super::cache::admission(&request.messages);
     validate_required_modalities(&required, &request.invocation.capabilities)?;
-    if request.images.len() > 16 || images > 16 {
-        return Err(invalid_request(
-            "request exceeds the 16-image limit".to_owned(),
-        ));
-    }
-    if !request.images.is_empty()
-        && !request
-            .invocation
-            .capabilities
-            .input_modalities
-            .contains(&crate::model::catalog::Modality::Image)
-    {
-        return Err(invalid_request(
-            "resolved images require an image-capable supported invocation".to_owned(),
-        ));
+    if images != 0 || !request.images.is_empty() {
+        crate::model::images::validate_request_images(request).map_err(invalid_request)?;
     }
 
     {
@@ -601,7 +588,7 @@ mod tests {
             else {
                 panic!("fixture starts with User input");
             };
-            user.content.extend([block.clone(), block]);
+            user.content.extend(vec![block; 101]);
             let mut bytes = Vec::new();
             png::Encoder::new(&mut bytes, 1, 1)
                 .write_header()
@@ -611,14 +598,26 @@ mod tests {
             take_decodes();
             let image = FrozenImage::new(bytes).unwrap();
             request.images.insert(id.clone(), image.clone());
-            let prepared = super::prepare_request(request, protocol).unwrap();
-            assert_eq!(prepared.input().images[&id].as_ptr(), image.as_ptr());
-            let body = std::str::from_utf8(&prepared.body).unwrap();
-            assert_eq!(
-                body.matches("iVBORw0KGgo").count(),
-                2,
-                "both occurrences are transported"
-            );
+            for max_images in [16, 50, 100] {
+                let mut routed = request.clone();
+                let budget = crate::model::images::ImageRequestBudget {
+                    max_images,
+                    ..Default::default()
+                };
+                routed.invocation.capabilities.image_budget = Some(budget);
+                assert!(super::validate_request(&routed, protocol).is_err());
+                let mut messages = routed.messages.to_vec();
+                let selection = budget
+                    .select(&messages, |key| Ok(routed.images[key].clone()))
+                    .unwrap();
+                crate::model::images::project_with_changes(&mut messages, selection, |_, _| {});
+                routed.messages = messages.into();
+                let prepared = super::prepare_request(routed, protocol).unwrap();
+                assert_eq!(prepared.input().images[&id].as_ptr(), image.as_ptr());
+                let body = std::str::from_utf8(&prepared.body).unwrap();
+                assert_eq!(body.matches("iVBORw0KGgo").count(), max_images);
+                assert_eq!(body.matches("image count budget").count(), 101 - max_images);
+            }
             assert_eq!(take_decodes(), 1);
         }
     }

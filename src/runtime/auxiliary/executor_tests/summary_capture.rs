@@ -154,12 +154,12 @@ impl Capture {
         for source in &self.sources {
             if source.starts_with("[Tool result ") {
                 let content = source.split_once("]: ").unwrap().1;
+                let content = content.trim_end_matches("\n[exit code 0]");
                 body += content
-                    .split("\n[summary preview:")
-                    .next()
-                    .unwrap()
-                    .trim_end_matches("\n[exit code 0]")
-                    .len();
+                    .split_once("\n[summary preview:")
+                    .map_or(content.len(), |(head, rest)| {
+                        head.len() + rest.split_once("]\n").unwrap().1.len()
+                    });
             } else if source.starts_with("[Tool call ") {
                 args += source
                     .split_once('(')

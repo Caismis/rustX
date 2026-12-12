@@ -9,6 +9,18 @@ model = "p/m"
 
 /// The minimal configuration parses and derives its policy pieces.
 #[test]
+fn child_capacity_is_a_positive_generation_policy() {
+    let mut config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).unwrap();
+    assert_eq!(config.subagents.max_concurrent, 4);
+    for limit in [1, 64, 65, 129] {
+        config.subagents.max_concurrent = limit;
+        config.validate_authored().unwrap();
+    }
+    config.subagents.max_concurrent = 0;
+    assert!(config.validate_authored().is_err());
+}
+
+#[test]
 fn minimal_configuration_parses() {
     let config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).expect("valid");
     assert_eq!(config.approval_mode, crate::runtime::ApprovalMode::Plan);

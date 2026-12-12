@@ -326,7 +326,7 @@ fn certify(selected: &mut SelectedInputManifest) {
 
 fn seed_certificates(node: &InputNode) {
     node.digest.set([7; 32]).unwrap();
-    assert_eq!(*node.budget.get_or_init(|| Ok((0, 0))), Ok((0, 0)));
+    assert_eq!(*node.budget.get_or_init(|| Ok(0)), Ok(0));
     if let InputNodeKind::Branch { left, right } = &node.kind {
         seed_certificates(left);
         seed_certificates(right);
@@ -435,13 +435,9 @@ fn cold_freeze_rejects_overbudget_before_constructing_cloning_or_hashing_input()
     assert_eq!(take_node_work(), (0, 0, 0, 0));
     assert_eq!(take_hash_work(), (0, 0));
     assert_eq!(snapshot, before);
-    request.messages = vec![user(0); 8193].into();
-    take_node_work();
-    take_hash_work();
-    assert!(snapshot.freeze_input(&scope, &request).is_err());
-    assert_eq!(take_node_work(), (0, 0, 0, 0));
-    assert_eq!(take_hash_work(), (0, 0));
-    assert_eq!(snapshot, before);
+    request.messages = (0..8193).map(user).collect::<Vec<_>>().into();
+    snapshot.freeze_input(&scope, &request).unwrap();
+    assert_eq!(snapshot.input.len(), 8193);
 }
 
 #[test]

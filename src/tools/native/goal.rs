@@ -1,6 +1,6 @@
 //! Stable Goal command adapters; `AgentExecution` owns consumable Human request authority.
 
-use crate::goal::{DEFAULT_ROUND_BUDGET, GoalMutation, GoalRef, GoalWrite};
+use crate::goal::{GoalMutation, GoalRef, GoalWrite};
 use crate::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
 };
@@ -21,11 +21,6 @@ struct GetInput {}
 #[serde(deny_unknown_fields)]
 struct CreateInput {
     objective: String,
-    #[serde(default = "default_budget")]
-    autonomous_round_budget: u32,
-}
-fn default_budget() -> u32 {
-    DEFAULT_ROUND_BUDGET
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -38,7 +33,7 @@ enum UpdateInput {
 pub(crate) fn registrations() -> Vec<ToolRegistration> {
     [
         (NAMES[0], "Read the current revisioned Goal, or null. Reading never creates or resumes a Goal.", super::registration::input_schema::<GetInput>()),
-        (NAMES[1], "Create a persistent cross-turn Goal ONLY when the current Human request explicitly authorizes persistent autonomous pursuit (for example, keep working until the outcome is achieved). The user need not type /goal. Do not create a Goal merely because a task is hard, long, multi-step, uses many Tools, Workflows, or Subagents. Preserve the authorized objective without narrowing or expanding it. Runtime binds the actual initiating Human identity; arguments cannot supply it. One unfinished Goal is allowed. Budget is 1..100 autonomous continuation rounds, default 10; this Human attempt consumes zero. You cannot later increase this budget.", super::registration::input_schema::<CreateInput>()),
+        (NAMES[1], "Create a persistent cross-turn Goal ONLY when the current Human request explicitly authorizes persistent autonomous pursuit (for example, keep working until the outcome is achieved). The user need not type /goal. Do not create a Goal merely because a task is hard, long, multi-step, uses many Tools, Workflows, or Subagents. Preserve the authorized objective without narrowing or expanding it. Runtime binds the actual initiating Human identity; arguments cannot supply it. One unfinished Goal is allowed. The Human request sets the autonomous continuation budget. This attempt consumes zero rounds. You cannot choose or change the budget.", super::registration::input_schema::<CreateInput>()),
         (NAMES[2], "Declare an Active Goal complete or blocked using the exact observed GoalRef. A stale revision is rejected: read and reason again, never blindly retry. Complete is terminal; blocked requires a reason. Completion declares state; use ordinary facts and Tool results to judge success. Pause, resume, objective edits and budget changes belong to explicit user controls.", super::registration::input_schema::<UpdateInput>()),
     ].into_iter().map(|(name, description, input_schema)| ToolRegistration::plain(ToolDefinition {
         id: crate::runtime::identity::ToolId::new(format!("native.{name}")),
@@ -82,14 +77,14 @@ impl ToolExecutor for GoalExecutor {
                                 .creation_authorization
                                 .lock()
                                 .expect("Goal authorization mutex poisoned");
-                            let origin = authorization.clone().ok_or(
+                            let grant = authorization.clone().ok_or(
                                 "Goal creation requires unused current Human request authorization",
                             )?;
                             creation_authorization = Some(authorization);
                             GoalWrite::Create {
                                 objective: input.objective,
-                                budget: input.autonomous_round_budget,
-                                origin,
+                                budget: grant.budget,
+                                origin: grant.origin,
                             }
                         }
                         "update_goal" => {

@@ -82,8 +82,22 @@ pub(crate) enum LeafInvocationEvent {
     Authorizing,
 }
 
+/// Only the Workflow compiler can request the Code transport. A field in a
+/// normal Tool's JSON must still pass the original model-facing schema.
+pub(crate) enum FixedLeafArguments {
+    Native(Value),
+    WorkflowCode(Value),
+}
+
+#[derive(Clone)]
+pub(crate) struct WorkflowBashIo<'a> {
+    pub(crate) stdout: BoundedStdoutCapture,
+    pub(crate) stdin: Option<&'a Value>,
+}
+
 #[derive(Default)]
 pub(super) struct LeafExecutionOptions<'a> {
+    pub(super) code_review: Option<&'a Value>,
     pub(super) stdout: Option<BoundedStdoutCapture>,
     pub(super) programmatic_output: Option<&'a ProgrammaticOutput>,
     /// The program owner must close admission as soon as a local guard fails.
@@ -96,16 +110,37 @@ pub(crate) async fn invoke_fixed_leaf(
     scope: &NativeInvocationScope<'_>,
     id: ToolInvocationId,
     tool: &ToolDefinition,
-    arguments: &Value,
+    arguments: &FixedLeafArguments,
     stdout: Option<BoundedStdoutCapture>,
     observe: impl FnMut(LeafInvocationEvent) -> Result<(), InvocationControlFailure>,
 ) -> Result<SettledLeaf, LeafInvocationError> {
+    let runner;
+    let (business, code_review) = match arguments {
+        FixedLeafArguments::Native(value) => (value, None),
+        FixedLeafArguments::WorkflowCode(review) => {
+            if !matches!(id, ToolInvocationId::Workflow { .. })
+                || tool.origin != crate::tools::types::ToolOrigin::Builtin
+                || tool.name != crate::tools::native::BASH_TOOL_NAME
+                || !stdout.as_ref().is_some_and(|capture| {
+                    capture.format == crate::tools::output::stdout::StdoutFormat::Code
+                })
+                || !review["stdin"].is_object()
+            {
+                return Err(LeafInvocationError::Unavailable(
+                    "invalid Workflow Code binding".into(),
+                ));
+            }
+            runner = serde_json::json!({"command": review["command"]});
+            (&runner, Some(review))
+        }
+    };
     invoke(
         scope,
         id,
         scope.resolve(tool)?,
-        arguments,
+        business,
         LeafExecutionOptions {
+            code_review,
             stdout,
             ..Default::default()
         },
@@ -150,13 +185,21 @@ pub(super) async fn invoke(
             return Err(LeafInvocationError::Rejected(error));
         }
     };
+    if options.code_review.is_some() && prepared.invocation.arguments != *arguments {
+        return Err(LeafInvocationError::Unavailable(
+            "Workflow Code runner changed during preparation".into(),
+        ));
+    }
+    // The exact same frozen object supplies permission, human approval,
+    // durable audit identity and, only after authorization, the stdin bytes.
+    let reviewed = options
+        .code_review
+        .unwrap_or(&prepared.invocation.arguments);
     let mut emit = |event| observe(event).map_err(LeafInvocationError::Control);
     emit(LeafInvocationEvent::Fact(NativeInvocationFact::Prepared {
         tool_name: definition.name.clone(),
         display: None,
-        arguments_digest: crate::events::interaction::interaction_arguments_digest(
-            &prepared.invocation.arguments,
-        ),
+        arguments_digest: crate::events::interaction::interaction_arguments_digest(reviewed),
     }))?;
     let runtime = &services.runtime;
     prepared.mutation_target = match crate::tools::native::support::bind_invocation_mutation_target(
@@ -175,7 +218,7 @@ pub(super) async fn invoke(
     let resource_permission = crate::runtime::permission::effective_invocation_resource_permission(
         prepared.resource_permissions,
         &prepared.resource_permission_targets,
-        &prepared.invocation.arguments,
+        reviewed,
         services.lifecycle.approval_mode(),
     );
     let view = crate::agent::PreToolView {
@@ -187,8 +230,8 @@ pub(super) async fn invoke(
         tool_name: &definition.name,
         origin: &prepared.origin,
         mode: prepared.invocation.mode,
-        arguments: &prepared.invocation.arguments,
-        audit_arguments: &prepared.invocation.arguments,
+        arguments: reviewed,
+        audit_arguments: reviewed,
         elevation_reason: prepared.elevation_reason.as_deref(),
         workspace_root: Some(runtime.workspace().root()),
         mutation_target: prepared
@@ -227,7 +270,10 @@ pub(super) async fn invoke(
                 runtime.tool_output(),
                 scope.environment,
             );
-            context.stdout_capture = options.stdout;
+            context.stdout_capture = options.stdout.map(|stdout| WorkflowBashIo {
+                stdout,
+                stdin: options.code_review.map(|review| &review["stdin"]),
+            });
             context.bound_mutation = prepared.mutation_target;
             context.registered_origin = Some(&prepared.origin);
             context.programmatic_output = options.programmatic_output;

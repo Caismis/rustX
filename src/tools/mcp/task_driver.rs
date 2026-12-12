@@ -373,9 +373,7 @@ impl McpServerRuntime {
         // request rustX has committed to answering is never asked again even
         // if the update itself is never acknowledged. Answering a human twice
         // for one key is not recoverable by retrying.
-        if let Err(violation) = task.record_answered(requests.keys().map(String::as_str)) {
-            return Err(unsupported(&violation.diagnostic));
-        }
+        task.record_answered(requests);
         let request = ClientRequest::UpdateTaskRequest(UpdateTaskRequest::new(
             UpdateTaskParams::new(task_id.clone(), input_responses),
         ));

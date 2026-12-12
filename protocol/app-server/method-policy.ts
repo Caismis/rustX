@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v89.ts';
+import type { Request1 } from './v90.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -50,6 +50,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'fs/writeFile': { effect: 'side_effecting' },
   'fs/createDirectory': { effect: 'side_effecting' },
   'fs/remove': { effect: 'side_effecting' },
+  'fs/move': { effect: 'side_effecting' },
   'fs/copy': { effect: 'side_effecting' },
   'fs/watch': { effect: 'connection_local' },
   'fs/unwatch': { effect: 'connection_local', lane: 'control' },
@@ -103,6 +104,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'artifact/read': { effect: 'read' },
   // Bounded pure reads under transport-granted delivery access.
   'delivery/read': { effect: 'read' },
+  'delivery/range': { effect: 'read' },
   'delivery/locate': { effect: 'read' },
   // Names an in-flight request of this connection only.
   'delivery/cancel': { effect: 'connection_local', lane: 'control' },

@@ -165,6 +165,44 @@ fn nullable_list_returns(record: &str) -> WorkflowDefinition {
 }
 
 #[test]
+fn list_limit_is_an_optional_u32_applied_after_sort() {
+    let sort = serde_json::from_value(json!({"path":[],"order":"asc"})).unwrap();
+    let input = json!((1..=101).rev().collect::<Vec<_>>());
+    for limit in [
+        None,
+        Some(0),
+        Some(1),
+        Some(20),
+        Some(21),
+        Some(100),
+        Some(u32::MAX),
+    ] {
+        let mut source =
+            crate::workflow_file::WorkflowFileDocument::from(nullable_list_returns("first_record"));
+        source.block.input["properties"]["items"]["items"]["maxLength"] = json!(65_537);
+        let WorkflowNodeDefinition::List { limit: take, .. } =
+            source.block.nodes.get_mut("select").unwrap()
+        else {
+            unreachable!()
+        };
+        *take = limit;
+        source.canonical_bytes().expect("exact YAML round trip");
+        compile_test(source.definition).unwrap();
+        let output = run_list(input.clone(), None, Some(&sort), limit).unwrap();
+        let expected = (1..=limit.unwrap_or(101).min(101)).collect::<Vec<_>>();
+        assert_eq!(output["result"], json!(expected));
+        assert_eq!(output["first_record"], json!(expected.first()));
+        assert_eq!(output["last_record"], json!(expected.last()));
+    }
+    let large = json!(["x".repeat(MAX_VALUE_BYTES / 2)]);
+    assert!(run_list(large.clone(), None, None, Some(u32::MAX)).is_err());
+    assert_eq!(
+        run_list(large, None, None, Some(0)).unwrap()["result"],
+        json!([])
+    );
+}
+
+#[test]
 fn exclusive_returns_merge_nullable_list_records_but_reject_different_types() {
     for record in ["first_record", "last_record"] {
         let definition = nullable_list_returns(record);
@@ -214,6 +252,127 @@ async fn exclusive_returns_preserve_nullable_list_records_for_empty_and_nonempty
             }
         }
     }
+}
+
+fn wide_data_flow(count: usize) -> Value {
+    let mut cases = Vec::new();
+    let mut groups = Vec::new();
+    let mut sources = Vec::new();
+    let mut variables = serde_json::Map::new();
+    let mut nodes = serde_json::Map::new();
+    let mut edges = vec![
+        edge("start", "choose"),
+        branch_edge("choose", "source_1", WorkflowPort::False),
+    ];
+    for i in 1..=count {
+        let id = format!("source_{i}");
+        cases.push(json!({"id":id,"condition":{"type":"boolean","value":{"type":"literal","value":i == count}}}));
+        edges.push(branch_edge("choose", &id, WorkflowPort::case(&id)));
+        edges.push(edge(&id, "merge"));
+        nodes.insert(
+            id.clone(),
+            json!({"type":"template","variables":{},"template":id}),
+        );
+        sources.push(json!([id, "output"]));
+        let name = format!("group_{i}");
+        groups.push(json!({"name":name,"output_type":"string","variables":[["args","task"]]}));
+        variables.insert(
+            format!("arg{i}"),
+            json!({"type":"reference","path":["merge",name,"output"]}),
+        );
+    }
+    groups[count - 1]["variables"] = Value::Array(sources);
+    nodes.insert("start".into(), json!({"type":"start"}));
+    nodes.insert("choose".into(), json!({"type":"branch","cases":cases}));
+    nodes.insert(
+        "merge".into(),
+        json!({"type":"aggregate","grouped":true,"groups":groups}),
+    );
+    nodes.insert("format".into(), json!({"type":"template","variables":variables,"template":format!("{{{{ arg1 }}}}:{{{{ arg{count} }}}}")}));
+    nodes.insert("done".into(), returns("format", &["output"]));
+    edges.extend([edge("merge", "format"), edge("format", "done")]);
+    json!({"description":"Select the last source","block":{
+        "input":schema(json!({"task":{"type":"string"}}), &["task"]), "nodes":nodes,"edges":edges}})
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wide_branch_aggregate_and_template_reach_the_last_binding() {
+    for count in [32, 33] {
+        let definition = document(wide_data_flow(count));
+        let plane = workflow_test_plane(1);
+        let result = workflow_runtime(&plane)
+            .run_test_foreground(
+                Arc::new(compile_test(definition).unwrap()),
+                ToolCallId::new("wide-data"),
+                workflow_test_context(&plane),
+                json!({"task":"chosen"}),
+                workflow_cancellation().1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"output":format!("chosen:source_{count}")}));
+    }
+}
+
+#[test]
+fn wide_authoring_resolves_tail_selectors_beyond_the_picker_page() {
+    use crate::runtime::workflow::authoring::*;
+    let definition = document(wide_data_flow(33));
+    for (node, field, path) in [
+        (
+            "merge",
+            json!({"kind":"aggregate_variable","group":32,"index":32}),
+            json!(["source_33", "output"]),
+        ),
+        (
+            "format",
+            json!({"kind":"template_variable","name":"arg33"}),
+            json!(["merge", "group_33", "output"]),
+        ),
+    ] {
+        let query: WorkflowAnalysisQuery = serde_json::from_value(json!({
+            "consumer":{"address":{"block":[],"node":node},"field":field},
+            "reference":path,"limit":1
+        }))
+        .unwrap();
+        let analysis = analyze(&definition, Some(&query), &BTreeSet::new()).unwrap();
+        assert_eq!(
+            analysis.selected.unwrap().availability,
+            WorkflowReferenceAvailability::Available
+        );
+    }
+}
+
+#[test]
+fn wide_data_flow_still_validates_tail_ids_coverage_and_bindings() {
+    let original = wide_data_flow(33);
+    for (pointer, invalid) in [
+        ("/block/nodes/choose/cases/32/id", json!("source_1")),
+        ("/block/nodes/merge/groups/32/name", json!("group_1")),
+        ("/block/nodes/merge/groups/32/variables", json!([])),
+        (
+            "/block/nodes/merge/groups/32/variables/32",
+            json!(["source_1", "output"]),
+        ),
+        (
+            "/block/nodes/format/variables/arg33/path",
+            json!(["source_33", "output"]),
+        ),
+    ] {
+        let mut bad = original.clone();
+        *bad.pointer_mut(pointer).unwrap() = invalid;
+        assert!(compile_test(document(bad)).is_err(), "{pointer}");
+    }
+    let mut bad = original;
+    bad["block"]["nodes"]["format"]["variables"]["bad-name"] =
+        json!({"type":"literal","value":"invalid"});
+    assert!(
+        compile_test(document(bad))
+            .unwrap_err()
+            .to_string()
+            .contains("ASCII identifiers")
+    );
 }
 
 fn aggregate_document() -> WorkflowDefinition {

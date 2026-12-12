@@ -2,6 +2,8 @@ use crate::durable::{CanonicalStore, JournalStore};
 mod agents;
 mod authored_paths;
 mod compiler_models;
+#[cfg(unix)]
+mod content_refs;
 mod data_nodes;
 mod graph;
 #[cfg(unix)]
@@ -77,6 +79,28 @@ fn reference(path: &str) -> WorkflowValue {
     WorkflowValue::Reference {
         path: path.split('.').map(str::to_owned).collect(),
     }
+}
+
+#[test]
+fn code_variables_charge_the_complete_object_independently_of_the_runner() {
+    use crate::tools::invocation::FixedLeafArguments;
+    let args = tool::WorkflowToolArguments::Code {
+        language: WorkflowCodeLanguage::Python3,
+        variables: BTreeMap::from([("message".into(), reference("args.x"))]),
+        code: "#".repeat(96 * 1024),
+    };
+    let limit = MAX_VALUE_BYTES - br#"{"message":""}"#.len();
+    let evaluate = |n| args.evaluate(&json!({"x":"a".repeat(n)}), &imbl::OrdMap::new());
+    let FixedLeafArguments::WorkflowCode(review) = evaluate(limit).unwrap() else {
+        panic!("Code lost its native input binding")
+    };
+    assert_eq!(
+        serde_json::to_vec(&review["stdin"]["inputs"])
+            .unwrap()
+            .len(),
+        MAX_VALUE_BYTES
+    );
+    assert!(evaluate(limit + 1).is_err());
 }
 
 /// A Model prompt: one fixed system message, then one user turn.
@@ -424,6 +448,7 @@ impl ScriptedWorkflowChild {
                 crate::runtime::subagent::ipc::ResultFrame {
                     status,
                     content: content.map(str::to_owned),
+                    report: content.map(crate::runtime::subagent::report::fixture_source),
                     diagnostic: None,
                 },
             ),
@@ -448,6 +473,7 @@ impl ScriptedWorkflowChild {
                 crate::runtime::subagent::ipc::ResultFrame {
                     status: crate::runtime::subagent::ipc::ChildResultStatus::Cancelled,
                     content: None,
+                    report: None,
                     diagnostic: None,
                 },
             ),
@@ -1376,7 +1402,7 @@ fn optional_input_with_default_is_referenceable_and_bounded() {
             "default does not satisfy",
         ),
         (
-            json!({"type": "string", "maxLength": 0, "default": ""}),
+            json!({"type": "string", "maxLength": -1, "default": ""}),
             "maxLength must be",
         ),
         (
@@ -1388,6 +1414,63 @@ fn optional_input_with_default_is_referenceable_and_bounded() {
             .expect_err(&format!("{tone} must be rejected"))
             .to_string();
         assert!(error.contains(rejected), "{tone}: {error}");
+    }
+}
+
+#[test]
+fn max_length_counts_code_points_in_defaults_and_commits() {
+    for (text, length) in [("", 0), ("abc", 3), ("中", 1), ("😀", 1), ("e\u{301}", 2)] {
+        let schema = json!({"type":"string", "maxLength":length, "default":text});
+        compile_test(defaulted_definition(schema.clone())).unwrap();
+        execution::validate_commit(&schema, &json!(text)).unwrap();
+        let longer = format!("{text}x");
+        assert!(execution::validate_commit(&schema, &json!(longer)).is_err());
+        let mut invalid = schema;
+        invalid["default"] = json!(longer);
+        assert!(compile_test(defaulted_definition(invalid)).is_err());
+    }
+    for max in [json!(1.5), json!("1"), Value::Null] {
+        let schema = json!({"type":"string", "maxLength":max});
+        assert!(compiler::validate_workflow_schema(&schema, "text").is_err());
+    }
+}
+
+#[test]
+fn max_length_is_independent_of_serialized_value_bytes() {
+    let schema = json!({"type":"string", "maxLength":65_537});
+    compiler::validate_workflow_schema(&schema, "text").unwrap();
+    for length in [65_536, 65_537, 65_538] {
+        let text = json!("x".repeat(length));
+        assert_eq!(
+            execution::validate_commit(&schema, &text).is_ok(),
+            length <= 65_537
+        );
+    }
+    // Include the two JSON quotes in each byte boundary. The same schema
+    // accepts every string, irrespective of the current inline budget.
+    let schema = json!({"type":"string", "maxLength":9_007_199_254_740_991_u64});
+    compiler::validate_workflow_schema(&schema, "text").unwrap();
+    assert_eq!(MAX_VALUE_BYTES, 1_048_576);
+    for suffix in ["", "中", "😀", "e\u{301}", "\"", "\\", "\u{1}"] {
+        let overhead = serde_json::to_vec(suffix).unwrap().len();
+        for bytes in [
+            65_536,
+            MAX_VALUE_BYTES - 1,
+            MAX_VALUE_BYTES,
+            MAX_VALUE_BYTES + 1,
+        ] {
+            let value = json!(format!("{}{suffix}", "x".repeat(bytes - overhead)));
+            execution::validate_commit(&schema, &value).unwrap();
+            assert_eq!(
+                expressions::bounded_value_bytes(&value).ok(),
+                (bytes <= MAX_VALUE_BYTES).then_some(bytes)
+            );
+            let literal = WorkflowValue::Literal { value };
+            assert_eq!(
+                value_schema(&literal, &SchemaMap::default(), "test", 0).is_ok(),
+                bytes <= MAX_VALUE_BYTES
+            );
+        }
     }
 }
 
@@ -1993,7 +2076,7 @@ fn workflow_output_latch_is_exactly_once_and_cancel_is_terminal() {
             .expect("latch");
     assert!(matches!(
         bounded.submit(json!({
-            "summary": "x".repeat(crate::runtime::subagent::MAX_RESULT_CONTENT_BYTES)
+            "summary": "x".repeat(crate::runtime::workflow::MAX_VALUE_BYTES)
         })),
         WorkflowOutputSubmission::Invalid(message) if message.contains("bounded value size")
     ));

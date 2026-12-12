@@ -34,15 +34,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
+import { deliveryReader } from "./support/delivery-range.ts";
 import {
-  DELIVERY_MAX_BASE64,
-  DELIVERY_MAX_BYTES,
+  type DeliveryRangeReader,
   DeliveryActionError,
   DeliveryResidueError,
   DeliveryUncertainError,
   SAVE_CHUNK_BYTES,
   SAVE_FILES,
-  decodeDelivery,
   deliveryDestination,
   localEffect,
   openDelivery,
@@ -205,8 +204,7 @@ async function inDir(prefix: string, body: (dir: string) => Promise<void>): Prom
   }
 }
 const BODY_BYTES = Buffer.concat([Buffer.from("line\r\n\u0000报告 ", "utf8"), Buffer.alloc(SAVE_CHUNK_BYTES * 2, 0xff)]);
-const BODY = { data: BODY_BYTES.toString("base64") };
-const answer = async () => BODY;
+const answer = deliveryReader(BODY_BYTES);
 
 /** Distinct valid names that trimming or normalization would conflate. */
 const FIDELITY_NAMES = ["report.md", " report.md", "report.md ", "  report final.md  ", "报告 final.md", "naïve résumé — v2.txt"];
@@ -294,14 +292,6 @@ describe("tool-present presentation", () => {
 });
 
 describe("client-local delivery actions", () => {
-  it("bounds base64 before decoding and rejects malformed bodies", () => {
-    assert.equal(decodeDelivery(Buffer.alloc(DELIVERY_MAX_BYTES, 1).toString("base64")).length, DELIVERY_MAX_BYTES);
-    assert.equal(Buffer.alloc(DELIVERY_MAX_BYTES).toString("base64").length, DELIVERY_MAX_BASE64);
-    for (const body of [Buffer.alloc(DELIVERY_MAX_BYTES + 1).toString("base64"), "a", "@@@@", "QQ==QQ=="]) {
-      assert.throws(() => decodeDelivery(body));
-    }
-  });
-
   it("keeps the typed destination spelling exactly, relative to the cwd", () => {
     for (const name of FIDELITY_NAMES) {
       assert.equal(deliveryDestination(name, "/client/cwd", "/home/u"), `/client/cwd/${name}`, JSON.stringify(name));
@@ -314,6 +304,110 @@ describe("client-local delivery actions", () => {
       assert.throws(() => deliveryDestination(unsafe, "/client/cwd"), /Invalid save destination/, JSON.stringify(unsafe));
     }
   });
+});
+
+describe("native delivery range saves", () => {
+  const original = Buffer.alloc(512 * 1024 + 1);
+  for (let start = 0; start < original.length; start += SAVE_CHUNK_BYTES) {
+    original.fill(start / SAVE_CHUNK_BYTES, start, Math.min(original.length, start + SAVE_CHUNK_BYTES));
+  }
+
+  for (const bytes of [0, 1, 512 * 1024, original.length]) {
+    it(`streams ${bytes} bytes in order and revalidates after sync before publication`, async () => {
+      await inDir("rustx-save-range-", async (dir) => {
+        const destination = join(dir, "original");
+        const abort = new AbortController();
+        let synced = false, written = 0, reads = 0, probes = 0;
+        const files = saveFiles({}, { sync: async (sync) => { await sync(); synced = true; } });
+        const expected = original.subarray(0, bytes);
+        const read = deliveryReader(expected);
+        const source: DeliveryRangeReader = async (offset, length, signal) => {
+          assert.equal(signal, abort.signal);
+          assert.equal(existsSync(destination), false);
+          if (reads) assert.equal(statSync(files.staged()).size, written, "finish each range before reading again");
+          if (synced) {
+            assert.deepEqual([offset, length, written], [0, 1, bytes]);
+            probes++;
+          } else {
+            assert.deepEqual([offset, length], [written, reads ? Math.min(65_536, bytes - written) : 65_536]);
+            written += Math.min(length, bytes - written);
+            reads++;
+          }
+          return read(offset, length, signal);
+        };
+        assert.deepEqual(await saveDelivery(source, destination, abort.signal, files), { path: destination });
+        assert.equal(probes, 1);
+        assert.equal(reads, Math.max(1, Math.ceil(bytes / 65_536)));
+        assert.deepEqual(readFileSync(destination), expected);
+        assert.deepEqual(listing(dir), ["original"]);
+      });
+    });
+  }
+
+  it("refuses changed or incomplete ranges and failed final validation without linking", async () => {
+    await inDir("rustx-save-range-failure-", async (dir) => {
+      for (const fault of ["version", "size", "offset", "short", "extra", "early EOF", "missing EOF", "read", "probe", "final version", "final byte", "write"]) {
+        const read = deliveryReader(original);
+        const source: DeliveryRangeReader = async (offset, length, signal) => {
+          const page = await read(offset, length, signal);
+          if (offset === 0) {
+            if (length === 1) {
+              if (fault === "probe") throw failure("ESTALE");
+              if (fault === "final version") return { ...page, version: "replacement" };
+              if (fault === "final byte") return { ...page, data: "AQ==" };
+            }
+            return page;
+          }
+          switch (fault) {
+            case "version": return { ...page, version: "replacement" };
+            case "size": return { ...page, bytes: page.bytes + 1 };
+            case "offset": return { ...page, offset: 0 };
+            case "short": return { ...page, data: page.data.slice(4) };
+            case "extra": return { ...page, data: Buffer.alloc(length + 1).toString("base64") };
+            case "early EOF": return { ...page, eof: true };
+            case "missing EOF": return { ...page, eof: false };
+            case "read": throw failure("EIO");
+            default: return page;
+          }
+        };
+        const files = saveFiles({}, {
+          write: async (n, write) => { if (fault === "write" && n === 2) throw failure("ENOSPC"); return write(); },
+        });
+        const effect = localEffect();
+        await assert.rejects(saveDelivery(source, join(dir, fault), undefined, files, effect),
+          /changed|incomplete|EIO|ESTALE|ENOSPC/, fault);
+        assert.equal(effect.committed, false, fault);
+        assert.deepEqual(listing(dir), [], fault);
+      }
+    });
+  });
+
+  for (const cancelAt of [2, 10]) {
+    it(`awaits cancellation of request ${cancelAt} and starts no further reads`, async () => {
+      await inDir("rustx-save-range-cancel-", async (dir) => {
+        const read = deliveryReader(original);
+        const abort = new AbortController();
+        const reading = deferred<void>(), release = deferred<void>();
+        let reads = 0;
+        const source: DeliveryRangeReader = async (offset, length, signal) => {
+          assert.equal(signal, abort.signal);
+          const page = await read(offset, length, signal);
+          if (++reads === cancelAt) { reading.resolve(); await release.promise; }
+          return page;
+        };
+        const destination = join(dir, "cancelled");
+        const saving = saveDelivery(source, destination, abort.signal);
+        await reading.promise;
+        abort.abort();
+        assert.equal(existsSync(destination), false);
+        assert.equal(staging(dir).length, 1);
+        release.resolve();
+        await assert.rejects(saving, (error) => error === abort.signal.reason);
+        assert.equal(reads, cancelAt);
+        assert.deepEqual(listing(dir), []);
+      });
+    });
+  }
 });
 
 describe("atomic Save publication", () => {
@@ -345,7 +439,7 @@ describe("atomic Save publication", () => {
         const bytes = Buffer.from(`${name}\r\n\u0000\xff`, "latin1");
         const destination = deliveryDestination(name, dir);
         assert.equal(destination, `${dir}/${name}`);
-        assert.deepEqual(await saveDelivery(async () => ({ data: bytes.toString("base64") }), destination), { path: destination });
+        assert.deepEqual(await saveDelivery(deliveryReader(bytes), destination), { path: destination });
         assert.deepEqual(readFileSync(`${dir}/${name}`), bytes, JSON.stringify(name));
       }
       assert.deepEqual(listing(dir), [...FIDELITY_NAMES].sort(), "no trimmed or normalized sibling");
@@ -376,7 +470,7 @@ describe("atomic Save publication", () => {
       const admitted = [deferred<void>(), deferred<void>()];
       const go = deferred<void>();
       const contender = (index: number) => saveDelivery(
-        async () => ({ data: Buffer.from(`save ${index}`).toString("base64") }),
+        deliveryReader(Buffer.from(`save ${index}`)),
         contested,
         undefined,
         saveFiles({ link: async (existing, path) => { admitted[index]!.resolve(); await go.promise; return SAVE_FILES.link(existing, path); } }),
@@ -443,12 +537,12 @@ describe("atomic Save publication", () => {
 
       // Before staging begins: the read answered, cancellation won.
       const beforeStaging = new AbortController();
-      const answered = deferred<{ data: string }>();
+      const answered = deferred<Awaited<ReturnType<DeliveryRangeReader>>>();
       let staged = 0;
       const early = saveDelivery(() => answered.promise, join(dir, "early"), beforeStaging.signal,
         counted({}, { create: () => { staged += 1; } }));
       beforeStaging.abort();
-      answered.resolve(BODY);
+      answered.resolve(await answer(0, SAVE_CHUNK_BYTES, new AbortController().signal));
       await assert.rejects(early, (error) => error === beforeStaging.signal.reason);
       assert.equal(staged, 0, "no staging allocated");
 
@@ -1394,7 +1488,11 @@ describe("atomic Save publication", () => {
 
   it("rejects a malformed body before allocating anything", async () => {
     await inDir("rustx-save-malformed-", async (dir) => {
-      await assert.rejects(saveDelivery(async () => ({ data: "!" }), join(dir, "malformed")), /bounded base64/);
+      const files = saveFiles({}, { create: () => assert.fail("invalid initial page reached staging") });
+      for (const data of ["!", "@@@@", "QQ==QQ==", "AB==", Buffer.alloc(65_537).toString("base64")]) {
+        await assert.rejects(saveDelivery(async () => ({ data, version: "original", bytes: 1, offset: 0, eof: true }),
+          join(dir, "malformed"), undefined, files), /base64/);
+      }
       assert.deepEqual(listing(dir), []);
     });
   });
@@ -1616,7 +1714,7 @@ describe("/files selector", () => {
         assert.equal(destination, name, "the original name, unchanged");
         const bytes = Buffer.from(`${name}\r\n\u0000`, "utf8");
         const target = deliveryDestination(destination!, dir);
-        assert.deepEqual(await saveDelivery(async () => ({ data: bytes.toString("base64") }), target), { path: join(dir, name) });
+        assert.deepEqual(await saveDelivery(deliveryReader(bytes), target), { path: join(dir, name) });
         assert.deepEqual(readFileSync(join(dir, name)), bytes);
       }
     } finally {

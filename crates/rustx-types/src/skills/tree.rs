@@ -10,15 +10,14 @@ use crate::runtime::CancellationSignal;
 pub trait SkillTree {
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
     fn entry(&self, path: &Path) -> io::Result<Option<Entry>>;
-    fn children(&self, path: &Path, limit: usize) -> io::Result<Children>;
+    fn visit_children(
+        &self,
+        path: &Path,
+        visit: &mut dyn FnMut(PathBuf) -> io::Result<()>,
+    ) -> io::Result<()>;
     fn read_file(&self, path: &Path, bound: u64) -> io::Result<Vec<u8>>;
     fn frontmatter(&self, path: &Path, signal: &CancellationSignal) -> io::Result<Vec<u8>>;
     fn observe(&self, path: &Path);
-}
-
-pub struct Children {
-    pub paths: Vec<PathBuf>,
-    pub scanned: usize,
 }
 
 pub struct Entry {
@@ -53,15 +52,31 @@ impl SkillTree for Native {
         Ok(Some(Entry { kind, link }))
     }
 
-    fn children(&self, path: &Path, limit: usize) -> io::Result<Children> {
-        let paths: Vec<_> = std::fs::read_dir(path)?
-            .take(limit)
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<_>>()?;
-        Ok(Children {
-            scanned: paths.len(),
-            paths,
-        })
+    fn visit_children(
+        &self,
+        path: &Path,
+        visit: &mut dyn FnMut(PathBuf) -> io::Result<()>,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let revision = || {
+            let meta = std::fs::metadata(path)?;
+            Ok::<_, io::Error>((
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+            ))
+        };
+        let before = revision()?;
+        for entry in std::fs::read_dir(path)? {
+            visit(entry?.path())?;
+        }
+        if revision()? != before {
+            return Err(io::Error::other("Skill directory changed during discovery"));
+        }
+        Ok(())
     }
 
     fn read_file(&self, path: &Path, bound: u64) -> io::Result<Vec<u8>> {

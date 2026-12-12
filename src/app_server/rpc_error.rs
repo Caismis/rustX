@@ -174,8 +174,8 @@ pub(super) fn domain(data: ErrorData) -> RpcError {
                 "Session file read failed"
             }
         },
-        ErrorData::CatalogExpired => "Tool catalog expired; request its first page",
-        ErrorData::CatalogItemTooLarge => "Tool declaration exceeds the catalog response limit",
+        ErrorData::CatalogExpired => "Catalog expired. Request its first page again",
+        ErrorData::CatalogItemTooLarge => "Catalog entry exceeds the response limit",
         ErrorData::ObservationCancelled => "Child conversation observation was cancelled",
         ErrorData::DeliveryCancelled => "Delivery request was cancelled before publication",
         ErrorData::AgentNotDelivered { .. } => "Agent input was not delivered",

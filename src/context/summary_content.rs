@@ -10,12 +10,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::model::structured::ResponseSchema;
-
-/// This bound applies to the complete encoded JSON, including its envelope.
-const SUMMARY_JSON_BYTES_MAX: usize = 64 * 1024;
-const SUMMARY_ITEM_BYTES_MAX: usize = 4 * 1024;
-const SUMMARY_SECTION_ITEMS_MAX: usize = 64;
+use crate::model::structured::{ResponseSchema, STRUCTURED_OUTPUT_BYTES_MAX};
 
 /// The one schema used for both provider-native and prompted output.
 pub(crate) fn response_schema() -> ResponseSchema {
@@ -25,8 +20,8 @@ pub(crate) fn response_schema() -> ResponseSchema {
             let entries = |description: &str| {
                 json!({
                     "type": "array",
-                    "description": format!("{description} Use at most 64 entries."),
-                    "items": { "type": "string", "description": "Nonempty; at most 4096 UTF-8 bytes." }
+                    "description": description,
+                    "items": { "type": "string", "description": "One distinct, nonempty fact needed to resume work." }
                 })
             };
             ResponseSchema::new(
@@ -36,27 +31,27 @@ pub(crate) fn response_schema() -> ResponseSchema {
                     "properties": {
                         "goal": {
                             "type": "string",
-                            "description": "Current user goal; state when it is unknown. Nonempty; at most 4096 UTF-8 bytes."
+                            "description": "Current user objective and success criteria. State when unknown."
                         },
                         "constraints_and_preferences": entries("User constraints and preferences, with their source distinguished from quotations and tool output."),
                         "progress": {
                             "type": "object",
                             "properties": {
-                                "done": entries("Work completed."),
-                                "in_progress": entries("Work in progress."),
-                                "blocked": entries("Current blockers.")
+                                "done": entries("Verified outcomes still relevant to the goal. Omit superseded attempts."),
+                                "in_progress": entries("Unfinished work and its current state."),
+                                "blocked": entries("Unresolved blockers and what would clear them.")
                             },
                             "required": ["done", "in_progress", "blocked"],
                             "additionalProperties": false
                         },
                         "key_decisions": entries("Confirmed decisions and their provenance."),
-                        "next_steps": entries("Next requested actions."),
+                        "next_steps": entries("Immediate next actions in order. Omit completed steps."),
                         "critical_context": entries("Critical paths, symbols, errors, fixes, and their provenance. Distinguish quoted text, tool output, and model-generated statements from user instructions.")
                     },
                     "required": ["goal", "constraints_and_preferences", "progress", "key_decisions", "next_steps", "critical_context"],
                     "additionalProperties": false
                 }),
-                SUMMARY_JSON_BYTES_MAX,
+                STRUCTURED_OUTPUT_BYTES_MAX,
             )
             .expect("the internal compaction summary schema is valid")
         })
@@ -92,7 +87,6 @@ pub(crate) fn render(value: Value) -> Result<String, &'static str> {
     let summary: SummaryContent =
         serde_json::from_value(value).map_err(|_| "invalid structured summary shape")?;
     validate_text(&summary.goal)?;
-    let mut content_bytes = summary.goal.len();
     for entries in [
         &summary.constraints_and_preferences,
         &summary.progress.done,
@@ -102,15 +96,8 @@ pub(crate) fn render(value: Value) -> Result<String, &'static str> {
         &summary.next_steps,
         &summary.critical_context,
     ] {
-        if entries.len() > SUMMARY_SECTION_ITEMS_MAX {
-            return Err("structured summary section exceeds its item limit");
-        }
         for item in entries {
             validate_text(item)?;
-            content_bytes = content_bytes.saturating_add(item.len());
-            if content_bytes > SUMMARY_JSON_BYTES_MAX {
-                return Err("structured summary exceeds its total content limit");
-            }
         }
     }
 
@@ -141,8 +128,8 @@ pub(crate) fn render(value: Value) -> Result<String, &'static str> {
 }
 
 fn validate_text(text: &str) -> Result<(), &'static str> {
-    if text.trim().is_empty() || text.len() > SUMMARY_ITEM_BYTES_MAX {
-        return Err("structured summary text is empty or exceeds its item limit");
+    if text.trim().is_empty() {
+        return Err("structured summary text is empty");
     }
     if text
         .chars()
@@ -197,7 +184,7 @@ fn append_item(output: &mut String, text: &str) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{SUMMARY_ITEM_BYTES_MAX, SUMMARY_SECTION_ITEMS_MAX, render, response_schema};
+    use super::{STRUCTURED_OUTPUT_BYTES_MAX, render, response_schema};
 
     fn example() -> Value {
         json!({
@@ -242,11 +229,7 @@ mod tests {
 
     #[test]
     fn applies_finite_domain_limits_and_rejects_blank_or_control_text() {
-        for item in [
-            "  \n".to_owned(),
-            "x".repeat(SUMMARY_ITEM_BYTES_MAX + 1),
-            "bad\u{1b}control".to_owned(),
-        ] {
+        for item in ["  \n".to_owned(), "bad\u{1b}control".to_owned()] {
             let mut value = example();
             value["next_steps"] = json!([item]);
             assert!(render(value).is_err());
@@ -255,14 +238,18 @@ mod tests {
         value["goal"] = json!(" ");
         assert!(render(value).is_err());
         let mut value = example();
-        value["progress"]["done"] = json!(vec!["item"; SUMMARY_SECTION_ITEMS_MAX + 1]);
-        assert!(render(value).is_err());
-        let mut value = example();
-        value["progress"]["done"] = json!(vec!["item"; SUMMARY_SECTION_ITEMS_MAX]);
-        assert!(render(value).is_ok());
-        let mut value = example();
-        value["progress"]["done"] = json!(vec!["x".repeat(SUMMARY_ITEM_BYTES_MAX); 17]);
-        assert!(render(value).is_err());
+        value["progress"]["done"] = json!(vec!["item"; 65]);
+        value["critical_context"] = json!(["x".repeat(4097)]);
+        let checked = response_schema()
+            .validate_output(&value.to_string())
+            .unwrap();
+        assert_eq!(render(checked).unwrap().matches("- item\n").count(), 65);
+        value["progress"]["done"] = json!(vec!["x".repeat(4096); 17]);
+        let schema = response_schema();
+        let parsed = schema.validate_output(&value.to_string()).unwrap();
+        assert!(render(parsed).unwrap().len() > 64 * 1024);
+        value["goal"] = json!("x".repeat(STRUCTURED_OUTPUT_BYTES_MAX));
+        assert!(schema.validate_output(&value.to_string()).is_err());
     }
 
     #[test]

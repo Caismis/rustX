@@ -103,7 +103,10 @@ async fn measure_btw_maximum_shared_media_native_retries_and_cancel_join() {
     assert_eq!(image.len(), 256 * 1024);
     let artifacts = fixture.runtime.tool_runtime().artifacts();
     let mut content = Vec::new();
-    for _ in 0..16 {
+    let budget = crate::model::images::ImageRequestBudget::default();
+    let count = usize::try_from(budget.max_pixels / (2048 * 2048)).unwrap();
+    let sealed_bytes = count * image.len();
+    for _ in 0..count {
         content.push(UserContentBlock::Image(ImageReference {
             artifact_id: artifacts.put_bounded(&image).unwrap(),
             alt: None,
@@ -150,7 +153,7 @@ async fn measure_btw_maximum_shared_media_native_retries_and_cancel_join() {
     let first_rss = rss();
     assert!(attachment.auxiliary_cancel(&receipts[2].call_id).unwrap());
     let cancelled = loop {
-        if let Some(copy) = attachment.auxiliary_result(&receipts[2].call_id).unwrap() {
+        if let Some(copy) = attachment.auxiliary_result(&receipts[2].call_id, 0).unwrap() {
             break copy.result().unwrap().clone();
         }
         tokio::task::yield_now().await;
@@ -187,7 +190,7 @@ async fn measure_btw_maximum_shared_media_native_retries_and_cancel_join() {
     }
     for receipt in &receipts[..2] {
         loop {
-            if let Some(copy) = attachment.auxiliary_result(&receipt.call_id).unwrap() {
+            if let Some(copy) = attachment.auxiliary_result(&receipt.call_id, 0).unwrap() {
                 assert!(matches!(
                     copy.result().unwrap().value,
                     ConsumerResult::Btw { .. }
@@ -201,6 +204,7 @@ async fn measure_btw_maximum_shared_media_native_retries_and_cancel_join() {
     let mut bodies = std::collections::BTreeMap::new();
     for index in 0..7 {
         let body = server.request_body(index);
+        assert_eq!(body.matches("data:image/png;base64,").count(), count);
         let id = (0..3)
             .find(|id| body.contains(&format!("native-media-question-{id}")))
             .unwrap();
@@ -221,7 +225,7 @@ async fn measure_btw_maximum_shared_media_native_retries_and_cancel_join() {
     let wire_bytes = bodies[&0].len();
     fixture.host.shutdown().await.unwrap();
     println!(
-        "native_btw sealed_image_bytes_per_call=4194304 concurrent_calls=3 requests=7 translated_http_bytes={wire_bytes} initial_rss={initial_rss:?} held_first_rss={first_rss:?} held_retry_rss={retry_rss:?} after_join_rss={:?}; RSS includes fixture-captured HTTP bodies",
+        "native_btw sealed_image_bytes_per_call={sealed_bytes} concurrent_calls=3 requests=7 translated_http_bytes={wire_bytes} initial_rss={initial_rss:?} held_first_rss={first_rss:?} held_retry_rss={retry_rss:?} after_join_rss={:?}; RSS includes fixture-captured HTTP bodies",
         rss()
     );
     })).await.expect("native media experiment liveness guard");

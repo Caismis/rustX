@@ -721,7 +721,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "first terminal".to_owned(),
+                            task: "first terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-subagent-one"),
@@ -757,6 +757,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("first".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source("first")),
                 diagnostic: None,
             },
         ),
@@ -794,7 +795,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "second terminal".to_owned(),
+                            task: "second terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-subagent-two"),
@@ -840,6 +841,7 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("second".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source("second")),
                 diagnostic: None,
             },
         ),
@@ -992,7 +994,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "owned child".to_owned(),
+                            task: "owned child".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-owned"),
@@ -1028,6 +1030,9 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("owned answer".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source(
+                    "owned answer",
+                )),
                 diagnostic: None,
             },
         ),
@@ -1075,7 +1080,7 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
-                    task: "rejected after failure".to_owned(),
+                    task: "rejected after failure".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                         tool_call_id: ToolCallId::new("call-rejected"),
@@ -1187,7 +1192,7 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "owned".to_owned(),
+                            task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-owned"),
@@ -1310,7 +1315,7 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
-                        task: "racing".to_owned(),
+                        task: "racing".into(),
                         context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                             tool_call_id: ToolCallId::new("call-racing"),
@@ -2011,7 +2016,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "owned".to_owned(),
+                            task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-owned"),
@@ -2045,6 +2050,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("answer".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source("answer")),
                 diagnostic: None,
             },
         ),
@@ -2120,7 +2126,7 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
-                    task: "rejected".to_owned(),
+                    task: "rejected".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                         tool_call_id: ToolCallId::new("call-rejected"),

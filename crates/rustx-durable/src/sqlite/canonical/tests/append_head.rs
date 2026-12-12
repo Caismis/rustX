@@ -67,7 +67,7 @@ fn append_frontier_rejects_corrupt_identity_bytes_and_rolls_back() {
 }
 
 #[test]
-fn append_frontier_retains_exact_working_set_boundary() {
+fn append_frontier_crosses_8192_without_losing_identities() {
     let store = store();
     store.initialize(&[]).unwrap();
     {
@@ -79,19 +79,28 @@ fn append_frontier_retains_exact_working_set_boundary() {
         );
         assert_eq!(append_head(&connection).unwrap().0.get(), 8192);
     }
-    // The pre-append bound historically permits this last fact. The next
-    // append must fail atomically, rather than silently dropping older ids.
-    store
-        .append_canonical(&user_message("last", "last"))
-        .unwrap();
-    assert!(
-        store
-            .append_canonical(&user_message("excess", "excess"))
-            .is_err()
+    for id in ["last", "excess"] {
+        store.append_canonical(&user_message(id, id)).unwrap();
+    }
+    let pending = ["retired", "id-8192", "excess", "id-2"].map(MessageId::new);
+    assert_eq!(
+        store.recovery_order(pending.into_iter().collect()).unwrap(),
+        ["id-2", "id-8192", "excess", "retired"].map(MessageId::new)
     );
     let connection = store.conn.lock().unwrap();
-    assert!(load_head(&connection).is_err());
-    assert!(!ledger_message_exists(&connection, &MessageId::new("excess")).unwrap());
+    let ids = load_head(&connection).unwrap().active_message_ids;
+    assert!(
+        crate::sqlite::canonical::ledger::active_owner(&connection, &MessageId::new("excess"))
+            .unwrap()
+    );
+    assert!(
+        !crate::sqlite::canonical::ledger::active_owner(&connection, &MessageId::new("absent"))
+            .unwrap()
+    );
+    assert_eq!(ids.len(), 8194);
+    assert_eq!(ids[0].as_str(), "id-1");
+    assert_eq!(ids[8193].as_str(), "excess");
+    assert_eq!(append_head(&connection).unwrap().0.get(), 8194);
     assert_eq!(
         connection
             .query_row(
@@ -100,7 +109,7 @@ fn append_frontier_retains_exact_working_set_boundary() {
                 |r| r.get::<_, i64>(0)
             )
             .unwrap(),
-        8193
+        8194
     );
 }
 

@@ -1,7 +1,6 @@
 //! Validate and bind a Compaction Summary to the captured prefix it covers.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 
 use rustx_types::context::checkpoint::SummaryGenerationRef;
 use rustx_types::context::coverage::PrefixCoverage;
@@ -14,7 +13,6 @@ use rustx_types::model::projected::{
 };
 use rustx_types::model::selected_input::SelectedModelInput;
 use rustx_types::runtime::identity::ConversationId;
-use sha2::{Digest, Sha256};
 
 /// Process-local generation proof. It is never deserialized from a checkpoint
 /// or accepted from an external caller; a native generator seals it only from
@@ -113,33 +111,10 @@ fn summary_digest(
     summary: &DerivedModelMessage,
     generation: Option<&SummaryGenerationRef>,
 ) -> Result<String, ContextError> {
-    struct Writer<'a>(&'a mut Sha256, &'a mut usize);
-    impl std::io::Write for Writer<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            *self.1 = self
-                .1
-                .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("summary proof exceeds byte bound"))?;
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut hash = Sha256::new();
-    let mut remaining = 8 * 1024 * 1024_usize;
-    serde_json::to_writer(
-        Writer(&mut hash, &mut remaining),
-        &("rustx-summary-output-v1", summary, generation),
-    )
-    .map_err(|_| {
-        ContextError::new(
-            ContextErrorKind::CannotFit,
-            "summary proof exceeds byte bound",
-        )
-    })?;
-    Ok(format!("{:x}", hash.finalize()))
+    let mut hash = rustx_types::model::projected::DigestWriter::default();
+    serde_json::to_writer(&mut hash, &("rustx-summary-output-v1", summary, generation))
+        .map_err(|_| ContextError::new(ContextErrorKind::Internal, "summary digest failed"))?;
+    Ok(format!("{:x}", hash.finish().1))
 }
 
 fn validate_summary_sources(
@@ -167,40 +142,70 @@ fn validate_summary_sources(
     {
         return Err(invalid());
     }
-    let mut originals = BTreeMap::new();
-    let mut checkpoints = BTreeMap::new();
-    let mut includes_previous_summary = false;
-    for message in input.iter().take(count) {
-        match message {
-            ModelInputMessage::Canonical(original) => {
-                let source = CanonicalMessageRef::of(scope, original);
-                originals.insert(source.message_id.clone(), source);
+    // The generator emits sorted, unique source lists. Match each occurrence
+    // against the full identity and record coverage without copying a second
+    // manifest. A repeated ID with a different digest must fail immediately.
+    if !summary
+        .sources
+        .windows(2)
+        .all(|pair| pair[0].message_id < pair[1].message_id)
+        || !summary
+            .checkpoint_sources
+            .windows(2)
+            .all(|pair| pair[0].checkpoint_id < pair[1].checkpoint_id)
+    {
+        return Err(invalid());
+    }
+    let mut originals = vec![false; summary.sources.len()];
+    let mut checkpoints = vec![false; summary.checkpoint_sources.len()];
+    let mut original = |source: &CanonicalMessageRef| {
+        let index = summary
+            .sources
+            .binary_search_by(|entry| entry.message_id.cmp(&source.message_id))
+            .map_err(|_| invalid())?;
+        if source.conversation_id != *scope || summary.sources[index] != *source {
+            return Err(invalid());
+        }
+        originals[index] = true;
+        Ok(())
+    };
+    let mut checkpoint = |source: &CheckpointSourceRef| {
+        let index = summary
+            .checkpoint_sources
+            .binary_search_by(|entry| entry.checkpoint_id.cmp(&source.checkpoint_id))
+            .map_err(|_| invalid())?;
+        if source.conversation_id != *scope || summary.checkpoint_sources[index] != *source {
+            return Err(invalid());
+        }
+        checkpoints[index] = true;
+        Ok(())
+    };
+    for message in input.try_shared_iter().take(count) {
+        let message = message
+            .map_err(|error| ContextError::new(ContextErrorKind::Internal, error.to_string()))?;
+        match message.as_ref() {
+            ModelInputMessage::Canonical(message) => {
+                original(&CanonicalMessageRef::of(scope, message))?;
             }
             ModelInputMessage::Derived(derived)
                 if derived
                     .transformations
                     .contains(&SemanticTransformation::Summary) =>
             {
-                includes_previous_summary = true;
+                checkpoint(predecessor.ok_or_else(invalid)?)?;
             }
             ModelInputMessage::Derived(derived) => {
                 for source in &derived.sources {
-                    originals.insert(source.message_id.clone(), source.clone());
+                    original(source)?;
                 }
                 for source in &derived.checkpoint_sources {
-                    checkpoints.insert(source.checkpoint_id.clone(), source.clone());
+                    checkpoint(source)?;
                 }
             }
             ModelInputMessage::RequestOnly(_) => return Err(invalid()),
         }
     }
-    if includes_previous_summary {
-        let prior = predecessor.ok_or_else(invalid)?;
-        checkpoints.insert(prior.checkpoint_id.clone(), prior.clone());
-    }
-    if summary.sources != originals.into_values().collect::<Vec<_>>()
-        || summary.checkpoint_sources != checkpoints.into_values().collect::<Vec<_>>()
-    {
+    if originals.contains(&false) || checkpoints.contains(&false) {
         return Err(invalid());
     }
     Ok(())
@@ -214,44 +219,15 @@ pub fn capture_digest(
     input: &SelectedModelInput,
     count: usize,
 ) -> Result<String, ContextError> {
-    struct DigestBudget<'a> {
-        digest: &'a mut Sha256,
-        remaining: usize,
-    }
-    impl std::io::Write for DigestBudget<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.remaining = self
-                .remaining
-                .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("capture identity exceeds its byte budget"))?;
-            self.digest.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let limit = crate::context_resources::ResourceLimits::default();
-    if count == 0 || count > limit.total_items || count > input.len() {
+    if count == 0 || count > input.len() || u32::try_from(count).is_err() {
         return Err(ContextError::new(
             ContextErrorKind::CannotFit,
-            "captured prefix item count exceeds its source or resource bounds",
+            "invalid captured prefix count",
         ));
     }
     let prefix = input.range(0..count);
-    let mut hash = Sha256::new();
-    serde_json::to_writer(
-        DigestBudget {
-            digest: &mut hash,
-            remaining: limit.total_bytes,
-        },
-        &("rustx-compaction-prefix-v1", cut, prefix),
-    )
-    .map_err(|_| {
-        ContextError::new(
-            ContextErrorKind::CannotFit,
-            "capture identity exceeds its byte budget",
-        )
-    })?;
-    Ok(format!("{:x}", hash.finalize()))
+    let mut hash = rustx_types::model::projected::DigestWriter::default();
+    serde_json::to_writer(&mut hash, &("rustx-compaction-prefix-v1", cut, prefix))
+        .map_err(|_| ContextError::new(ContextErrorKind::Internal, "capture digest failed"))?;
+    Ok(format!("{:x}", hash.finish().1))
 }

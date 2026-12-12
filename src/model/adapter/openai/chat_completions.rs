@@ -97,6 +97,9 @@ impl ModelAdapter for OpenAiChatCompletionsAdapter {
         if input.protocol() != self.protocol() {
             return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
         }
+        if let Err(reason) = self.client.validate_schema(input.response_schema.as_ref()) {
+            return model_stream_of_failure(invalid_request(reason));
+        }
         Box::pin(futures_util::stream::unfold(
             ChatPhase::Preparing {
                 client: self.client.clone(),

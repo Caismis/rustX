@@ -336,7 +336,7 @@ async fn user_skill_atomic_save_between_capture_and_transfer_refreshes_the_catal
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn discarded_user_skill_transfer_still_counts_against_the_bind_budget() {
+async fn discarded_user_skill_transfer_can_continue_in_a_new_batch() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let home = fixture
@@ -346,7 +346,7 @@ async fn discarded_user_skill_transfer_still_counts_against_the_bind_budget() {
             .home_directory
             .clone();
         let package = write_skill(&home);
-        let limit = ["SKILL.md", "attachment"]
+        let expected_bytes = ["SKILL.md", "attachment"]
             .iter()
             .map(|name| std::fs::metadata(package.join(name)).unwrap().len())
             .sum();
@@ -359,7 +359,7 @@ async fn discarded_user_skill_transfer_still_counts_against_the_bind_budget() {
             .unwrap();
         let (copied, copy_ready) = tokio::sync::oneshot::channel();
         let (resume, new_marker_ready) = std::sync::mpsc::channel();
-        endpoint.after_user_skill_transfer(limit, move || {
+        endpoint.after_user_skill_transfer(expected_bytes, move || {
             copied.send(()).unwrap();
             new_marker_ready.recv().unwrap();
         });
@@ -369,8 +369,17 @@ async fn discarded_user_skill_transfer_still_counts_against_the_bind_budget() {
         copy_ready.await.unwrap();
         replace_skill_marker(&package);
         resume.send(()).unwrap();
-        let error = capture.await.unwrap().unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
+        let catalog = capture.await.unwrap().unwrap();
+        let guide = catalog
+            .packages
+            .iter()
+            .find(|skill| skill.name() == "guide")
+            .unwrap();
+        assert_eq!(guide.description(), "Revised guide");
+        assert_eq!(
+            std::fs::read_to_string(guide.location()).unwrap(),
+            REVISED_SKILL
+        );
         fixture.close().await;
         let _ = client.kill().await;
     }))

@@ -97,8 +97,7 @@ impl ToolAssociationHistory {
     /// Appends one immutable fact.
     ///
     /// # Panics
-    /// Panics if the association count exceeds `u32::MAX`. Native selections
-    /// admit at most 8192 occurrences.
+    /// Panics if the association count exceeds `u32::MAX`.
     pub fn push_back(&mut self, mut value: HistoricalToolAssociation) {
         if let Some(origins) = self.origins.get(&value.call_message) {
             if Arc::ptr_eq(origins, &value.native_origins) || origins == &value.native_origins {

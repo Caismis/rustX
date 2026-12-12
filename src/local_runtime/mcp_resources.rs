@@ -6,7 +6,6 @@ use crate::runtime::resources::RuntimeResourceLoadError;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-pub(super) const MAX_MCP_DEFINITIONS: usize = 128;
 pub(crate) const WORKSPACE_DOCUMENT: &str = ".agents/mcp.toml";
 
 #[derive(Debug, Clone, Default)]
@@ -41,12 +40,6 @@ fn parse_entries(
     }
     let raw: Raw = crate::toml_authoring::parse(bytes)
         .map_err(|e| RuntimeResourceLoadError::new(e).at(path, "mcp_servers"))?;
-    if raw.mcp_servers.len() > MAX_MCP_DEFINITIONS {
-        return Err(
-            RuntimeResourceLoadError::new("MCP catalog exceeds 128 definitions")
-                .at(path, "mcp_servers"),
-        );
-    }
     Ok(raw
         .mcp_servers
         .into_iter()
@@ -306,8 +299,35 @@ impl McpCatalog {
 }
 
 #[cfg(test)]
+pub(super) fn test_catalog(count: usize) -> String {
+    use std::fmt::Write as _;
+    let mut source = String::new();
+    for i in 0..count {
+        writeln!(
+            source,
+            "[mcp_servers.s{i}]\nurl = 'https://example.invalid/{i}'"
+        )
+        .unwrap();
+    }
+    source
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inert_mcp_definitions_resolve_across_former_catalog_boundaries() {
+        let source = test_catalog(257);
+        let entries = parse_entries(Path::new("mcp.toml"), source.as_bytes()).unwrap();
+        let documents = entries
+            .into_iter()
+            .map(|(id, entry)| (id, entry.unwrap().resolve()))
+            .collect();
+        let bindings = crate::local_runtime::config::resolve_mcp_bindings(&documents).unwrap();
+        assert_eq!(bindings.len(), 257);
+        assert!(bindings.contains_key(&McpServerId::new("s256")));
+    }
 
     #[test]
     fn shell_options_and_url_inputs_keep_their_argument_roles() {

@@ -444,15 +444,10 @@ async fn removing_a_nested_repository_and_its_index_entry_records_the_gitlink_de
             .get("remove-nested")
             .unwrap()
             .clone();
-        assert_eq!(completed.summary.total, 1, "tracked={tracked}");
-        assert_eq!(completed.summary.files[0].display, "nested");
-        assert_eq!(
-            (
-                completed.summary.files[0].added,
-                completed.summary.files[0].deleted
-            ),
-            (0, 1)
-        );
+        let summary = completed.manifest.page(0).unwrap();
+        assert_eq!(summary.total, 1, "tracked={tracked}");
+        assert_eq!(summary.files[0].display, "nested");
+        assert_eq!((summary.files[0].added, summary.files[0].deleted), (0, 1));
         let (before, after) = completed.trees.as_ref().unwrap();
         let initial = snapshot_git(
             root,
@@ -514,11 +509,12 @@ async fn replacing_a_nested_repository_samples_the_actual_file_or_symlink_endpoi
                 .get("replace-nested")
                 .unwrap()
                 .clone();
+            let summary = completed.manifest.page(0).unwrap();
             assert_eq!(
-                completed.summary.total, 1,
+                summary.total, 1,
                 "remove_from_index={remove_from_index}, symbolic={symbolic}"
             );
-            assert_eq!(completed.summary.files[0].display, "nested");
+            assert_eq!(summary.files[0].display, "nested");
             let (before, after) = completed.trees.as_ref().unwrap();
             assert!(
                 snapshot_git(

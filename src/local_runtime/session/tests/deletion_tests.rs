@@ -120,6 +120,7 @@ pub(crate) fn child(
                     text: "fixture physical settlement proven".into(),
                 },
             )],
+            None,
             true,
             Utc::now(),
         );

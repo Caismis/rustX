@@ -4,7 +4,6 @@
 //! moves the process handle into the driver task.
 
 use super::super::activity::SubagentObservation;
-use super::super::ipc::DelegationFrame;
 use super::super::ownership_event;
 use super::super::process::PhysicalOutcome;
 use super::super::process::PhysicalSettlement;
@@ -239,9 +238,7 @@ impl SubagentRegistry {
             definition_digest,
             profile_digest,
             terminal,
-            task,
-            context,
-            attachments,
+            delegation,
             execution_deadline,
             profile,
             staged,
@@ -408,14 +405,7 @@ impl SubagentRegistry {
                         {
                             if matches!(terminal, SubagentTerminalMode::Normal) {
                                 if !state.agents.contains_key(&child_agent_id) {
-                                    let ordinal = state.agent_observation_order.len();
-                                    state
-                                        .agent_observation_index
-                                        .insert(child_agent_id.clone(), ordinal);
-                                    state.agent_observation_order.push(child_agent_id.clone());
-                                    state
-                                        .observation_layouts
-                                        .insert(child_agent_id.clone(), Arc::default());
+                                    state.index_agent_creation(&child_agent_id, committed.sequence);
                                 }
                                 state
                                     .agents
@@ -425,7 +415,6 @@ impl SubagentRegistry {
                                         agent.finish_resume(&subagent_id);
                                     })
                                     .or_insert_with(|| agents::AgentRecord {
-                                        created_sequence: committed.sequence,
                                         authority: Arc::new(authority.clone()),
                                         workspace: workspace.clone(),
                                         conversation_id: child_conversation_id.clone(),
@@ -575,16 +564,7 @@ impl SubagentRegistry {
                 };
                 let provider_available = self.interaction_provider_receiver();
                 let driver = staged.into_driver(
-                    DelegationFrame {
-                        attachments,
-                        task,
-                        context,
-                        // The driver overwrites this with the watch's current
-                        // value immediately before sending Delegate. Keeping
-                        // the field explicit makes the wire contract clear
-                        // without creating a second provider authority.
-                        interaction_provider_available: false,
-                    },
+                    delegation,
                     Some(activity),
                     Some(interactions),
                     Some(provider_available),

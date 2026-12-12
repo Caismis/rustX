@@ -35,6 +35,46 @@ use crate::tools::types::TruncationState;
 pub(crate) use rustx_types::tools::output::stdout;
 pub(crate) use stdout::BoundedStdoutCapture;
 
+/// Verify the exact Session original while streaming it to a bounded consumer.
+/// A successful read covers both the native seal and the pipe's raw digest.
+pub(crate) fn read_stdout(
+    store: &crate::tools::ArtifactStore,
+    reference: &stdout::StdoutRef,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    mut consume: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use crate::tools::artifacts::seal;
+    use sha2::{Digest as _, Sha256};
+    use std::io::{self, Read as _};
+    let mut reader =
+        crate::tools::ArtifactStore::open_archive_reader(store.root(), &reference.artifact_id)?;
+    if reader.len != reference.bytes {
+        return Err(io::Error::other("published Bash stdout length mismatch"));
+    }
+    let mut verification = reader.verification();
+    let mut hash = Sha256::new();
+    let mut page = vec![0; seal::CHUNK];
+    let mut offset = 0;
+    while offset < reference.bytes {
+        if cancellation.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let count = usize::try_from(reference.bytes - offset)
+            .unwrap_or(usize::MAX)
+            .min(page.len());
+        reader.read_exact(&mut page[..count])?;
+        reader.verify_chunk(&mut verification, offset, &page[..count])?;
+        hash.update(&page[..count]);
+        consume(&page[..count])?;
+        offset += count as u64;
+    }
+    reader.finish_verification(verification)?;
+    if format!("{:x}", hash.finalize()) != reference.sha256 {
+        return Err(io::Error::other("published Bash stdout digest mismatch"));
+    }
+    Ok(())
+}
+
 /// Test-only observation seam for committed background appends.
 #[cfg(test)]
 type AppendWatch = Option<tokio::sync::watch::Sender<u64>>;

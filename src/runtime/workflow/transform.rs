@@ -17,6 +17,8 @@ mod template_worker;
 pub(super) use template_worker::{render_isolated, run_worker};
 
 pub use rustx_workflow::list::*;
+pub(super) const MAX_TEMPLATE_SOURCE_BYTES: usize = 64 * 1024;
+
 pub(super) fn text_schema() -> Value {
     json!({"type":"object","properties":{"output":{"type":"string"}},"required":["output"],"additionalProperties":false})
 }
@@ -56,18 +58,17 @@ pub(super) fn validate_groups(
     grouped: bool,
 ) -> Result<(), WorkflowCompileError> {
     let mut names = BTreeSet::new();
-    if groups.is_empty() || groups.len() > 32 {
-        return Err(invalid("Aggregator requires 1..=32 groups"));
+    if groups.is_empty() {
+        return Err(invalid("Aggregator requires at least one group"));
     }
     for (index, group) in groups.iter().enumerate() {
         if !valid_local_key(&group.name) || !names.insert(&group.name) {
             return Err(invalid("output group names must be unique local keys")
                 .at(format!("groups.{index}.name")));
         }
-        if ((grouped || index == 0) && group.variables.is_empty()) || group.variables.len() > 32 {
-            return Err(
-                invalid("group requires 1..=32 sources").at(format!("groups.{index}.variables"))
-            );
+        if (grouped || index == 0) && group.variables.is_empty() {
+            return Err(invalid("active group requires at least one source")
+                .at(format!("groups.{index}.variables")));
         }
     }
     Ok(())
@@ -114,20 +115,18 @@ pub(super) fn validate_template(
     if template.is_empty() {
         return Err(invalid("template is required").at("template"));
     }
-    if template.len() > MAX_VALUE_BYTES {
+    if template.len() > MAX_TEMPLATE_SOURCE_BYTES {
         return Err(invalid("template exceeds 64 KiB").at("template"));
     }
-    if variables.len() > 32
-        || variables.keys().any(|name| {
-            !valid_local_key(name)
-                || name.contains('-')
-                || !name
-                    .as_bytes()
-                    .first()
-                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        })
-    {
-        return Err(invalid("template inputs require at most 32 identifier names").at("variables"));
+    if variables.keys().any(|name| {
+        !valid_local_key(name)
+            || name.contains('-')
+            || !name
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    }) {
+        return Err(invalid("template input names must be ASCII identifiers").at("variables"));
     }
     // Compilation constant-folds expressions before fuel or output limits
     // apply. Admission parses syntax only; the isolated renderer owns all
@@ -146,7 +145,7 @@ struct Output(Vec<u8>);
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > MAX_VALUE_BYTES - self.0.len() {
-            return Err(io::Error::other("template output exceeds 64 KiB"));
+            return Err(io::Error::other("template output exceeds 1 MiB"));
         }
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -177,7 +176,13 @@ fn render_context(template: &str, context: &Value) -> Result<Value, WorkflowRunE
         .map_err(|e| runtime(e.to_string()))?
         .render_captured_to(context, &mut output)
         .map_err(|e| runtime(e.to_string()))?;
-    Ok(json!({"output":String::from_utf8(output.0).map_err(|e| runtime(e.to_string()))?}))
+    let text = String::from_utf8(output.0).map_err(|e| runtime(e.to_string()))?;
+    let value = Value::Object(serde_json::Map::from_iter([(
+        "output".to_owned(),
+        Value::String(text),
+    )]));
+    super::expressions::bounded_value_bytes(&value)?;
+    Ok(value)
 }
 
 fn field_schema<'a>(
@@ -260,7 +265,6 @@ pub(super) fn list_schema(
     input: &Value,
     filter: Option<&WorkflowListFilter>,
     sort: Option<&WorkflowListSort>,
-    limit: Option<u32>,
 ) -> Result<Value, WorkflowCompileError> {
     let item = input
         .get("items")
@@ -297,9 +301,6 @@ pub(super) fn list_schema(
         ) {
             return Err(invalid("list sort requires a scalar field").at("sort"));
         }
-    }
-    if limit.is_some_and(|limit| limit == 0 || limit > 20) {
-        return Err(invalid("list limit must be 1..=20").at("limit"));
     }
     Ok(
         json!({"type":"object","properties":{"result":{"type":"array","items":item},"first_record":{"anyOf":[item,{"type":"null"}]},"last_record":{"anyOf":[item,{"type":"null"}]}},"required":["result","first_record","last_record"],"additionalProperties":false}),
@@ -399,7 +400,7 @@ impl Write for Budget {
         self.0 = self
             .0
             .checked_sub(bytes.len())
-            .ok_or_else(|| io::Error::other("List output exceeds 64 KiB"))?;
+            .ok_or_else(|| io::Error::other("List output exceeds 1 MiB"))?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -531,8 +532,8 @@ pub(super) fn classifier(
         )
         .at("input"));
     }
-    if classes.is_empty() || classes.len() > 32 {
-        return Err(invalid("Classifier requires 1..=32 classes").at("classes"));
+    if classes.is_empty() {
+        return Err(invalid("Classifier requires at least one class").at("classes"));
     }
     let mut ids = BTreeSet::new();
     for (index, class) in classes.iter().enumerate() {

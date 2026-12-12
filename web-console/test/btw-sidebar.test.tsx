@@ -59,6 +59,41 @@ it('hides a running question without replay or cancel, then recovers its result 
   expect(server.requests.filter(row => row.request.method === 'auxiliary/cancel')).toHaveLength(1);
 });
 
+it('shows one temporary answer page at a time and preserves the visible page on expiry', async () => {
+  await connected();
+  await server.client.auxiliary.submit('A', 'A large answer');
+  const status = { call_id: 'call-A', executing: false, inference_stopped: true, settlement_confirmed: true, outcome: 'completed' } as const;
+  server.handlers.set('auxiliary/status', () => ({ type: 'auxiliary_status', status: { ...status, result: 'retained' } }));
+  const pages = ['**First page**🦀', 'Second page界', 'Final page'];
+  const reads: number[] = [];
+  server.handlers.set('auxiliary/result', request => {
+    if (request.method !== 'auxiliary/result') throw new Error('Unexpected request');
+    const { page } = request.params;
+    reads.push(page);
+    return { type: 'auxiliary_result', result: { call_id: 'call-A', final_request_id: 'answer-A', execution: 'completed', value: { kind: 'btw_page', text: pages[page]!, page, pages: pages.length } } };
+  });
+  render(<BtwPanel client={server.client} sessionId="A" visible close={vi.fn()}/>);
+  await screen.findByText(pages[0]!);
+  expect(input().hasAttribute('maxlength')).toBe(false);
+  expect(screen.getByText(/expire five minutes/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Previous page' })).toHaveProperty('disabled', true);
+  const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await act(async () => next());
+  expect(screen.getByText(pages[1]!)).toBeTruthy();
+  expect(screen.queryByText(pages[0]!)).toBeNull();
+  await act(async () => next());
+  expect(screen.getByText(pages[2]!)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Next page' })).toHaveProperty('disabled', true);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Previous page' })));
+  server.handlers.set('auxiliary/status', () => ({ type: 'auxiliary_status', status: { ...status, result: 'expired' } }));
+  await act(async () => next());
+  expect(screen.getByText(/Result expired/)).toBeTruthy();
+  expect(screen.getByText(pages[1]!)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull();
+  expect(reads).toEqual([0, 1, 2, 1]);
+  expect(server.requests.filter(row => row.request.method === 'auxiliary/btw')).toHaveLength(1);
+});
+
 it('opens from collapsed sidebar chrome, coexists with files and restores the retained draft and focus', async () => {
   await connected(); localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
   const host = { ...server.workspaceHost, workbench: async () => ({ entries: [], terminals: [], shells: [] }) };

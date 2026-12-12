@@ -1230,22 +1230,12 @@ impl ConversationRuntime {
         let history = store
             .projected_history()
             .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
-        let active: Vec<_> = history
-            .messages
-            .shared_iter()
-            .filter(|m| m.as_canonical().is_some())
-            .collect();
-        let ids = active
-            .iter()
-            .map(|m| m.canonical_id().expect("canonical Ledger body").clone())
-            .collect();
-        ConversationState::from_shared_durable_head(
-            active,
-            ids,
+        ConversationState::from_projected_head(
+            history.messages,
             SurfaceRevision::new(history.cut.ledger.0),
             history.cut.activation.0,
         )
-        .map_err(|error| ConversationRuntimeError::InvalidInitialConversation(error.to_string()))
+        .map_err(ConversationRuntimeError::InvalidInitialConversation)
     }
 
     /// Installs the observation bridge shared with the Runtime Client

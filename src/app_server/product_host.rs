@@ -10,9 +10,7 @@ use super::{
 };
 use crate::tools::session_files::SessionFileReadFailure as FileFailure;
 use crate::tools::session_files::preview::{PreviewRead, ReadOptions};
-use base64::Engine;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::{io, path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -490,7 +488,7 @@ async fn read(
         ReadSource::Artifact {
             artifact_id,
             agent_id,
-        } => artifact(host, route, artifact_id, agent_id, token).await,
+        } => artifact(host, route, artifact_id, agent_id, read, token).await,
     };
     (result, Some(publication))
 }
@@ -500,6 +498,7 @@ async fn artifact(
     route: std::sync::Arc<super::connection::Route>,
     artifact_id: crate::runtime::ArtifactId,
     agent_id: Option<crate::runtime::identity::AgentId>,
+    read: ReadOptions,
     authorization: CancellationToken,
 ) -> Result<FileResult, RpcError> {
     let client = route.client.clone();
@@ -512,32 +511,83 @@ async fn artifact(
                     let _request = request_owner;
                     let authority = authority.map_err(client_error)?;
                     delivery_access::check_rpc(&authorization)?;
-                    let _permit = owner.file_reads().try_acquire_owned().map_err(|_| {
+                    let permit = owner.file_reads().try_acquire_owned().map_err(|_| {
                         domain(ErrorData::SessionFileRead {
                             reason: FileFailure::Capacity,
                         })
                     })?;
-                    let data = match agent_id {
-                        Some(id) => authority.agent_artifact_read(&id, &artifact_id),
-                        None => authority.artifact_read(&artifact_id),
-                    }
-                    .map_err(client_error)?;
+                    let ReadOptions::Bytes { max_bytes, range } = read else {
+                        return Err(domain(ErrorData::InvalidParams));
+                    };
+                    let checks = authorization.clone();
+                    let content = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        let file = match agent_id {
+                            Some(id) => authority.agent_artifact_read(&id, &artifact_id),
+                            None => authority.artifact_read(&artifact_id),
+                        }
+                        .map_err(client_error)?;
+                        let version = file.version();
+                        let bytes = file.len;
+                        let capacity =
+                            max_bytes.min(crate::tools::session_files::preview::OFFICE_BYTES);
+                        let (offset, data) = if let Some(range) = range {
+                            use crate::tools::session_files::preview::PAGE_BYTES;
+                            use rustx_durable::artifacts::seal::CHUNK;
+                            if !(1..=capacity.min(PAGE_BYTES)).contains(&range.length)
+                                || range.offset > bytes
+                            {
+                                return Err(domain(ErrorData::InvalidParams));
+                            }
+                            let mut data = Vec::with_capacity(range.length);
+                            while data.len() < range.length {
+                                let offset = range.offset + data.len() as u64;
+                                if offset == bytes {
+                                    break;
+                                }
+                                if checks.is_cancelled() {
+                                    return Err(domain(ErrorData::OperationFailed));
+                                }
+                                let chunk = file
+                                    .read_range(offset, (range.length - data.len()).min(CHUNK))
+                                    .map_err(|_| domain(ErrorData::OperationFailed))?;
+                                data.extend_from_slice(&chunk);
+                            }
+                            (range.offset, data)
+                        } else {
+                            if bytes > capacity as u64 {
+                                return Err(domain(ErrorData::SessionFileRead {
+                                    reason: FileFailure::TooLarge,
+                                }));
+                            }
+                            let mut data = Vec::new();
+                            file.stream_verified(|chunk| {
+                                if checks.is_cancelled() {
+                                    return Err(io::Error::other("artifact preview cancelled"));
+                                }
+                                data.extend_from_slice(chunk);
+                                Ok(())
+                            })
+                            .map_err(|_| domain(ErrorData::OperationFailed))?;
+                            (0, data)
+                        };
+                        Ok(PreviewRead {
+                            version,
+                            bytes,
+                            offset,
+                            eof: offset + data.len() as u64 == bytes,
+                            lines: None,
+                            data,
+                        })
+                    })
+                    .await
+                    .map_err(|_| domain(ErrorData::OperationFailed))??;
                     route.attachment.read_authority().map_err(client_error)?;
                     delivery_access::check_rpc(&authorization)?;
-                    let data = base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .map_err(|_| domain(ErrorData::OperationFailed))?;
                     Ok(FileResult {
                         kind: "artifact_bytes",
                         file: None,
-                        content: PreviewRead {
-                            version: format!("{:x}", sha2::Sha256::digest(&data)),
-                            bytes: data.len() as u64,
-                            offset: 0,
-                            eof: true,
-                            lines: None,
-                            data,
-                        },
+                        content,
                     })
                 }
             })

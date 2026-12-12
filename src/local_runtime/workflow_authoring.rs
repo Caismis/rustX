@@ -29,7 +29,6 @@ mod analysis;
 mod candidate;
 pub use analysis::WorkflowAnalysisReport;
 pub(super) use analysis::analyze_candidate;
-mod capacity;
 mod check;
 mod model_choices;
 #[cfg(test)]
@@ -37,7 +36,6 @@ mod tests;
 
 pub use candidate::WorkflowEdit;
 pub(super) use candidate::{candidate, candidate_from_source};
-pub(super) use capacity::Capacity;
 pub use check::{WorkflowCheckReport, WorkflowDependencies, WorkflowStructure};
 pub(super) use model_choices::captured_model_choices;
 pub use model_choices::{WorkflowModelChoices, WorkflowModelChoicesQuery};
@@ -46,9 +44,7 @@ pub use model_choices::{WorkflowModelChoices, WorkflowModelChoicesQuery};
 pub const MAX_LISTED_DESCRIPTION_BYTES: usize = 512;
 /// The UTF-8 byte bound of a diagnostic's authored path.
 pub const MAX_DIAGNOSTIC_PATH_BYTES: usize = 512;
-/// The serialized byte share of one library entry. A scope holds at most
-/// 128 Workflow files, so a whole listing stays within 896 KiB of the 1 MiB
-/// App Server message bound however its entries are authored.
+/// The serialized byte budget for one Workflow library preview.
 const MAX_LISTED_ENTRY_BYTES: usize = 7 * 1024;
 /// The largest integer magnitude a browser JSON number preserves exactly.
 const MAX_EXACT_BROWSER_INTEGER: u64 = (1 << 53) - 1;
@@ -631,8 +627,11 @@ impl UserConfigManager {
         target.validate()?;
         let scope = Scope::of(self, target);
         let path = scope.directory.join(file_name(id));
-        super::resource_directory::entries(&scope.boundary, &scope.directory)
-            .map_err(|_| target.validate().err().unwrap_or(SettingsError::Invalid))?;
+        crate::runtime::resources::validate_project_resource_path(
+            &scope.boundary,
+            &scope.directory,
+        )
+        .map_err(|_| target.validate().err().unwrap_or(SettingsError::Invalid))?;
         let bytes = match SourceDirectory::observe(&scope.directory) {
             Ok(Some(directory)) => directory
                 .with_byte_limit(crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64)

@@ -5,7 +5,7 @@
 //! end to end, deterministically and without sleeps:
 //!
 //! 1. A background Bash execution whose combined output crosses the preview
-//!    bound retains the complete text on the Session Execution Client and publishes a **text-only** terminal inbound
+//!    bound retains the complete text in Session storage and publishes a **text-only** terminal inbound
 //!    message — no `UserContentBlock::File` is ever created for textual
 //!    overflow. After that message is adopted into the canonical
 //!    conversation, the next text-only model invocation passes local
@@ -60,6 +60,18 @@ impl IssueFixture {
         offset: u64,
         limit: u64,
     ) -> rustx_confined_fs::TextPage {
+        if let Some(reader) = rustx::tools::capture::open(
+            self.runtime.artifacts(),
+            std::path::Path::new(locator),
+            &execution_cancellation(),
+        )
+        .await
+        .expect("Session capture lookup")
+        {
+            return reader
+                .lines(offset, Some(limit))
+                .expect("settled Bash output");
+        }
         let operation = rustx::tools::native::bash_operation_at(std::path::Path::new(locator))
             .expect("a Client Bash output locator");
         self.execution
@@ -950,7 +962,7 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     assert_eq!(
         fixture.read_output(&output_path, 1, 3).await.text,
         "turn-marker-A\nturn-marker-B\n",
-        "the Client returns the complete settled output"
+        "the Session returns the complete settled output"
     );
 }
 

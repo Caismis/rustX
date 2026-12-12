@@ -7,10 +7,15 @@ use super::{
     SubagentStartOutcome, SubagentStartSpec, SubagentSteerError, SubagentTerminalMode,
     SubagentTerminalState,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::hash::BuildHasher;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
 
-/// Maximum number of durable Agent identities materialized by listing surfaces.
+/// Maximum number of durable Agent identities materialized in one page.
 pub const MAX_AGENT_LIST_LIMIT: usize = 64;
 
 /// Immutable Agent-lifetime executable authority. The entire value is captured
@@ -28,7 +33,6 @@ pub struct DurableAgentAuthority {
 }
 
 pub(super) struct AgentRecord {
-    pub created_sequence: u64,
     pub authority: Arc<DurableAgentAuthority>,
     /// The Session execution binding frozen when this Agent was created.
     /// Every later activation runs in exactly this directory; resume never
@@ -195,7 +199,43 @@ pub struct AgentMessageAccepted {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentListing {
     pub agents: Vec<(AgentSnapshot, SubagentSnapshot)>,
+    /// Number of identities visible when the first page was read.
     pub matched: usize,
+    pub next_cursor: Option<String>,
+}
+
+const INVALID_CURSOR: &str = "invalid or expired list_agents cursor; omit cursor to refresh";
+
+impl RegistryState {
+    /// Called once per durable identity, both at admission and on replay.
+    pub(super) fn index_agent_creation(&mut self, id: &AgentId, sequence: u64) {
+        let ordinal = self.agent_observation_order.len();
+        self.agent_observation_index.insert(id.clone(), ordinal);
+        self.agent_observation_order.push(id.clone());
+        self.observation_layouts.insert(id.clone(), Arc::default());
+        self.agent_creation_order
+            .insert((Reverse(sequence), id.clone()));
+    }
+
+    // The immutable ordinal represents the exact AgentId without embedding an
+    // arbitrary length identifier. This registry-local checksum detects stale
+    // or edited positions. It grants no authority over another conversation.
+    fn agent_cursor(
+        &self,
+        parent: &ConversationId,
+        matched: usize,
+        watermark: u64,
+        (Reverse(sequence), id): &(Reverse<u64>, AgentId),
+    ) -> String {
+        let ordinal = self.agent_observation_index[id];
+        let check = self
+            .agent_cursor_key
+            .hash_one((parent, matched, watermark, sequence, id));
+        URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&(matched, watermark, sequence, ordinal, check))
+                .expect("integer cursor fields serialize"),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -403,33 +443,90 @@ impl SubagentRegistry {
             .then_some(record.started_at)
     }
 
-    /// Newest admitted durable identities first, with an honest bounded count.
+    /// Unpadded base64 of a JSON array of five decimal u64s plus punctuation.
+    pub(crate) const MAX_AGENT_CURSOR_LEN: usize = ((5_usize * 20 + 6) * 4).div_ceil(3);
+
+    /// First page of durable identities. A zero limit requests the count alone.
     ///
     /// # Panics
-    /// Panics if the registry violates its invariant that every Agent owns a
-    /// latest activation record.
+    /// Panics if an Agent has no latest activation in the registry.
+    #[must_use]
     pub fn list_agents(&self, limit: usize) -> AgentListing {
+        self.list_agents_page(limit, None)
+            .expect("the first page has no cursor to validate")
+    }
+
+    /// Read latest activation facts under one lock for a fixed membership.
+    /// Durable commits finish off-lock and can reach the registry out of
+    /// sequence. Both the creation watermark and the append-only membership
+    /// prefix stay fixed, even if an older commit becomes visible later.
+    ///
+    /// # Errors
+    /// Rejects an invalid, foreign or expired continuation, or a zero-sized
+    /// continuation that would make no progress.
+    ///
+    /// # Panics
+    /// Panics if an Agent has no latest activation in the registry.
+    pub fn list_agents_page(
+        &self,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<AgentListing, &'static str> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut identities: Vec<_> = state.agents.iter().collect();
-        identities.sort_by(|(aid, a), (bid, b)| {
-            b.created_sequence
-                .cmp(&a.created_sequence)
-                .then_with(|| aid.cmp(bid))
-        });
-        AgentListing {
-            matched: identities.len(),
-            agents: identities
-                .into_iter()
-                .take(limit.min(MAX_AGENT_LIST_LIMIT))
-                .map(|(id, _)| {
-                    let agent = Self::agent_snapshot_locked(&state, id)
-                        .expect("Agent owns its latest activation");
-                    let activation =
-                        state.records[state.index[&agent.latest_activation]].snapshot();
-                    (agent, activation)
-                })
-                .collect(),
-        }
+        let parent = &self.config.conversation_id;
+        let total = state.agent_observation_order.len();
+        let (matched, watermark, start) = if let Some(cursor) = cursor {
+            if limit == 0 {
+                return Err("list_agents continuation requires a positive limit");
+            }
+            if cursor.len() > Self::MAX_AGENT_CURSOR_LEN {
+                return Err(INVALID_CURSOR);
+            }
+            let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| INVALID_CURSOR)?;
+            let (matched, watermark, sequence, ordinal, _): (usize, u64, u64, usize, u64) =
+                serde_json::from_slice(&bytes).map_err(|_| INVALID_CURSOR)?;
+            if matched > total || ordinal >= matched || sequence > watermark {
+                return Err(INVALID_CURSOR);
+            }
+            let key = (
+                Reverse(sequence),
+                state.agent_observation_order[ordinal].clone(),
+            );
+            if state.agent_cursor(parent, matched, watermark, &key) != cursor {
+                return Err(INVALID_CURSOR);
+            }
+            (matched, watermark, Excluded(key))
+        } else {
+            let watermark = state
+                .agent_creation_order
+                .first()
+                .map_or(0, |(Reverse(seq), _)| *seq);
+            (total, watermark, Unbounded)
+        };
+        let mut remaining = state
+            .agent_creation_order
+            .range((start, Unbounded))
+            .filter(|(_, id)| state.agent_observation_index[id] < matched);
+        let mut last = None;
+        let agents = remaining
+            .by_ref()
+            .take(limit.min(MAX_AGENT_LIST_LIMIT))
+            .map(|key| {
+                last = Some(key);
+                let agent = Self::agent_snapshot_locked(&state, &key.1)
+                    .expect("Agent owns its latest activation");
+                let activation = state.records[state.index[&agent.latest_activation]].snapshot();
+                (agent, activation)
+            })
+            .collect();
+        let next_cursor = last
+            .filter(|_| remaining.next().is_some())
+            .map(|key| state.agent_cursor(parent, matched, watermark, key));
+        Ok(AgentListing {
+            agents,
+            matched,
+            next_cursor,
+        })
     }
 
     async fn wait_for_input_acceptance(
@@ -685,7 +782,7 @@ impl SubagentRegistry {
         if caller_cancellation.is_cancelled() {
             return Err(AgentControlError::Start(SubagentStartError::Cancelled));
         }
-        if !Self::valid_input(message, attachments.len()) {
+        if !Self::valid_guidance(message, attachments.len()) {
             return Err(AgentControlError::Message(
                 SubagentSteerError::InvalidMessage {
                     bytes: message.len(),
@@ -761,7 +858,7 @@ impl SubagentRegistry {
                                 authority: (*agent.authority).clone(),
                                 admission: super::ActivationAdmission {
                                     attachments: attachments.to_vec(),
-                                    task: message.to_owned(),
+                                    task: message.into(),
                                     context: None,
                                     origin: origin.clone(),
                                     terminal: SubagentTerminalMode::Normal,
@@ -1349,20 +1446,10 @@ impl SubagentRegistry {
                         let authority = authorities
                             .remove(&child_agent_id)
                             .expect("referenced Agent authority loaded before registry replay");
-                        if !state.agents.contains_key(&child_agent_id) {
-                            let ordinal = state.agent_observation_order.len();
-                            state
-                                .agent_observation_index
-                                .insert(child_agent_id.clone(), ordinal);
-                            state.agent_observation_order.push(child_agent_id.clone());
-                            state
-                                .observation_layouts
-                                .insert(child_agent_id.clone(), Arc::default());
-                        }
+                        state.index_agent_creation(&child_agent_id, envelope.sequence);
                         state.agents.insert(
                             child_agent_id.clone(),
                             AgentRecord {
-                                created_sequence: envelope.sequence,
                                 authority: Arc::new(authority),
                                 // The binding frozen by the creating ownership
                                 // fact, never current configuration.

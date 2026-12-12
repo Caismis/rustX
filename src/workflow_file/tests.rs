@@ -138,7 +138,7 @@ fn metadata_bounds_and_stale_references_have_distinct_non_destructive_outcomes()
 }
 
 #[test]
-fn annotations_are_bounded_and_do_not_change_structural_compatibility() {
+fn schema_annotations_require_strings_and_preserve_structural_compatibility() {
     use crate::runtime::workflow::authoring::analyze;
     let mut document = file();
     document.block.input["description"] = json!("Input description");
@@ -157,6 +157,12 @@ fn annotations_are_bounded_and_do_not_change_structural_compatibility() {
         .is_ok()
     );
     document.block.input["description"] = json!("界".repeat(1366));
+    WorkflowProgram::compile(
+        WorkflowId::parse("review").unwrap(),
+        document.definition.clone(),
+    )
+    .unwrap();
+    document.block.input["description"] = json!(42);
     assert!(
         WorkflowProgram::compile(WorkflowId::parse("review").unwrap(), document.definition)
             .is_err()

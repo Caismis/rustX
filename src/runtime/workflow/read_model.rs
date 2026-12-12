@@ -116,6 +116,7 @@ impl WorkflowInstanceView {
 
     pub(super) fn started(node: &WorkflowNodeInstance, program: &WorkflowNodeProgram) -> Self {
         let kind = match program {
+            WorkflowNodeProgram::ReadContent { .. } => WorkflowNodeKind::ReadContent,
             WorkflowNodeProgram::Template { .. } => WorkflowNodeKind::Template,
             WorkflowNodeProgram::List { .. } => WorkflowNodeKind::List,
             WorkflowNodeProgram::Aggregate { .. } => WorkflowNodeKind::Aggregate,

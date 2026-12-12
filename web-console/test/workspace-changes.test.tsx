@@ -7,16 +7,43 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { Server,snapshot,checkpoint } from './fixture';
-import type { ChangesSummary,RuntimeClientSnapshot } from '../../protocol/app-server/v89';
+import type { ChangesSummary,RuntimeClientSnapshot } from '../../protocol/app-server/v90';
 
 afterEach(()=>{cleanup();conversationPreferences().update({codingView:true},false);});
-const summary:ChangesSummary={files:Array.from({length:6},(_,i)=>({path:`/workspace/A/file-${i}.ts`,display:`file-${i}.ts`,added:2,deleted:1,binary:false,oversized:false})),total:6,added:12,deleted:6};
+const summary:ChangesSummary={offset:0,previous_offset:null,next_offset:null,files:Array.from({length:6},(_,i)=>({path:`/workspace/A/file-${i}.ts`,display:`file-${i}.ts`,added:2,deleted:1,binary:false,oversized:false})),total:6,added:12,deleted:6};
 async function sourceFixture() {
   const server=new Server();await server.attached('A');
   const source={client:server.client,target:server.client.target('A')!,owned:()=>true,cut:()=>checkpoint(snapshot()).read_cut};
   server.handlers.set('conversation/changes',()=>({type:'workspace_changes',summary}));
   return {server,source};
 }
+
+it('navigates the last changes page and compares file 501 by absolute index',async()=>{
+  const {server,source}=await sourceFixture();
+  const page=(offset:number):ChangesSummary=>({offset,previous_offset:offset===0?null:offset-32,next_offset:offset+32<501?offset+32:null,
+    total:501,added:501,deleted:0,files:Array.from({length:Math.min(32,501-offset)},(_,i)=>({...summary.files[0],path:'/workspace/A/'+(offset+i),display:'file-'+(offset+i)}))});
+  server.handlers.set('conversation/changes',request=>{
+    if(request.method!=='conversation/changes')throw Error('unexpected method');
+    return {type:'workspace_changes',summary:page(request.params.offset)};
+  });
+  server.handlers.set('conversation/changeDiff',request=>{
+    if(request.method!=='conversation/changeDiff')throw Error('unexpected method');
+    return {type:'workspace_change_diff',comparison:{hunks:[{old_start:1,new_start:1,old_text:'',new_text:'snapshot '+request.params.index+'\n'}],binary:false,oversized:false,truncated:false}};
+  });
+  try {
+    const request={client:server.client,target:source.target,attemptId:'attempt-1',summary:page(448),index:0,owned:source.owned};
+    const ui=render(<ChangesReview request={request} visible/>);
+    await ui.findByText('snapshot 448');
+    fireEvent.click(ui.getByRole('button',{name:'Next page'}));
+    await ui.findByText('snapshot 480');
+    expect(ui.getByText('481–501 / 501')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button',{name:'Select a file'}));
+    fireEvent.click(ui.getAllByRole('menuitem')[20]!);
+    await ui.findByText('snapshot 500');
+    fireEvent.click(ui.getByRole('button',{name:'Previous page'}));
+    await ui.findByText('snapshot 448');
+  } finally {server.client.disconnect();}
+});
 
 it('a late comparison never appears under another file after a rapid switch',async()=>{
   const {server,source}=await sourceFixture();
@@ -106,7 +133,7 @@ it('keeps distinct native file indices when serialized paths and display names a
   const {server,source}=await sourceFixture(),open=vi.fn();
   const errors=vi.spyOn(console,'error').mockImplementation(()=>{});
   // Different non-UTF8 native paths can have the same lossy JSON spelling.
-  const collided:ChangesSummary={files:Array.from({length:2},()=>({path:'/workspace/A/\ufffd.txt',display:'\ufffd.txt',added:1,deleted:1,binary:false,oversized:false})),total:2,added:2,deleted:2};
+  const collided:ChangesSummary={offset:0,previous_offset:null,next_offset:null,files:Array.from({length:2},()=>({path:'/workspace/A/\ufffd.txt',display:'\ufffd.txt',added:1,deleted:1,binary:false,oversized:false})),total:2,added:2,deleted:2};
   const endpoints=[{old:'first original',current:'first changed'},{old:'second original',current:'second changed'}];
   server.handlers.set('conversation/changes',()=>({type:'workspace_changes',summary:collided}));
   server.handlers.set('conversation/changeDiff',request=>{

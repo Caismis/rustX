@@ -1,4 +1,4 @@
-import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v89.ts';
+import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v90.ts';
 
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const userSource=(value:unknown)=>value==='human'||value==='fleet'||value==='external_system'||value==='runtime'||object(value)&&(object(value.agent)&&typeof value.agent.agent_id==='string'||object(value.extension)&&typeof value.extension.contributor==='string');

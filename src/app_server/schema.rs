@@ -378,6 +378,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     );
     for call in vec![
         Method::ArtifactRead {
+            continuation: None,
             target: target.clone(),
             artifact_id: crate::runtime::identity::ArtifactId::new("artifact_1"),
         },
@@ -470,6 +471,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::ConversationChanges {
             target: target.clone(),
+            offset: 0,
             attempt_id: crate::runtime::identity::AttemptId::new("attempt-fixture"),
         },
         Method::ConversationChangeDiff {
@@ -1632,7 +1634,7 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         (
             "schedule-command",
             MethodResult::ScheduleCommand {
-                result: crate::scheduler::ScheduleCommandResult::Capacity,
+                result: crate::scheduler::ScheduleCommandResult::NotFound,
             },
         ),
         (
@@ -1754,6 +1756,13 @@ fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             ),
             path: "/workspace/new".into(),
             recursive: true,
+        },
+        Method::FsMove {
+            session_id: crate::local_runtime::session::SessionId::new(
+                "ses_00000000-0000-7000-8000-000000000001",
+            ),
+            source_path: path.clone(),
+            destination_path: "/workspace/moved".into(),
         },
         Method::FsCopy {
             session_id: crate::local_runtime::session::SessionId::new(
@@ -2085,9 +2094,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v89.schema.json", "v89.ts"]);
+        assert_eq!(generations, ["v90.schema.json", "v90.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v89.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v90.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

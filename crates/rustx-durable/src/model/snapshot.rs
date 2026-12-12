@@ -141,10 +141,7 @@ impl From<ConversationError> for RequestReconstructionError {
     }
 }
 
-pub const MAX_FROZEN_INPUT_ITEMS: usize = 8_192;
 pub const MAX_FROZEN_DERIVED_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_FROZEN_PROVENANCE_REFS: usize = 1_024;
-const MAX_FROZEN_IMAGE_BYTES: usize = 16 * 256 * 1024;
 
 /// Counts serializer output without allocating a serialized copy of a body.
 struct InputByteBudget {
@@ -164,31 +161,11 @@ impl std::io::Write for InputByteBudget {
 }
 
 fn validate_frozen_budget(request: &ModelRequest) -> Result<(), String> {
-    if request.messages.len() > MAX_FROZEN_INPUT_ITEMS {
-        return Err("frozen input exceeds item budget".into());
-    }
-    if request
-        .images
-        .values()
-        .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
-        .is_none_or(|total| total > MAX_FROZEN_IMAGE_BYTES)
-    {
-        return Err("frozen input exceeds image byte budget".into());
-    }
     let mut bytes = InputByteBudget {
         remaining: MAX_FROZEN_DERIVED_BYTES,
     };
-    let mut provenance = MAX_FROZEN_PROVENANCE_REFS;
     for message in &request.messages {
         if let ModelInputMessage::Derived(derived) = message {
-            provenance = provenance
-                .checked_sub(
-                    derived
-                        .sources
-                        .len()
-                        .saturating_add(derived.checkpoint_sources.len()),
-                )
-                .ok_or("frozen input exceeds provenance budget")?;
             serde_json::to_writer(&mut bytes, derived)
                 .map_err(|_| "frozen Derived input exceeds byte budget")?;
         }
@@ -217,14 +194,7 @@ impl SnapshotInput {
         }
         request.continuation_boundary()?;
         selected.validate_budget()?;
-        if request
-            .images
-            .values()
-            .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
-            .is_none_or(|total| total > MAX_FROZEN_IMAGE_BYTES)
-        {
-            return Err("frozen input exceeds image byte budget".into());
-        }
+        rustx_types::model::images::validate_request_images(request)?;
         Ok(Self {
             manifest: selected.clone(),
             images: request.images.clone(),
@@ -415,7 +385,7 @@ impl RequestSnapshot {
 
     /// Freeze the final provider-neutral request, after all semantic transformations.
     /// # Errors
-    /// Rejects item, cumulative Derived byte, image and inline provenance budget violations
+    /// Rejects cumulative Derived byte and image budget violations
     /// before cloning retained bodies.
     pub fn freeze_input(
         &mut self,
@@ -500,6 +470,8 @@ impl RequestSnapshot {
             continuation: self.continuation.clone(),
             continuation_source: self.continuation_source.clone(),
         };
+        rustx_types::model::images::validate_request_images(&request)
+            .map_err(RequestReconstructionError::Conversation)?;
         crate::model::occurrence::validate_associations(
             &self.request_id,
             &request,

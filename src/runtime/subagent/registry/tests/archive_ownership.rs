@@ -520,6 +520,101 @@ async fn cancelled_production_reservation_wait_creates_no_child_allocation() {
 
 /// The real registry commit is the only authority to resolve history. The
 /// physical child is held at its control channel while reads run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_report_survives_child_shutdown_and_parent_reopen() {
+    use crate::durable::ConversationInboundCapability;
+    use crate::message::types::{UserContentBlock, UserSource};
+    use crate::runtime::subagent::{REPORT_INLINE_BYTES, ipc, report};
+    use crate::tools::ArtifactStore;
+    let fixture = ArchivePlane::new();
+    let (prepared, mut child) = fixture.prepare().await;
+    let SubagentStartOutcome::Accepted(accepted) = fixture
+        .plane
+        .registry
+        .commit(prepared, &CancellationSignal::new())
+        .await
+        .unwrap()
+    else {
+        panic!("accepted")
+    };
+    child.accept_delegate().await;
+    let answer = format!("{}🦀final conclusion", "a".repeat(REPORT_INLINE_BYTES - 1));
+    let database = fixture.database();
+    let frame = crate::local_runtime::subagent_child::tests::answer_activation_at(
+        &fixture.plane.dir,
+        &database,
+        accepted.child_conversation_id.clone(),
+        &answer,
+    )
+    .await;
+    assert_eq!(frame.status, ChildResultStatus::Succeeded);
+    assert!(frame.content.is_none());
+    let source = frame.report.clone().unwrap();
+    assert!(source.matches(&answer));
+    ipc::write_child_frame(&mut child.peer, &ChildFrame::Result(frame))
+        .await
+        .unwrap();
+    drop(child);
+    let settled = fixture
+        .plane
+        .registry
+        .wait_until_settled(&accepted.subagent_id)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, SubagentState::Succeeded);
+    let root = fixture.plane.registry.agent_artifact_root();
+    let owner = fixture.plane.conversation_id.clone();
+    let ArchivePlane {
+        root: _keep_session,
+        plane,
+        catalog,
+        ..
+    } = fixture;
+    drop(plane);
+    drop(catalog);
+    let parent = crate::durable::SqliteConversationStore::open(owner.clone(), &database).unwrap();
+    let journal = parent.read_events(None, 1024).unwrap();
+    let reports: Vec<_> = journal
+        .events
+        .iter()
+        .filter_map(|event| match &event.event {
+            crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+                subagent_id,
+                report,
+                state: SubagentTerminalState::Succeeded,
+                ..
+            } if *subagent_id == accepted.subagent_id => report.as_ref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].source, source);
+    let id = reports[0].artifact_id.as_ref().unwrap();
+    let pending = parent.select_pending_batch().unwrap().unwrap();
+    assert_eq!(pending.items.len(), 2);
+    let notice = &pending.items[0].message;
+    assert_eq!(notice.source, UserSource::Runtime);
+    assert!(
+        matches!(&notice.content[..], [UserContentBlock::Text(text)] if text.text.contains(id.as_str()) && text.text.contains(&source.sha256))
+    );
+    let preview = &pending.items[1].message;
+    assert!(
+        matches!(&preview.source, UserSource::Agent { agent_id } if *agent_id == accepted.child_agent_id)
+    );
+    assert!(
+        matches!(&preview.content[..], [UserContentBlock::Text(text)] if text.text == answer[..REPORT_INLINE_BYTES - 1])
+    );
+    let artifacts = ArtifactStore::new(owner, &root).unwrap();
+    assert_eq!(artifacts.read_bounded(id).unwrap(), answer.as_bytes());
+    let child_store =
+        crate::durable::SqliteConversationStore::open(accepted.child_conversation_id, &database)
+            .unwrap();
+    assert_eq!(report::resolve(&child_store, &source).unwrap(), answer);
+    let mut stale = source;
+    stale.message_id = MessageId::new("different-message");
+    assert!(report::resolve(&child_store, &stale).is_err());
+}
+
 #[tokio::test]
 async fn child_transcript_requires_exact_committed_parent_ownership_and_survives_terminal() {
     use crate::message::TextBlock;

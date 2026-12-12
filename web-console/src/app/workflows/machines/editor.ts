@@ -1,5 +1,5 @@
 import { assign, enqueueActions, fromPromise, setup, type ActorRefFrom } from 'xstate';
-import type { WorkflowCheckReport } from '../../../../../protocol/app-server/v89';
+import type { WorkflowCheckReport } from '../../../../../protocol/app-server/v90';
 import type { WorkflowSource } from '../../../../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../../../../shared/workspaces/host';
 import { CommandRejected, type RejectionCode } from '../document/commands';

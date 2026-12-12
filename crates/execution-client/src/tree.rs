@@ -1,53 +1,39 @@
 //! Bounded, descriptor-relative file tree mutations in the Client workspace.
 use crate::mutation::Arbitration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use progress::{Authority, with_mutation};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustx_confined_fs::{Expectation, FileMetadata, PackageDirectory, WriteTarget};
-use rustx_execution_protocol::{ClientReply, MAX_RAW_CHUNK_BYTES, TreeMutation};
-use std::cell::Cell;
+use rustx_execution_protocol::{ClientReply, MAX_RAW_CHUNK_BYTES, TreeMutation, TreeProgress};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
-const TREE_DEPTH: usize = 32;
-const TREE_ENTRIES: usize = 4096;
-const COPY_BYTES: u64 = 256 * 1024 * 1024;
-
-struct Authority<'a> {
-    arbitration: &'a Arbitration,
-    changed: Cell<bool>,
-}
-
-impl Authority<'_> {
-    fn check(&self) -> io::Result<()> {
-        self.arbitration.check_grant()
-    }
-
-    fn commit(&self, crossing: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        self.arbitration.with_grant(|| {
-            crossing()?;
-            self.changed.set(true);
-            Ok(())
-        })
-    }
-}
+#[cfg(test)]
+mod capacity_tests;
+mod progress;
+mod walk;
 
 pub(super) fn mutate(
     root: &PackageDirectory,
     arbitration: &Arbitration,
     request: &TreeMutation,
+    report: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
 ) -> ClientReply {
-    with_mutation(arbitration, |authority| execute(root, authority, request))
+    with_mutation(arbitration, report, |authority| {
+        execute(root, authority, request)
+    })
 }
 
 pub(super) fn remove_session_uploads(
     root: &PackageDirectory,
     arbitration: &Arbitration,
     session: &str,
+    report: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
 ) -> ClientReply {
-    with_mutation(arbitration, |authority| {
+    with_mutation(arbitration, report, |authority| {
         let agents = match root.child(OsStr::new(".agents")) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return sync_cleanup_parent(root);
@@ -60,17 +46,7 @@ pub(super) fn remove_session_uploads(
             }
             result => result?,
         };
-        let mut remaining = TREE_ENTRIES;
-        remove(
-            &directory,
-            OsStr::new(session),
-            true,
-            0,
-            &mut remaining,
-            true,
-            authority,
-            true,
-        )
+        walk::remove(&directory, OsStr::new(session), true, true, authority, true)
     })
 }
 
@@ -82,23 +58,6 @@ pub(super) fn sync_cleanup_parent(directory: &PackageDirectory) -> io::Result<()
         return Err(io::Error::other("injected directory sync failure"));
     }
     rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
-}
-
-fn with_mutation(
-    arbitration: &Arbitration,
-    execute: impl FnOnce(&Authority<'_>) -> io::Result<()>,
-) -> ClientReply {
-    let authority = Authority {
-        arbitration,
-        changed: Cell::new(false),
-    };
-    match authority.check().and_then(|()| execute(&authority)) {
-        Ok(()) => ClientReply::TreeMutated,
-        Err(_) if authority.changed.get() => ClientReply::TreeOutcomeUnknown,
-        Err(error) => ClientReply::Error {
-            kind: super::read_error(&error),
-        },
-    }
 }
 
 fn execute(
@@ -114,6 +73,7 @@ fn execute(
             leaf_path(path)?;
             let mut current = root.child(OsStr::new("."))?;
             for part in path.components() {
+                authority.check()?;
                 let Component::Normal(name) = part else {
                     return Err(invalid("directory path requires normal components"));
                 };
@@ -130,7 +90,7 @@ fn execute(
             path,
             recursive: false,
         } => {
-            let (directory, leaf) = parent(root, path)?;
+            let (directory, leaf) = parent(root, path, authority)?;
             mkdir(&directory, &leaf, authority)
         }
         TreeMutation::WriteUploadChunk {
@@ -143,21 +103,11 @@ fn execute(
             recursive,
             force,
         } => {
-            let (directory, leaf) = match parent(root, path) {
+            let (directory, leaf) = match parent(root, path, authority) {
                 Err(error) if *force && error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 result => result?,
             };
-            let mut remaining = TREE_ENTRIES;
-            remove(
-                &directory,
-                &leaf,
-                *recursive,
-                0,
-                &mut remaining,
-                *force,
-                authority,
-                false,
-            )
+            walk::remove(&directory, &leaf, *recursive, *force, authority, false)
         }
         TreeMutation::RemoveFile {
             path,
@@ -180,6 +130,10 @@ fn execute(
             root_mode,
             modes,
         } => publish_directory(root, source, destination, *root_mode, modes, authority),
+        TreeMutation::Move {
+            source,
+            destination,
+        } => walk::move_entry(root, source, destination, authority),
         TreeMutation::Copy {
             source,
             destination,
@@ -188,16 +142,14 @@ fn execute(
             if destination.starts_with(source) {
                 return Err(invalid("copy destination must not be inside source"));
             }
-            let (source, source_leaf) = parent(root, source)?;
-            let (destination, destination_leaf) = parent(root, destination)?;
-            copy(
+            let (source, source_leaf) = parent(root, source, authority)?;
+            let (destination, destination_leaf) = parent(root, destination, authority)?;
+            walk::copy(
                 &source,
                 &source_leaf,
                 &destination,
                 &destination_leaf,
                 *recursive,
-                0,
-                &mut (TREE_ENTRIES, COPY_BYTES),
                 authority,
             )
         }
@@ -212,15 +164,15 @@ fn publish_directory(
     modes: &[(std::path::PathBuf, u32)],
     authority: &Authority<'_>,
 ) -> io::Result<()> {
-    if source.parent() != destination.parent() || modes.len() > TREE_ENTRIES {
+    if source.parent() != destination.parent() {
         return Err(invalid("invalid directory publication"));
     }
-    let (directory, source_leaf) = parent(root, source)?;
+    let (directory, source_leaf) = parent(root, source, authority)?;
     let destination_leaf = leaf_path(destination)?;
     let staged = directory.child(&source_leaf)?;
     for (path, mode) in modes {
         authority.check()?;
-        let (parent, leaf) = parent(&staged, path)?;
+        let (parent, leaf) = parent(&staged, path, authority)?;
         let file = open(&parent, &leaf)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() && !metadata.is_dir() {
@@ -251,7 +203,7 @@ fn remove_file(
     expected: &str,
     authority: &Authority<'_>,
 ) -> io::Result<()> {
-    let (directory, leaf) = parent(root, path)?;
+    let (directory, leaf) = parent(root, path, authority)?;
     let file = open(&directory, &leaf)?;
     let observed = FileMetadata::of(&file)?;
     if !observed.is_file || observed.revision != expected {
@@ -278,7 +230,7 @@ fn retire_skill(
     if !path.starts_with(skills) || path == skills {
         return Err(invalid("skill path must name a Workspace skill package"));
     }
-    let (collection, leaf) = parent(root, path)?;
+    let (collection, leaf) = parent(root, path, authority)?;
     let agents = root.child(OsStr::new(".agents"))?;
     super::skill_transfer::retire_package(
         &collection,
@@ -294,9 +246,6 @@ fn retire_skill(
 fn leaf_path(relative: &Path) -> io::Result<&OsStr> {
     super::relative_entry(relative)
         .map_err(|_| invalid("operation requires a workspace-relative leaf"))?;
-    if relative.components().count() > TREE_DEPTH {
-        return Err(invalid("filesystem tree path exceeds depth budget"));
-    }
     relative
         .file_name()
         .ok_or_else(|| invalid("operation requires a leaf path"))
@@ -310,9 +259,17 @@ fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, "filesystem revision conflict")
 }
 
-fn parent(root: &PackageDirectory, relative: &Path) -> io::Result<(PackageDirectory, OsString)> {
+fn parent(
+    root: &PackageDirectory,
+    relative: &Path,
+    authority: &Authority<'_>,
+) -> io::Result<(PackageDirectory, OsString)> {
     let leaf = leaf_path(relative)?;
-    let directory = root.descend(relative.parent().unwrap_or(Path::new("")))?;
+    let mut directory = root.child(OsStr::new("."))?;
+    for name in relative.parent().unwrap_or(Path::new("")) {
+        authority.check()?;
+        directory = directory.child(name)?;
+    }
     Ok((directory, leaf.to_os_string()))
 }
 
@@ -343,7 +300,7 @@ fn write_upload_chunk(
     if bytes.len() > MAX_RAW_CHUNK_BYTES || (bytes.is_empty() && offset != 0) {
         return Err(invalid("invalid upload chunk size"));
     }
-    let (directory, leaf) = parent(root, path)?;
+    let (directory, leaf) = parent(root, path, authority)?;
     let flags =
         OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
     if offset == 0 {
@@ -366,8 +323,7 @@ fn write_upload_chunk(
     authority.commit(|| {
         directory.verify()?;
         // A failed write may still publish a prefix of the chunk.
-        authority.changed.set(true);
-        file.write_all(&bytes)
+        file.write_all(&bytes).inspect_err(|_| authority.changed())
     })?;
     file.sync_all()
 }
@@ -388,6 +344,17 @@ fn atomic_write(
     authority: &Authority<'_>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<FileMetadata> {
+    checked_atomic_write(directory, leaf, expected, authority, write, || Ok(()))
+}
+
+fn checked_atomic_write(
+    directory: &PackageDirectory,
+    leaf: &OsStr,
+    expected: Option<&str>,
+    authority: &Authority<'_>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    verify_source: impl FnOnce() -> io::Result<()>,
+) -> io::Result<FileMetadata> {
     let target = WriteTarget::prepare(
         directory.child(OsStr::new("."))?,
         leaf,
@@ -395,7 +362,13 @@ fn atomic_write(
         expected.map_or(Expectation::Absent, Expectation::Revision),
     )?;
     let result = super::mutation::stage_mutation(target, write).and_then(|staged| {
-        let visible = staged.publish_with_gate(|cross| authority.commit(cross))?;
+        authority.check()?;
+        let visible = staged.publish_with_gate(|cross| {
+            authority.commit(|| {
+                verify_source()?;
+                cross()
+            })
+        })?;
         visible.finish_with(|directory| {
             #[cfg(test)]
             if FAIL_DIRECTORY_SYNC.replace(false) {
@@ -409,187 +382,6 @@ fn atomic_write(
 }
 #[cfg(test)]
 thread_local! {static FAIL_DIRECTORY_SYNC:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
-
-fn take_entry(depth: usize, remaining: &mut usize) -> io::Result<()> {
-    if depth > TREE_DEPTH || *remaining == 0 {
-        return Err(invalid(
-            "filesystem tree operation exceeds budget; operation may be partial",
-        ));
-    }
-    *remaining -= 1;
-    Ok(())
-}
-#[allow(clippy::too_many_arguments)] // The root-only directory check must precede unlink.
-fn remove(
-    parent: &PackageDirectory,
-    leaf: &std::ffi::OsStr,
-    recursive: bool,
-    depth: usize,
-    remaining: &mut usize,
-    force: bool,
-    authority: &Authority<'_>,
-    require_directory: bool,
-) -> io::Result<()> {
-    authority.check()?;
-    take_entry(depth, remaining)?;
-    parent.verify()?;
-    let before = match nix::sys::stat::fstatat(
-        parent.descriptor(),
-        leaf,
-        nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-    ) {
-        Ok(stat) => FileMetadata::stat(&stat)?,
-        Err(nix::errno::Errno::ENOENT) if force => {
-            return rustix::fs::fsync(parent.descriptor()).map_err(Into::into);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if before.is_directory {
-        let directory = parent.child(leaf)?;
-        if before.identity
-            != FileMetadata::of(&File::from(directory.descriptor().try_clone()?))?.identity
-        {
-            return Err(conflict());
-        }
-        if recursive {
-            for child in directory.names(TREE_ENTRIES)? {
-                remove(
-                    &directory,
-                    child.as_os_str(),
-                    true,
-                    depth + 1,
-                    remaining,
-                    force,
-                    authority,
-                    false,
-                )?;
-            }
-        }
-        parent.verify()?;
-        let now = FileMetadata::stat(&nix::sys::stat::fstatat(
-            parent.descriptor(),
-            leaf,
-            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-        )?)?;
-        if before.identity != now.identity {
-            return Err(conflict());
-        }
-        authority.commit(|| {
-            parent.verify()?;
-            rustix::fs::unlinkat(parent.descriptor(), leaf, AtFlags::REMOVEDIR)?;
-            Ok(())
-        })?;
-    } else if !require_directory && (before.is_file || before.is_symlink) {
-        parent.verify()?;
-        if before
-            != FileMetadata::stat(&nix::sys::stat::fstatat(
-                parent.descriptor(),
-                leaf,
-                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-            )?)?
-        {
-            return Err(conflict());
-        }
-        authority.commit(|| {
-            parent.verify()?;
-            rustix::fs::unlinkat(parent.descriptor(), leaf, AtFlags::empty())?;
-            Ok(())
-        })?;
-    } else {
-        return Err(invalid(
-            "remove requires a regular file, symlink or directory",
-        ));
-    }
-    rustix::fs::fsync(parent.descriptor()).map_err(Into::into)
-}
-#[allow(clippy::too_many_arguments)] // Exact source and destination descriptor pairs travel together.
-fn copy(
-    source: &PackageDirectory,
-    source_leaf: &std::ffi::OsStr,
-    destination: &PackageDirectory,
-    destination_leaf: &std::ffi::OsStr,
-    recursive: bool,
-    depth: usize,
-    budget: &mut (usize, u64),
-    authority: &Authority<'_>,
-) -> io::Result<()> {
-    authority.check()?;
-    take_entry(depth, &mut budget.0)?;
-    let mut input = open(source, source_leaf)?;
-    let before = FileMetadata::of(&input)?;
-    if before.is_directory {
-        if !recursive {
-            return Err(invalid("directory copy requires recursive"));
-        }
-        if destination.contains(&input)? {
-            return Err(invalid("copy destination is physically inside source"));
-        }
-        authority.commit(|| {
-            destination.verify()?;
-            source.verify()?;
-            rustix::fs::mkdirat(
-                destination.descriptor(),
-                destination_leaf,
-                Mode::from_raw_mode(0o700),
-            )?;
-            Ok(())
-        })?;
-        let source = source.child(source_leaf)?;
-        if before.identity
-            != FileMetadata::of(&File::from(source.descriptor().try_clone()?))?.identity
-        {
-            return Err(conflict());
-        }
-        let destination = destination.child(destination_leaf)?;
-        for child in source.names(TREE_ENTRIES)? {
-            copy(
-                &source,
-                child.as_os_str(),
-                &destination,
-                child.as_os_str(),
-                true,
-                depth + 1,
-                budget,
-                authority,
-            )?;
-        }
-        return Ok(());
-    }
-    if !before.is_file || before.size > budget.1 {
-        return Err(invalid(
-            "copy exceeds byte budget or unsupported entry; operation may be partial",
-        ));
-    }
-    budget.1 -= before.size;
-    atomic_write(destination, destination_leaf, None, authority, |output| {
-        output.set_permissions(input.metadata()?.permissions())?;
-        let mut copied = 0_u64;
-        let mut buffer = vec![0_u8; 64 * 1024];
-        loop {
-            authority.check()?;
-            source.verify()?;
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            copied = copied
-                .checked_add(count as u64)
-                .ok_or_else(|| invalid("copy size overflow"))?;
-            if copied > before.size {
-                return Err(conflict());
-            }
-            output.write_all(&buffer[..count])?;
-        }
-        if copied != before.size
-            || before != FileMetadata::of(&input)?
-            || before != FileMetadata::of(&open(source, source_leaf)?)?
-        {
-            return Err(conflict());
-        }
-        Ok(())
-    })
-    .map(|_| ())
-}
 
 #[cfg(test)]
 mod tests {
@@ -608,10 +400,7 @@ mod tests {
     }
 
     fn authority(arbitration: &Arbitration) -> Authority<'_> {
-        Authority {
-            arbitration,
-            changed: Cell::new(false),
-        }
+        Authority::new(arbitration, &|_| Ok(()))
     }
 
     #[test]
@@ -625,15 +414,15 @@ mod tests {
             }
             FAIL_DIRECTORY_SYNC.set(true);
             assert_eq!(
-                remove_session_uploads(&directory, &arbitration, "session"),
+                remove_session_uploads(&directory, &arbitration, "session", &mut |_| Ok(())),
                 ClientReply::Error {
                     kind: rustx_execution_protocol::ReadError::Unavailable,
                 }
             );
-            assert_eq!(
-                remove_session_uploads(&directory, &arbitration, "session"),
-                ClientReply::TreeMutated
-            );
+            assert!(matches!(
+                remove_session_uploads(&directory, &arbitration, "session", &mut |_| Ok(())),
+                ClientReply::TreeMutated(_)
+            ));
         }
     }
 
@@ -763,7 +552,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(!authority.changed.get());
+        assert_eq!(authority.progress.get().changes.get(), 0);
         assert!(result.is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"original");
     }

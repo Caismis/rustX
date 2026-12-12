@@ -19,10 +19,7 @@ mod tests {
                 document,
             )
             .unwrap_or_else(|error| panic!("{key}: {error}"));
-            assert!(
-                program.inspect().conservative_steps
-                    <= rustx_types::runtime::workflow::MAX_WORKFLOW_STEPS
-            );
+            assert!(program.inspect().conservative_steps <= program.policy().run.steps as usize);
         }
     }
 }

@@ -912,6 +912,30 @@ impl AppServerConnection {
                 )
                 .await
             }
+            Method::DeliveryRange {
+                target,
+                agent_id,
+                locator,
+                delivery_index,
+                offset,
+                length,
+            } => {
+                use crate::tools::session_files::preview::{ByteRange, FILE_BYTES, ReadOptions};
+                self.delivery(
+                    &id,
+                    &target,
+                    locator,
+                    delivery_index,
+                    super::delivery_access::Access::Preview {
+                        agent_id,
+                        options: ReadOptions::Bytes {
+                            max_bytes: FILE_BYTES,
+                            range: Some(ByteRange { offset, length }),
+                        },
+                    },
+                )
+                .await
+            }
             Method::DeliveryRead {
                 target,
                 locator,

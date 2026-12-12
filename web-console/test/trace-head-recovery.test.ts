@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { Server, checkpoint } from './fixture';
 import { traceRecord } from './trace-fixture';
 import { RpcFailure } from '../src/client/errors';
-import type { TracePage } from '../../protocol/app-server/v89';
+import type { TracePage } from '../../protocol/app-server/v90';
 
 const servers: Server[] = [];
 const create = async () => { const s = new Server(); servers.push(s); await s.attached('A'); return s; };

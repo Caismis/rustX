@@ -3,7 +3,8 @@ use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use crate::runtime::resources::SourceScope;
 use crate::runtime::workflow::{
-    WorkflowCatalog, WorkflowCompileError, WorkflowDefinition, WorkflowId, WorkflowProgram,
+    WorkflowCatalog, WorkflowCompileError, WorkflowDefinition, WorkflowId, WorkflowPolicy,
+    WorkflowProgram,
 };
 use crate::workflow_file::{MAX_WORKFLOW_FILE_BYTES, WorkflowFileDocument};
 use std::path::Path;
@@ -17,11 +18,21 @@ pub(crate) fn load(
     load_sources(workspace, user_root, None)
 }
 
-#[allow(clippy::too_many_lines)] // One two-scope discovery and diagnostic transaction.
 pub(super) fn load_sources(
     workspace: Option<&Path>,
     user_root: &Path,
     bound: Option<&BoundDefinitions<'_>>,
+) -> Result<WorkflowCatalog, RuntimeResourceLoadError> {
+    load_sources_with_policy(workspace, user_root, bound, WorkflowPolicy::default())
+}
+
+/// Only the native resource owner supplies this policy. Session overlays inherit it.
+#[allow(clippy::too_many_lines)]
+pub(super) fn load_sources_with_policy(
+    workspace: Option<&Path>,
+    user_root: &Path,
+    bound: Option<&BoundDefinitions<'_>>,
+    policy: WorkflowPolicy,
 ) -> Result<WorkflowCatalog, RuntimeResourceLoadError> {
     let mut programs = Vec::new();
     let mut diagnostics = Vec::new();
@@ -79,19 +90,7 @@ pub(super) fn load_sources(
     }
     let mut invalid = std::collections::BTreeMap::new();
     let mut presentation = std::collections::BTreeMap::new();
-    if candidates.len() > crate::runtime::workflow::MAX_WORKFLOW_DEFINITIONS {
-        diagnostics.push(
-            RuntimeResourceLoadError::new("Workflow catalog exceeds its definition bound").at(
-                &workspace.map_or_else(
-                    || user_root.join("workflows"),
-                    |workspace| workspace.join(".agents/workflows"),
-                ),
-                "workflows",
-            ),
-        );
-        candidates.clear();
-        locations.clear();
-    }
+
     for (id, (path, boundary, bound)) in candidates {
         let limit = MAX_WORKFLOW_FILE_BYTES as u64;
         let result = match bound {
@@ -119,7 +118,7 @@ pub(super) fn load_sources(
             if !warnings.is_empty() {
                 presentation.insert(id.clone(), warnings);
             }
-            compile_document(&id, &path, source_revision, document)
+            compile_document(&id, &path, source_revision, document, policy)
         });
         match result {
             Ok(program) => programs.push(program),
@@ -128,7 +127,7 @@ pub(super) fn load_sources(
             }
         }
     }
-    let mut catalog = WorkflowCatalog::new(programs).map_err(|error| {
+    let mut catalog = WorkflowCatalog::with_policy(programs, policy).map_err(|error| {
         RuntimeResourceLoadError::new(format!("cannot admit Workflow catalog: {error}"))
     })?;
     catalog.set_invalid(invalid);
@@ -156,7 +155,13 @@ pub(super) fn apply_session(
             .join(format!("{id}.yaml"));
         let revision = super::settings::revision(Some(contents.as_bytes()));
         let parsed = parse_source(id, &path, contents.as_bytes())?;
-        programs.push(compile_document(id, &path, revision, parsed)?);
+        programs.push(compile_document(
+            id,
+            &path,
+            revision,
+            parsed,
+            catalog.deployment_policy(),
+        )?);
         let shadowed = locations.remove(id).map(|lower| lower.path);
         locations.insert(
             id.clone(),
@@ -167,7 +172,7 @@ pub(super) fn apply_session(
             },
         );
     }
-    let mut effective = WorkflowCatalog::new(programs)
+    let mut effective = WorkflowCatalog::with_policy(programs, catalog.deployment_policy())
         .map_err(|error| RuntimeResourceLoadError::new(error.to_string()))?;
     effective.set_invalid(
         catalog
@@ -257,16 +262,22 @@ pub(super) fn compile_definition(
 
 /// Compile one parsed document under its filename identity, retaining its
 /// exact source revision and same-revision presentation snapshot.
-pub(super) fn compile_document(
+fn compile_document(
     id: &WorkflowId,
     path: &Path,
     source_revision: String,
     document: WorkflowFileDocument,
+    policy: WorkflowPolicy,
 ) -> Result<WorkflowProgram, RuntimeResourceLoadError> {
     map_compile_error(
         id,
         path,
-        WorkflowProgram::compile_document(id.clone(), source_revision, document),
+        WorkflowProgram::compile_document_with_policy(
+            id.clone(),
+            source_revision,
+            document,
+            policy,
+        ),
     )
 }
 
@@ -282,6 +293,7 @@ fn map_compile_error(
         ))
         .at(path, error.path())
         .because(match error.cause() {
+            WorkflowCompileError::Capacity(_) => "Workflow exceeds this deployment's compiler capacity",
             WorkflowCompileError::InvalidReference(_) => {
                 "binding cannot resolve in this lexical scope on every incoming control path"
             }
@@ -293,8 +305,9 @@ fn map_compile_error(
             }
             _ => "Workflow graph, control structure, or configured bound is invalid",
         });
-        failure.inspection.category = Some("workflow_language");
+        failure.inspection.category = Some(if matches!(error.cause(), WorkflowCompileError::Capacity(_)) { "workflow_capacity" } else { "workflow_language" });
         failure.inspection.correction = Some(match error.cause() {
+            WorkflowCompileError::Capacity(_) => "reduce graph or proof complexity, or ask the deployment owner to review compiler capacity",
             WorkflowCompileError::InvalidReference(_) => {
                 "bind args or earlier values guaranteed on every incoming path; nested blocks only see their explicitly projected input"
             }
@@ -373,6 +386,32 @@ fn safe_parser_path(path: &serde_path_to_error::Path) -> String {
 mod tests {
     use super::*;
     const PROGRAM: &str = "description: Return a literal\nblock:\n  input: {type: object, properties: {}, additionalProperties: false}\n  edges:\n  - from: workflow_start\n    to: done\n  nodes:\n    workflow_start:\n      type: start\n    done:\n      type: return\n      outputs: []\n";
+    #[test]
+    fn compiler_capacity_and_run_policy_follow_discovery_and_session_overlays() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut policy = WorkflowPolicy::default();
+        policy.run.agent_runs = 500;
+        policy.run.parallel = 12;
+        let id = WorkflowId::parse("literal").unwrap();
+        let empty = load_sources_with_policy(None, root, None, policy).unwrap();
+        let mut session = crate::local_runtime::session_inputs::SessionResources::default();
+        session.workflows.insert(id.clone(), PROGRAM.to_owned());
+        let overlay = apply_session(empty, &session).unwrap();
+        assert_eq!(overlay.get(&id).unwrap().policy(), policy);
+        std::fs::create_dir_all(root.join("workflows")).unwrap();
+        std::fs::write(root.join("workflows/literal.yaml"), PROGRAM).unwrap();
+        let loaded = load_sources_with_policy(None, root, None, policy).unwrap();
+        assert_eq!(loaded.get(&id).unwrap().policy(), policy);
+        policy.compile.nodes = 1;
+        let rejected = load_sources_with_policy(None, root, None, policy).unwrap();
+        assert_eq!(
+            rejected.invalid()[&id].inspection.category,
+            Some("workflow_capacity")
+        );
+        assert!(apply_session(rejected, &session).is_err());
+    }
+
     #[test]
     fn user_discovery_does_not_read_workspace_overrides() {
         let dir = tempfile::tempdir().unwrap();

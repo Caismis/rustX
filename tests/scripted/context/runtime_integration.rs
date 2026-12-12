@@ -4510,7 +4510,14 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     // Independent exhaustive exact-cost oracle for this controlled fixture.
     // Reset observations afterwards: production capture is measured separately.
     let mut oracle = context.engine.clone();
-    oracle.set_image_projection(tool_runtime.artifacts().clone(), image);
+    oracle.set_image_projection(
+        tool_runtime.artifacts().clone(),
+        if image {
+            rustx::model::images::ImageRequestBudget::default()
+        } else {
+            rustx::model::images::ImageRequestBudget::TEXT_ONLY
+        },
+    );
     oracle
         .prepare_media(
             &historical.clone().into(),

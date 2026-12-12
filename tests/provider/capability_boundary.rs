@@ -784,7 +784,9 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
                 projected.images.clear();
             }
             let mut rendered = projected.messages.to_vec();
-            rustx::model::images::project(&mut rendered, image_enabled);
+            if !image_enabled {
+                rustx::model::images::omit_images(&mut rendered);
+            }
             projected.messages = rendered.into();
             let before = server.attempt_count();
             let events = crate::common::collect_events(adapter.as_ref(), projected).await;
@@ -880,9 +882,11 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
             *bytes = serde_json::from_value(serde_json::json!(b"bad PNG")).unwrap();
         });
         let mut oversized = request.clone();
-        oversized
-            .messages
-            .extend(std::iter::repeat_n(request.messages[2].clone(), 7));
+        oversized.invocation.capabilities.image_budget =
+            Some(rustx::model::images::ImageRequestBudget {
+                max_images: 4,
+                ..Default::default()
+            });
         for invalid in [missing, corrupt, oversized] {
             let events = crate::common::collect_events(adapter.as_ref(), invalid).await;
             assert!(matches!(events.first(), Some(ModelEvent::Failed { .. })));
@@ -941,7 +945,9 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
     let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0] else {
         panic!("user")
     };
-    for index in 0..16 {
+    let budget = request.invocation.capabilities.request_image_budget();
+    let count = usize::try_from(budget.max_pixels / (2048 * 2048)).unwrap();
+    for index in 0..count {
         let id = ArtifactId::new(format!("artifact-measured-{index}"));
         user.content.push(UserContentBlock::Image(ImageReference {
             artifact_id: id.clone(),
@@ -1012,7 +1018,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
     }
     let request_bytes = server.request_body(0).len();
     assert_eq!(server.attempt_count(), 9);
-    assert_eq!(retained, 4 * 1024 * 1024);
+    assert_eq!(retained, count * bytes.len());
     let process = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss: Vec<_> = process
         .lines()

@@ -283,11 +283,6 @@ fn selected_projections(
             )?;
         }
         projections.extend(page);
-        if projections.len() > 8192 {
-            return Err(ConversationStoreError::InvalidReference(
-                "lineage projection timeline exceeds bound".into(),
-            ));
-        }
     }
     if activation
         .is_some_and(|a| a.0 > 0 && !projections.iter().any(|p| p.activation.activation == a))

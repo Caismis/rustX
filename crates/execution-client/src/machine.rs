@@ -12,9 +12,10 @@ use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::machine::{
     ContextId, DirectoryIdentity, MachineAdmission, MachinePaths, MachineRequest, ResolvedDirectory,
 };
-use rustx_execution_protocol::transport::{EncodedRecord, encode_record};
+use rustx_execution_protocol::transport::{EncodedRecord, PAGE_REQUEST_TIMEOUT, encode_record};
 use rustx_execution_protocol::{
-    Admission, ClientReply, ClientRequest, Generation, ReadError, SessionId,
+    Admission, ClientReply, ClientRequest, Generation, ReadError, SessionId, TreeControl,
+    TreeProgress,
 };
 use rustx_execution_transport::RecordChannel;
 
@@ -204,7 +205,11 @@ impl Context {
         true
     }
 
-    fn dispatch(&mut self, request: ClientRequest, lane: &DataLane<'_>) -> io::Result<ClientReply> {
+    fn dispatch(
+        &mut self,
+        request: ClientRequest,
+        lane: &mut DataLane<'_>,
+    ) -> io::Result<ClientReply> {
         let control = &self.control;
         let operations = &control.operations;
         super::dispatch_session(
@@ -241,6 +246,7 @@ pub(super) struct DataLane<'a> {
     pub(super) skill_lane: &'a Arc<skill_worker::Lane>,
     pub(super) revocation: &'a ClientRevocation,
     pub(super) skills: &'a Arc<Mutex<skills::UserSkills>>,
+    pub(super) tree_progress: &'a mut dyn FnMut(TreeProgress) -> io::Result<()>,
     pub(super) grants: &'a mcp_environment::Grants,
 }
 
@@ -404,7 +410,41 @@ impl Machine {
     ) -> io::Result<()> {
         loop {
             let request: MachineRequest = channel.receive(None)?;
-            let encoded = self.dispatch(request, arbitration, skill_lane, revocation)?;
+            let mut transport_error = None;
+            let encoded = self.dispatch(
+                request,
+                arbitration,
+                skill_lane,
+                revocation,
+                &mut |progress| {
+                    let deadline = Some(Instant::now() + PAGE_REQUEST_TIMEOUT);
+                    let receipt = encode_record(&ClientReply::TreeProgress(progress))?;
+                    let control = channel
+                        .send(&receipt, deadline)
+                        .and_then(|()| channel.receive::<TreeControl>(deadline));
+                    match control {
+                        Ok(control) if control.steps == progress.steps => {
+                            if control.proceed {
+                                Ok(())
+                            } else {
+                                Err(io::ErrorKind::PermissionDenied.into())
+                            }
+                        }
+                        result => {
+                            // Unwind private staging before abandoning a broken lane.
+                            transport_error = Some(
+                                result
+                                    .err()
+                                    .unwrap_or_else(|| io::ErrorKind::InvalidData.into()),
+                            );
+                            Err(io::ErrorKind::BrokenPipe.into())
+                        }
+                    }
+                },
+            )?;
+            if let Some(error) = transport_error {
+                return Err(error);
+            }
             channel.send(&encoded, None)?;
         }
     }
@@ -415,6 +455,7 @@ impl Machine {
         arbitration: &Arc<mutation::Arbitration>,
         skill_lane: &Arc<skill_worker::Lane>,
         revocation: &ClientRevocation,
+        tree_progress: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
     ) -> io::Result<EncodedRecord> {
         if revocation.started() || arbitration.is_revoked() {
             return encode_record(&unavailable());
@@ -439,7 +480,7 @@ impl Machine {
                 .resume(&context, &workspace, None)
                 .map_or_else(context_error, |()| ClientReply::ContextOpened),
             MachineRequest::RemoveSessionUploads { workspace, session } => {
-                remove_session_uploads(&workspace, &session, arbitration)
+                remove_session_uploads(&workspace, &session, arbitration, tree_progress)
             }
             MachineRequest::CloseContext { context } => self
                 .close(&context, Instant::now() + CLIENT_TEARDOWN_BUDGET)
@@ -454,7 +495,8 @@ impl Machine {
                 };
                 context.dispatch(
                     request,
-                    &DataLane {
+                    &mut DataLane {
+                        tree_progress,
                         arbitration,
                         skill_lane,
                         revocation,
@@ -472,6 +514,7 @@ fn remove_session_uploads(
     workspace: &ResolvedDirectory,
     session: &SessionId,
     arbitration: &mutation::Arbitration,
+    tree_progress: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
 ) -> ClientReply {
     let id = session.as_str();
     if id.is_empty()
@@ -512,14 +555,14 @@ fn remove_session_uploads(
                     return filesystem_error(error);
                 }
                 return match super::tree::sync_cleanup_parent(&root) {
-                    Ok(()) => ClientReply::TreeMutated,
+                    Ok(()) => ClientReply::TreeMutated(TreeProgress::ZERO),
                     Err(error) => filesystem_error(error),
                 };
             }
         }
     }
     match check_identity(&root, Some(workspace.identity)) {
-        Ok(()) => super::tree::remove_session_uploads(&root, arbitration, id),
+        Ok(()) => super::tree::remove_session_uploads(&root, arbitration, id, tree_progress),
         Err(ReadError::Conflict) => ClientReply::UploadCleanupWorkspaceReplaced,
         Err(error) => context_error(error),
     }

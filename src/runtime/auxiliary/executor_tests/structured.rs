@@ -548,7 +548,8 @@ async fn structured_retry_freezes_schema_prompt_capability_parameters_and_resour
             vec![vec![failure], completion(r#"{"label":"ok"}"#)],
             AuxiliaryOutputFormat::JsonSchema(schema(128)),
         );
-        let expected = fixture.frozen.request.clone();
+        let mut expected = fixture.frozen.request.clone();
+        expected.response_byte_limit = Some(2 * 1024 * 1024);
         let fingerprint = fixture.frozen.start.semantic_input_fingerprint.clone();
         let call_id = fixture.reservation.call_id().clone();
         let reply = fixture.reservation.submit(fixture.frozen).unwrap();

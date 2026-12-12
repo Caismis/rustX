@@ -1,5 +1,7 @@
 //! Routes a staged Server child through its parent's existing Session binding.
 
+mod identities;
+
 use super::{
     EndpointAuthority, ExecutionRoute, LocalExecutionEndpoint, SessionExecutionScope, SessionId,
 };
@@ -9,8 +11,8 @@ use rustx_execution_protocol::mcp::{
     Launch as McpLaunch, Reply as McpReply, Request as McpRequest,
 };
 use rustx_execution_protocol::process::{
-    BashCaptureState, MAX_PROCESS_IDENTITIES_PER_GENERATION, OperationId, OperationState,
-    ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
+    BashCaptureState, MAX_OPERATIONS_PER_SESSION, OperationId, OperationState, ProcessOperationKey,
+    ProcessProgram, ProcessReply, ProcessRequest,
 };
 use rustx_execution_protocol::transport::{
     LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT, encode_record,
@@ -144,11 +146,12 @@ impl ChildExecutionSettlement {
 struct Authority {
     conversation: String,
     tools: BTreeSet<String>,
-    operations: Mutex<BTreeMap<OperationId, ChildOperation>>,
+    // Only a fast path for live cancellation. Every key is also on disk.
+    live: Mutex<BTreeMap<OperationId, ProcessOperationKey>>,
+    identities: Mutex<identities::Identities>,
     tickets: Mutex<BTreeMap<DecimalU64, u64>>,
     mcp_sources: Vec<ChildMcpSource>,
     _plugin_packages: Vec<Arc<super::package_sync::RetainedPlugin>>,
-    mcp_operations: Mutex<BTreeMap<OperationId, ChildMcpOperation>>,
     stop: rustx_process_supervisor::signal::ProcessSignal,
 }
 
@@ -159,6 +162,7 @@ struct ChildMcpSource {
     resources: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ChildMcpOperation {
     key: ProcessOperationKey,
     physical: ProcessOperationKey,
@@ -166,6 +170,7 @@ struct ChildMcpOperation {
     retained: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ChildOperation {
     key: ProcessOperationKey,
     physically_settled: bool,
@@ -207,7 +212,8 @@ impl ChildExecutionRelay {
                     ResolvedSubagentTool::Source { .. } => None,
                 })
                 .collect(),
-            operations: Mutex::default(),
+            live: Mutex::default(),
+            identities: Mutex::new(identities::Identities::new()?),
             tickets: Mutex::default(),
             mcp_sources: resolved
                 .map_or_else(Vec::new, |resolved| Self::mcp_sources(resolved, workspace)),
@@ -216,7 +222,6 @@ impl ChildExecutionRelay {
                 .flat_map(|resolved| resolved.materialization.sources.values())
                 .filter_map(|binding| binding.plugin.as_ref()?.retained.clone())
                 .collect(),
-            mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         });
         Ok(Self {
@@ -343,11 +348,6 @@ impl Authority {
                     && endpoint
                         .process_key(key.operation)
                         .is_ok_and(|current| current == *key)
-                    && {
-                        let operations = self.operations.lock().expect("child process keys");
-                        operations.contains_key(&key.operation)
-                            || operations.len() < MAX_PROCESS_IDENTITIES_PER_GENERATION
-                    }
             }
             ClientRequest::Process(ProcessRequest::Register { .. }) => false,
             ClientRequest::Process(request) => self.owns_process(request.key()),
@@ -355,6 +355,9 @@ impl Authority {
             ClientRequest::ReadBashOutput {
                 key, conversation, ..
             } => tool("read") && *conversation == self.conversation && self.owns_process(key),
+            ClientRequest::ReadBashOutputRange {
+                key, conversation, ..
+            } => tool("bash") && *conversation == self.conversation && self.owns_process(key),
             ClientRequest::SearchBashOutput {
                 key, conversation, ..
             } => tool("grep") && *conversation == self.conversation && self.owns_process(key),
@@ -364,8 +367,14 @@ impl Authority {
 
     fn permits_mcp(&self, endpoint: &LocalExecutionEndpoint, request: &McpRequest) -> bool {
         let key = request.key();
-        let operations = self.mcp_operations.lock().expect("child MCP identities");
-        let existing = operations.get(&key.operation);
+        let Ok(existing) = self
+            .identities
+            .lock()
+            .expect("child identities")
+            .mcp(key.operation)
+        else {
+            return false;
+        };
         if let McpRequest::Open {
             source_id, launch, ..
         } = request
@@ -394,8 +403,8 @@ impl Authority {
 
     fn mcp_physical_request(&self, request: &McpRequest) -> io::Result<(McpRequest, bool)> {
         let key = request.key();
-        let mut operations = self.mcp_operations.lock().expect("child MCP identities");
-        let existing = operations.get(&key.operation);
+        let identities = self.identities.lock().expect("child identities");
+        let existing = identities.mcp(key.operation)?;
         let (physical, inserted) = if let McpRequest::Open {
             source_id, launch, ..
         } = request
@@ -407,22 +416,16 @@ impl Authority {
                 if operation.key != *key || operation.source != source {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                (operation.physical.clone(), false)
+                (operation.physical, false)
             } else {
-                if operations.len() >= MAX_PROCESS_IDENTITIES_PER_GENERATION {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
                 let mut physical = key.clone();
                 physical.operation = OperationId::new();
-                operations.insert(
-                    key.operation,
-                    ChildMcpOperation {
-                        key: key.clone(),
-                        physical: physical.clone(),
-                        source,
-                        retained: false,
-                    },
-                );
+                identities.save_mcp(&ChildMcpOperation {
+                    key: key.clone(),
+                    physical: physical.clone(),
+                    source,
+                    retained: false,
+                })?;
                 (physical, true)
             }
         } else {
@@ -430,8 +433,7 @@ impl Authority {
                 existing
                     .filter(|operation| operation.key == *key)
                     .ok_or(io::ErrorKind::PermissionDenied)?
-                    .physical
-                    .clone(),
+                    .physical,
                 false,
             )
         };
@@ -473,11 +475,20 @@ impl Authority {
     }
 
     fn owns_process(&self, key: &ProcessOperationKey) -> bool {
-        self.operations
+        if self
+            .live
             .lock()
-            .expect("child process keys")
+            .expect("child live keys")
             .get(&key.operation)
-            .is_some_and(|operation| operation.key == *key)
+            == Some(key)
+        {
+            return true;
+        }
+        self.identities
+            .lock()
+            .expect("child identities")
+            .process(key.operation)
+            .is_ok_and(|op| op.is_some_and(|op| op.key == *key))
     }
 
     fn owns_ticket(&self, ticket: DecimalU64) -> bool {
@@ -501,10 +512,10 @@ impl Authority {
     fn retain_reply(&self, request: &ClientRequest, reply: &ClientReply) -> io::Result<()> {
         match (request, reply) {
             (ClientRequest::Process(request), ClientReply::Process(reply)) => {
-                self.retain_process_reply(request, reply);
+                self.retain_process_reply(request, reply)?;
             }
             (ClientRequest::Mcp(request), ClientReply::Mcp(response)) => {
-                self.retain_mcp_reply(request, &response.reply);
+                self.retain_mcp_reply(request, &response.reply)?;
             }
             (
                 ClientRequest::PrepareWrite { data_base64, .. },
@@ -548,18 +559,18 @@ impl Authority {
         Ok(())
     }
 
-    fn retain_mcp_reply(&self, request: &McpRequest, reply: &McpReply) {
+    fn retain_mcp_reply(&self, request: &McpRequest, reply: &McpReply) -> io::Result<()> {
         let retained = match (request, reply) {
             (McpRequest::Open { .. }, McpReply::Opening | McpReply::Ready { .. }) => true,
             (McpRequest::Close { .. }, reply) if reply.proves_close() => false,
-            _ => return,
+            _ => return Ok(()),
         };
-        self.mcp_operations
-            .lock()
-            .expect("child MCP identities")
-            .get_mut(&request.key().operation)
-            .expect("dispatch registered the exact identity")
-            .retained = retained;
+        let identities = self.identities.lock().expect("child identities");
+        let mut operation = identities
+            .mcp(request.key().operation)?
+            .ok_or(io::ErrorKind::InvalidData)?;
+        operation.retained = retained;
+        identities.save_mcp(&operation)
     }
 
     fn retain_ticket(&self, ticket: DecimalU64, size: u64) -> io::Result<()> {
@@ -574,82 +585,77 @@ impl Authority {
         Ok(())
     }
 
-    fn retain_process_reply(&self, request: &ProcessRequest, reply: &ProcessReply) {
+    fn retain_process_reply(
+        &self,
+        request: &ProcessRequest,
+        reply: &ProcessReply,
+    ) -> io::Result<()> {
+        let key = request.key();
+        if key != reply.key() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let registration = matches!(request, ProcessRequest::RegisterAgentBash { .. });
+        let identities = self.identities.lock().expect("child identities");
+        let mut operation = match identities.process(key.operation)? {
+            Some(operation) => operation,
+            None if registration
+                && matches!(
+                    reply,
+                    ProcessReply::Registered { .. }
+                        | ProcessReply::State {
+                            state: OperationState::Settled(_),
+                            ..
+                        }
+                ) =>
+            {
+                ChildOperation {
+                    key: key.clone(),
+                    physically_settled: false,
+                    journal_released: false,
+                    capture_disposed: false,
+                }
+            }
+            None => return Ok(()),
+        };
         match (request, reply) {
+            (ProcessRequest::RegisterAgentBash { .. }, ProcessReply::Registered { .. }) => {}
             (
-                ProcessRequest::RegisterAgentBash { key, .. },
-                reply @ (ProcessReply::Registered { key: echoed }
-                | ProcessReply::State {
-                    key: echoed,
-                    state: OperationState::Settled(_),
-                }),
-            ) if key == echoed => {
-                let mut operations = self.operations.lock().expect("child process keys");
-                let operation = operations
-                    .entry(key.operation)
-                    .or_insert_with(|| ChildOperation {
-                        key: key.clone(),
-                        physically_settled: false,
-                        journal_released: false,
-                        capture_disposed: false,
-                    });
-                if let ProcessReply::State {
+                ProcessRequest::BashCapture { .. },
+                ProcessReply::BashCapture {
+                    capture: Some(capture),
+                    ..
+                },
+            ) if capture.output == BashCaptureState::None => {
+                operation.capture_disposed = true;
+            }
+            (
+                _,
+                ProcessReply::State {
                     state: OperationState::Settled(snapshot),
                     ..
-                } = reply
-                {
-                    operation.physically_settled |= snapshot.physical_settlement_proven;
-                }
-            }
-            (
-                ProcessRequest::BashCapture { key },
-                ProcessReply::BashCapture {
-                    key: echoed,
-                    capture: Some(capture),
                 },
-            ) if key == echoed && capture.output == BashCaptureState::None => {
-                // None proves no capture was allocated. Unavailable
-                // describes a read outcome and may still retain a file.
-                if let Some(operation) = self
-                    .operations
-                    .lock()
-                    .expect("child process keys")
-                    .get_mut(&key.operation)
-                {
-                    operation.capture_disposed = true;
-                }
+            ) => {
+                operation.physically_settled |= snapshot.physical_settlement_proven;
             }
-            (
-                request,
-                ProcessReply::State {
-                    key,
-                    state: OperationState::Settled(snapshot),
-                },
-            ) if request.key() == key && snapshot.physical_settlement_proven => {
-                if let Some(operation) = self
-                    .operations
-                    .lock()
-                    .expect("child process keys")
-                    .get_mut(&key.operation)
-                {
-                    operation.physically_settled = true;
-                }
+            (ProcessRequest::ReleaseOutput { .. }, ProcessReply::OutputReleased { .. }) => {
+                operation.journal_released = true;
             }
-            (
-                request @ (ProcessRequest::ReleaseOutput { key, .. }
-                | ProcessRequest::DiscardBashOutput { key }),
-                ProcessReply::OutputReleased { key: echoed },
-            ) if key == echoed => {
-                let mut operations = self.operations.lock().expect("child process keys");
-                if let Some(operation) = operations.get_mut(&key.operation) {
-                    operation.journal_released |=
-                        matches!(request, ProcessRequest::ReleaseOutput { .. });
-                    operation.capture_disposed |=
-                        matches!(request, ProcessRequest::DiscardBashOutput { .. });
-                }
+            (ProcessRequest::DiscardBashOutput { .. }, ProcessReply::OutputReleased { .. }) => {
+                operation.capture_disposed = true;
             }
-            _ => {}
+            _ => return Ok(()),
         }
+        identities.save_process(&operation)?;
+        let mut live = self.live.lock().expect("child live keys");
+        if operation.physically_settled || operation.journal_released {
+            live.remove(&key.operation);
+        } else if registration && !live.contains_key(&key.operation) {
+            if live.len() >= MAX_OPERATIONS_PER_SESSION {
+                live.pop_first();
+            }
+            live.insert(key.operation, key.clone());
+        }
+        Ok(())
     }
 
     fn release(&self, owner: &LocalExecutionEndpoint, unconfirmed: bool) -> io::Result<()> {
@@ -662,8 +668,6 @@ impl Authority {
             return owner.finish_child_cleanup(deadline);
         }
         let tickets = std::mem::take(&mut *self.tickets.lock().expect("child mutation tickets"));
-        let operations = std::mem::take(&mut *self.operations.lock().expect("child process keys"));
-        let mcp = std::mem::take(&mut *self.mcp_operations.lock().expect("child MCP identities"));
         for ticket in tickets.into_keys() {
             let reply = owner.with_bounded_data_connection(deadline, |connection| {
                 connection.forward_delegated(
@@ -678,15 +682,12 @@ impl Authority {
                 return owner.finish_child_cleanup(deadline);
             }
         }
-        for operation in operations.into_values() {
-            if Self::release_operation(owner, &operation, deadline).is_err() {
-                return owner.finish_child_cleanup(deadline);
-            }
-        }
-        for operation in mcp.into_values().filter(|operation| operation.retained) {
-            if Self::release_mcp(owner, &operation.physical, deadline).is_err() {
-                return owner.finish_child_cleanup(deadline);
-            }
+        let cleanup = self.identities.lock().expect("child identities").release(
+            |operation| Self::release_operation(owner, &operation, deadline),
+            |operation| Self::release_mcp(owner, &operation.physical, deadline),
+        );
+        if cleanup.is_err() {
+            return owner.finish_child_cleanup(deadline);
         }
         Ok(())
     }
@@ -925,10 +926,10 @@ fn forward_data_request(
                             && let Some(operation) = inserted_mcp
                         {
                             authority
-                                .mcp_operations
+                                .identities
                                 .lock()
-                                .expect("child MCP identities")
-                                .remove(&operation);
+                                .expect("child identities")
+                                .forget_unsent_mcp(operation)?;
                         }
                         return Err(error);
                     }
@@ -955,7 +956,7 @@ fn forward_data_request(
                     ClientReply::CommitUnknown { .. }
                         | ClientReply::Process(ProcessReply::Unknown { .. })
                 );
-            (DataReply::Client(reply), unconfirmed)
+            (DataReply::Client(Box::new(reply)), unconfirmed)
         }
         Err(error) => {
             // The send gate runs after encoding and admission. In particular,
@@ -1173,7 +1174,8 @@ mod tests {
         let authority = Authority {
             conversation: "child".into(),
             tools: BTreeSet::new(),
-            operations: Mutex::default(),
+            live: Mutex::default(),
+            identities: Mutex::new(identities::Identities::new().unwrap()),
             tickets: Mutex::default(),
             mcp_sources: vec![
                 ChildMcpSource {
@@ -1190,7 +1192,6 @@ mod tests {
                 },
             ],
             _plugin_packages: Vec::new(),
-            mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
         let open = McpRequest::Open {
@@ -1225,14 +1226,40 @@ mod tests {
             authority.mcp_physical_request(&close).unwrap().0.key(),
             physical.key()
         );
-        authority.retain_mcp_reply(&open, &McpReply::Opening);
-        authority.retain_mcp_reply(
-            &close,
-            &McpReply::Failed(rustx_execution_protocol::mcp::Failure::SettlementUnconfirmed),
-        );
-        assert!(authority.mcp_operations.lock().unwrap()[&key.operation].retained);
-        authority.retain_mcp_reply(&close, &McpReply::Closed);
-        assert!(!authority.mcp_operations.lock().unwrap()[&key.operation].retained);
+        let retained = || {
+            authority
+                .identities
+                .lock()
+                .unwrap()
+                .mcp(key.operation)
+                .unwrap()
+                .unwrap()
+                .retained
+        };
+        authority
+            .retain_mcp_reply(&open, &McpReply::Opening)
+            .unwrap();
+        authority
+            .retain_mcp_reply(
+                &close,
+                &McpReply::Failed(rustx_execution_protocol::mcp::Failure::SettlementUnconfirmed),
+            )
+            .unwrap();
+        assert!(retained());
+        authority
+            .retain_mcp_reply(&close, &McpReply::Closed)
+            .unwrap();
+        assert!(!retained());
+        for _ in 0..4097 {
+            let mut next = key.clone();
+            next.operation = OperationId::new();
+            assert!(
+                authority
+                    .mcp_physical_request(&open.clone().with_key(next))
+                    .unwrap()
+                    .1
+            );
+        }
         assert_eq!(
             authority.mcp_physical_request(&open).unwrap(),
             (physical.clone(), false)
@@ -1264,9 +1291,9 @@ mod tests {
         assert_ne!(physical.key(), other.key());
         let resources = base64::engine::general_purpose::STANDARD
             .encode(br#"{"jsonrpc":"2.0","id":3,"method":"resources/list"}"#);
-        let operations = authority.mcp_operations.lock().unwrap();
-        let a = operations[&key.operation].source;
-        let b = operations[&other_key.operation].source;
+        let operations = authority.identities.lock().unwrap();
+        let a = operations.mcp(key.operation).unwrap().unwrap().source;
+        let b = operations.mcp(other_key.operation).unwrap().unwrap().source;
         assert!(authority.permits_mcp_message(a, &message("inspect")));
         assert!(!authority.permits_mcp_message(a, &message("mutate")));
         assert!(!authority.permits_mcp_message(a, &resources));
@@ -1949,8 +1976,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let _ = proxy_join.join();
     }
 
-    #[test]
-    fn child_drain_uses_the_physical_output_and_capture_receipts() {
+    fn child_with_pending_output() -> (Authority, ProcessOperationKey) {
         let key = ProcessOperationKey {
             incarnation: ServerIncarnation::generate(),
             session: rustx_execution_protocol::SessionId::new("session"),
@@ -1961,27 +1987,41 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let authority = Authority {
             conversation: "child".into(),
             tools: BTreeSet::from(["bash".into()]),
-            operations: Mutex::new(BTreeMap::from([(
-                key.operation,
-                ChildOperation {
-                    key: key.clone(),
-                    physically_settled: false,
-                    journal_released: false,
-                    capture_disposed: false,
-                },
-            )])),
+            live: Mutex::default(),
+            identities: Mutex::new(identities::Identities::new().unwrap()),
             tickets: Mutex::default(),
             mcp_sources: Vec::new(),
             _plugin_packages: Vec::new(),
-            mcp_operations: Mutex::default(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
+        authority
+            .identities
+            .lock()
+            .unwrap()
+            .save_process(&ChildOperation {
+                key: key.clone(),
+                physically_settled: false,
+                journal_released: false,
+                capture_disposed: false,
+            })
+            .unwrap();
+        (authority, key)
+    }
+
+    #[test]
+    fn child_drain_uses_the_physical_output_and_capture_receipts() {
+        let (authority, key) = child_with_pending_output();
         let command = ClientRequest::Process;
         let receipt = ClientReply::Process;
         let output_released = receipt(ProcessReply::OutputReleased { key: key.clone() });
         let state = || {
-            let operations = authority.operations.lock().unwrap();
-            let operation = &operations[&key.operation];
+            let operation = authority
+                .identities
+                .lock()
+                .unwrap()
+                .process(key.operation)
+                .unwrap()
+                .unwrap();
             (operation.journal_released, operation.capture_disposed)
         };
         authority
@@ -2006,6 +2046,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                         truncated: true,
                         total: None,
                         output: BashCaptureState::Unavailable,
+                        text_seal: None,
                         started: true,
                         signal: None,
                     }),
@@ -2038,5 +2079,27 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             .unwrap();
         assert_eq!(state(), (true, true));
         assert!(authority.owns_process(&key));
+        let identities = authority.identities.lock().unwrap();
+        let pending = std::cell::Cell::new(0);
+        let count_pending = || {
+            pending.set(0);
+            identities
+                .release(
+                    |operation| {
+                        assert_eq!(operation.key, key);
+                        pending.set(pending.get() + 1);
+                        Ok(())
+                    },
+                    |_| panic!("no MCP operations"),
+                )
+                .unwrap();
+            pending.get()
+        };
+        assert_eq!(count_pending(), 1);
+        let mut operation = identities.process(key.operation).unwrap().unwrap();
+        operation.physically_settled = true;
+        identities.save_process(&operation).unwrap();
+        assert_eq!(count_pending(), 0);
+        assert!(identities.process(key.operation).unwrap().is_some());
     }
 }

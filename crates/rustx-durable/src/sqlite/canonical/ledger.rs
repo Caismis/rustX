@@ -98,22 +98,47 @@ pub fn load_head(
     materialize_head(connection, ledger, checkpoint)
 }
 
-pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
+fn visit_suffix(
+    connection: &Connection,
+    mut after: i64,
+    ledger: i64,
+    mut visit: impl FnMut(&str) -> Result<(), ConversationStoreError>,
+) -> Result<(), ConversationStoreError> {
+    let mut statement = connection.prepare_cached("SELECT message_ordinal, CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 64").map_err(|e| storage(e.to_string()))?;
+    while after < ledger {
+        let previous = after;
+        let mut rows = statement
+            .query(params![after, ledger])
+            .map_err(|e| storage(e.to_string()))?;
+        while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
+            after = row.get(0).map_err(|e| storage(e.to_string()))?;
+            let value = row.get_ref(1).map_err(|e| storage(e.to_string()))?;
+            if value == rusqlite::types::ValueRef::Null {
+                return Err(crate::context_resources::bound(
+                    "canonical identity record exceeds bound",
+                ));
+            }
+            visit(value.as_str().map_err(|e| storage(e.to_string()))?)?;
+        }
+        if after <= previous {
+            return Err(ConversationStoreError::InvalidReference(
+                "missing canonical frontier".into(),
+            ));
+        }
+    }
+    Ok(())
+}
 
-pub fn materialize_head(
+pub(super) fn visit_active(
     connection: &Connection,
     ledger: i64,
-    checkpoint: Option<crate::projection::ProjectionCheckpoint>,
-) -> Result<DurableConversationHead, ConversationStoreError> {
+    checkpoint: Option<&crate::projection::ProjectionCheckpoint>,
+    mut visit: impl FnMut(&str) -> Result<(), ConversationStoreError>,
+) -> Result<(), ConversationStoreError> {
     use rustx_types::context::checkpoint::CheckpointMessage;
-    #[cfg(any(test, feature = "test-hooks"))]
-    HEAD_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
-    let mut ids = Vec::new();
-    let mut seen = BTreeSet::new();
-    let base = checkpoint
-        .as_ref()
-        .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
-    if let Some(checkpoint) = &checkpoint {
+    let mut base = 0;
+    if let Some(checkpoint) = checkpoint {
+        base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
         for item in &checkpoint.candidate.items {
             if let CheckpointMessage::Original(reference) = &item.message {
                 if !ledger_message_exists(connection, &reference.message_id)? {
@@ -121,33 +146,61 @@ pub fn materialize_head(
                         "missing checkpoint Original dependency".into(),
                     ));
                 }
-                if seen.insert(reference.message_id.clone()) {
-                    ids.push(reference.message_id.clone());
-                }
+                visit(reference.message_id.as_str())?;
             }
         }
     }
-    let mut statement = connection
-        .prepare_cached(CANONICAL_SUFFIX_IDS)
-        .map_err(|e| storage(e.to_string()))?;
-    let rows = statement
-        .query_map(params![seq_to_i64(base)?, ledger], |row| {
-            row.get::<_, Option<String>>(0)
-        })
-        .map_err(|e| storage(e.to_string()))?;
-    for row in rows {
-        if ids.len() >= 8192 {
-            return Err(crate::context_resources::bound(
-                "canonical working set exceeds bounded projection size",
-            ));
+    visit_suffix(connection, base, ledger, visit)
+}
+
+pub(in crate::sqlite) fn active_owner(
+    connection: &Connection,
+    owner: &MessageId,
+) -> Result<bool, ConversationStoreError> {
+    use rustx_types::context::checkpoint::CheckpointMessage;
+    let (ledger, checkpoint) = head_frontier(connection)?;
+    let mut base = 0;
+    if let Some(checkpoint) = checkpoint {
+        if checkpoint.candidate.items.iter().any(|item| matches!(&item.message, CheckpointMessage::Original(reference) if &reference.message_id == owner)) {
+            return ledger_message_exists(connection, owner);
         }
-        let id = MessageId::new(row.map_err(|e| storage(e.to_string()))?.ok_or_else(|| {
-            crate::context_resources::bound("canonical identity record exceeds bound")
-        })?);
+        base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
+    }
+    connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1 AND message_ordinal>?2 AND message_ordinal<=?3)", params![owner.as_str(), base, ledger], |row| row.get(0)).map_err(|error| storage(error.to_string()))
+}
+
+pub(in crate::sqlite) fn validate_checkpoint_head(
+    connection: &Connection,
+    ledger: i64,
+    checkpoint: &crate::projection::ProjectionCheckpoint,
+) -> Result<(), ConversationStoreError> {
+    visit_active(connection, ledger, Some(checkpoint), |_| Ok(()))
+}
+
+fn materialize_head(
+    connection: &Connection,
+    ledger: i64,
+    checkpoint: Option<crate::projection::ProjectionCheckpoint>,
+) -> Result<DurableConversationHead, ConversationStoreError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    HEAD_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
+    let mut ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut remaining = crate::context_resources::ResourceLimits::default().total_bytes;
+    visit_active(connection, ledger, checkpoint.as_ref(), |value| {
+        let id = MessageId::new(value);
         if seen.insert(id.clone()) {
+            remaining = remaining
+                .checked_sub(2 * (value.len() + std::mem::size_of::<MessageId>()))
+                .ok_or_else(|| {
+                    crate::context_resources::bound(
+                        "canonical identity materialization exceeds byte budget",
+                    )
+                })?;
             ids.push(id);
         }
-    }
+        Ok(())
+    })?;
     Ok(DurableConversationHead {
         revision: SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?),
         compaction_generation: checkpoint
@@ -172,11 +225,12 @@ pub fn append_head(
     connection: &Connection,
 ) -> Result<(SurfaceRevision, u64), ConversationStoreError> {
     let (ledger, checkpoint) = head_frontier(connection)?;
-    if checkpoint.is_some() {
-        // Original dependencies, duplicate suppression and suffix bounds retain
-        // exactly the same checkpoint validation as full historical readers.
-        let head = materialize_head(connection, ledger, checkpoint)?;
-        return Ok((head.revision, head.compaction_generation));
+    if let Some(checkpoint) = checkpoint {
+        validate_checkpoint_head(connection, ledger, &checkpoint)?;
+        return Ok((
+            SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?),
+            checkpoint.activation.activation.0,
+        ));
     }
     let count = validate_append_identities(connection, ledger, false)?;
     record_identity_frontier(connection, ledger, count)?;
@@ -187,14 +241,17 @@ pub fn append_head(
 }
 
 /// Read-only validation of the same head an append would use.
-pub fn validate_head(connection: &Connection) -> Result<(), ConversationStoreError> {
+pub fn validate_head(connection: &Connection) -> Result<SurfaceRevision, ConversationStoreError> {
     let (ledger, checkpoint) = head_frontier(connection)?;
-    if checkpoint.is_some() {
-        materialize_head(connection, ledger, checkpoint)?;
+    if let Some(checkpoint) = checkpoint {
+        validate_checkpoint_head(connection, ledger, &checkpoint)?;
     } else {
         validate_append_identities(connection, ledger, false)?;
     }
-    Ok(())
+    Ok(SurfaceRevision::new(nonnegative(
+        ledger,
+        "canonical frontier",
+    )?))
 }
 
 /// Records that every identity through `ledger` was validated, inside the
@@ -249,32 +306,12 @@ pub fn validate_append_identities(
     }
     let mut count =
         usize::try_from(validated).map_err(|_| storage("negative canonical identity count"))?;
-    if count > 8192 {
-        return Err(crate::context_resources::bound(
-            "canonical working set exceeds bounded projection size",
-        ));
-    }
-    let mut statement = connection
-        .prepare_cached(CANONICAL_SUFFIX_IDS)
-        .map_err(|e| storage(e.to_string()))?;
-    let mut rows = statement
-        .query(params![through, ledger])
-        .map_err(|e| storage(e.to_string()))?;
-    while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-        if count >= 8192 {
-            return Err(crate::context_resources::bound(
-                "canonical working set exceeds bounded projection size",
-            ));
-        }
-        let value = row.get_ref(0).map_err(|e| storage(e.to_string()))?;
-        if value == rusqlite::types::ValueRef::Null {
-            return Err(crate::context_resources::bound(
-                "canonical identity record exceeds bound",
-            ));
-        }
-        value.as_str().map_err(|e| storage(e.to_string()))?;
-        count += 1;
-    }
+    visit_suffix(connection, through, ledger, |_| {
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| storage("canonical identity count"))?;
+        Ok(())
+    })?;
     Ok(count)
 }
 

@@ -11,7 +11,7 @@ import { modelSelectCss } from './modelSelectCss';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 import { Popover, PopoverPopup } from '@/components/ui/popover';
 
-export interface ModelChoice { id: string; profiles: { id: string; label: string }[]; defaultProfile?: string }
+export interface ModelChoice { id: string; profiles: { id: string; label: string }[]; defaultProfile?: string; nextProfiles?: () => Promise<void> }
 /** Exact native configuration intent. Choosing the current Model keeps its
  * pinned Profile; following its default clears only that pin. */
 export type ModelSelectionIntent =
@@ -20,7 +20,7 @@ export type ModelSelectionIntent =
  | { kind: 'model-default'; model: string };
 type Translate = ReturnType<typeof useTranslation>;
 export function profileUnavailable(choice: ModelChoice, profile?: string) {
- return profile !== undefined && !choice.profiles.some(item => item.id === profile);
+ return !choice.nextProfiles && profile !== undefined && !choice.profiles.some(item => item.id === profile);
 }
 export function offersModelDefault(choice: ModelChoice, current?: string, profile?: string) {
  return choice.profiles.length > 0 || choice.id === current && profileUnavailable(choice, profile);
@@ -169,7 +169,7 @@ export function ModelSelect({ choices, current, profile, effectiveProfile, disab
    onKeyDownCapture={event => { if (event.key === 'Escape' && pane !== 'root' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); back(); } }}>
    {pane === 'root' && <>
     <button type="button" role="menuitem" aria-label={tx('agent:model-select.model')} data-pane="model" className={modelSelectCss.cell} onClick={() => drill('model')}><span className={modelSelectCss.cellLabel}>{tx('agent:model-select.model')}</span><span className={modelSelectCss.cellValue}>{current}</span><IconChevronRightOutline14 className={modelSelectCss.cellChevron}/></button>
-    {!!efforts.length && <button type="button" role="menuitem" aria-label={tx('agent:model-select.effort')} data-pane="effort" className={modelSelectCss.cell} onClick={() => drill('effort')}><span className={modelSelectCss.cellLabel}>{tx('agent:model-select.effort')}</span><span className={modelSelectCss.cellValue}>{effortLabel ?? modelDefaultLabel(tx, selected!)}</span><IconChevronRightOutline14 className={modelSelectCss.cellChevron}/></button>}
+    {(!!efforts.length || selected?.nextProfiles) && <button type="button" role="menuitem" aria-label={tx('agent:model-select.effort')} data-pane="effort" className={modelSelectCss.cell} onClick={() => drill('effort')}><span className={modelSelectCss.cellLabel}>{tx('agent:model-select.effort')}</span><span className={modelSelectCss.cellValue}>{effortLabel ?? modelDefaultLabel(tx, selected!)}</span><IconChevronRightOutline14 className={modelSelectCss.cellChevron}/></button>}
    </>}
    {pane === 'model' && <>
     {showSearch && <div className={modelSelectCss.searchRow}><div className={clsx(modelSelectCss.search, query && modelSelectCss.searchWithQuery)}><TextInput unstyled ref={search} role="searchbox" type="text" aria-label={tx('agent:model-picker.search')} placeholder={tx('agent:model-picker.search')} aria-controls={`${id}-models`} aria-activedescendant={activeIndex < 0 ? undefined : `${id}-model-${activeIndex}`} value={query} readOnly={busy} onChange={event => { setQuery(event.target.value); setHighlight(0); }}/></div>{query && <button type="button" className={modelSelectCss.searchClear} aria-label={tx('agent:model-picker.clear-search')} disabled={busy} onClick={() => { setQuery(''); setHighlight(0); search.current?.focus(); }}><IconCloseFill14/></button>}</div>}
@@ -186,6 +186,7 @@ export function ModelSelect({ choices, current, profile, effectiveProfile, disab
     {!loading && !visibleModels.length && <div className={modelSelectCss.empty} role="status">{tx('agent:model-picker.empty')}</div>}
     {nextPage && <button type="button" className={modelSelectCss.option} disabled={loading || busy} onClick={() => void nextPage()}>{tx('common:activity.show-more')}</button>}
    </>}
+   {pane === 'effort' && selected?.nextProfiles && <button type="button" role="menuitem" className={modelSelectCss.option} disabled={loading || busy} onClick={() => void selected.nextProfiles!()}>{tx('common:activity.show-more')}</button>}
    {pane === 'effort' && efforts.map(row => <button type="button" role="menuitemradio" aria-checked={effortChecked(row)} key={row.key} className={modelSelectCss.option} disabled={disabled || loading || busy} onClick={() => void submit(row.intent)}><span className={modelSelectCss.optionCopy}><span className={modelSelectCss.modelName}>{row.label}</span></span><span className={modelSelectCss.check}>{pendingRow(row.intent) ? <StateDot state="ongoing"/> : effortChecked(row) && <IconCheckOutline16/>}</span></button>)}
    {status}
    {error && lastAction.current === 'select' && !busy && <button type="button" className={modelSelectCss.option} disabled={disabled} onClick={() => { lastAction.current = 'load'; load(true); }}>{tx('agent:agent-controls.reread-models')}</button>}

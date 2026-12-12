@@ -10,8 +10,11 @@ fn legacy_materialize(snapshot: &MediaSnapshot, messages: &mut [ModelInputMessag
     snapshot.uploads.apply(messages).unwrap();
     count_copy(messages);
     let uploaded = messages.to_vec();
-    if let Some(enabled) = snapshot.enabled {
-        crate::model::images::project(messages, enabled);
+    if let Some(budget) = snapshot.budget {
+        crate::model::images::resolve_and_project(messages, budget, |id| {
+            Ok(snapshot.images[id].as_bytes().to_vec())
+        })
+        .unwrap();
     }
     if let Some(scope) = &snapshot.conversation {
         for ((current, before), uploaded) in messages.iter_mut().zip(&original).zip(&uploaded) {
@@ -123,7 +126,7 @@ fn selected_media_noop_does_not_copy_or_rehash_unchanged_canonical_and_derived_b
     });
     let selected = SelectedInputManifest::from_messages(&scope, &input);
     let snapshot = MediaSnapshot {
-        enabled: Some(true),
+        budget: Some(ImageRequestBudget::default()),
         conversation: Some(scope),
         ..Default::default()
     };
@@ -185,7 +188,14 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
                 crate::model::images::FrozenImage::new(png()).unwrap(),
             )]
             .into(),
-            enabled: Some(enabled),
+            budget: Some(if enabled {
+                ImageRequestBudget {
+                    max_images: 13,
+                    ..Default::default()
+                }
+            } else {
+                ImageRequestBudget::TEXT_ONLY
+            }),
             conversation: Some(scope.clone()),
         };
         let mut expected = original.clone();
@@ -275,10 +285,10 @@ fn legacy_resource_ids(
         snapshot.validate_render_budget(input)?;
         let mut rendered = input.to_vec();
         snapshot.uploads.apply(&mut rendered)?;
-        if let Some(enabled) = snapshot.enabled {
-            crate::model::images::project(&mut rendered, enabled);
+        if let Some(budget) = snapshot.budget {
+            crate::model::images::resolve_and_project(&mut rendered, budget, |_| Ok(png()))?;
         }
-        if snapshot.enabled.is_some() {
+        if snapshot.budget.is_some() {
             ids.extend(image_ids(&rendered));
         }
     }
@@ -308,6 +318,50 @@ fn tool_image(index: usize, id: &ArtifactId) -> ModelInputMessage {
 }
 
 #[test]
+fn measured_boundary_replays_without_reading_older_sources_or_dispatching_its_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactStore::new(ConversationId::generate(), directory.path()).unwrap();
+    let bytes = png();
+    let boundary = artifacts.put_bounded(&bytes).unwrap();
+    let selected = artifacts.put_bounded(&bytes).unwrap();
+    let history = vec![
+        user(0, vec![image(ArtifactId::new("missing-older"))]),
+        user(1, vec![image(boundary.clone())]),
+        tool_image(2, &selected),
+    ];
+    let budget = ImageRequestBudget {
+        max_base64_bytes: 2 * bytes.len().div_ceil(3) * 4 - 1,
+        ..Default::default()
+    };
+    take_work();
+    let snapshot = MediaSnapshot::capture(
+        None,
+        &history,
+        &history,
+        Some(&artifacts),
+        Some(budget),
+        None,
+        &CancellationSignal::new(),
+    )
+    .unwrap();
+    assert_eq!(take_work().reads, 2);
+    assert!(snapshot.images.contains_key(&boundary));
+    for start in 0..history.len() {
+        let mut input = history[start..].to_vec();
+        snapshot.materialize(&mut input).unwrap();
+        let bindings = snapshot.selected_images(&input).unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[&selected].as_bytes(), bytes);
+        let rendered = serde_json::to_string(&input).unwrap();
+        assert_eq!(
+            rendered.matches("image base64 byte budget").count(),
+            2 - start
+        );
+    }
+    assert_eq!(take_work().reads, 0);
+}
+
+#[test]
 fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_errors() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = ArtifactStore::new(ConversationId::generate(), directory.path()).unwrap();
@@ -330,10 +384,17 @@ fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_er
     };
     let signal = CancellationSignal::new();
     let manifest = SelectedInputManifest::from_messages(artifacts.conversation_id(), &historical);
-    for enabled in [None, Some(false), Some(true)] {
+    for budget in [
+        None,
+        Some(ImageRequestBudget::TEXT_ONLY),
+        Some(ImageRequestBudget {
+            max_images: 17,
+            ..Default::default()
+        }),
+    ] {
         let oracle = MediaSnapshot {
             uploads: uploads.resolve(&complete).unwrap(),
-            enabled,
+            budget,
             conversation: Some(artifacts.conversation_id().clone()),
             ..Default::default()
         };
@@ -343,7 +404,7 @@ fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_er
             &manifest.messages(),
             &complete,
             Some(&artifacts),
-            enabled,
+            budget,
             Some(&uploads),
             &signal,
         )
@@ -362,7 +423,7 @@ fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_er
     }
     complete.push(user(100, vec![image(corrupt.clone())]));
     let oracle = MediaSnapshot {
-        enabled: Some(true),
+        budget: Some(ImageRequestBudget::default()),
         ..Default::default()
     };
     assert!(
@@ -375,7 +436,7 @@ fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_er
             &manifest.messages(),
             &complete,
             Some(&artifacts),
-            Some(true),
+            Some(ImageRequestBudget::default()),
             Some(&uploads),
             &signal
         )
@@ -390,7 +451,7 @@ fn borrowed_resource_capture_equals_rendered_oracle_for_occurrences_views_and_er
             &manifest.messages(),
             &complete,
             Some(&artifacts),
-            Some(true),
+            Some(ImageRequestBudget::default()),
             Some(&uploads),
             &cancelled
         )

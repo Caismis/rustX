@@ -363,17 +363,12 @@ fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
         .unwrap();
         let destination = SqliteConversationStore::in_memory(id).unwrap();
         destination.initialize_lineage(&seed).unwrap();
+        let head = destination.projection_head().unwrap().unwrap();
         assert_eq!(
-            destination
-                .projection_head()
-                .unwrap()
-                .unwrap()
-                .activation
-                .activation
-                .0,
-            expected,
+            head.activation.activation.0, expected,
             "boundary {boundary} {side:?}"
         );
+        assert!(head.candidate.read_cut.ledger <= head.activation.ledger);
         destination.projected_history().unwrap();
     }
 }

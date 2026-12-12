@@ -8,8 +8,8 @@ Background jobs covers observing a long-running execution or promoted background
 
 ## Sub-features
 
-- `jobs-running-observe`: observe an in-flight Attempt (`A is running.`) or promoted background Bash job (`[data-jobs-running]`, `[data-session-panel-section="background-jobs"] [data-job-id]`).
-- `jobs-user-stop`: click `button[name="Stop"]` during an active Attempt and verify the Turn settles as terminal `Stopped` (`[data-turn-process]` disabled and open, `[data-chat-running]` gone, composer returns to `Send`).
+- `jobs-running-observe`: observe an in-flight Attempt (`A is running.`) or promoted background Bash job (`[data-jobs-running]` while collapsed, `[data-session-panel-section="background-jobs"] [data-job-state="running"]` while open).
+- `jobs-user-stop`: click `getByRole('button', { name: 'Stop', exact: true })` during an active Attempt and verify the Turn settles as terminal `Stopped` (`[data-turn-process]` disabled and open, `[data-chat-running]` gone, composer returns to `Send`).
 - `jobs-disconnect-reconnect`: disconnect via `Settings -> Advanced -> Connection -> Disconnect` (or reload the page) while work runs on the server, reconnect, and verify observation reattaches to the same running Session/Job without duplicating prompts or cancelling it.
 - `jobs-terminal-settlement`: release the provider gate (or let the background job finish) and confirm the settled output appears once.
 
@@ -29,9 +29,9 @@ Preconditions:
 - `scripts/doctor.ts` exits `0`.
 
 - **Start long-running work.** Send `Long action in A` (`web_console_dogfood`) and await the provider gate `GET <providerControl>/observations/await?kind=gate_reached&name=finish-a&timeoutMs=30000`. Verify `A is running.` is visible while the Attempt remains active.
-- **Disconnect and reconnect to resume observation.** Open `Settings -> Advanced -> Connection`, click `Disconnect` (verify `button[data-phase="disconnected"]`), click `Reconnect` (verify `.connection-status` reads `Connected`), return `Home`, and confirm `A is running.` is still observed with zero duplicate user turns.
+- **Disconnect and reconnect to resume observation.** Open `Settings -> Advanced -> Connection`, click `Disconnect` (verify `[data-connection="disconnected"]`), connect again (verify `.connection-status` reads `Connected`), return `Home`, and confirm `A is running.` is still observed with zero duplicate user turns.
 - **Release gate and verify single settlement.** `POST <providerControl>/gates/finish-a/release`. Verify `A is running. A finished.` settles exactly once and `providerControl/requests` shows no replayed request.
-- **Verify explicit user Stop (`web_stop`).** Send `Stop during text`, await gate `stop-text`, click `button[name="Stop"]`, release `stop-text`, and assert `[data-turn-process]` displays disabled `Stopped`, `[data-assistant-stopped]` is visible, `[data-turn-tail]` is absent, and `[data-chat-running]` count is `0`. Confirm sending a follow-up starts a *new* Attempt rather than continuing the cancelled one.
+- **Verify explicit user Stop (`web_stop`).** Send `Stop during text`, await gate `stop-text`, click `getByRole('button', { name: 'Stop', exact: true })`, release `stop-text`, and assert `[data-turn-process]` displays disabled `Stopped`, `[data-assistant-stopped]` is visible, `[data-turn-tail]` is absent, and `[data-chat-running]` count is `0`. Confirm sending a follow-up starts a *new* Attempt rather than continuing the cancelled one.
 - **Proof.** Capture screenshots during running state, after reconnect, after settlement, and after explicit Stop, plus `provider-report.json`.
 
 ## Gotchas

@@ -41,6 +41,90 @@ fn sibling_graph() -> WorkflowDefinition {
     }
 }
 #[test]
+fn owner_can_raise_graph_capacity_without_raising_run_costs() {
+    let mut graph = sibling_graph();
+    graph.block.nodes.retain(|id, _| id == "start");
+    graph.block.edges.clear();
+    for i in 0..256 {
+        let id = format!("end_{i}");
+        graph.block.edges.push(edge("start", &id));
+        graph.block.nodes.insert(id, empty_return());
+    }
+    assert!(matches!(
+        compile_test(graph.clone()).unwrap_err().cause(),
+        WorkflowCompileError::Capacity(_)
+    ));
+    let mut policy = WorkflowPolicy::default();
+    policy.compile.nodes = 257;
+    policy.run.steps = 7;
+    assert!(authoring::analyze(&graph, None, &BTreeSet::new()).is_err());
+    authoring::analyze_with_policy(&graph, None, &BTreeSet::new(), policy.compile).unwrap();
+    let program = WorkflowProgram::compile_with_policy(
+        WorkflowId::parse("test_workflow").unwrap(),
+        graph,
+        policy,
+    )
+    .unwrap();
+    assert_eq!(program.inspect().policy_source, "frozen_deployment_policy");
+    assert_eq!(program.inspect().caps["nodes"], 257);
+    assert_eq!(program.inspect().conservative_steps, 7);
+}
+
+#[test]
+fn proof_capacity_is_independent_of_graph_size_and_source_cannot_set_policy() {
+    let mut policy = WorkflowPolicy::default();
+    policy.compile.activation_nodes = 2;
+    let id = WorkflowId::parse("test_workflow").unwrap();
+    let error =
+        WorkflowProgram::compile_with_policy(id.clone(), sibling_graph(), policy).unwrap_err();
+    assert!(matches!(error.cause(), WorkflowCompileError::Capacity(_)));
+    let mut source = serde_json::to_value(sibling_graph()).unwrap();
+    source["policy"] = json!(WorkflowPolicy::default());
+    assert!(serde_json::from_value::<WorkflowDefinition>(source).is_err());
+    let mut policy = WorkflowPolicy::default();
+    policy.run.parallel = 0;
+    assert!(WorkflowProgram::compile_with_policy(id, sibling_graph(), policy).is_err());
+}
+
+#[test]
+fn frozen_policy_changes_identity_but_never_the_source_document() {
+    let id = WorkflowId::parse("test_workflow").unwrap();
+    let compile = |policy| {
+        WorkflowProgram::compile_document_with_policy(
+            id.clone(),
+            "same-revision",
+            sibling_graph().into(),
+            policy,
+        )
+        .unwrap()
+    };
+    let mut policy = WorkflowPolicy::default();
+    let first = compile(policy);
+    policy.run.agent_runs += 1;
+    let second = compile(policy);
+    assert_ne!(first.tool_identity(), second.tool_identity());
+    assert_eq!(first.policy(), WorkflowPolicy::default());
+    assert_eq!(second.policy(), policy);
+    let catalog = WorkflowCatalog::new([second.clone()]).unwrap();
+    assert_eq!(catalog.deployment_policy(), policy);
+    assert!(matches!(
+        WorkflowCatalog::with_policy([second.clone()], first.policy()),
+        Err(WorkflowCatalogError::InconsistentPolicy)
+    ));
+    let encode = crate::runtime::workflow::snapshot::encode_snapshot_document;
+    let (source, _, digest) = encode(first.run_snapshot()).unwrap();
+    let (same, _, changed) = encode(second.run_snapshot()).unwrap();
+    assert_eq!(source, same);
+    assert_ne!(digest, changed);
+    let mut restored: WorkflowRunDefinitionSnapshot =
+        serde_json::from_slice(&serde_json::to_vec(second.run_snapshot().as_ref()).unwrap())
+            .unwrap();
+    assert_eq!(restored.policy, policy);
+    restored.policy.run.parallel += 1;
+    assert!(encode(&restored).is_err());
+}
+
+#[test]
 fn real_start_and_every_port_allow_distinct_targets_but_never_duplicate_edges() {
     let mut definition = sibling_graph();
     definition.block.nodes.insert("also".into(), empty_return());
@@ -120,9 +204,18 @@ async fn joins_wait_for_selected_paths_run_once_and_skip_inactive_returns() {
     let runtime = workflow_runtime(&plane);
     let context = workflow_test_context(&plane);
     let (_, cancellation) = workflow_cancellation();
+    let mut policy = WorkflowPolicy::default();
+    // Five authored nodes, but only four will ever be admitted on this path.
+    policy.run.steps = 4;
+    let program = WorkflowProgram::compile_with_policy(
+        WorkflowId::parse("test_workflow").unwrap(),
+        sibling_graph(),
+        policy,
+    )
+    .unwrap();
     let result = runtime
         .run_test_foreground(
-            Arc::new(compile_test(sibling_graph()).unwrap()),
+            Arc::new(program),
             ToolCallId::new("graph-join"),
             context,
             json!({}),
@@ -132,6 +225,8 @@ async fn joins_wait_for_selected_paths_run_once_and_skip_inactive_returns() {
         .unwrap();
     assert_eq!(result, json!({}));
     let snapshot = runtime.read_model.snapshot();
+    assert_eq!(snapshot.runs[0].steps_consumed, 4);
+    assert_eq!(snapshot.runs[0].steps_max, 4);
     let rows = &snapshot.runs[0].instances;
     assert_eq!(
         rows.iter()

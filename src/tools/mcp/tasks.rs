@@ -360,18 +360,29 @@ impl RemoteTask {
                 "the MCP task reports status \"input_required\" and carries no input requests",
             ));
         }
-        let outstanding: InputRequests = requests
+        // An entire round must fit before it can become a questionnaire.
+        // A stale key consumes no new slot, even at the lifetime limit.
+        let fresh = requests
             .iter()
-            .filter(|(key, _)| !self.answered.contains(*key))
-            .map(|(key, request)| (key.clone(), request.clone()))
-            .collect();
-        if outstanding.is_empty() {
+            .filter(|(key, _)| !self.answered.contains(*key));
+        let count = fresh.clone().count();
+        let total = self.answered.len() + count;
+        if total > MCP_TASK_MAX_ANSWERED_REQUESTS {
+            return Err(McpTaskViolation::new(format!(
+                "the MCP task asked for {total} distinct input requests, above the \
+                 {MCP_TASK_MAX_ANSWERED_REQUESTS} rustX bound"
+            )));
+        }
+        if count == 0 {
             // Every key was already answered through `tasks/update`. The
             // acknowledgement is eventually consistent, so this is the
             // server's stale view of work rustX has done: keep polling, ask
             // nobody, and send nothing.
             return Ok(RemoteTaskObservation::Working);
         }
+        let outstanding = fresh
+            .map(|(key, request)| (key.clone(), request.clone()))
+            .collect();
         Ok(RemoteTaskObservation::InputRequired(Box::new(outstanding)))
     }
 
@@ -382,26 +393,9 @@ impl RemoteTask {
     /// a second answer to a key rustX already sent would be a duplicate
     /// human interaction and a duplicate protocol effect, and neither is
     /// recoverable by retrying.
-    ///
-    /// # Errors
-    ///
-    /// Returns a bounded diagnostic when the task has asked for more distinct
-    /// input requests than rustX will retain.
-    pub(super) fn record_answered<'a>(
-        &mut self,
-        keys: impl IntoIterator<Item = &'a str>,
-    ) -> Result<(), McpTaskViolation> {
-        for key in keys {
-            self.answered.insert(key.to_owned());
-        }
-        if self.answered.len() > MCP_TASK_MAX_ANSWERED_REQUESTS {
-            return Err(McpTaskViolation::new(format!(
-                "the MCP task asked for {} distinct input requests, above the \
-                 {MCP_TASK_MAX_ANSWERED_REQUESTS} rustX bound",
-                self.answered.len()
-            )));
-        }
-        Ok(())
+    pub(super) fn record_answered(&mut self, admitted: &InputRequests) {
+        self.answered.extend(admitted.keys().cloned());
+        debug_assert!(self.answered.len() <= MCP_TASK_MAX_ANSWERED_REQUESTS);
     }
 
     /// How many distinct input requests this task has been answered for.
@@ -579,7 +573,7 @@ mod tests {
             .expect("an outstanding ask"),
             RemoteTaskObservation::InputRequired(_)
         ));
-        task.record_answered(["a"]).expect("one answered key");
+        task.record_answered(&requests(serde_json::json!({"a": elicitation("channel")})));
         // The stale repeat: the same key, after a successful update.
         assert!(matches!(
             task.observe(
@@ -595,7 +589,7 @@ mod tests {
     #[test]
     fn a_genuinely_new_key_alongside_an_answered_one_is_still_processed() {
         let mut task = RemoteTask::create(&seed("task-a")).expect("task");
-        task.record_answered(["a"]).expect("one answered key");
+        task.record_answered(&requests(serde_json::json!({"a": elicitation("channel")})));
         let payload = TaskPayload::InputRequired {
             input_requests: requests(serde_json::json!({
                 "a": elicitation("channel"),
@@ -688,13 +682,43 @@ mod tests {
     }
 
     #[test]
-    fn the_answered_key_set_is_bounded() {
+    fn an_over_budget_round_is_rejected_before_publication_without_consuming_keys() {
         let mut task = RemoteTask::create(&seed("task-a")).expect("task");
-        for index in 0..MCP_TASK_MAX_ANSWERED_REQUESTS {
-            task.record_answered([format!("key-{index}").as_str()])
-                .expect("within the bound");
-        }
-        assert!(task.record_answered(["one-too-many"]).is_err());
+        task.answered
+            .extend((0..29).map(|index| format!("key-{index}")));
+        let round = |start: usize, count: usize| {
+            requests(serde_json::Value::Object(
+                (start..start + count)
+                    .map(|index| (format!("key-{index}"), elicitation("channel")))
+                    .collect(),
+            ))
+        };
+        let error = task
+            .outstanding(&round(29, 4))
+            .expect_err("29 + 4 exceeds the lifetime limit");
+        assert!(error.diagnostic.contains("33 distinct input requests"));
+        assert_eq!(task.answered_count(), 29);
+        let RemoteTaskObservation::InputRequired(admitted) = task
+            .outstanding(&round(28, 4))
+            .expect("one stale key and three new keys")
+        else {
+            panic!("three outstanding requests")
+        };
+        assert_eq!(admitted.len(), 3);
+        assert_eq!(task.answered_count(), 29);
+        task.record_answered(&admitted);
+        assert_eq!(task.answered_count(), 32);
+        assert!(matches!(
+            task.outstanding(&round(28, 4)),
+            Ok(RemoteTaskObservation::Working)
+        ));
+        assert!(task.outstanding(&round(29, 4)).is_err());
+        assert_eq!(task.answered_count(), 32);
+
+        let mut other = RemoteTask::create(&seed("task-b")).expect("independent task");
+        other.record_answered(&round(0, 31));
+        assert!(other.outstanding(&round(31, 2)).is_err());
+        assert_eq!(other.answered_count(), 31);
     }
 
     #[test]

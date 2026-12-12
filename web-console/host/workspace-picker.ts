@@ -70,7 +70,7 @@ class WorkspaceConnection {
   call<T>(request: Request, signal: AbortSignal): Promise<T> {
     if (this.pending.size >= 32) return Promise.reject(new WorkspaceHostError('Workspace management is busy', 'busy'));
     const id = ++this.nextId;
-    const mutation = ['create-directory', 'register', 'remove', 'write-settings'].includes(request.operation);
+    const mutation = ['create-directory', 'register', 'remove', 'commit-settings'].includes(request.operation);
     return new Promise((resolve, reject) => {
       const finish = () => {
         this.pending.delete(id);

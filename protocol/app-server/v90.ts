@@ -147,6 +147,14 @@ export type Request1 =
       };
     }
   | {
+      method: 'fs/move';
+      params: {
+        sessionId: SessionId;
+        sourcePath: string;
+        destinationPath: string;
+      };
+    }
+  | {
       method: 'fs/copy';
       params: {
         sessionId: SessionId;
@@ -235,6 +243,10 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         call_id: AuxiliaryCallId;
+        /**
+         * Zero for inline results and the first temporary answer page.
+         */
+        page: number;
       };
     }
   | {
@@ -265,6 +277,7 @@ export type Request1 =
         target: AttachmentTarget;
         agent_id: AgentId;
         artifact_id: ArtifactId;
+        continuation?: ArtifactContinuation | null;
       };
     }
   | {
@@ -290,6 +303,18 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         artifact_id: ArtifactId;
+        continuation?: ArtifactContinuation | null;
+      };
+    }
+  | {
+      method: 'delivery/range';
+      params: {
+        target: AttachmentTarget;
+        agent_id?: AgentId | null;
+        locator: CanonicalContentLocator;
+        delivery_index: number;
+        offset: number;
+        length: number;
       };
     }
   | {
@@ -553,6 +578,8 @@ export type Request1 =
       method: 'job/list';
       params: {
         target: AttachmentTarget;
+        active_only?: boolean;
+        cursor?: string | null;
       };
     }
   | {
@@ -1058,6 +1085,7 @@ export type Request1 =
       method: 'conversation/changes';
       params: {
         target: AttachmentTarget;
+        offset: number;
         attempt_id: AttemptId;
       };
     }
@@ -1292,6 +1320,7 @@ export type Request1 =
   | {
       method: 'mcp/sourceRead';
       params: {
+        cursor?: string | null;
         target: SourceTarget;
         execution_session: SessionId;
       };
@@ -1535,7 +1564,17 @@ export type McpServerId = string;
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CatalogKind".
  */
-export type CatalogKind = 'tools' | 'resources' | 'templates';
+export type CatalogKind =
+  | ('tools' | 'resources' | 'templates')
+  | {
+      tools_page: ToolCatalogCursor;
+    }
+  | {
+      resources_page: ToolCatalogCursor;
+    }
+  | {
+      templates_page: ToolCatalogCursor;
+    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillContentKind".
@@ -2268,6 +2307,9 @@ export type WorkflowConsumerField =
     }
   | {
       kind: 'transform_input';
+    }
+  | {
+      kind: 'content_offset';
     }
   | {
       kind: 'list_filter_value';
@@ -3054,6 +3096,15 @@ export type MethodResult =
     }
   | {
       file: SessionFileReference;
+      version: string;
+      bytes: number;
+      offset: number;
+      eof: boolean;
+      data: string;
+      type: 'session_file_range';
+    }
+  | {
+      file: SessionFileReference;
       data: string;
       type: 'session_file_bytes';
     }
@@ -3084,7 +3135,12 @@ export type MethodResult =
     }
   | {
       data: string;
+      page?: ArtifactPage | null;
       type: 'artifact_bytes';
+    }
+  | {
+      download: ArchiveDownloadDescriptor;
+      type: 'artifact_download';
     }
   | {
       transfer: UploadDescriptor;
@@ -3167,6 +3223,10 @@ export type MethodResult =
       text: string;
       truncated: boolean;
       type: 'job_output';
+    }
+  | {
+      page: RuntimeClientJobPage;
+      type: 'job_page';
     }
   | {
       job_id: ToolExecutionId;
@@ -3406,7 +3466,7 @@ export type MethodResult =
   | {
       authority: WorkspaceCatalogAuthority;
       plugins?: ResourceDefinition[];
-      plugins_truncated?: boolean;
+      next_cursor?: string | null;
       source?: SourceView | null;
       type: 'mcp_source';
     }
@@ -3895,9 +3955,6 @@ export type ScheduleCommandResult =
       status: 'invalid';
     }
   | {
-      status: 'capacity';
-    }
-  | {
       status: 'mutation_budget_exhausted';
     };
 /**
@@ -3924,6 +3981,12 @@ export type ConsumerResult =
   | {
       text: string;
       kind: 'btw';
+    }
+  | {
+      text: string;
+      page: number;
+      pages: number;
+      kind: 'btw_page';
     }
   | {
       reason: ConsumerFailure;
@@ -5144,6 +5207,7 @@ export type WorkflowExecutionOutcome =
  * via the `definition` "WorkflowNodeKind".
  */
 export type WorkflowNodeKind =
+  | 'read_content'
   | 'template'
   | 'list'
   | 'aggregate'
@@ -7165,13 +7229,16 @@ export type CatalogStatus =
  * via the `definition` "McpProbeOutcome".
  */
 export type McpProbeOutcome =
-  | 'reachable'
-  | 'preparation_failed'
-  | 'connection_failed'
-  | 'list_failed'
-  | 'timed_out'
-  | 'cancelled'
-  | 'settlement_failed';
+  | (
+      | 'reachable'
+      | 'preparation_failed'
+      | 'connection_failed'
+      | 'list_failed'
+      | 'timed_out'
+      | 'cancelled'
+      | 'settlement_failed'
+    )
+  | 'incomplete';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ProcessPolicyImpact".
@@ -7562,7 +7629,6 @@ export type HostUploadRefusal =
   | 'expired'
   | 'unknown-tag'
   | 'reserved-tag'
-  | 'too-many-items'
   | 'total-too-large'
   | 'invalid-encoding'
   | 'digest-mismatch'
@@ -7773,6 +7839,12 @@ export type WorkflowNodeDefinition =
       type: 'start';
     }
   | {
+      source: WorkflowValue;
+      offset: WorkflowValue;
+      limit: number;
+      type: 'read_content';
+    }
+  | {
       variables: {
         [k: string]: WorkflowValue;
       };
@@ -7909,7 +7981,7 @@ export type WorkflowNodeDefinition =
           };
       is_parallel?: boolean;
       /**
-       * Rounds run at once in parallel mode.
+       * Requested maximum rounds, subject to the run policy and live working set.
        */
       parallel_nums?: number;
       error_handle_mode?: WorkflowIterationErrorMode;
@@ -10229,6 +10301,52 @@ export interface ProtocolTypes {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolCatalogCursor".
+ */
+export interface ToolCatalogCursor {
+  version: string;
+  offset: number;
+  /**
+   * @minItems 32
+   * @maxItems 32
+   */
+  domain: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number
+  ];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ExecParams".
  */
 export interface ExecParams {
@@ -10298,6 +10416,15 @@ export interface ClassificationSubmission {
 export interface BtwSubmission {
   correlation: CorrelationId;
   question: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ArtifactContinuation".
+ */
+export interface ArtifactContinuation {
+  version: string;
+  offset: string;
+  download_name?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11129,12 +11256,26 @@ export interface Model {
  * via the `definition` "Capabilities".
  */
 export interface Capabilities {
+  /**
+   * Per-request limits for this provider and model, after PNG conversion.
+   */
+  image_budget?: ImageRequestBudget | null;
   input_modalities: Modality[];
   output_modalities: Modality[];
   /**
    * Verified native JSON Schema enforcement; never inferred from a model name.
    */
   json_schema_output?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ImageRequestBudget".
+ */
+export interface ImageRequestBudget {
+  max_images?: number;
+  max_base64_bytes?: number;
+  max_pixels?: string;
+  max_tokens?: string;
 }
 /**
  * Opaque provider-native request parameters as a structured JSON object. Nested objects, arrays and null are preserved. Every number is exactly an IEEE 754 binary64 value (I-JSON); another, such as 9007199254740993, is refused. Runtime-protected wire keys are checked during model validation.
@@ -11569,9 +11710,7 @@ export interface HostUploadBeginParams {
    */
   success: boolean;
   /**
-   * The ordered item descriptors, at most [`MAX_ITEMS`].
-   *
-   * @maxItems 1024
+   * The ordered item descriptors.
    */
   items: HostUploadItem[];
 }
@@ -11710,8 +11849,6 @@ export interface HostUploadEndParams {
   success: boolean;
   /**
    * The item descriptors, which must equal the begin's.
-   *
-   * @maxItems 1024
    */
   items: HostUploadItem[];
   /**
@@ -12328,6 +12465,12 @@ export interface ScheduleRequestBudget {
  * via the `definition` "ChangesSummary".
  */
 export interface ChangesSummary {
+  /**
+   * Absolute index of the first file. Comparisons use offset + row.
+   */
+  offset: number;
+  previous_offset?: number | null;
+  next_offset?: number | null;
   files: ChangedFile[];
   total: number;
   added: number;
@@ -12489,6 +12632,15 @@ export interface ConversationReadCut1 {
    * Exact pending count at this cut, separate from transcript collection size.
    */
   pending_total: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ArtifactPage".
+ */
+export interface ArtifactPage {
+  version: string;
+  offset: string;
+  bytes: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -15230,6 +15382,84 @@ export interface ObservedTurn {
   response: string;
 }
 /**
+ * One newest-first Job page. Membership is fixed across continuations,
+ * while each row observes lifecycle and result at this page's read.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientJobPage".
+ */
+export interface RuntimeClientJobPage {
+  jobs: RuntimeClientJob[];
+  returned: number;
+  matched: string;
+  limit: number;
+  truncated: boolean;
+  next_cursor?: string | null;
+}
+/**
+ * The external background execution read model.
+ *
+ * Projected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the
+ * container shape belongs to the Runtime Client protocol while the
+ * lifecycle, progress, and result leaf types are stable runtime-owned
+ * value contracts. No internal task handles or process ids ever appear.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientJob".
+ */
+export interface RuntimeClientJob {
+  deferred_fields?: string[][];
+  /**
+   * Native Bash presentation, derived from the canonical invocation.
+   */
+  bash?: BashPresentation | null;
+  /**
+   * The detached runtime execution identity.
+   */
+  job_id: string;
+  /**
+   * The canonical tool identity.
+   */
+  tool_id?: ToolId | null;
+  /**
+   * The model-facing tool name.
+   */
+  tool_name: string;
+  /**
+   * The authoritative lifecycle state.
+   */
+  state:
+    | 'starting'
+    | 'running'
+    | 'cancelling'
+    | 'publishing_terminal'
+    | 'succeeded'
+    | 'failed'
+    | 'denied'
+    | 'cancelled'
+    | 'timed_out'
+    | 'outcome_unknown';
+  /**
+   * The latest bounded progress, when any was reported.
+   */
+  progress?: ToolProgress | null;
+  /**
+   * The bounded terminal result, when terminal.
+   */
+  result?: ToolExecutionResult | null;
+}
+/**
+ * Presentation metadata derived from canonical native Bash arguments.
+ * Command remains the authoritative execution fact.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BashPresentation".
+ */
+export interface BashPresentation {
+  command: string;
+  description?: string | null;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "RuntimeClientCheckpoint".
  */
@@ -16130,6 +16360,10 @@ export interface ModelInvocationView {
  */
 export interface ModelCapabilities {
   /**
+   * Request-only limits declared by this provider/model binding.
+   */
+  imageBudget?: ImageRequestBudget | null;
+  /**
    * The accepted input modalities.
    */
   inputModalities: Modality[];
@@ -16148,6 +16382,10 @@ export interface ModelCapabilities {
  * explain why an effective capability is absent.
  */
 export interface ModelCapabilities1 {
+  /**
+   * Request-only limits declared by this provider/model binding.
+   */
+  imageBudget?: ImageRequestBudget | null;
   /**
    * The accepted input modalities.
    */
@@ -16633,101 +16871,6 @@ export interface QuestionnaireSpecification2 {
    * One to four related blocking questions.
    */
   questions: QuestionSpecification[];
-}
-/**
- * The external background execution read model.
- *
- * Projected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the
- * container shape belongs to the Runtime Client protocol while the
- * lifecycle, progress, and result leaf types are stable runtime-owned
- * value contracts. No internal task handles or process ids ever appear.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientJob".
- */
-export interface RuntimeClientJob {
-  deferred_fields?: string[][];
-  /**
-   * Native Bash presentation, derived from the canonical invocation.
-   */
-  bash?: BashPresentation | null;
-  /**
-   * The detached runtime execution identity.
-   */
-  job_id: string;
-  /**
-   * The canonical tool identity.
-   */
-  tool_id?: ToolId | null;
-  /**
-   * The model-facing tool name.
-   */
-  tool_name: string;
-  /**
-   * The public lifecycle of one background execution.
-   *
-   * Terminal states are absorbing. The allowed public transitions are:
-   *
-   * ```text
-   * Starting  → Running
-   * Starting  → Cancelling
-   * Starting  → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * Running   → Cancelling
-   * Running   → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * Starting / Running / Cancelling → PublishingTerminal
-   * Cancelling → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * PublishingTerminal → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * ```
-   *
-   * The terminal vocabulary claims only facts the executor proved: `Failed`
-   * is a *known* failure, `Denied` is policy/approval refusal (not `Failed`),
-   * `TimedOut` is a proven deadline settlement, and
-   * `OutcomeUnknown` means the executor could not prove the external outcome
-   * at all. A terminal lifecycle never claims a stronger external outcome
-   * than the canonical `ToolExecutionStatus` of the stored result proves —
-   * in particular an unknown outcome is never labelled `Failed`, and a
-   * cancellation request that could not be confirmed physically never
-   * becomes `Cancelled`.
-   *
-   * [`BackgroundLifecycle::PublishingTerminal`] is the honest non-terminal
-   * state in which the executor has returned its terminal candidate and the
-   * registry now owns durable terminal publication; it is never `Running`:
-   * the executor has returned and the runner now owns the durable settlement
-   * continuation, retaining the settlement candidate until publication
-   * reaches a terminal outcome. An internal unpublished prepared
-   * state implements dispatch atomicity but never leaks as an accepted
-   * execution.
-   */
-  state:
-    | 'starting'
-    | 'running'
-    | 'cancelling'
-    | 'publishing_terminal'
-    | 'succeeded'
-    | 'failed'
-    | 'denied'
-    | 'cancelled'
-    | 'timed_out'
-    | 'outcome_unknown';
-  /**
-   * The latest bounded progress, when any was reported.
-   */
-  progress?: ToolProgress | null;
-  /**
-   * The bounded terminal result, when terminal.
-   */
-  result?: ToolExecutionResult | null;
-}
-/**
- * Presentation metadata derived from canonical native Bash arguments.
- * Command remains the authoritative execution fact.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BashPresentation".
- */
-export interface BashPresentation {
-  command: string;
-  description?: string | null;
 }
 /**
  * One durable child Agent, keyed by `agent_id` across every activation.
@@ -20361,39 +20504,7 @@ export interface RuntimeClientJob1 {
    */
   tool_name: string;
   /**
-   * The public lifecycle of one background execution.
-   *
-   * Terminal states are absorbing. The allowed public transitions are:
-   *
-   * ```text
-   * Starting  → Running
-   * Starting  → Cancelling
-   * Starting  → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * Running   → Cancelling
-   * Running   → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * Starting / Running / Cancelling → PublishingTerminal
-   * Cancelling → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * PublishingTerminal → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
-   * ```
-   *
-   * The terminal vocabulary claims only facts the executor proved: `Failed`
-   * is a *known* failure, `Denied` is policy/approval refusal (not `Failed`),
-   * `TimedOut` is a proven deadline settlement, and
-   * `OutcomeUnknown` means the executor could not prove the external outcome
-   * at all. A terminal lifecycle never claims a stronger external outcome
-   * than the canonical `ToolExecutionStatus` of the stored result proves —
-   * in particular an unknown outcome is never labelled `Failed`, and a
-   * cancellation request that could not be confirmed physically never
-   * becomes `Cancelled`.
-   *
-   * [`BackgroundLifecycle::PublishingTerminal`] is the honest non-terminal
-   * state in which the executor has returned its terminal candidate and the
-   * registry now owns durable terminal publication; it is never `Running`:
-   * the executor has returned and the runner now owns the durable settlement
-   * continuation, retaining the settlement candidate until publication
-   * reaches a terminal outcome. An internal unpublished prepared
-   * state implements dispatch atomicity but never leaks as an accepted
-   * execution.
+   * The authoritative lifecycle state.
    */
   state:
     | 'starting'
@@ -21617,6 +21728,10 @@ export interface CatalogPage {
   tools: CanonicalMcpTool[];
   resources: ResourceDescriptor[];
   templates: TemplateDescriptor[];
+  /**
+   * Continue with `tools_page`, `resources_page` or `templates_page` matching `kind`.
+   */
+  next?: ToolCatalogCursor | null;
 }
 /**
  * Capability facts captured by one successful server handshake.
@@ -21887,6 +22002,10 @@ export interface CatalogModelView {
  */
 export interface ModelCapabilities2 {
   /**
+   * Request-only limits declared by this provider/model binding.
+   */
+  imageBudget?: ImageRequestBudget | null;
+  /**
    * The accepted input modalities.
    */
   inputModalities: Modality[];
@@ -21904,6 +22023,10 @@ export interface ModelCapabilities2 {
  * The capabilities the runtime can actually deliver today.
  */
 export interface ModelCapabilities3 {
+  /**
+   * Request-only limits declared by this provider/model binding.
+   */
+  imageBudget?: ImageRequestBudget | null;
   /**
    * The accepted input modalities.
    */
@@ -23766,6 +23889,10 @@ export interface ObservedResponseOrigin1 {
  */
 export interface ModelCapabilities4 {
   /**
+   * Request-only limits declared by this provider/model binding.
+   */
+  imageBudget?: ImageRequestBudget | null;
+  /**
    * The accepted input modalities.
    */
   inputModalities: Modality[];
@@ -24221,6 +24348,10 @@ export interface WorkflowCheckReport {
 export interface WorkflowInspection2 {
   identity: WorkflowToolIdentity;
   stage: string;
+  /**
+   * Origin of the compile and execution limits reported in caps.
+   */
+  policy_source: string;
   input_schema: unknown;
   output_schema: unknown;
   configured_timeout_ms: string;

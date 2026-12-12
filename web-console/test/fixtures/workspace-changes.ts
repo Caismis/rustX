@@ -1,5 +1,5 @@
 import { checkpoint, traceRefreshed, type Server } from '../fixture';
-import type { ChangesSummary, RuntimeClientSnapshot } from '../../../protocol/app-server/v89';
+import type { ChangesSummary, RuntimeClientSnapshot } from '../../../protocol/app-server/v90';
 
 export function workspaceChangesFixture(server:Server,current:RuntimeClientSnapshot) {
   const completed=structuredClone(current);
@@ -17,7 +17,7 @@ export function workspaceChangesFixture(server:Server,current:RuntimeClientSnaps
   const longPath = `src/${'nested-workspace-folder/'.repeat(10)}file-1.ts`;
   const longAddition = `export const path = '${'long-value-'.repeat(90)}';\n`;
   let summary:ChangesSummary|null=null;
-  const summarize=(count:number):ChangesSummary=>({files:Array.from({length:count},(_,i)=>{
+  const summarize=(count:number):ChangesSummary=>({offset:0,previous_offset:null,next_offset:null,files:Array.from({length:count},(_,i)=>{
     const display = longDiff && i === 0 ? longPath : `src/file-${i+1}.ts`;
     return {path:`/workspace/A/${display}`,display,added:longDiff && i === 0 ? 41 : 2,deleted:1,binary:false,oversized:false};
   }),total:count,added:count*2+(longDiff ? 39 : 0),deleted:count});

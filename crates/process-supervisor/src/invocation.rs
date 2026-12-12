@@ -35,6 +35,65 @@ pub struct HookExecutableIdentity {
 /// The environment variable carrying the serialized [`ProgramInvocation`].
 pub const PROGRAM_INVOCATION_ENV: &str = "RUSTX_SUPERVISOR_PROGRAM";
 
+/// The runner queues a single descriptor on its anonymous control socket
+/// before spawning the supervisor. The inner supervisor takes it before READY,
+/// so it cannot consume a byte from the subsequent START/TERMINATE stream.
+#[cfg(unix)]
+pub(crate) mod private_stdin {
+    use std::io::{self, IoSlice, IoSliceMut};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsFd, OwnedFd};
+
+    use rustix::net::{
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+    };
+
+    pub(crate) const ENV: &str = "RUSTX_SUPERVISOR_STDIN_FD";
+
+    pub(crate) fn send(channel: impl AsFd, input: OwnedFd) -> io::Result<()> {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let descriptors = [input.as_fd()];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors))
+            || sendmsg(
+                channel,
+                &[IoSlice::new(b"I")],
+                &mut ancillary,
+                SendFlags::empty(),
+            )? != 1
+        {
+            return Err(io::Error::other("cannot transfer private stdin"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn receive(channel: impl AsFd) -> io::Result<OwnedFd> {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+        let mut kind = [0];
+        let received = recvmsg(
+            channel,
+            &mut [IoSliceMut::new(&mut kind)],
+            &mut ancillary,
+            RecvFlags::empty(),
+        )?;
+        let mut messages = ancillary.drain();
+        if received.bytes == 1
+            && kind == *b"I"
+            && received.flags.is_empty()
+            && let Some(RecvAncillaryMessage::ScmRights(mut files)) = messages.next()
+            && let Some(input) = files.next()
+            && files.next().is_none()
+            && messages.next().is_none()
+        {
+            rustix::io::fcntl_setfd(&input, rustix::io::FdFlags::CLOEXEC)?;
+            return Ok(input);
+        }
+        Err(io::Error::other("invalid private stdin descriptor"))
+    }
+}
+
 /// Locates an installed companion beside the running executable.
 pub fn companion_binary(name: &str) -> PathBuf {
     let executable = std::env::current_exe().expect("current executable");

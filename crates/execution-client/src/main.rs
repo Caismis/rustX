@@ -22,16 +22,15 @@ use std::{env, fs};
 
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::transport::{
-    LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT, encode_record, read_record,
-    recoverable_lane_loss,
+    LOCAL_HANDSHAKE_TIMEOUT, encode_record, read_record, recoverable_lane_loss,
 };
 use rustx_execution_protocol::{
     Bootstrap, BootstrapEndpoint, Capability, ClientReply, ClientRequest, ControlHello,
     ControlHelloReply, ControlPoll, ControlReply, ControlRequest, ControlTurn, DataHelloReply,
-    DecimalU64, EntryKind, EntryStamp, FileStamp, Hello, LineEnd, MAX_DIRECTORY_NAMES,
-    MAX_DIRECTORY_PAGE_ENTRIES, MAX_DOCUMENT_LOGICAL_BYTES, MAX_DOCUMENT_SOURCE_BYTES,
-    MAX_RAW_CHUNK_BYTES, MAX_TEXT_BYTES, MAX_TEXT_LINES, PROTOCOL_VERSION, PageEntry, PairingNonce,
-    PeerHello, ReadError, Reject, is_normalized_absolute_path,
+    DecimalU64, EntryKind, EntryStamp, FileStamp, Hello, LineEnd, MAX_DIRECTORY_PAGE_ENTRIES,
+    MAX_DOCUMENT_LOGICAL_BYTES, MAX_DOCUMENT_SOURCE_BYTES, MAX_RAW_CHUNK_BYTES, MAX_TEXT_BYTES,
+    MAX_TEXT_LINES, PROTOCOL_VERSION, PageEntry, PairingNonce, PeerHello, ReadError, Reject,
+    is_normalized_absolute_path,
     transport::{CONTROL_FRAME_TIMEOUT, CONTROL_POLL_INTERVAL},
 };
 use rustx_execution_transport::{ExecutionUrl, RecordChannel};
@@ -1031,7 +1030,7 @@ fn dispatch_session(
     saves: &Mutex<saves::Saves>,
     state: &mut DataState,
     writes: &mut mutation::Writes,
-    lane: &machine::DataLane<'_>,
+    lane: &mut machine::DataLane<'_>,
 ) -> io::Result<ClientReply> {
     let reply = match request {
         ClientRequest::Ping => ClientReply::Pong,
@@ -1101,6 +1100,26 @@ fn dispatch_session(
             .unwrap_or(ClientReply::Error {
                 kind: ReadError::NotFound,
             }),
+        ClientRequest::ReadBashOutputRange {
+            key,
+            conversation,
+            offset,
+        } => operations
+            .with_sealed_bash_file(&key, &conversation, |file| {
+                file.read_verified(|root, name, _| {
+                    read_range(
+                        root,
+                        name,
+                        offset,
+                        u32::try_from(MAX_RAW_CHUNK_BYTES).expect("bounded Bash page"),
+                        None,
+                    )
+                })
+            })
+            .and_then(Result::ok)
+            .unwrap_or(ClientReply::Error {
+                kind: ReadError::NotFound,
+            }),
         ClientRequest::SearchBashOutput {
             key,
             conversation,
@@ -1110,12 +1129,7 @@ fn dispatch_session(
                 operations
                     .with_bash_file(&key, &conversation, |file| {
                         file.read(|root, name| {
-                            search::search(
-                                root,
-                                name,
-                                &spec,
-                                std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
-                            )
+                            search::search(root, name, &spec, search::deadline())
                         })
                     })
                     .flatten()
@@ -1203,7 +1217,7 @@ fn dispatch_session(
                             path,
                             Some(locator.file_name()),
                             &spec,
-                            std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+                            search::deadline(),
                         )
                     })
                     .unwrap_or_else(|error| ClientReply::Error {
@@ -1245,6 +1259,13 @@ fn dispatch_session(
             &relative_path,
             &workspace_authority,
         ),
+        ClientRequest::ReadPluginDirectory {
+            after,
+            expected_revision,
+        } => plugin_sources::directory_page(root, after.as_deref(), expected_revision.as_deref())
+            .unwrap_or_else(|error| ClientReply::Error {
+                kind: read_error(&error),
+            }),
         ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
             .map_or_else(
                 |error| ClientReply::Error {
@@ -1258,7 +1279,7 @@ fn dispatch_session(
                 .dispatch(operations, operations.workspace(), request),
         ),
         ClientRequest::MutateTree(request) => match operations.admit_auxiliary() {
-            Some(_mutation) => tree::mutate(root, arbitration, &request),
+            Some(_mutation) => tree::mutate(root, arbitration, &request, lane.tree_progress),
             None => ClientReply::Error {
                 kind: ReadError::Unavailable,
             },
@@ -1272,6 +1293,21 @@ fn dispatch_session(
             }
             ClientReply::Watch(reply)
         }
+        ClientRequest::ReadResourceDirectory {
+            relative_path,
+            extension,
+            after,
+            expected_revision,
+        } => resource_page(
+            root,
+            &relative_path,
+            extension.as_deref(),
+            after.as_deref(),
+            expected_revision.as_deref(),
+        )
+        .unwrap_or_else(|error| ClientReply::Error {
+            kind: read_error(&error),
+        }),
         ClientRequest::ReadDirectory {
             relative_path,
             offset,
@@ -1331,12 +1367,7 @@ fn dispatch_session(
             relative_root,
             spec,
         } => with_file_target(root, &relative_root, |root, path| {
-            search::search(
-                root,
-                path,
-                &spec,
-                std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
-            )
+            search::search(root, path, &spec, search::deadline())
         }),
     };
     Ok(reply)
@@ -1836,7 +1867,6 @@ fn read_directory(
             offset,
             limit,
             expected_revision,
-            MAX_DIRECTORY_NAMES,
             MAX_DIRECTORY_PAGE_ENTRIES,
         )
     } else {
@@ -1845,35 +1875,89 @@ fn read_directory(
             offset,
             limit,
             expected_revision,
-            MAX_DIRECTORY_NAMES,
             MAX_DIRECTORY_PAGE_ENTRIES,
         )
         .map(|page| (page, 0))
     };
-    match page {
-        Ok((page, skipped)) => ClientReply::Directory {
-            skipped: u32::try_from(skipped).expect("bounded directory page"),
-            revision: page.revision,
-            entries: page
-                .entries
-                .iter()
-                .map(|entry| PageEntry {
-                    name: entry.file_name.clone(),
-                    metadata: stamp(&entry.metadata),
-                })
-                .collect(),
-            next_offset: page
-                .next_offset
-                .and_then(|offset| u32::try_from(offset).ok()),
-        },
-        Err(error) => ClientReply::Error {
-            kind: if error.kind() == std::io::ErrorKind::FileTooLarge {
-                ReadError::DirectoryEntryLimit
-            } else {
-                read_error(&error)
-            },
-        },
+    let (page, skipped) = match page {
+        Ok(page) => page,
+        Err(error) => {
+            return ClientReply::Error {
+                kind: if error.kind() == std::io::ErrorKind::FileTooLarge {
+                    ReadError::DirectoryEntryLimit
+                } else {
+                    read_error(&error)
+                },
+            };
+        }
+    };
+    // Even a final page must have a representable end. A continuation
+    // additionally promises room for at least one more name.
+    let end = offset
+        .checked_add(page.entries.len() + skipped)
+        .and_then(|end| u32::try_from(end).ok());
+    let Some(end) = end.filter(|&end| page.next_offset.is_none() || end < u32::MAX) else {
+        return ClientReply::Error {
+            kind: ReadError::DirectoryEntryLimit,
+        };
+    };
+    ClientReply::Directory {
+        skipped: u32::try_from(skipped).expect("bounded directory page"),
+        revision: page.revision,
+        entries: page
+            .entries
+            .into_iter()
+            .map(|entry| PageEntry {
+                name: entry.file_name,
+                metadata: stamp(&entry.metadata),
+            })
+            .collect(),
+        next_offset: page.next_offset.map(|_| end),
     }
+}
+
+fn resource_page(
+    workspace: &PackageDirectory,
+    relative: &Path,
+    extension: Option<&str>,
+    after: Option<&str>,
+    expected: Option<&str>,
+) -> std::io::Result<ClientReply> {
+    use std::io::ErrorKind;
+    let relative = relative_entry(relative).map_err(|_| ErrorKind::InvalidInput)?;
+    let directory = workspace.descend(relative)?;
+    let before = directory.entry_metadata(Path::new(""))?;
+    if expected.is_some_and(|revision| revision != before.revision) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let names = directory.names_after_matching(after, MAX_DIRECTORY_PAGE_ENTRIES, |name| {
+        Ok(match extension {
+            Some(ext) => Path::new(name)
+                .extension()
+                .is_some_and(|value| value == ext),
+            None => !name.as_bytes().starts_with(b".") && name != "node_modules",
+        })
+    })?;
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
+        let metadata = directory.entry_metadata(Path::new(&name))?;
+        entries.push(PageEntry {
+            name,
+            metadata: stamp(&metadata),
+        });
+    }
+    directory.verify()?;
+    if before != directory.entry_metadata(Path::new(""))?
+        || before != workspace.entry_metadata(relative)?
+    {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    Ok(ClientReply::Directory {
+        entries,
+        revision: before.revision,
+        next_offset: None,
+        skipped: 0,
+    })
 }
 
 /// Handshake-phase failures are static, redacted messages; only the
@@ -1887,4 +1971,61 @@ fn handshake_error(error: &std::io::Error) -> String {
 
 fn invalid() -> String {
     String::from("invalid binding file")
+}
+
+#[cfg(test)]
+mod resource_page_tests {
+    use super::*;
+
+    #[test]
+    fn resource_pages_filter_before_paging_and_fence_the_last_page() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let workspace = PackageDirectory::open(&root).unwrap();
+        let relative = Path::new("resources");
+        let directory = root.join(relative);
+        fs::create_dir(&directory).unwrap();
+        for i in (0..MAX_DIRECTORY_PAGE_ENTRIES).rev() {
+            fs::write(directory.join(format!("agent-{i:03}.toml")), []).unwrap();
+        }
+        for name in [".ignore", "node_modules", "README.md"] {
+            fs::write(directory.join(name), []).unwrap();
+        }
+        let ClientReply::Directory {
+            entries, revision, ..
+        } = resource_page(&workspace, relative, Some("toml"), None, None).unwrap()
+        else {
+            panic!("expected the first page")
+        };
+        assert_eq!(entries.len(), MAX_DIRECTORY_PAGE_ENTRIES);
+        assert!(entries.windows(2).all(|pair| pair[0].name < pair[1].name));
+        assert!(entries.iter().all(|entry| {
+            std::path::Path::new(&entry.name)
+                .extension()
+                .is_some_and(|ext| ext == "toml")
+        }));
+        let after = entries.last().unwrap().name.as_str();
+        let terminal = || {
+            resource_page(
+                &workspace,
+                relative,
+                Some("toml"),
+                Some(after),
+                Some(&revision),
+            )
+        };
+        assert!(
+            matches!(terminal(), Ok(ClientReply::Directory { entries, .. }) if entries.is_empty())
+        );
+        let ClientReply::Directory { entries, .. } =
+            resource_page(&workspace, relative, None, Some(after), Some(&revision)).unwrap()
+        else {
+            panic!("expected a Skill page")
+        };
+        assert!(entries.is_empty(), "node_modules must not cross the wire");
+        fs::write(directory.join("last.toml"), []).unwrap();
+        assert!(
+            matches!(terminal(), Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+    }
 }

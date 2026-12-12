@@ -7,8 +7,6 @@ export const FIELD_TYPES = ['string', 'number', 'integer', 'boolean', 'array', '
 export type FieldType = typeof FIELD_TYPES[number];
 /** Item types of an array field; '' leaves items unconstrained. */
 export const ITEM_TYPES = ['', 'string', 'number', 'integer', 'boolean', 'object'] as const;
-/** As the native `maxLength` bound (MAX_VALUE_BYTES). */
-export const MAX_LENGTH_LIMIT = 65536;
 
 /** One input field as its dialog edits it. `raw` is a property whose type the
  * dialog does not model; its whole schema is edited as JSON. */
@@ -73,8 +71,8 @@ export function buildField(form: FieldForm, previous?: Schema): Schema {
   } else next = { ...omit(previous?.type === type ? previous : schemaTemplate(type), OWNED), type };
   if (type === 'string') {
     if (form.maxLength.trim()) {
-      const max = Number(form.maxLength);
-      if (!Number.isInteger(max) || max < 1 || max > MAX_LENGTH_LIMIT) throw new FieldFormError('max-length-range');
+      const text = form.maxLength.trim(), max = Number(text);
+      if (!/^\d+$/.test(text) || !Number.isSafeInteger(max)) throw new FieldFormError('max-length-range');
       next.maxLength = max;
     }
     const options = [...new Set(form.options)];
@@ -95,7 +93,12 @@ function parseDefault(form: FieldForm, schema: Schema): unknown {
     case 'string': {
       const options = schema.enum as string[] | undefined;
       if (options && !options.includes(form.defaultText)) throw new FieldFormError('default-option');
-      if (typeof schema.maxLength === 'number' && [...form.defaultText].length > schema.maxLength) throw new FieldFormError('default-too-long');
+      // HTML maxlength counts UTF-16 units. Iterate code points without
+      // allocating a second copy of a large pasted default.
+      if (typeof schema.maxLength === 'number' && form.defaultText.length > schema.maxLength) {
+        let remaining = schema.maxLength;
+        for (const _ of form.defaultText) if (--remaining < 0) throw new FieldFormError('default-too-long');
+      }
       return form.defaultText;
     }
     case 'number': case 'integer': {

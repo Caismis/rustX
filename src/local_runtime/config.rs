@@ -109,9 +109,6 @@ impl Default for SubagentsDocument {
 /// The generation-owned subagent capacity used when the document omits it.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
-/// The hard upper bound of the generation-owned subagent capacity.
-pub const MAX_MAX_CONCURRENT_SUBAGENTS: usize = 64;
-
 // Root and named Agent profiles share spelling and lowering for common fields.
 macro_rules! agent_profile_document {
     ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
@@ -548,15 +545,12 @@ impl CurrentRuntimeConfig {
         self.agent
             .execution_deadline()
             .map_err(|detail| at("agent", "invalid Agent execution deadline")(invalid(detail)))?;
-        if self.subagents.max_concurrent == 0
-            || self.subagents.max_concurrent > MAX_MAX_CONCURRENT_SUBAGENTS
-        {
+        if self.subagents.max_concurrent == 0 {
             return Err(at(
                 "subagents.max_concurrent",
                 "subagents.max_concurrent is outside its native range",
             )(invalid(format!(
-                "subagents.max_concurrent must be between 1 and \
-                 {MAX_MAX_CONCURRENT_SUBAGENTS}, found {}",
+                "subagents.max_concurrent must be positive, found {}",
                 self.subagents.max_concurrent
             ))));
         }
@@ -667,12 +661,6 @@ impl CurrentRuntimeConfig {
 pub(super) fn resolve_mcp_bindings(
     servers: &BTreeMap<McpServerId, McpServerDocument>,
 ) -> Result<McpServerBindings, CurrentRuntimeConfigError> {
-    if servers.len() > 128 {
-        return Err(CurrentRuntimeConfigError::Invalid {
-            detail: "configuration supports at most 128 MCP sources".into(),
-        });
-    }
-
     servers
         .iter()
         .map(|(server_id, document)| {

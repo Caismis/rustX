@@ -752,11 +752,11 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 13);
+    assert_eq!(PROTOCOL_VERSION, 14);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
-    old.version = 12;
+    old.version = 13;
     let (mut data_peer, data_stream) = UnixStream::pair().unwrap();
     write_record(&mut data_peer, &PeerHello::Data(old.clone())).unwrap();
     write_record(
@@ -1463,6 +1463,45 @@ fn a_missing_directory_capability_denies_before_the_wire() {
 }
 
 #[test]
+fn plugin_scale_repeated_key_across_pages_retires_the_stream() {
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::DirectoryMetadata,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let answer = thread::spawn(move || {
+        let request: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(
+            request,
+            ClientRequest::ReadPluginDirectory {
+                after: Some("cad".into()),
+                expected_revision: Some("a".repeat(64)),
+            }
+        );
+        write_record(
+            &mut peer,
+            &ClientReply::Directory {
+                skipped: 0,
+                revision: "a".repeat(64),
+                entries: vec![entry("cad")],
+                next_offset: None,
+            },
+        )
+        .unwrap();
+    });
+    let error = connection
+        .plugin_directory_page_until(
+            Some("cad"),
+            Some(&"a".repeat(64)),
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    answer.join().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Detached);
+}
+
+#[test]
 fn an_out_of_order_directory_reply_retires_the_stream() {
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
@@ -1571,17 +1610,15 @@ fn a_nul_directory_name_retires_the_stream() {
 }
 
 #[test]
-fn a_directory_reply_past_the_name_cap_retires_the_stream() {
-    // A continuation cursor may never sit at the cap itself: a
-    // resumption there could never deliver another entry, so the
-    // `Some` is a lie even when the arithmetic agrees.
+fn a_directory_reply_exhausting_the_wire_cursor_retires_the_stream() {
+    // A continuation must leave room for another entry.
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
         Capability::DirectoryMetadata,
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    let cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap();
+    let cap = u32::MAX;
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
@@ -1607,9 +1644,7 @@ fn a_directory_reply_past_the_name_cap_retires_the_stream() {
     assert_eq!(binding.status().phase, BindingPhase::Detached);
     assert!(connection.ping().is_err());
 
-    // And a reply claiming entries past the cap is corrupt even on
-    // a final page — the delivered names themselves exceed the
-    // physical listing bound, `next=None` notwithstanding.
+    // Even without a continuation the delivered range cannot overflow.
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
         Capability::DirectoryMetadata,
@@ -1643,16 +1678,14 @@ fn a_directory_reply_past_the_name_cap_retires_the_stream() {
 }
 
 #[test]
-fn a_directory_page_ending_exactly_at_the_name_cap_is_legitimate() {
+fn a_final_directory_page_can_end_at_the_last_wire_offset() {
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
         Capability::DirectoryMetadata,
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // The final entry may land exactly on the cap: `next=None` is
-    // the honest answer — the directory can hold no more.
-    let cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap();
+    let cap = u32::MAX;
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
@@ -3030,7 +3063,7 @@ fn an_edit_refusal_projects_the_typed_reason_and_stays_live() {
             &ClientReply::EditRefused {
                 reason: EditRefusal::Ambiguous {
                     index: 0,
-                    occurrences: 3,
+                    occurrences: DecimalU64::new(u64::from(u32::MAX) + 1),
                 },
             },
         )
@@ -3052,7 +3085,7 @@ fn an_edit_refusal_projects_the_typed_reason_and_stays_live() {
         refused.map(|refused| refused.0),
         Some(EditRefusal::Ambiguous {
             index: 0,
-            occurrences: 3
+            occurrences: DecimalU64::new(u64::from(u32::MAX) + 1)
         })
     );
     connection.ping().unwrap();
@@ -3098,13 +3131,14 @@ fn an_edit_prepared_reply_is_validated_before_the_gate() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
-        // A published size above the file cap can never be committed.
+        // Even expanding every byte to CRLF cannot turn four source
+        // bytes plus one new byte into eleven output bytes.
         write_record(
             &mut peer,
             &ClientReply::EditPrepared {
                 ticket: DecimalU64::new(1),
                 original: write_stamp(&"a".repeat(64)),
-                published_size: DecimalU64::new(MAX_EDIT_FILE_BYTES as u64 + 1),
+                published_size: DecimalU64::new(11),
             },
         )
         .unwrap();
@@ -3114,7 +3148,7 @@ fn an_edit_prepared_reply_is_validated_before_the_gate() {
             Path::new("file"),
             &"a".repeat(64),
             &[replacement("x", "y")],
-            |_| panic!("an oversized prepare never reaches the gate"),
+            |_| panic!("an impossible edit size never reaches the gate"),
         )
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -3199,7 +3233,7 @@ fn an_edit_commit_unknown_retires_the_connection() {
     assert!(connection.ping().is_err());
 }
 #[test]
-fn an_over_cap_edit_original_retires_before_the_gate() {
+fn an_empty_edit_original_retires_before_the_gate() {
     let (binding, hello) = edit_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let authorized = std::sync::atomic::AtomicUsize::new(0);
@@ -3207,14 +3241,13 @@ fn an_over_cap_edit_original_retires_before_the_gate() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
-        // A valid-looking stamp claiming a source the Client could
-        // never have decoded.
+        // No nonempty exact or fuzzy anchor can match an empty source.
         write_record(
             &mut peer,
             &ClientReply::EditPrepared {
                 ticket: DecimalU64::new(1),
                 original: FileStamp {
-                    size: DecimalU64::new(MAX_EDIT_FILE_BYTES as u64 + 1),
+                    size: DecimalU64::new(0),
                     revision: "a".repeat(64),
                     identity: String::from("1:1"),
                     modified_at_ms: None,

@@ -31,8 +31,8 @@ canonical durable inbound path exactly once before observable terminal state.
 exact immutable Job ID and uses the registry watch to await terminal physical
 settlement, without polling; an unknown ID fails immediately. `job_cancel`
 requests cancellation and waits through the same physical settlement contract.
-`job_list` is bounded to 64, ordered deterministically by admission order (newest
-first), and reports omission. No call observes or controls another conversation.
+`job_list` returns up to 64 Jobs per page, newest admission first. Pass
+`next_cursor` as `cursor` to read older Jobs in the same conversation.
 Completion is proactive; waiting never consumes or suppresses its notification.
 
 ## Agent boundaries
@@ -130,11 +130,21 @@ authoritative. Parent Tool cancellation can stop preparation before commit; once
 activation ownership commits the Agent owns settlement. Cancelling the waiting
 Tool releases its waiter, not that owned activation or already accepted input.
 
-`list_agents` orders durable identities by their first ownership admission
-sequence, newest first, bounds output at the shared `MAX_AGENT_LIST_LIMIT` (64),
-and reports returned/matched/limit/truncated. It captures every returned
-`(AgentSnapshot, latest SubagentSnapshot)` pair under one registry lock; clients
-never reacquire status separately for each row. Repeated activation does not change an Agent's creation order.
+`list_agents` pages through this parent Conversation's durable Agents, newest
+first by initial ownership sequence, breaking ties by ascending `agent_id`.
+`limit` defaults to 64 and accepts 1 through 64 identities per page. Start
+with `{}` to include all identities currently registered. Pass the opaque
+`next_cursor` back as `cursor` until `next_cursor` is null. `returned` counts
+this page, `matched` counts the entire original membership, and `truncated`
+means another page remains. Omit `cursor` to refresh membership. A cursor
+belongs to one parent registry and expires on restart. An invalid or expired
+cursor fails the call and requires a fresh listing.
+
+Each page reads `(AgentSnapshot, latest SubagentSnapshot)` pairs under one
+registry lock. Membership stays fixed across pages, while status reflects the
+page's read time. Compare `observation.revision` within the same
+`latest_activation`. Reactivation changes the activation and can reset its
+revision, without moving the Agent or adding another identity.
 
 ## Authority, history and replay
 
@@ -398,6 +408,13 @@ failure callback. Publication failure leaves the logical lifecycle at
 `publishing_terminal`; clients display the failure without inventing terminal
 success. Cancelling the observing Tool alone stops observation.
 
-Job discovery uses the Job domain's `MAX_JOB_LIST_LIMIT` (64). Model and client
-lists report `jobs`, `returned`, `matched`, `limit`, and `truncated` from one
-registry cut, newest first. The TUI `/jobs` command preserves those counts.
+Model and client lists report `jobs`, `returned`, `matched`, `limit`, `truncated`
+and `next_cursor`. The first page fixes membership and `matched`. With
+`active_only: true`, that includes Jobs active when browsing started, even
+if they settle before their page is read. Each page shows current states.
+New admissions appear on a fresh listing. Continue with the same filter until
+`next_cursor` is null and `truncated` is false.
+
+In the TUI, start with `/jobs` or `/jobs active` and continue with `/jobs next`.
+In the Web Session panel, choose **Browse all jobs** or **Active jobs**, then
+**Older jobs**. **Live preview** returns to the updating snapshot.

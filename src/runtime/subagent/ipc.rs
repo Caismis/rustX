@@ -52,14 +52,15 @@ use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
 use crate::runtime::types::{ApprovalMode, CancellationReason};
 use rustx_process_supervisor::identity::ProcessUnitId;
 
+pub(crate) use super::input::WireText;
 use super::resolver::ResolvedSubagentSpec;
 
 /// The only subagent control protocol version this build speaks.
 /// There is no compatibility decoding: a peer that does not speak exactly
 /// this version exits before composing anything.
 ///
-/// Version 43 carries Named Agent catalog bindings between activations.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 43;
+/// Version 45 carries structured Workflow results as raw JSON with a dedicated kind.
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 45;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -100,6 +101,7 @@ const KIND_DELEGATE_ACCEPTED: u8 = 114;
 const KIND_SEAL_OPEN: u8 = 115;
 const KIND_INTERACTION_REMOVED: u8 = 116;
 const KIND_CATALOG_REQUEST: u8 = 117;
+const KIND_WORKFLOW_JSON: u8 = 118;
 
 // One complete discovery plus the bounded server metadata and IPC envelope.
 const MAX_CATALOG_FRAME_BYTES: usize = MAX_FRAME_BYTES + 64 * 1024;
@@ -107,6 +109,7 @@ const MAX_CATALOG_FRAME_BYTES: usize = MAX_FRAME_BYTES + 64 * 1024;
 fn frame_limit(kind: u8) -> usize {
     match kind {
         KIND_CATALOG_REQUEST | KIND_CATALOG_REPLY => MAX_CATALOG_FRAME_BYTES,
+        KIND_WORKFLOW_JSON => 1 + crate::runtime::workflow::MAX_VALUE_BYTES,
         _ => MAX_FRAME_BYTES,
     }
 }
@@ -238,10 +241,9 @@ pub(crate) enum ChildTerminalMode {
 pub(crate) struct DelegationFrame {
     pub attachments: Vec<crate::message::content::UploadedFileRef>,
     /// The delegated task.
-    pub task: String,
-    /// The explicit bounded context package, when the delegating call
-    /// supplied one.
-    pub context: Option<String>,
+    pub task: WireText,
+    /// The explicit context supplied by the delegating call, if any.
+    pub context: Option<WireText>,
     /// Whether a capable root runtime projection was bound when the
     /// child was admitted. This is provider state, not `ask_user` capability
     /// selection and not a settlement decision.
@@ -284,8 +286,7 @@ pub(crate) struct DiagnosticFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChildResultStatus {
-    /// The child attempt completed; `content` carries the bounded final
-    /// answer.
+    /// The child attempt completed with inline content or a canonical report.
     Succeeded,
     /// The child attempt failed; `diagnostic` carries the bounded failure.
     Failed,
@@ -303,8 +304,10 @@ pub(crate) enum ChildResultStatus {
 pub(crate) struct ResultFrame {
     /// The terminal semantic status.
     pub status: ChildResultStatus,
-    /// The bounded final answer (succeeded only).
+    /// The complete inline answer or schema-validated Workflow JSON.
     pub content: Option<String>,
+    /// Exact final assistant identity. Large answers travel by reference alone.
+    pub report: Option<rustx_types::runtime::subagent::ChildReportSource>,
     /// The bounded failure diagnostic (failed only).
     pub diagnostic: Option<String>,
 }
@@ -701,6 +704,12 @@ pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>
         ChildFrame::StartupError(payload) => {
             write_frame(stream, KIND_STARTUP_ERROR, &encode(payload)?).await
         }
+        ChildFrame::Result(ResultFrame {
+            status: ChildResultStatus::Succeeded,
+            content: Some(json),
+            report: None,
+            diagnostic: None,
+        }) => write_frame(stream, KIND_WORKFLOW_JSON, json.as_bytes()).await,
         ChildFrame::Result(payload) => write_frame(stream, KIND_RESULT, &encode(payload)?).await,
         ChildFrame::Diagnostic(payload) => {
             write_frame(stream, KIND_DIAGNOSTIC, &encode(payload)?).await
@@ -778,6 +787,18 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
         KIND_SEAL_REQUESTED if payload.is_empty() => ChildFrame::SealRequested,
         KIND_READY => ChildFrame::Ready(decode(payload)?),
         KIND_STARTUP_ERROR => ChildFrame::StartupError(decode(payload)?),
+        KIND_WORKFLOW_JSON => ChildFrame::Result(ResultFrame {
+            status: ChildResultStatus::Succeeded,
+            content: Some(
+                std::str::from_utf8(payload)
+                    .map_err(|error| ProtocolError::Malformed {
+                        detail: error.to_string(),
+                    })?
+                    .to_owned(),
+            ),
+            report: None,
+            diagnostic: None,
+        }),
         KIND_RESULT => ChildFrame::Result(decode(payload)?),
         KIND_DIAGNOSTIC => ChildFrame::Diagnostic(decode(payload)?),
         KIND_ANCHOR_OFFERED => ChildFrame::AnchorOffered(decode(payload)?),
@@ -1211,7 +1232,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 43);
+        assert_eq!(SUBAGENT_IPC_VERSION, 45);
     }
 
     #[test]
@@ -1283,8 +1304,8 @@ mod tests {
             &mut parent,
             &ParentFrame::Delegate(DelegationFrame {
                 attachments: Vec::new(),
-                task: "inspect".to_owned(),
-                context: Some("ctx".to_owned()),
+                task: WireText::Inline("inspect".to_owned()),
+                context: Some(WireText::Inline("ctx".to_owned())),
                 interaction_provider_available: false,
             }),
         )
@@ -1548,6 +1569,7 @@ mod tests {
             &ChildFrame::Result(ResultFrame {
                 status: ChildResultStatus::Succeeded,
                 content: Some("answer".to_owned()),
+                report: None,
                 diagnostic: None,
             }),
         )

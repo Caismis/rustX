@@ -9,11 +9,7 @@ use rustx_process_supervisor::process_runner::{
     ProcessOutcomeIntent, RunnerBackedProcessRunner, RunnerTestControl, SupervisedCommandSpec,
     SupervisedProcessRunner,
 };
-use std::{
-    io::{Read, Write},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{io::Read, path::PathBuf, time::Duration};
 
 const WALL_LIMIT: Duration = Duration::from_secs(2);
 // A per-worker limit must also bound the server's aggregate renderer memory.
@@ -41,7 +37,7 @@ pub(super) async fn render_with_control(
     if cancellation.is_cancelled() {
         return Err(WorkflowRunError::from_cancellation(cancellation));
     }
-    if template.len() > MAX_VALUE_BYTES {
+    if template.len() > super::MAX_TEMPLATE_SOURCE_BYTES {
         return Err(runtime("template exceeds 64 KiB"));
     }
     crate::runtime::workflow::expressions::bounded_value_bytes(context)?;
@@ -86,15 +82,29 @@ pub(super) async fn render_with_control(
     std::mem::drop(tokio::spawn(async move {
         let _permit = permit;
         let result = RunnerBackedProcessRunner.run(spec, control).await;
-        let cleaned = tokio::task::spawn_blocking(move || input.close()).await;
-        let result = match cleaned {
-            Ok(Ok(())) => result,
-            Ok(Err(error)) => Err(format!("cannot remove Template input: {error}")),
-            Err(error) => Err(format!("Template input cleanup failed: {error}")),
-        };
+        // The runner's stdout is a 64 KiB diagnostic preview. Read the
+        // complete private result only after a successful physical exit.
+        let result = tokio::task::spawn_blocking(move || {
+            let output = result.and_then(|process| {
+                let bytes = if process.intent == ProcessOutcomeIntent::Completed
+                    && process.exit_code == Some(0)
+                {
+                    read_file(&input.path().join("output"), MAX_VALUE_BYTES)?
+                } else {
+                    Vec::new()
+                };
+                Ok((process, bytes))
+            });
+            input
+                .close()
+                .map_err(|error| format!("cannot remove Template files: {error}"))?;
+            output
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("Template cleanup failed: {error}")));
         let _ = send.send(result);
     }));
-    let result = receive
+    let (result, bytes) = receive
         .await
         .map_err(|error| runtime(error.to_string()))?
         .map_err(|error| runtime(format!("Template renderer supervision failed: {error}")))?;
@@ -117,11 +127,8 @@ pub(super) async fn render_with_control(
             "Template renderer failed or exceeded its resource limits: {detail}"
         )));
     }
-    if result.stdout.len() > MAX_VALUE_BYTES {
-        return Err(runtime("template output exceeds 64 KiB"));
-    }
-    let text = String::from_utf8(result.stdout).map_err(|error| runtime(error.to_string()))?;
-    let value = serde_json::json!({"output":text});
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|error| runtime(error.to_string()))?;
     crate::runtime::workflow::expressions::bounded_value_bytes(&value)?;
     Ok(value)
 }
@@ -153,30 +160,29 @@ fn worker() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     setrlimit(Resource::RLIMIT_AS, 512 * 1024 * 1024, 512 * 1024 * 1024)
         .map_err(|error| error.to_string())?;
-    let source = read_input("source")?;
+    let source = read_file("source".as_ref(), super::MAX_TEMPLATE_SOURCE_BYTES)?;
     let template = std::str::from_utf8(&source).map_err(|error| error.to_string())?;
-    let context: Value =
-        serde_json::from_slice(&read_input("context")?).map_err(|error| error.to_string())?;
+    let context: Value = serde_json::from_slice(&read_file("context".as_ref(), MAX_VALUE_BYTES)?)
+        .map_err(|error| error.to_string())?;
     crate::runtime::workflow::expressions::bounded_value_bytes(&context)
         .map_err(|error| error.to_string())?;
     let result = super::render_context(template, &context).map_err(|error| error.to_string())?;
-    let text = result["output"]
-        .as_str()
-        .ok_or("Template renderer produced no text")?;
-    std::io::stdout()
-        .write_all(text.as_bytes())
-        .map_err(|error| error.to_string())
+    let output = std::fs::File::create("output").map_err(|error| error.to_string())?;
+    serde_json::to_writer(output, &result).map_err(|error| error.to_string())
 }
 
-fn read_input(name: &str) -> Result<Vec<u8>, String> {
+fn read_file(name: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(name)
         .map_err(|error| error.to_string())?
-        .take((MAX_VALUE_BYTES + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_VALUE_BYTES {
-        return Err("Template renderer input exceeds 64 KiB".into());
+    if bytes.len() > limit {
+        return Err(format!(
+            "Template renderer {} exceeds {limit} bytes",
+            name.display()
+        ));
     }
     Ok(bytes)
 }

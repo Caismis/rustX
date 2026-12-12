@@ -25,7 +25,7 @@ pub const MAX_BATCH_BYTES: usize = MAX_SKILL_CHUNK_BYTES;
 pub const MAX_SKILL_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum instruction bytes inspected for the deduplication inquiry.
 pub const MAX_DIGEST_BYTES: u64 = MAX_SKILL_BYTES;
-/// Maximum package bytes transferred in one bind.
+/// Maximum decoded payload in one transfer batch. Batches end between packages.
 pub const MAX_SYNC_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum UTF-8 byte length of a collection-relative package path.
 pub const MAX_PACKAGE_PATH_BYTES: usize = 4096;
@@ -33,8 +33,6 @@ pub const MAX_PACKAGE_PATH_BYTES: usize = 4096;
 pub const MAX_PACKAGE_DEPTH: usize = 128;
 /// Maximum files and directories in a transferred package.
 pub const MAX_PACKAGE_ENTRIES: usize = 16_384;
-/// Maximum package identities checked in one shared-root inquiry.
-pub const MAX_IDENTITY_PACKAGES: usize = 256;
 /// Maximum aggregate UTF-8 path bytes and components in one identity inquiry.
 pub const MAX_IDENTITY_PATH_BYTES: usize = 64 * 1024;
 /// Maximum aggregate normal path components in one identity inquiry.
@@ -103,9 +101,6 @@ pub fn valid_probe_name(name: &str) -> bool {
 /// empty path names the collection itself, never an arbitrary filesystem path.
 #[must_use]
 pub fn valid_identity_packages(packages: &[PathBuf]) -> bool {
-    if packages.len() > MAX_IDENTITY_PACKAGES {
-        return false;
-    }
     let mut bytes = 0usize;
     let mut components = 0usize;
     for package in packages {
@@ -116,7 +111,7 @@ pub fn valid_identity_packages(packages: &[PathBuf]) -> bool {
             return false;
         }
         bytes = bytes.saturating_add(text.len());
-        components = components.saturating_add(package.components().count());
+        components = components.saturating_add(package.components().count().max(1));
         if bytes > MAX_IDENTITY_PATH_BYTES || components > MAX_IDENTITY_COMPONENTS {
             return false;
         }
@@ -128,7 +123,7 @@ pub fn valid_identity_packages(packages: &[PathBuf]) -> bool {
 /// No request can name an absolute path, a descendant, or non-Markdown data.
 #[must_use]
 pub fn valid_standalone_names(names: &[String]) -> bool {
-    if names.len() > MAX_IDENTITY_PACKAGES {
+    if names.len() > MAX_IDENTITY_COMPONENTS {
         return false;
     }
     let mut bytes = 0usize;
@@ -608,9 +603,15 @@ mod tests {
             PathBuf::from("nested/package")
         ]));
         assert!(!valid_identity_packages(&[PathBuf::from("../outside")]));
+        assert!(valid_identity_packages(&vec![PathBuf::from("item"); 257]));
+        assert!(valid_standalone_names(&vec!["guide.md".to_owned(); 257]));
         assert!(!valid_identity_packages(&vec![
             PathBuf::new();
-            MAX_IDENTITY_PACKAGES + 1
+            MAX_IDENTITY_COMPONENTS + 1
+        ]));
+        assert!(!valid_standalone_names(&vec![
+            "a.md".to_owned();
+            MAX_IDENTITY_COMPONENTS + 1
         ]));
     }
 }

@@ -113,6 +113,27 @@ impl<'js> Bridge<'js> {
                 },
             )?,
         )?;
+        let bridge = self.clone();
+        tools.prop(
+            "readResult",
+            Function::new(ctx.clone(), move |ctx, args: Opt<JsValue<'js>>| {
+                bridge.request(&ctx, |codec| {
+                    let mut args = object(codec, args.0.as_ref())?;
+                    let artifact_id = required_string(&mut args, "artifact_id")?;
+                    let byte_offset = match args.remove("byte_offset") {
+                        None => 0,
+                        Some(value) => value
+                            .as_u64()
+                            .ok_or(ApiError::Invalid("invalid result byte_offset"))?,
+                    };
+                    no_extra(&args)?;
+                    Ok(Request::ReadResult {
+                        artifact_id,
+                        byte_offset,
+                    })
+                })
+            })?,
+        )?;
         globals.prop("tools", tools)?;
         let bridge = self.clone();
         globals.prop(

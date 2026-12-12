@@ -1457,6 +1457,17 @@ async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
     assert_eq!(text_content(&file), "a.txt:2: hit");
 }
 
+fn search_cursor(output: &str) -> &str {
+    let cursor = output
+        .rsplit_once("cursor=")
+        .expect("continuation notice")
+        .1
+        .strip_suffix(']')
+        .unwrap();
+    assert!(rustx_execution_protocol::valid_search_cursor(cursor));
+    cursor
+}
+
 #[tokio::test]
 async fn grep_default_and_large_limits_are_actionable_and_safe() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1469,10 +1480,23 @@ async fn grep_default_and_large_limits_are_actionable_and_safe() {
     }
     let limited = run_tool(&fixture, "grep", serde_json::json!({"pattern": "hit"})).await;
     let limited_text = text_content(&limited);
-    assert!(
-        limited_text
-            .contains("100 matches limit reached. Use limit=200 for more, or refine pattern")
-    );
+    assert!(limited_text.contains("100 matches limit reached"));
+    let cursor = search_cursor(&limited_text);
+    let tail = run_tool(
+        &fixture,
+        "grep",
+        serde_json::json!({"pattern":"hit", "cursor":cursor}),
+    )
+    .await;
+    assert_eq!(text_content(&tail), "file-100.txt:1: hit");
+    std::fs::write(workspace_path(&fixture, "file-000.txt"), "changed").unwrap();
+    let stale = run_tool(
+        &fixture,
+        "grep",
+        serde_json::json!({"pattern":"hit", "cursor":cursor}),
+    )
+    .await;
+    assert_failed_contains(&stale, "Restart without a cursor");
     assert!(!limited_text.contains("file-100.txt:1:"));
 
     let large = run_tool(
@@ -1500,7 +1524,15 @@ async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
     std::fs::write(workspace_path(&fixture, "long.txt"), &long).expect("fixture");
     let result = run_tool(&fixture, "grep", serde_json::json!({"pattern": "hit"})).await;
     let output = text_content(&result);
-    assert!(output.contains("Some lines truncated to 500 chars. Use read tool to see full lines"));
+    assert!(output.contains("Some lines truncated to 500 chars. Use read tool with offset=<line>"));
+    assert!(output.contains("[revision "));
+    let source = run_tool(
+        &fixture,
+        "read",
+        serde_json::json!({"path":"long.txt", "offset":1,"limit":1}),
+    )
+    .await;
+    assert_eq!(text_content(&source), long);
     assert!(output.contains("... [truncated]"));
     assert!(output.chars().count() > 500);
 
@@ -1517,7 +1549,20 @@ async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
         serde_json::json!({"pattern": "hit", "limit": u64::MAX}),
     )
     .await;
-    assert!(text_content(&result).contains("50KB limit reached"));
+    let first = text_content(&result);
+    assert!(first.contains("50KB limit reached"));
+    let tail = run_tool(
+        &fixture,
+        "grep",
+        serde_json::json!({"pattern":"hit", "limit":u64::MAX, "cursor":search_cursor(&first)}),
+    )
+    .await;
+    let second = text_content(&tail);
+    assert!(second.contains("long.txt:1: "));
+    assert_eq!(
+        first.matches(":1: ").count() + second.matches(":1: ").count(),
+        101
+    );
 }
 
 #[tokio::test]
@@ -1773,9 +1818,14 @@ async fn glob_default_and_large_limits_have_continuation_guidance() {
     }
     let limited = run_tool(&fixture, "glob", serde_json::json!({"pattern": "*.txt"})).await;
     let output = text_content(&limited);
-    assert!(
-        output.contains("1000 results limit reached. Use limit=2000 for more, or refine pattern")
-    );
+    assert!(output.contains("1000 results limit reached"));
+    let tail = run_tool(
+        &fixture,
+        "glob",
+        serde_json::json!({"pattern":"*.txt", "cursor":search_cursor(&output)}),
+    )
+    .await;
+    assert_eq!(text_content(&tail), "file-1000.txt");
     assert!(!output.contains("file-1000.txt\n"));
 
     let huge = run_tool(
@@ -1802,7 +1852,24 @@ async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
         serde_json::json!({"pattern": "**/*.txt", "limit": u64::MAX}),
     )
     .await;
-    assert!(text_content(&result).contains("50KB limit reached"));
+    let first = text_content(&result);
+    assert!(first.contains("50KB limit reached"));
+    let tail = run_tool(
+        &fixture,
+        "glob",
+        serde_json::json!({"pattern":"**/*.txt", "limit":u64::MAX, "cursor":search_cursor(&first)}),
+    )
+    .await;
+    let second = text_content(&tail);
+    let rows = first
+        .split_once("\n\n[")
+        .unwrap()
+        .0
+        .lines()
+        .chain(second.lines())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 200);
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
 
     let none = run_tool(
         &fixture,

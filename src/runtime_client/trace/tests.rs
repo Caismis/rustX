@@ -256,6 +256,24 @@ fn commit_request(
         snapshot.unresolved_output_carryover_anchor.as_ref(),
     )
     .unwrap();
+    let mut images = crate::model::images::ResolvedImages::new();
+    for id in messages.iter().flat_map(crate::model::images::image_ids) {
+        snapshot
+            .invocation
+            .capabilities
+            .input_modalities
+            .insert(crate::model::Modality::Image);
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 1, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0])
+            .unwrap();
+        images.insert(
+            id.clone(),
+            crate::model::images::FrozenImage::new(bytes).unwrap(),
+        );
+    }
     snapshot
         .freeze_input(
             store.conversation_id(),
@@ -265,7 +283,7 @@ fn commit_request(
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: snapshot.continuation_source.clone(),
-                images: crate::model::images::ResolvedImages::new(),
+                images,
                 invocation: snapshot.invocation.clone(),
                 messages: messages.into(),
                 tools: snapshot.tool_definitions.clone(),

@@ -1,8 +1,8 @@
 //! Static dependency admission against one off-side resource generation.
 use super::{
-    Arc, BTreeMap, MAX_WORKFLOW_NODES, WorkflowAdmission, WorkflowAdmissionDiagnostic,
-    WorkflowBlockProgram, WorkflowCatalog, WorkflowDependencyFailure, WorkflowNodeProgram,
-    bound_workflow_diagnostic, tool,
+    Arc, BTreeMap, WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowBlockProgram,
+    WorkflowCatalog, WorkflowDependencyFailure, WorkflowNodeProgram, bound_workflow_diagnostic,
+    tool,
 };
 use crate::runtime::agent_profile::{
     AgentProfileAuthority, AgentProfileDiagnostic, AgentScope, resolve_agent_profile,
@@ -129,7 +129,7 @@ impl WorkflowCatalog {
                 // Traversal and the shared resolver both use canonical order.
                 // The graph and profile bounds cap work; retained output is
                 // additionally capped independently of the number of failures.
-                diagnostics.truncate(MAX_WORKFLOW_NODES);
+                diagnostics.truncate(program.policy().compile.nodes);
                 WorkflowAdmission::Disabled(diagnostics)
             };
         }

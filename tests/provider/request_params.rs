@@ -383,6 +383,7 @@ fn effective_capabilities_intersect_the_raw_claim() {
             .into_iter()
             .collect(),
         output_modalities: [Modality::Text, Modality::Image].into_iter().collect(),
+        image_budget: None,
         json_schema_output: true,
     };
     for protocol in [

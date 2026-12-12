@@ -234,7 +234,7 @@ pub fn pending(
     connection: &Connection,
     after: u64,
     through: u64,
-    limit: usize,
+    limit: Option<usize>,
 ) -> Result<Vec<(u64, ToolCallOccurrenceRef, ToolCallId)>, ConversationStoreError> {
     let open = connection
         .query_row_cached(
@@ -246,6 +246,12 @@ pub fn pending(
     if open == 0 {
         return Ok(Vec::new());
     }
+    let limit = limit
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|e| storage(e.to_string()))?
+        .unwrap_or(-1);
+    let mut remaining = crate::context_resources::ResourceLimits::default().total_bytes;
     let mut statement = connection
         .prepare_cached(PENDING)
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -269,6 +275,17 @@ pub fn pending(
                 "canonical Tool occurrence identity exceeds bound",
             ));
         }
+        remaining = remaining
+            .checked_sub(
+                assistant.len()
+                    + call.len()
+                    + std::mem::size_of::<(u64, ToolCallOccurrenceRef, ToolCallId)>(),
+            )
+            .ok_or_else(|| {
+                crate::context_resources::bound(
+                    "unsettled Tool occurrence materialization exceeds byte budget",
+                )
+            })?;
         Ok((
             position,
             ToolCallOccurrenceRef::new(MessageId::new(assistant), ContentBlockIndex::new(block)),

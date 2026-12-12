@@ -72,9 +72,10 @@ impl ClientInner {
     pub(crate) fn auxiliary_result(
         &self,
         call: &AuxiliaryCallId,
+        page: u32,
     ) -> Result<Option<ResultCopy>, RuntimeClientError> {
         self.auxiliary_runtime()?
-            .auxiliary_result(call)
+            .auxiliary_result(call, page)
             .map_err(|cause| error(&cause))
     }
     pub(crate) fn auxiliary_cancel(

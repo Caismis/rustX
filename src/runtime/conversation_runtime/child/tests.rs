@@ -46,7 +46,7 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "owned".to_owned(),
+                            task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-owned"),

@@ -42,6 +42,7 @@ impl Family<'_> {
             | Method::FsCreateDirectory { .. }
             | Method::FsRemove { .. }
             | Method::FsCopy { .. }
+            | Method::FsMove { .. }
             | Method::FsWatch { .. }
             | Method::FsUnwatch { .. } => Family::Environment,
             Method::ConfigurationGet { target, .. }
@@ -125,6 +126,7 @@ impl Family<'_> {
             | Method::AuxiliarySubmissionLookup { .. }
             | Method::AgentDeliveryRead { .. }
             | Method::AgentDeliveryLocate { .. }
+            | Method::DeliveryRange { .. }
             | Method::DeliveryRead { .. }
             | Method::DeliveryLocate { .. } => Family::Delivery,
             Method::SessionAttach { .. }

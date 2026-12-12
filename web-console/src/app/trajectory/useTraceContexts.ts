@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v89';
+import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v90';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { isComposedTraceId, TRACE_DETAIL_LIMIT, type TraceCache } from '../../client/trace';

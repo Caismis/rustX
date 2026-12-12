@@ -764,7 +764,8 @@ async fn run(
                     .store(true, std::sync::atomic::Ordering::Release);
                 return Err(match reason {
                     SpecRefusal::InvalidCwd => domain(ErrorData::EnvironmentUnauthorized),
-                    SpecRefusal::CapacityExhausted | SpecRefusal::TombstonesSaturated => {
+                    SpecRefusal::IdentityStorageUnavailable => domain(ErrorData::OperationFailed),
+                    SpecRefusal::CapacityExhausted => {
                         domain(ErrorData::EnvironmentCapacityOrConflict)
                     }
                     _ => domain(ErrorData::InvalidParams),

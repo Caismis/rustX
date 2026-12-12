@@ -1069,7 +1069,6 @@ impl UserConfigManager {
             );
         inventory.definitions.extend(
             super::super::plugin_management::mcp_definitions(plugin_catalogs, plugin_bindings)
-                .into_iter()
                 .filter(|definition| {
                     !mcp.definitions
                         .keys()
@@ -1895,23 +1894,7 @@ impl UserConfigManager {
         let name = path.file_name().ok_or(SettingsError::Invalid)?;
         #[cfg(test)]
         self.test_hooks.reach("write_before_lock");
-        // A Workflow addition is admitted against the discovery bounds of its
-        // scopes under their capacity locks, taken before the writer lock.
-        let capacity = match &mutation {
-            SourceMutation::Workflow {
-                edit:
-                    super::super::workflow_authoring::WorkflowEdit::Create { .. }
-                    | super::super::workflow_authoring::WorkflowEdit::Copy { .. },
-                ..
-            } => Some(super::super::workflow_authoring::Capacity::lock(
-                self, target,
-            )?),
-            _ => None,
-        };
-        #[cfg(test)]
-        if capacity.is_some() {
-            self.test_hooks.reach("workflow_capacity_locked");
-        }
+
         let source = if matches!(&mutation, SourceMutation::Workflow { .. }) {
             source.with_byte_limit(crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64)
         } else {
@@ -1938,9 +1921,7 @@ impl UserConfigManager {
                     actual,
                 });
             }
-            if let (Some(capacity), SourceMutation::Workflow { id, .. }) = (&capacity, &mutation) {
-                capacity.admit(id)?;
-            }
+
             let candidate = match mutation {
                 SourceMutation::GlobalGuidance { document } => Some(document.into_bytes()),
                 SourceMutation::RepairConfig { document } => Some(repair_candidate(

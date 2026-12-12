@@ -1,12 +1,15 @@
 //! Immutable checkpoint content, activation lineage and idempotent local receipts.
 use chrono::{DateTime, Utc};
-use rustx_types::context::checkpoint::{CheckpointCandidate, ProjectionActivation};
+use rustx_types::context::checkpoint::{
+    CheckpointCandidate, CheckpointItem, CheckpointMessage, ProjectionActivation,
+};
 use rustx_types::context::occupancy::ContextOccupancy;
 pub use rustx_types::context::resources::RequestHistoryCut;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::{AttemptId, CompactionOperationId, TurnId};
 use rustx_types::runtime::types::TokenMeasurement;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// A fence in the existing execution Journal, not another execution state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +76,6 @@ pub struct HistoricalModelInput {
     pub messages: rustx_types::model::selected_input::SelectedModelInput,
     pub input_manifest: rustx_types::model::selected_input::SelectedInputManifest,
     pub checkpoint_fingerprint: Option<std::sync::Arc<str>>,
-    pub materialized_bytes: usize,
 }
 
 impl HistoricalModelInput {
@@ -88,9 +90,24 @@ impl HistoricalModelInput {
         checkpoint: Option<&ProjectionCheckpoint>,
     ) -> Result<Vec<rustx_types::context::checkpoint::CheckpointItem>, crate::ConversationStoreError>
     {
-        use rustx_types::context::checkpoint::{CheckpointItem, CheckpointMessage};
+        self.checkpoint_occurrences(checkpoint, 0)?
+            .map(|item| item.map(Cow::into_owned))
+            .collect()
+    }
+
+    /// Visit a frozen projection in occurrence order without copying the checkpoint
+    /// or constructing an additional manifest of all Tail references.
+    pub(crate) fn checkpoint_occurrences<'a>(
+        &'a self,
+        checkpoint: Option<&'a ProjectionCheckpoint>,
+        offset: usize,
+    ) -> Result<
+        impl Iterator<Item = Result<Cow<'a, CheckpointItem>, crate::ConversationStoreError>> + 'a,
+        crate::ConversationStoreError,
+    > {
         use rustx_types::model::projected::FrozenModelInput;
-        if checkpoint.map(|p| &p.candidate.checkpoint_id) != self.cut.checkpoint_id.as_ref()
+        if checkpoint.is_some_and(|p| p.activation.checkpoint_id != p.candidate.checkpoint_id)
+            || checkpoint.map(|p| &p.candidate.checkpoint_id) != self.cut.checkpoint_id.as_ref()
             || checkpoint.map_or(
                 rustx_types::context::checkpoint::ProjectionActivationId(0),
                 |p| p.activation.activation,
@@ -110,24 +127,51 @@ impl HistoricalModelInput {
                 "compaction checkpoint content differs from the captured history".into(),
             ));
         }
-        let mut items = checkpoint.map_or_else(Vec::new, |p| p.candidate.items.clone());
-        if items.len() > self.input_manifest.len() {
+        let items = checkpoint.map_or(&[][..], |p| p.candidate.items.as_slice());
+        if items.len() > self.input_manifest.len()
+            || self.input_manifest.len() != self.messages.len()
+            || offset > self.input_manifest.len()
+        {
             return Err(crate::ConversationStoreError::InvalidReference(
                 "compaction items exceed the selected input".into(),
             ));
         }
-        for frozen in self.input_manifest.iter().skip(items.len()) {
-            let FrozenModelInput::Original(reference) = frozen else {
-                return Err(crate::ConversationStoreError::InvalidReference(
-                    "historical Tail item is not canonical".into(),
-                ));
+        for (item, frozen) in items.iter().zip(self.input_manifest.iter()) {
+            let same = match (&item.message, frozen) {
+                (CheckpointMessage::Original(source), FrozenModelInput::Original(reference)) => {
+                    source == reference
+                }
+                (CheckpointMessage::Derived(body), FrozenModelInput::Derived(value)) => {
+                    body.as_ref() == value
+                }
+                _ => false,
             };
-            items.push(CheckpointItem {
-                message: CheckpointMessage::Original(reference.clone()),
-                call_sources: Vec::new(),
-                result_call: None,
-            });
+            if !same {
+                return Err(crate::ConversationStoreError::InvalidReference(
+                    "checkpoint occurrence differs from the frozen selection".into(),
+                ));
+            }
         }
-        Ok(items)
+        let tail = self
+            .input_manifest
+            .iter()
+            .skip(items.len().max(offset))
+            .map(|frozen| {
+                let FrozenModelInput::Original(reference) = frozen else {
+                    return Err(crate::ConversationStoreError::InvalidReference(
+                        "historical Tail item is not canonical".into(),
+                    ));
+                };
+                Ok(Cow::Owned(CheckpointItem {
+                    message: CheckpointMessage::Original(reference.clone()),
+                    call_sources: Vec::new(),
+                    result_call: None,
+                }))
+            });
+        Ok(items
+            .iter()
+            .skip(offset)
+            .map(|item| Ok(Cow::Borrowed(item)))
+            .chain(tail))
     }
 }

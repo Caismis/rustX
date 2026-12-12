@@ -69,6 +69,31 @@ fn pair(rig: &Rig) -> (LocalConnection, UnixStream, Child) {
 }
 
 #[test]
+fn upload_cleanup_crosses_4097_nodes_and_retries_from_a_missing_session() {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    let session = SessionId::new("many-uploads");
+    let owned = workspace.join(".agents/uploads").join(session.as_str());
+    fs::create_dir_all(&owned).unwrap();
+    for index in 0..4096 {
+        fs::write(owned.join(index.to_string()), b"").unwrap();
+    }
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let proof = connection.resolve_directory(&workspace).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            connection
+                .remove_session_uploads(proof.clone(), session.clone())
+                .unwrap(),
+            SessionUploadCleanup::Complete
+        );
+        assert!(!owned.exists());
+    }
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
 fn retrying_upload_cleanup_accepts_missing_upload_ancestors() {
     let rig = rig();
     let workspace = rig.workspace_path.join("workspace");
@@ -443,6 +468,17 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
     assert_eq!(
         settled(&mut connection, &process_a, deadline).disposition,
         SettledDisposition::Cancelled
+    );
+    // The first control turn fences this cold key. The Server must follow
+    // Pending to a committed receipt before exposing the disposition.
+    let mut cold = process_a.clone();
+    cold.operation = OperationId::new();
+    assert_eq!(
+        control_a.cancel_process_by(&cold, deadline).unwrap(),
+        ProcessCancelDisposition::CancelledBeforeStart
+    );
+    assert!(
+        matches!(start(&mut connection, &cold, deadline), OperationState::Settled(snapshot) if snapshot.disposition == SettledDisposition::Cancelled)
     );
     let never_started = register(
         &mut connection,

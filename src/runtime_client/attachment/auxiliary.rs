@@ -17,9 +17,7 @@ impl RuntimeAttachment {
         submission: ClassificationSubmission,
     ) -> Result<AuxiliarySubmissionReceipt, RuntimeClientError> {
         let authority = self.access(true)?;
-        submission
-            .fingerprint(&authority.conversation_id)
-            .map_err(invalid)?;
+        submission.validate().map_err(invalid)?;
         let permit = SubmissionPermit::new_for(
             authority.conversation_id.clone(),
             submission.correlation.clone(),
@@ -54,9 +52,7 @@ impl RuntimeAttachment {
         submission: BtwSubmission,
     ) -> Result<AuxiliarySubmissionReceipt, RuntimeClientError> {
         let authority = self.access(true)?;
-        submission
-            .fingerprint(&authority.conversation_id)
-            .map_err(invalid)?;
+        submission.validate().map_err(invalid)?;
         let permit = SubmissionPermit::new_for(
             authority.conversation_id.clone(),
             submission.correlation.clone(),
@@ -101,14 +97,16 @@ impl RuntimeAttachment {
     ) -> Result<AuxiliaryStatus, RuntimeClientError> {
         self.access(false)?.auxiliary_status(call)
     }
-    /// Obtain a counted, repeatable result copy. Dropping it releases copy capacity.
+    /// Read page zero first. A `BtwPage` result reports the number of repeatable
+    /// pages available until expiry. Dropping a copy releases its capacity.
     /// # Errors
     /// Rejects detached attachments and exhausted delivery capacity.
     pub fn auxiliary_result(
         &self,
         call: &AuxiliaryCallId,
+        page: u32,
     ) -> Result<Option<ResultCopy>, RuntimeClientError> {
-        self.access(false)?.auxiliary_result(call)
+        self.access(false)?.auxiliary_result(call, page)
     }
     /// Accept exact native cancellation without reading the observation Source.
     /// # Errors

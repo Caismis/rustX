@@ -9,7 +9,7 @@ use rustx_execution_protocol::{FileStamp, MAX_DIRECTORY_PAGE_ENTRIES};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::CancellationSignal;
 
-pub(super) use rustx_types::skills::tree::{Children, Entry, Native, SkillTree};
+pub(super) use rustx_types::skills::tree::{Entry, Native, SkillTree};
 
 pub(crate) type ObservedSkillDirectories =
     std::collections::BTreeMap<PathBuf, Option<std::collections::BTreeSet<std::ffi::OsString>>>;
@@ -37,7 +37,7 @@ impl<'a> Client<'a> {
             observations: std::cell::RefCell::default(),
             resolved_links: std::cell::RefCell::default(),
             endpoint,
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: Instant::now() + Duration::from_secs(120),
             signal,
         }
     }
@@ -46,6 +46,10 @@ impl<'a> Client<'a> {
 impl Client<'_> {
     pub(super) fn user_skill_collection(&self) -> io::Result<PathBuf> {
         Ok(self.endpoint.client_user_root()?.join(".agents/skills"))
+    }
+
+    fn read_deadline(&self) -> Instant {
+        self.deadline.min(Instant::now() + Duration::from_secs(5))
     }
 
     pub(super) fn with_deadline(mut self, deadline: Instant) -> Self {
@@ -70,10 +74,11 @@ impl SkillTree for Client<'_> {
 
     fn entry(&self, path: &Path) -> io::Result<Option<Entry>> {
         crate::package_io::check_cancelled(self.signal)?;
+        let deadline = self.read_deadline();
         match self
             .endpoint
-            .read_workspace_source(path, self.deadline, |channel, relative| {
-                channel.resolve_resource_entry_until(relative, self.deadline)
+            .read_workspace_source(path, deadline, |channel, relative| {
+                channel.resolve_resource_entry_until(relative, deadline)
             }) {
             Ok(resolution) => {
                 let link = !resolution.dependencies.is_empty();
@@ -98,60 +103,49 @@ impl SkillTree for Client<'_> {
         }
     }
 
-    fn children(&self, path: &Path, limit: usize) -> io::Result<Children> {
+    fn visit_children(
+        &self,
+        path: &Path,
+        visit: &mut dyn FnMut(PathBuf) -> io::Result<()>,
+    ) -> io::Result<()> {
         let physical = self.canonical(path)?;
         self.observations
             .borrow_mut()
             .insert(physical.clone(), None);
-        let mut children = Vec::new();
-        let mut offset = 0;
-        let mut revision = None;
-        let mut scanned = 0;
-        while scanned < limit {
+        let mut after = None::<String>;
+        let mut revision = None::<String>;
+        loop {
             crate::package_io::check_cancelled(self.signal)?;
-            let count = u32::try_from((limit - scanned).min(MAX_DIRECTORY_PAGE_ENTRIES))
-                .expect("bounded directory page");
-            let page = self.endpoint.read_workspace_source(
-                &physical,
-                self.deadline,
-                |channel, relative| {
-                    channel.skill_directory_page_until(
-                        relative,
-                        offset,
-                        count,
-                        revision.as_deref(),
-                        self.deadline,
-                    )
-                },
-            )?;
-            if let (Some(previous), Some(first)) = (children.last(), page.entries.first())
-                && previous >= &path.join(&first.name)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Client Skill directory pages are out of order",
-                ));
+            let deadline = self.read_deadline();
+            let page =
+                self.endpoint
+                    .read_workspace_source(&physical, deadline, |channel, relative| {
+                        channel.resource_directory_page_until(
+                            relative,
+                            None,
+                            after.as_deref(),
+                            revision.as_deref(),
+                            deadline,
+                        )
+                    })?;
+            let complete = page.entries.len() < MAX_DIRECTORY_PAGE_ENTRIES;
+            for entry in page.entries {
+                visit(path.join(&entry.name))?;
+                after = Some(entry.name);
             }
-            scanned +=
-                page.entries.len() + usize::try_from(page.skipped).expect("bounded directory page");
-            children.extend(page.entries.into_iter().map(|entry| path.join(entry.name)));
-            let Some(next) = page.next_offset else {
-                break;
-            };
-            offset = next;
+            if complete {
+                return Ok(());
+            }
             revision = Some(page.revision);
         }
-        Ok(Children {
-            paths: children,
-            scanned,
-        })
     }
 
     fn read_file(&self, path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+        let deadline = self.read_deadline();
         self.endpoint
-            .read_workspace_source(path, self.deadline, |channel, relative| {
+            .read_workspace_source(path, deadline, |channel, relative| {
                 channel
-                    .read_bounded_file(relative, bound, self.deadline, || {
+                    .read_bounded_file(relative, bound, deadline, || {
                         crate::package_io::check_cancelled(self.signal)
                     })
                     .map(|(bytes, _stamp)| bytes)
@@ -209,16 +203,17 @@ impl Read for ClientFile<'_> {
             return Ok(0);
         }
         let revision = self.stamp.as_ref().map(|stamp| stamp.revision.as_str());
+        let deadline = self.source.read_deadline();
         let page = self
             .source
             .endpoint
-            .read_workspace_source(self.path, self.source.deadline, |channel, relative| {
+            .read_workspace_source(self.path, deadline, |channel, relative| {
                 channel.read_range_admitted(
                     relative,
                     offset,
                     count,
                     revision,
-                    self.source.deadline,
+                    deadline,
                     || crate::package_io::check_cancelled(self.source.signal),
                     || (),
                 )

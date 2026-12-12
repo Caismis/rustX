@@ -9,7 +9,7 @@ import { RpcFailure } from '../src/client/errors';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v89';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v90';
 import { timingDraft, timingValue, TimingInputError, type TimingDraft } from '../src/app/scheduler/timing';
 import { TimingEditor } from '../src/app/scheduler/TimingEditor';
 import type { TaskManagerKey } from '../src/app/scheduler/copy';

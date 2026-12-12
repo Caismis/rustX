@@ -53,6 +53,8 @@ pub const TASK_STALE_INPUT_TOOL: &str = "task_stale_input";
 /// A later snapshot mixing one already-answered key with one genuinely new
 /// key.
 pub const TASK_NEW_INPUT_TOOL: &str = "task_new_input";
+/// Seven rounds of four keys and one of one, then four more distinct keys.
+pub const TASK_INPUT_LIMIT_TOOL: &str = "task_input_limit";
 /// `working`, then the protocol's `failed` terminal state.
 pub const TASK_FAILED_TOOL: &str = "task_failed";
 /// `working`, then the protocol's `cancelled` terminal state, with no rustX
@@ -73,13 +75,14 @@ pub const TASK_SAMPLING_TOOL: &str = "task_sampling";
 
 /// Every SEP-2663 guard tool the fixture publishes when
 /// [`TASK_TOOLS_ENV`] is set.
-pub const TASK_TOOLS: [&str; 11] = [
+pub const TASK_TOOLS: [&str; 12] = [
     TASK_CANCELLED_TOOL,
     TASK_EMPTY_INPUT_TOOL,
     TASK_FAILED_TOOL,
     TASK_FOREIGN_TOOL,
     TASK_FOREVER_TOOL,
     TASK_INPUT_TOOL,
+    TASK_INPUT_LIMIT_TOOL,
     TASK_MRTR_TOOL,
     TASK_NEW_INPUT_TOOL,
     TASK_SAMPLING_TOOL,
@@ -396,6 +399,25 @@ impl FixtureTaskRegistry {
                     return Ok(TaskPayload::Working);
                 }
                 completed(format!("channel={}", choice(0, "ask", "channel")))
+            }
+            TASK_INPUT_LIMIT_TOOL => {
+                let indices = match updates {
+                    0..=6 => updates * 4..updates * 4 + 4,
+                    7 => 28..29,
+                    8 => 29..33,
+                    _ => return completed("unexpected extra update".into()),
+                };
+                let entries = indices
+                    .map(|index| {
+                        let key = format!("key-{index}");
+                        let request =
+                            task_choice_request(&format!("Which channel for {index}?"), &key);
+                        (key, request)
+                    })
+                    .collect();
+                Ok(TaskPayload::InputRequired {
+                    input_requests: input_requests(serde_json::Value::Object(entries))?,
+                })
             }
             TASK_NEW_INPUT_TOOL => {
                 if updates == 0 {

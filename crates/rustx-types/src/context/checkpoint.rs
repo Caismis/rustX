@@ -15,6 +15,7 @@ use crate::model::input::ModelInputMessage;
 use crate::model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ModelMessageView, ProjectedMessage,
 };
+use crate::model::selected_input::{SelectedInputManifest, SelectedModelInput};
 use crate::runtime::identity::{
     AuxiliaryCallId, CheckpointId, ConversationId, RequestId, ToolCallId, ToolId,
 };
@@ -92,24 +93,6 @@ pub struct CheckpointItem {
     pub result_call: Option<CheckpointCallCoordinate>,
 }
 
-/// Whether a proposed prefix and the remaining checkpoint items fit the
-/// inline reference budget. Retained references consume a slot per occurrence.
-#[must_use]
-pub fn inline_provenance_fits(mut refs: usize, retained: &[CheckpointItem]) -> bool {
-    for item in retained {
-        refs = refs.saturating_add(item.call_sources.len());
-        if let CheckpointMessage::Derived(derived) = &item.message {
-            refs = refs
-                .saturating_add(derived.sources.len())
-                .saturating_add(derived.checkpoint_sources.len());
-        }
-        if refs > 1024 {
-            return false;
-        }
-    }
-    refs <= 1024
-}
-
 /// Exact auxiliary Summary Call that generated one retained checkpoint.
 ///
 /// This is source execution provenance, not an input-identity inference. The
@@ -169,22 +152,26 @@ impl CheckpointCandidate {
     /// Only a non-serializable runtime value could violate this contract.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let mut hash = crate::model::projected::DigestWriter::default();
-        serde_json::to_writer(&mut hash, self).expect("checkpoint content serializes");
-        format!("{:x}", hash.finish().1)
+        self.encoded_identity().1
     }
 
-    /// Validate the complete materialization budget before resolving source bodies.
+    /// Size and SHA-256 of the canonical stream used for durable checkpoint pages.
+    /// # Panics
+    /// Only a non-serializable runtime value could violate this contract.
+    #[must_use]
+    pub fn encoded_identity(&self) -> (usize, String) {
+        let mut hash = crate::model::projected::DigestWriter::default();
+        serde_json::to_writer(&mut hash, self).expect("checkpoint content serializes");
+        let (bytes, digest) = hash.finish();
+        (bytes, format!("{digest:x}"))
+    }
+
+    /// Validate the cut and representable occurrence coordinates before resolving bodies.
     /// # Errors
-    /// Oversized content, provenance, item count or an invalid base frontier fail explicitly.
+    /// Rejects an invalid cut, coverage shape or occurrence count.
     pub fn validate_budget(&self) -> Result<(), CheckpointError> {
-        if self.items.len() > 8192 {
-            return Err(CheckpointError::Capacity(
-                "checkpoint item count exceeds budget",
-            ));
-        }
         if self.base_frontier > self.read_cut.ledger {
-            return Err("checkpoint base frontier or item count exceeds authority".into());
+            return Err("checkpoint base frontier exceeds authority".into());
         }
         if let Some(coverage) = &self.prefix_coverage {
             coverage.validate_shape().map_err(str::to_owned)?;
@@ -192,27 +179,9 @@ impl CheckpointCandidate {
                 return Err("coverage capture belongs to another conversation".into());
             }
         }
-        if !inline_provenance_fits(0, &self.items) {
-            return Err(CheckpointError::Capacity(
-                "checkpoint inline provenance budget exceeded",
-            ));
-        }
-        serde_json::to_writer(ByteBudget(8 * 1024 * 1024), self)
-            .map_err(|_| CheckpointError::Capacity("checkpoint body byte budget exceeded"))
-    }
-}
-
-struct ByteBudget(usize);
-impl std::io::Write for ByteBudget {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or_else(|| std::io::Error::other("checkpoint byte bound"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        u32::try_from(self.items.len())
+            .map(|_| ())
+            .map_err(|_| CheckpointError::Capacity("checkpoint occurrence count overflow"))
     }
 }
 
@@ -227,7 +196,7 @@ pub struct CompiledToolAssociation {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledCheckpoint {
-    pub messages: Vec<ModelInputMessage>,
+    pub messages: SelectedModelInput,
     pub tools: Vec<CompiledToolAssociation>,
 }
 
@@ -256,19 +225,14 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
 ) -> Result<CompiledCheckpoint, E> {
     candidate.validate_budget()?;
-    let mut originals = BTreeMap::new();
-    let mut source_budget = ByteBudget(16 * 1024 * 1024);
-    let mut messages = Vec::with_capacity(candidate.items.len());
-    let mut output_budget = ByteBudget(16 * 1024 * 1024);
-    for item in &candidate.items {
+    let scope = &candidate.read_cut.conversation_id;
+    let mut messages = SelectedInputManifest::from_messages(scope, std::iter::empty()).messages();
+    let mut call_owners = BTreeMap::new();
+    for (index, item) in candidate.items.iter().enumerate() {
         let message = match &item.message {
-            CheckpointMessage::Original(reference) => ModelInputMessage::Canonical(original(
-                candidate,
-                reference,
-                &mut resolve,
-                &mut originals,
-                &mut source_budget,
-            )?),
+            CheckpointMessage::Original(reference) => {
+                ModelInputMessage::Canonical(original(candidate, reference, &mut resolve)?)
+            }
             CheckpointMessage::Derived(derived) => {
                 if derived.sources.is_empty() && derived.checkpoint_sources.is_empty() {
                     return Err(CheckpointError::from(
@@ -300,43 +264,44 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                     )
                     .into());
                 }
-                let needs_native_body = matches!(&derived.message, ProjectedMessage::Assistant { content } if content.iter().any(|b| matches!(b, AssistantContentBlock::Reasoning(r) if r.provider_state.is_some())));
+                let mut replay = NativeReplay::new(&derived.message);
                 for source in &derived.sources {
-                    if needs_native_body {
-                        original(
-                            candidate,
-                            source,
-                            &mut resolve,
-                            &mut originals,
-                            &mut source_budget,
-                        )?;
+                    if let Some(replay) = &mut replay {
+                        replay.observe(&original(candidate, source, &mut resolve)?);
                     } else {
                         let dependency = resolve(source, false)?;
                         verify_dependency(candidate, source, &dependency)
                             .map_err(CheckpointError::from)?;
                     }
                 }
+                if let Some(replay) = replay {
+                    replay.validate()?;
+                }
                 ModelInputMessage::Derived(derived.as_ref().clone())
             }
         };
         for source in &item.call_sources {
-            original(
-                candidate,
-                &source.assistant,
-                &mut resolve,
-                &mut originals,
-                &mut source_budget,
-            )?;
+            let MessageBlock::Assistant(assistant) =
+                original(candidate, &source.assistant, &mut resolve)?
+            else {
+                return Err(CheckpointError::from("Derived call source is not Assistant").into());
+            };
+            let Some(AssistantContentBlock::ToolCall(native)) =
+                assistant.content.get(source.canonical_block.get() as usize)
+            else {
+                return Err(CheckpointError::from(
+                    "Derived call source is not a canonical ToolCall",
+                )
+                .into());
+            };
+            call_owners.insert((index, source.block), native.tool_id.clone());
         }
-        validate_native_reasoning(&message, &originals).map_err(CheckpointError::from)?;
-        serde_json::to_writer(&mut output_budget, &message).map_err(|_| {
-            CheckpointError::Capacity(
-                "compiled checkpoint cumulative materialization budget exceeded",
-            )
-        })?;
-        messages.push(message);
+        messages
+            .0
+            .append_history(scope, std::sync::Arc::new(message))
+            .map_err(|_| CheckpointError::Capacity("cannot store compiled checkpoint body"))?;
     }
-    let calls = collect_calls(candidate, &messages, &originals).map_err(CheckpointError::from)?;
+    let calls = collect_calls(candidate, &messages, &call_owners).map_err(CheckpointError::from)?;
     let tools = pair_results(candidate, &messages, &calls).map_err(CheckpointError::from)?;
     Ok(CompiledCheckpoint { messages, tools })
 }
@@ -345,17 +310,9 @@ fn original<E: From<CheckpointError>>(
     candidate: &CheckpointCandidate,
     source: &CanonicalMessageRef,
     resolve: &mut impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
-    cache: &mut BTreeMap<crate::runtime::identity::MessageId, MessageBlock>,
-    source_budget: &mut ByteBudget,
 ) -> Result<MessageBlock, E> {
     if source.conversation_id != candidate.read_cut.conversation_id {
         return Err(CheckpointError::from("foreign checkpoint Original source").into());
-    }
-    if let Some(message) = cache.get(&source.message_id) {
-        if !source.matches(message) {
-            return Err(CheckpointError::from("conflicting checkpoint Original integrity").into());
-        }
-        return Ok(message.clone());
     }
     let dependency = resolve(source, true)?;
     verify_dependency(candidate, source, &dependency).map_err(CheckpointError::from)?;
@@ -365,10 +322,6 @@ fn original<E: From<CheckpointError>>(
     if !source.matches(&message) {
         return Err(CheckpointError::from("checkpoint Original body integrity mismatch").into());
     }
-    serde_json::to_writer(source_budget, &message).map_err(|_| {
-        CheckpointError::Capacity("checkpoint immutable dependency materialization exceeds budget")
-    })?;
-    cache.insert(source.message_id.clone(), message.clone());
     Ok(message)
 }
 
@@ -399,11 +352,16 @@ fn occurrence(
 
 fn collect_calls(
     candidate: &CheckpointCandidate,
-    messages: &[ModelInputMessage],
-    originals: &BTreeMap<crate::runtime::identity::MessageId, MessageBlock>,
+    messages: &SelectedModelInput,
+    call_owners: &BTreeMap<(usize, CheckpointBlockIndex), ToolId>,
 ) -> Result<BTreeMap<CheckpointCallCoordinate, Call>, String> {
     let mut calls = BTreeMap::new();
-    for (index, message) in messages.iter().enumerate() {
+    if !messages.has_tool_relationships() && call_owners.is_empty() {
+        return Ok(calls);
+    }
+    for (index, message) in messages.try_shared_iter().enumerate() {
+        let message = message.map_err(|e| e.to_string())?;
+        let message = message.as_ref();
         let item = &candidate.items[index];
         let ModelMessageView::Assistant(content) = message.view() else {
             if !item.call_sources.is_empty() {
@@ -445,21 +403,14 @@ fn collect_calls(
                     if !derived.sources.contains(&source.assistant) {
                         return Err("Derived call source is absent from scoped provenance".into());
                     }
-                    let Some(MessageBlock::Assistant(assistant)) =
-                        originals.get(&source.assistant.message_id)
-                    else {
-                        return Err("Derived call source is not Assistant".into());
-                    };
-                    let Some(AssistantContentBlock::ToolCall(native)) =
-                        assistant.content.get(source.canonical_block.get() as usize)
-                    else {
-                        return Err("Derived call source is not a canonical ToolCall".into());
-                    };
-                    if native.tool_id != call.tool_id {
+                    if call_owners.get(&(index, block)) != Some(&call.tool_id) {
                         return Err("Derived call changes canonical Tool ownership".into());
                     }
                     used_sources.insert(block);
-                    ToolCallOccurrenceRef::new(assistant.id.clone(), source.canonical_block)
+                    ToolCallOccurrenceRef::new(
+                        source.assistant.message_id.clone(),
+                        source.canonical_block,
+                    )
                 }
                 _ => unreachable!("Assistant semantic view belongs to Assistant content"),
             };
@@ -484,13 +435,23 @@ fn collect_calls(
 
 fn pair_results(
     candidate: &CheckpointCandidate,
-    messages: &[ModelInputMessage],
+    messages: &SelectedModelInput,
     calls: &BTreeMap<CheckpointCallCoordinate, Call>,
 ) -> Result<Vec<CompiledToolAssociation>, String> {
     let mut paired = BTreeSet::new();
     let mut tools = Vec::new();
     let mut pending = BTreeSet::new();
-    for (index, message) in messages.iter().enumerate() {
+    if !messages.has_tool_relationships()
+        && candidate
+            .items
+            .iter()
+            .all(|item| item.result_call.is_none())
+    {
+        return Ok(tools);
+    }
+    for (index, message) in messages.try_shared_iter().enumerate() {
+        let message = message.map_err(|e| e.to_string())?;
+        let message = message.as_ref();
         let item = &candidate.items[index];
         let here = occurrence(candidate, index)?;
         if let ModelMessageView::Tool(wire_id, _) = message.view() {
@@ -563,48 +524,66 @@ fn pair_results(
     Ok(tools)
 }
 
-fn validate_native_reasoning(
-    message: &ModelInputMessage,
-    originals: &BTreeMap<crate::runtime::identity::MessageId, MessageBlock>,
-) -> Result<(), String> {
-    let ModelInputMessage::Derived(derived) = message else {
-        return Ok(());
-    };
-    let ProjectedMessage::Assistant { content } = &derived.message else {
-        return Ok(());
-    };
-    for reasoning in content.iter().filter_map(|block| {
-        if let AssistantContentBlock::Reasoning(reasoning) = block {
-            Some(reasoning)
-        } else {
-            None
-        }
-    }) {
-        if reasoning.provider_state.is_none() {
-            continue;
-        }
-        if matches!(
-            reasoning.provider_state,
-            Some(
-                crate::runtime::continuation::ProviderContinuationState::OpenAiResponses(
-                    crate::runtime::continuation::OpenAiResponsesContinuation::Stateless { .. }
+/// Compare one native replay unit at a time. A Derived item can cite many
+/// Originals, but no source body has to survive the next dependency read.
+struct NativeReplay<'a> {
+    content: &'a [AssistantContentBlock],
+    unmatched: Vec<&'a crate::message::types::ReasoningBlock>,
+    needs_complete: bool,
+}
+impl<'a> NativeReplay<'a> {
+    fn new(message: &'a ProjectedMessage) -> Option<Self> {
+        let ProjectedMessage::Assistant { content } = message else {
+            return None;
+        };
+        let unmatched: Vec<_> = content
+            .iter()
+            .filter_map(|block| match block {
+                AssistantContentBlock::Reasoning(reasoning)
+                    if reasoning.provider_state.is_some() =>
+                {
+                    Some(reasoning)
+                }
+                _ => None,
+            })
+            .collect();
+        let needs_complete = unmatched.iter().any(|reasoning| {
+            matches!(
+                reasoning.provider_state,
+                Some(
+                    crate::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+                        crate::runtime::continuation::OpenAiResponsesContinuation::Stateless { .. }
+                    )
                 )
             )
-        ) {
-            let complete = derived.sources.iter().any(|source| matches!(originals.get(&source.message_id), Some(MessageBlock::Assistant(assistant)) if assistant.content == *content));
-            if !complete {
-                return Err("changed complete native reasoning/output replay unit".into());
-            }
-        }
-        let preserved = derived.sources.iter().any(|reference| {
-            matches!(originals.get(&reference.message_id), Some(MessageBlock::Assistant(assistant))
-                if assistant.content.iter().any(|block| matches!(block, AssistantContentBlock::Reasoning(source) if source == reasoning)))
         });
-        if !preserved {
-            return Err("changed or invented native reasoning replay unit".into());
+        (!unmatched.is_empty()).then_some(Self {
+            content,
+            unmatched,
+            needs_complete,
+        })
+    }
+    fn observe(&mut self, source: &MessageBlock) {
+        if let MessageBlock::Assistant(assistant) = source {
+            if assistant.content == self.content {
+                self.needs_complete = false;
+            }
+            self.unmatched.retain(|reasoning| {
+                !assistant.content.iter().any(|block| {
+                    matches!(block, AssistantContentBlock::Reasoning(native) if native == *reasoning)
+                })
+            });
         }
     }
-    Ok(())
+    fn validate(self) -> Result<(), CheckpointError> {
+        if self.needs_complete {
+            return Err("changed complete native reasoning/output replay unit".into());
+        }
+        if !self.unmatched.is_empty() {
+            return Err("changed or invented native reasoning replay unit".into());
+        }
+        Ok(())
+    }
 }
 
 /// Explicit frozen historical Tail, never inferred from retained items or provenance maxima.
@@ -947,6 +926,23 @@ mod tests {
             });
             let mut p = candidate(vec![derived_item(&source)]);
             compile(&p, std::slice::from_ref(&source)).unwrap();
+            let unrelated = MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("other"),
+                content: vec![],
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+            });
+            let mut borrowed = candidate(vec![canonical_item(&source), derived_item(&source)]);
+            let CheckpointMessage::Derived(body) = &mut borrowed.items[1].message else {
+                unreachable!()
+            };
+            body.sources = vec![CanonicalMessageRef::of(&conversation(), &unrelated)];
+            assert!(
+                compile(&borrowed, &[source.clone(), unrelated])
+                    .unwrap_err()
+                    .contains("native reasoning")
+            );
             let CheckpointMessage::Derived(body) = &mut p.items[0].message else {
                 unreachable!()
             };

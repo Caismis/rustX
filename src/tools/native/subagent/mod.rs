@@ -102,15 +102,17 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SubagentInput {
-    /// A concise title of this task for navigation, distinct from the agent name.
+    /// A concise navigation title of 1 to 256 UTF-8 bytes, distinct from the agent name.
     pub title: String,
     /// The named agent to run, from this runtime's admitted catalog.
     pub agent: String,
-    /// The delegated task, in natural language.
-    pub task: String,
-    /// An explicit bounded context package for the child.
+    /// Complete delegated task. The runtime transfers more than 32 KiB of UTF-8 text by reference.
+    #[schemars(with = "String")]
+    pub task: crate::runtime::subagent::ActivationTask,
+    /// Complete context. The runtime transfers more than 64 KiB of UTF-8 text by reference.
     #[serde(default)]
-    pub context: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub context: Option<crate::runtime::subagent::ActivationContext>,
     /// The optional invocation-scoped capability override (Issue #258).
     ///
     /// Omitting it runs the named agent's defaults exactly. A present field
@@ -356,6 +358,24 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_authored_text_can_become_a_delegation_reference() {
+        let task = format!("{}\r\n", "🦀".repeat(8192));
+        let context = format!("{} ", "é".repeat(32768));
+        let mut arguments = serde_json::json!({
+            "agent": "explore", "title": "Inspect workspace", "task": task, "context": context,
+        });
+        let input = SubagentInput::parse(&arguments).unwrap();
+        assert_eq!(input.task.as_str(), task);
+        assert_eq!(input.context.unwrap().as_str(), context);
+        for field in ["task", "context"] {
+            let original = arguments[field].take();
+            arguments[field] = serde_json::json!({"reference": {"artifactId":"artifact_1", "bytes":65537, "sha256":vec![0;32]}});
+            assert!(SubagentInput::parse(&arguments).is_err());
+            arguments[field] = original;
+        }
     }
 
     #[test]

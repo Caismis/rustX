@@ -60,6 +60,7 @@ fn resumed_agent_is_one_session_ownership_edge() {
                 text: "fixture physical settlement proven".into(),
             },
         )],
+        None,
         true,
         Utc::now(),
     );

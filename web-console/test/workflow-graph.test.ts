@@ -146,6 +146,25 @@ it('keeps surviving CASE exits stable when an earlier case is removed', () => {
   expect(projectScene(removed).nodes.find(item => item.data.local === 'choose')?.height).toBe(geometry.height);
 });
 
+it('preserves List limits and nested string constraints on paste', () => {
+  const document = addNode(graph(), [], 'tool', 'read');
+  const tool = document.block.nodes.read;
+  if (tool.type !== 'tool') throw new Error('tool');
+  const schema = { type: 'object', properties: { text: { type: 'string', maxLength: 65537, default: '😀中e\u0301' } } };
+  document.block.nodes.read = { ...tool, result: { type: 'json', schema } };
+  for (const limit of [undefined, 0, 1, 20, 21, 4294967295]) {
+    document.block.nodes.take = { type: 'list', input: { type: 'literal', value: [1, 2] }, ...(limit === undefined ? {} : { limit }) };
+    const fragment = parseFragment(copyFragment(document, 'owner', [], ['take', 'read']));
+    const pasted = pasteFragment(document, 'owner', [], fragment).document.block.nodes;
+    expect(pasted.take_copy).toEqual(document.block.nodes.take);
+    expect(pasted.read_copy).toMatchObject({ result: { schema } });
+  }
+  for (const limit of [-1, 0.5, 4294967296]) {
+    document.block.nodes.take = { type: 'list', input: { type: 'literal', value: [] }, limit };
+    expect(() => parseFragment(copyFragment(document, 'owner', [], ['take']))).toThrow('invalid_fragment');
+  }
+});
+
 it('renames a producer inside a Tool argument template and copies the template as a fragment', () => {
   let document: WorkflowDocument = { description: 'Template', block: rootBlock() };
   document = addNode(document, [], 'model', 'search');

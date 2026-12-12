@@ -12,6 +12,62 @@ use crate::app_server::rpc_error::{
 use crate::local_runtime::session_controller::SessionController;
 use crate::runtime_client::types::{RuntimeClientError, RuntimeClientResult};
 
+async fn artifact_read(
+    host: &AppServerHost,
+    authority: Arc<crate::runtime_client::host::ClientInner>,
+    agent: Option<crate::runtime::identity::AgentId>,
+    id: crate::runtime::ArtifactId,
+    continuation: Option<crate::app_server::protocol::ArtifactContinuation>,
+) -> Result<MethodResult, RpcError> {
+    use crate::app_server::protocol::ArtifactPage;
+    use base64::Engine as _;
+    let file = tokio::task::spawn_blocking(move || match agent {
+        Some(agent) => authority.agent_artifact_read(&agent, &id),
+        None => authority.artifact_read(&id),
+    })
+    .await
+    .map_err(|_| domain(ErrorData::OperationFailed))?
+    .map_err(client_error)?;
+    let version = file.version();
+    let offset = if let Some(request) = continuation {
+        let offset = request
+            .offset
+            .parse::<u64>()
+            .map_err(|_| domain(ErrorData::InvalidParams))?;
+        if request.version != version || request.offset != offset.to_string() || offset > file.len {
+            return Err(domain(ErrorData::InvalidParams));
+        }
+        if let Some(name) = request.download_name {
+            if offset != 0 {
+                return Err(domain(ErrorData::InvalidParams));
+            }
+            let download = crate::app_server::archive_download::prepare_artifact(host, file, &name)
+                .await
+                .map_err(|_| domain(ErrorData::OperationFailed))?;
+            return Ok(MethodResult::ArtifactDownload { download });
+        }
+        offset
+    } else {
+        0
+    };
+    tokio::task::spawn_blocking(move || {
+        let bytes = file
+            .read_range(offset, 65_536)
+            .map_err(|_| domain(ErrorData::OperationFailed))?;
+        let page = (offset != 0 || file.len != bytes.len() as u64).then(|| ArtifactPage {
+            version,
+            offset: offset.to_string(),
+            bytes: file.len.to_string(),
+        });
+        Ok(MethodResult::ArtifactBytes {
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            page,
+        })
+    })
+    .await
+    .map_err(|_| domain(ErrorData::OperationFailed))?
+}
+
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Explicit native operation owners.
 pub(super) async fn dispatch_runtime(
     method: Method,
@@ -28,17 +84,17 @@ pub(super) async fn dispatch_runtime(
     workflow_documents: Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
 ) -> Result<MethodResult, RpcError> {
     match method {
-        Method::ConversationChanges { attempt_id, .. } => Ok(MethodResult::WorkspaceChanges {
-            summary: authority
-                .workspace_changes()
-                .and_then(|records| records.summary(&attempt_id)),
+        Method::ConversationChanges {
+            attempt_id, offset, ..
+        } => Ok(MethodResult::WorkspaceChanges {
+            summary: match authority.workspace_changes() {
+                Some(records) => records.page(&attempt_id, offset).await,
+                None => None,
+            },
         }),
         Method::ConversationChangeDiff {
             attempt_id, index, ..
         } => {
-            if index >= 500 {
-                return Err(domain(ErrorData::OperationFailed));
-            }
             let comparison = match authority.workspace_changes() {
                 Some(records) => records
                     .comparison(&attempt_id, index)
@@ -107,20 +163,23 @@ pub(super) async fn dispatch_runtime(
         Method::AgentArtifactRead {
             agent_id,
             artifact_id,
+            continuation,
             ..
-        } => Ok(MethodResult::ArtifactBytes {
-            data: authority
-                .agent_artifact_read(&agent_id, &artifact_id)
-                .map_err(client_error)?,
-        }),
+        } => {
+            artifact_read(
+                &upload_host,
+                authority,
+                Some(agent_id),
+                artifact_id,
+                continuation,
+            )
+            .await
+        }
         Method::ArtifactRead {
-            target: _,
             artifact_id,
-        } => Ok(MethodResult::ArtifactBytes {
-            data: authority
-                .artifact_read(&artifact_id)
-                .map_err(client_error)?,
-        }),
+            continuation,
+            ..
+        } => artifact_read(&upload_host, authority, None, artifact_id, continuation).await,
         Method::SessionUploadPrepare {
             target: _,
             operation_id,
@@ -246,7 +305,15 @@ pub(super) async fn dispatch_runtime(
         Method::JobStatus { job_id, .. } => {
             read_domain(authority, format!("jobs.{}", job_id.as_str())).await
         }
-        Method::JobList { .. } => read_domain(authority, "jobs".into()).await,
+        Method::JobList {
+            active_only,
+            cursor,
+            ..
+        } => native_result(
+            tokio::task::spawn_blocking(move || authority.job_list(active_only, cursor.as_deref()))
+                .await
+                .map_err(|_| domain(ErrorData::OperationFailed))?,
+        ),
         Method::JobCancel { job_id, .. } => native_result(authority.job_cancel_intent(&job_id)),
         Method::AgentObserve {
             agent_id, after, ..
@@ -754,6 +821,7 @@ pub(super) fn native_result(
         }
         RuntimeClientResult::ConversationTurns { page } => MethodResult::ConversationTurns { page },
         RuntimeClientResult::GoalMutation { reference } => MethodResult::GoalMutation { reference },
+        RuntimeClientResult::JobPage { page } => MethodResult::JobPage { page },
         RuntimeClientResult::JobCancellationAccepted { job_id } => {
             MethodResult::JobCancellationAccepted { job_id }
         }
@@ -888,34 +956,32 @@ mod tests {
 
     #[test]
     fn job_listing_preserves_bounded_page_metadata_on_the_wire() {
-        let page = crate::runtime_client::checkpoint::CheckpointPage {
-            collections: Vec::new(),
-            cursor: crate::runtime_client::types::RuntimeClientCursor::new(0),
-            read_cut: crate::observation::cut::CheckpointReadCut {
-                canonical_foreground: None,
-                collection_cuts: crate::observation::metadata::MetadataFragment::default(),
-                conversation_id: crate::runtime::identity::ConversationId::new(
-                    "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
-                ),
-                activation_id: None,
-                revision: 0,
-                through: 0,
-                source_cut: None,
-                domain_revisions: crate::observation::metadata::MetadataFragment::default(),
-            },
-            domain: "jobs".into(),
-            total: 67,
-            items: Vec::new(),
-            next_offset: Some(32),
-        };
-        let result = super::native_result(Ok(
-            crate::runtime_client::types::RuntimeClientResult::DomainPage { page },
-        ))
-        .unwrap();
-        let super::MethodResult::DomainPage { page } = result else {
-            panic!("page");
-        };
-        assert_eq!(page.total, 67);
-        assert_eq!(page.next_offset, Some(32));
+        use crate::app_server::protocol::{JsonRpcVersion, RequestId, Response, Success};
+        for cursor in [Some("opaque".to_string()), None] {
+            let page = crate::runtime_client::snapshot::RuntimeClientJobPage {
+                jobs: Vec::new(),
+                matched: 9_007_199_254_740_993,
+                returned: 0,
+                limit: 64,
+                truncated: cursor.is_some(),
+                next_cursor: cursor.clone(),
+            };
+            let result = super::native_result(Ok(
+                crate::runtime_client::types::RuntimeClientResult::JobPage { page },
+            ))
+            .unwrap();
+            let response = Response::Success(Box::new(Success {
+                jsonrpc: JsonRpcVersion::V2,
+                id: RequestId::String("jobs".into()),
+                result,
+            }));
+            let value = serde_json::to_value(&response).unwrap();
+            assert_eq!(value["result"]["type"], "job_page");
+            let page = &value["result"]["page"];
+            assert_eq!(page["matched"], "9007199254740993");
+            assert_eq!(page["truncated"], cursor.is_some());
+            assert_eq!(page.get("next_cursor"), Some(&serde_json::json!(cursor)));
+            assert_eq!(serde_json::from_value::<Response>(value).unwrap(), response);
+        }
     }
 }

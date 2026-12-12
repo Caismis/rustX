@@ -388,7 +388,7 @@ fn observation_source_of(record: &BackgroundRecord) -> BackgroundObservationSour
         }),
     }
 }
-/// Maximum number of Jobs returned by a discovery operation.
+/// Maximum number of Jobs returned on one discovery page.
 pub const MAX_JOB_LIST_LIMIT: usize = 64;
 
 /// Why observation of one immutable Job ended without a durable terminal result.
@@ -430,8 +430,78 @@ pub struct BackgroundExecutionListing {
     pub limit: usize,
     /// How many Jobs are present in `snapshots`.
     pub returned: usize,
-    /// Whether the bound omitted any matching Jobs.
+    /// Whether older matching Jobs remain after this page.
     pub truncated: bool,
+    /// Opaque continuation for the same registry and filter.
+    pub next_cursor: Option<String>,
+}
+
+/// Records are append-only. The exclusive admission index is a stable key
+/// even when a new Job becomes the head. No per-reader history is retained.
+#[derive(serde::Serialize, serde::Deserialize, Hash)]
+struct JobListCut {
+    before: usize,
+    terminal_count: usize,
+    matched: usize,
+}
+
+impl JobListCut {
+    fn tag(&self, state: &BackgroundRegistryState, active_only: bool) -> u64 {
+        use std::hash::BuildHasher;
+        // A fresh key per conversation registry also invalidates cursors on reopen.
+        state.listing_key.hash_one((active_only, self))
+    }
+
+    fn encode(&self, state: &BackgroundRegistryState, active_only: bool) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let bytes = rmp_serde::to_vec(&(self, self.tag(state, active_only)))
+            .expect("Job list cursor contains only integers");
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    fn decode(cursor: &str, state: &BackgroundRegistryState, active_only: bool) -> Option<Self> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        // Two MessagePack array headers and four at-most-nine-byte integers.
+        let mut bytes = [0; 38];
+        let len = URL_SAFE_NO_PAD.decode_slice(cursor, &mut bytes).ok()?;
+        let (cut, tag): (Self, u64) = rmp_serde::from_slice(&bytes[..len]).ok()?;
+        (cut.before <= state.records.len()
+            && tag == cut.tag(state, active_only)
+            && cut.encode(state, active_only) == cursor)
+            .then_some(cut)
+    }
+
+    fn page(
+        mut self,
+        state: &BackgroundRegistryState,
+        active_only: bool,
+        limit: usize,
+    ) -> BackgroundExecutionListing {
+        let mut matching = state.records[..self.before]
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, record)| {
+                !active_only
+                    || record
+                        .terminal_order
+                        .is_none_or(|order| order > self.terminal_count)
+            });
+        let mut snapshots = Vec::with_capacity(limit);
+        for (index, record) in matching.by_ref().take(limit) {
+            self.before = index;
+            snapshots.push(snapshot_of(record));
+        }
+        let next_cursor = matching.next().map(|_| self.encode(state, active_only));
+        BackgroundExecutionListing {
+            returned: snapshots.len(),
+            truncated: next_cursor.is_some(),
+            next_cursor,
+            snapshots,
+            matched: self.matched,
+            limit,
+        }
+    }
 }
 
 /// The outcome of a committed background dispatch.
@@ -736,6 +806,9 @@ enum NotificationState {
 
 /// One published background record.
 struct BackgroundRecord {
+    /// One-based publication order. Terminal states are absorbing, so this
+    /// single ordinal suffices to reconstruct activity at any earlier cut.
+    terminal_order: Option<usize>,
     observation_layout: rustx_durable::read_layout::ObservationLayoutCache,
     bash: Option<Arc<crate::tools::types::BashPresentation>>,
     client_output: Option<std::path::PathBuf>,
@@ -827,6 +900,8 @@ impl BackgroundExecutor {
 
 /// The synchronized registry state.
 struct BackgroundRegistryState {
+    listing_key: std::collections::hash_map::RandomState,
+    terminal_count: usize,
     activity_records: std::collections::HashSet<usize>,
     /// A scoped Goal admission excludes new preparations while its durable
     /// callback runs outside this mutex. Existing preparations preclude it.
@@ -864,6 +939,14 @@ struct BackgroundRegistryState {
     first_poll_hook: Option<Arc<test_sync::FirstPollGate>>,
     #[cfg(test)]
     operation_poll_hook: Option<Arc<test_sync::FirstPollGate>>,
+}
+
+impl BackgroundRegistryState {
+    fn record_terminal_order(&mut self, index: usize) {
+        // Each append-only record commits at most once, so this is bounded by len().
+        self.terminal_count += 1;
+        self.records[index].terminal_order = Some(self.terminal_count);
+    }
 }
 
 /// The conversation-owned authoritative background registry.
@@ -918,6 +1001,8 @@ impl ConversationBackgroundRegistry {
         Self {
             conversation_id,
             inner: Arc::new(Mutex::new(BackgroundRegistryState {
+                listing_key: std::collections::hash_map::RandomState::new(),
+                terminal_count: 0,
                 activity_records: std::collections::HashSet::new(),
                 goal_idle_claimed: false,
                 prepared: HashMap::new(),
@@ -1367,6 +1452,7 @@ impl ConversationBackgroundRegistry {
         );
         let prepared = PreparedRecord {
             record: BackgroundRecord {
+                terminal_order: None,
                 observation_layout: Arc::default(),
                 bash: crate::tools::types::BashPresentation::from_arguments(
                     &invocation.tool_id,
@@ -2221,48 +2307,33 @@ impl ConversationBackgroundRegistry {
         state.records.iter().map(snapshot_of).collect()
     }
 
-    /// The registry's bounded authoritative listing for conversation-owned
-    /// execution discovery (Issue #180).
-    ///
-    /// This is the discovery read model of the background domain: the
-    /// registry alone decides which executions exist, in which authoritative
-    /// order, which of them are lifecycle-active, and how many matched. The
-    /// listing carries at most `limit` snapshots in **reverse execution
-    /// allocation order** — the most recently allocated execution first — so
-    /// applying the bound keeps the executions a caller is most likely to
-    /// still be acting on, and drops the oldest.
-    ///
-    /// `matched` reports how many records matched before the bound, so a
-    /// caller can report truncation without the registry ever materializing
-    /// an unbounded response. `limit` is capped by [`MAX_JOB_LIST_LIMIT`],
-    /// the same domain-owned bound for model and client discovery.
-    ///
-    /// `active_only` selects the non-terminal
-    /// (Starting/Running/Cancelling/PublishingTerminal) records exactly as
-    /// [`BackgroundLifecycle::is_active`] defines them; otherwise every
-    /// record the registry still knows is listed, terminal ones included.
-    ///
-    /// This is a pure read: it takes the same synchronization boundary every
-    /// query takes and mutates no record, no lifecycle, no notification
-    /// state, and no observer seam.
+    /// Start a newest-first enumeration at the current membership cut.
     #[must_use]
     pub fn listing(&self, active_only: bool, limit: usize) -> BackgroundExecutionListing {
-        let limit = limit.min(MAX_JOB_LIST_LIMIT);
         let state = self.state();
-        let matching = state
-            .records
-            .iter()
-            .rev()
-            .filter(|record| !active_only || record.lifecycle.is_active());
-        let matched = matching.clone().count();
-        let snapshots: Vec<_> = matching.take(limit).map(snapshot_of).collect();
-        BackgroundExecutionListing {
-            returned: snapshots.len(),
-            truncated: matched > snapshots.len(),
-            snapshots,
-            matched,
-            limit,
-        }
+        let cut = JobListCut {
+            before: state.records.len(),
+            terminal_count: state.terminal_count,
+            matched: state.records.len() - if active_only { state.terminal_count } else { 0 },
+        };
+        cut.page(&state, active_only, limit.min(MAX_JOB_LIST_LIMIT))
+    }
+
+    /// Read one page with current lifecycle values and membership fixed at page one.
+    /// # Errors
+    /// The cursor must belong to this conversation registry and activity filter.
+    pub fn listing_page(
+        &self,
+        active_only: bool,
+        cursor: Option<&str>,
+    ) -> Result<BackgroundExecutionListing, &'static str> {
+        let Some(cursor) = cursor else {
+            return Ok(self.listing(active_only, MAX_JOB_LIST_LIMIT));
+        };
+        let state = self.state();
+        let cut = JobListCut::decode(cursor, &state, active_only)
+            .ok_or("Invalid Job list cursor for this conversation or active_only filter. Restart without cursor.")?;
+        Ok(cut.page(&state, active_only, MAX_JOB_LIST_LIMIT))
     }
 
     /// The runner-owned settlement boundary of one execution.
@@ -2373,6 +2444,7 @@ impl ConversationBackgroundRegistry {
                     hook.enter();
                 }
                 committed_sequence = Some(committed);
+                state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = settled;
                 record.result = Some(stored);
@@ -2559,6 +2631,7 @@ impl ConversationBackgroundRegistry {
                     hook.enter();
                 }
                 committed_sequence = Some(committed);
+                state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = candidate.settled;
                 record.result = Some(candidate.result);
@@ -4174,6 +4247,7 @@ mod tests {
         let mut state = registry.state();
         let index = state.records.len();
         state.records.push(BackgroundRecord {
+            terminal_order: None,
             client_output: None,
             observation_layout: Arc::default(),
             bash: None,
@@ -4191,6 +4265,9 @@ mod tests {
             publication_abandoned: false,
             notification: NotificationState::Pending,
         });
+        if lifecycle.is_terminal() {
+            state.record_terminal_order(index);
+        }
         state.index.insert(execution_id, index);
     }
 
@@ -4418,6 +4495,85 @@ mod tests {
         assert_eq!(
             listed_ids(&listing).last().unwrap(),
             "exec_00000000-0000-7000-8000-000000000003"
+        );
+    }
+
+    #[test]
+    fn job_pages_preserve_membership_while_admissions_and_terminals_advance() {
+        let id = |i: usize| format!("exec_00000000-0000-7000-8000-{i:012x}");
+        for count in [0, 64, 65, 128, 129, 257] {
+            for active_only in [false, true] {
+                let plane = registry("conv_3b3799ec-ed96-703a-86e9-da36ce2518b9");
+                let jobs = &plane.registry;
+                for i in 0..count {
+                    seed_record(jobs, &id(i), BackgroundLifecycle::Running);
+                    if active_only && i % 2 == 0 {
+                        seed_record(jobs, &id(1000 + i), BackgroundLifecycle::Succeeded);
+                    }
+                }
+                let mut page = jobs.listing_page(active_only, None).unwrap();
+                let mut seen = Vec::new();
+                loop {
+                    assert_eq!(page.matched, count);
+                    assert_eq!(page.returned, (count - seen.len()).min(64));
+                    assert_eq!(page.limit, 64);
+                    assert_eq!(page.truncated, page.next_cursor.is_some());
+                    seen.extend(listed_ids(&page));
+                    let Some(cursor) = page.next_cursor.as_deref() else {
+                        break;
+                    };
+                    assert!(seen.len() < count);
+                    seed_record(jobs, &id(2000 + seen.len()), BackgroundLifecycle::Running);
+                    if seen.len() == 64 {
+                        jobs.finish(&ToolExecutionId::new(id(0)), &success());
+                    }
+                    page = jobs.listing_page(active_only, Some(cursor)).unwrap();
+                }
+                assert_eq!(seen, (0..count).rev().map(id).collect::<Vec<_>>());
+                if count > 64 {
+                    assert_eq!(
+                        page.snapshots.last().unwrap().state,
+                        BackgroundLifecycle::Succeeded
+                    );
+                    let fresh = jobs.listing_page(active_only, None).unwrap();
+                    assert_eq!(
+                        fresh.matched,
+                        count + (count - 1) / 64 - usize::from(active_only)
+                    );
+                    assert_ne!(listed_ids(&fresh)[0], seen[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn job_cursor_rejects_wrong_registry_filter_and_corruption() {
+        let first = registry("conv_3b3799ec-ed96-703a-86e9-da36ce2518b9");
+        let other = registry("conv_cfa2065c-060d-7e05-9af5-4453f632beb2");
+        for jobs in [&first.registry, &other.registry] {
+            for i in 0..65 {
+                seed_record(
+                    jobs,
+                    &format!("exec_00000000-0000-7000-8000-{i:012x}"),
+                    BackgroundLifecycle::Running,
+                );
+            }
+        }
+        let cursor = first
+            .registry
+            .listing_page(false, None)
+            .unwrap()
+            .next_cursor
+            .unwrap();
+        assert!(other.registry.listing_page(false, Some(&cursor)).is_err());
+        assert!(first.registry.listing_page(true, Some(&cursor)).is_err());
+        for invalid in [String::new(), format!("{cursor}A"), "a".repeat(256)] {
+            assert!(first.registry.listing_page(false, Some(&invalid)).is_err());
+        }
+        let last = first.registry.listing_page(false, Some(&cursor)).unwrap();
+        assert_eq!(
+            last,
+            first.registry.listing_page(false, Some(&cursor)).unwrap()
         );
     }
 
@@ -6184,8 +6340,7 @@ mod tests {
     async fn cancel_accepted_bash(window: BashCancellationWindow) {
         use crate::tools::types::ManagedOutputContinuation;
         use rustx_execution_protocol::process::{
-            BashCaptureResult, BashCaptureState, OperationState, ProcessReply, ProcessRequest,
-            SettledDisposition,
+            OperationState, ProcessReply, ProcessRequest, SettledDisposition,
         };
 
         let mut fixture = file_registry("conv_a4f701da-4b9e-7f7d-a716-960562cb59f0");
@@ -6373,17 +6528,10 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(matches!(
-            capture,
-            ProcessReply::BashCapture {
-                capture: Some(BashCaptureResult {
-                    output: BashCaptureState::Complete,
-                    started: false,
-                    ..
-                }),
-                ..
-            }
-        ));
+        assert!(
+            matches!(capture, ProcessReply::Unknown { .. }),
+            "the Client file was reclaimed"
+        );
         let events = fixture.store.read_events(None, 16).unwrap().events;
         assert_eq!(
             events
@@ -6725,17 +6873,30 @@ mod tests {
             }),
             "settlement reuses the dispatch-time live-output locator"
         );
-        let page = execution
-            .scope
-            .read_bash_output(
-                output,
-                fixture.registry.conversation_id().as_str().to_owned(),
-                1,
-                None,
-                &cancellation,
-            )
-            .await
-            .expect("completed Client output remains readable after journal release");
+        assert!(
+            execution
+                .scope
+                .read_bash_output(
+                    output,
+                    fixture.registry.conversation_id().as_str().to_owned(),
+                    1,
+                    None,
+                    &cancellation,
+                )
+                .await
+                .is_err(),
+            "settled output no longer consumes a Client capture"
+        );
+        let page = crate::tools::capture::open(
+            &fixture.registry.resources().artifacts,
+            std::path::Path::new(&output_path),
+            &cancellation,
+        )
+        .await
+        .unwrap()
+        .expect("settled Session receipt")
+        .lines(1, None)
+        .unwrap();
         assert_eq!(page.text, "line-A\nline-B\n");
         assert!(!std::path::Path::new(&output_path).exists());
         assert_eq!(

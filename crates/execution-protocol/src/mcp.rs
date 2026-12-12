@@ -961,7 +961,17 @@ pub enum PythonSourceScope {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PythonSourceRequest {
     /// Only logical names are returned. Package files are never listed here.
-    List { scope: PythonSourceScope },
+    List {
+        scope: PythonSourceScope,
+        after: Option<String>,
+        expected_revision: Option<String>,
+    },
+    /// Hash a candidate and inspect its permissions without retaining a source.
+    Inspect {
+        key: ProcessOperationKey,
+        scope: PythonSourceScope,
+        name: String,
+    },
     /// Reserve one capture identity before its filesystem worker starts.
     Capture {
         key: ProcessOperationKey,
@@ -980,8 +990,12 @@ pub enum PythonSourceRequest {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PythonSourceReply {
-    /// Logical package names, sorted, with at most 128 entries per scope.
-    Names(Vec<String>),
+    /// Sorted logical names. A full page resumes after its last name.
+    /// Only a missing root has no revision.
+    Names {
+        names: Vec<String>,
+        revision: Option<String>,
+    },
     /// A physically observed source root is structurally invalid.
     CollectionInvalid,
     /// One acknowledged snapshot worker is still running.
@@ -1008,7 +1022,7 @@ pub enum PythonSourceReply {
 impl fmt::Debug for PythonSourceReply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Names(names) => formatter.debug_tuple("Names").field(names).finish(),
+            Self::Names { names, .. } => formatter.debug_tuple("Names").field(names).finish(),
             Self::CollectionInvalid => formatter.write_str("CollectionInvalid"),
             Self::Capturing => formatter.write_str("Capturing"),
             Self::Preparing => formatter.write_str("Preparing"),
@@ -1184,6 +1198,8 @@ pub enum Failure {
     Capacity,
     /// The session has closed or does not exist.
     Unavailable,
+    /// Replay evidence cannot be read or retained. This never proves close.
+    IdentityStorageUnavailable,
     /// The executable or its interpreter could not be started.
     Spawn,
     /// The peer negotiated no compatible revision.

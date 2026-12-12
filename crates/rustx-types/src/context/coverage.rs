@@ -4,9 +4,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::context::resources::{
-    COMPACTION_RESOURCE_BYTES_MAX, COMPACTION_RESOURCE_ITEMS_MAX, ResourceReadCut,
-};
+use crate::context::resources::ResourceReadCut;
 use crate::model::projected::CheckpointSourceRef;
 use crate::runtime::identity::ConversationId;
 
@@ -171,8 +169,6 @@ impl PrefixCoverage {
         let scope = &self.capture_cut.conversation_id;
         if self.retired_through == 0
             || self.captured_prefix_items == 0
-            || self.captured_prefix_items as usize > COMPACTION_RESOURCE_ITEMS_MAX
-            || self.rendered_bytes > COMPACTION_RESOURCE_BYTES_MAX as u64
             || !valid_digest(&self.capture_digest)
             || !valid_digest(&self.rendered_digest)
         {

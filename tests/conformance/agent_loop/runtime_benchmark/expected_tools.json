@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "read",
-      "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.\n\nPass business tool inputs inside the required arguments object.",
+      "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.\n\nPass business tool inputs inside the required arguments object.",
       "parameters": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:rustx:invocation",
@@ -16,6 +16,14 @@
               "path": {
                 "type": "string",
                 "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+              },
+              "artifact_id": {
+                "type": "string",
+                "description": "Managed artifact identity in this conversation. Omit path and line options."
+              },
+              "artifact_version": {
+                "type": "string",
+                "description": "Sealed version from the first artifact page. Required for continuation."
               },
               "offset": {
                 "type": "integer",
@@ -33,11 +41,20 @@
                 "type": "integer",
                 "format": "uint64",
                 "minimum": 0,
-                "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
               }
             },
-            "required": [
-              "path"
+            "oneOf": [
+              {
+                "required": [
+                  "path"
+                ]
+              },
+              {
+                "required": [
+                  "artifact_id"
+                ]
+              }
             ]
           }
         },
@@ -161,7 +178,7 @@
     "type": "function",
     "function": {
       "name": "glob",
-      "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.\n\nPass business tool inputs inside the required arguments object.",
+      "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.\n\nPass business tool inputs inside the required arguments object.",
       "parameters": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:rustx:invocation",
@@ -184,6 +201,12 @@
                 "format": "uint64",
                 "minimum": 1,
                 "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                "minLength": 96,
+                "maxLength": 96
               }
             },
             "required": [
@@ -202,7 +225,7 @@
     "type": "function",
     "function": {
       "name": "grep",
-      "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.\n\nPass business tool inputs inside the required arguments object.",
+      "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.\n\nPass business tool inputs inside the required arguments object.",
       "parameters": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:rustx:invocation",
@@ -236,14 +259,19 @@
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0,
-                "description": "How many lines of surrounding context to return on each side.",
-                "maximum": 20
+                "description": "How many lines of surrounding context to return on each side."
               },
               "limit": {
                 "type": "integer",
                 "format": "uint64",
                 "minimum": 1,
                 "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+              },
+              "cursor": {
+                "type": "string",
+                "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                "minLength": 96,
+                "maxLength": 96
               }
             },
             "required": [

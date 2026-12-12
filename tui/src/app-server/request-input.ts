@@ -1,9 +1,9 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity.ts';
-import { canonicalLocatorKey, checkpointReadCutKey } from '../../../protocol/app-server/content-identity.ts';
+import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity.ts';
 import { validateObservationCut } from '../../../protocol/app-server/observation.ts';
 import { readTraceSelectedWindow } from '../../../protocol/app-server/trace-field.ts';
 import { validateCanonicalInspectionPage } from '../../../protocol/app-server/trace-inspection.ts';
-import type { CheckpointPage, CheckpointReadCut, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v89.ts';
+import type { CheckpointPage, CheckpointReadCut, TracePage, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v90.ts';
 import type { SessionReadPort } from './session-readers.ts';
 
 export interface InputSelection {
@@ -11,7 +11,6 @@ export interface InputSelection {
   request: TraceRequestSummary;
   cut?: CheckpointReadCut;
   title: string;
-  retained: ReadonlySet<string>;
 }
 
 function requestTime(record: TraceRecord) { return record.timing.started_at.split('T')[1]?.replace(/Z$/, '') ?? record.timing.started_at; }
@@ -22,11 +21,15 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
   const { page } = await port.call('session/trace', { target, before, limit: 32 }, 'trace');
   if (port.epoch() !== epoch || port.released() || port.serverClosed() || !sameTarget(target, port.target())) throw Error('Request history unavailable.');
   if (page.next_cursor != null && page.next_cursor === before) throw Error('Request history did not advance.');
+  return { choices: requestSelections(page), records: page.records, before: page.next_cursor ?? undefined };
+}
+
+export function requestSelections(page: TracePage, snapshotCut?: CheckpointReadCut) {
   const choices: InputSelection[] = [];
   for (let index = page.records.length - 1; index >= 0; index--) {
     const record = page.records[index]!;
     if (record.kind !== 'request' || !record.request) continue;
-    const cut = page.record_cuts?.[record.id] ?? page.read_cut;
+    const cut = page.record_cuts?.[record.id] ?? page.read_cut ?? snapshotCut;
     const prior = page.records.slice(0, index);
     const owner = record.location.attempt_id;
     const turn = owner && prior.find(row => row.kind === 'attempt' && row.location.attempt_id === owner);
@@ -36,17 +39,9 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
       record.timing.started_at.replace('T', ' ').replace(/Z$/, ''),
       record.request.retry_number > 0 && `Retry ${record.request.retry_number}`,
     ].filter(Boolean).join(' · ');
-    const retained = new Set<string>();
-    for (const row of prior) {
-      if (row.request?.accepted_message_locator) retained.add(canonicalLocatorKey(row.request.accepted_message_locator));
-      if (owner && row.location.attempt_id && row.location.attempt_id !== owner) {
-        if (row.message_id) retained.add(canonicalLocatorKey({ type: 'by_message_id', message_id: row.message_id }));
-        if (row.context?.locator) retained.add(canonicalLocatorKey(row.context.locator));
-      }
-    }
-    choices.push({ record, request: record.request, cut: cut ?? undefined, title, retained });
+    choices.push({ record, request: record.request, cut: cut ?? undefined, title });
   }
-  return { choices, records: page.records, before: page.next_cursor ?? undefined };
+  return choices;
 }
 
 export class FrozenInputReader {

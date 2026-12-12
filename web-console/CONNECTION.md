@@ -13,7 +13,7 @@ authenticating the token or capability; the browser never dials port 7218 direct
 
 `GET /?token=<browser-launch-token>` accepts exactly one bounded 43-character
 base64url credential on the root route. Timing-safe comparison follows format checks.
-Success mints a fresh independent 32-byte random browser-session proof and returns
+Success derives a 32-byte browser-session proof for this authority and returns
 a tiny HTML exchange page, not the app. It has `Cache-Control: no-store`,
 `Referrer-Policy: no-referrer`, no external resources, and CSP `default-src 'none'`
 with only the exact inline script hash permitted, no base/forms/frames. The script
@@ -41,16 +41,15 @@ scheme/host/port boundary isolates delivery. A shared browser HTTP helper attach
 `X-Rustx-Browser-Session` only to this exact origin's `/__rustx/bootstrap` and
 `/product-host/*`, never redirects or external destinations. Cross-origin navigation
 does not send it. The carrier validates bounded proof format and its exact
-authority registration before Product Host middleware. Origin/Host checks are
+authority binding before Product Host middleware. Origin/Host checks are
 defenses, not substitutes for the proof. No query or Authorization bearer is
 accepted on APIs.
 
-Proofs are independently random and distinct from launch/native tokens. The carrier
-keeps at most 128 proof/origin registrations in process memory, refuses further
-exchanges with 429 rather than evicting live tabs, and loses all registrations on
-restart. A stale tab reaches LocalManaged recovery; reopen the newly printed launch
+The carrier computes HMAC-SHA256 over the validated canonical authority with a
+fresh random 32-byte key per activation. Repeated exchanges keep no per-tab state.
+A restart discards the key and invalidates every proof. A stale tab reaches LocalManaged recovery; reopen the newly printed launch
 URL to authenticate again. Reload in the same tab preserves a valid proof. Opening
-the startup URL again mints a new proof. Static app resources are public on loopback
+the startup URL again on the same authority reuses the proof. Static app resources are public on loopback
 and confer no API authority. Cross-Origin-Opener-Policy is `same-origin`.
 
 This protects against another loopback origin observing browser-delivered credentials,
@@ -76,7 +75,7 @@ Host policy, independent of browser authentication and native socket admission.
 | --- | --- | --- |
 | Native transport token | Launcher 0600 scratch file; carrier/page memory, never browser storage | Composition/page |
 | Browser launch token | Launcher 0600 bootstrap config, initial URL, carrier memory; never browser storage | Composition |
-| Browser session proof | Exact-origin sessionStorage only; carrier memory registration | Tab storage; accepted only by minting carrier activation |
+| Browser session proof | Exact-origin sessionStorage only; carrier activation key | Tab storage; accepted only by minting carrier activation |
 | Remote transport token | Settings/controller memory only | Page; retained across mode changes |
 | Endpoint-scoped navigation/presentation hints | Browser localStorage | Preference lifetime; never connection material |
 | Provider/MCP credentials | Existing native owners | Unchanged |

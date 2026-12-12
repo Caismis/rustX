@@ -1,5 +1,5 @@
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
-import type { SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v89';
+import type { SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v90';
 
 const messageBlocks = /^messages\.ledger:([1-9][0-9]*)\.blocks$/;
 

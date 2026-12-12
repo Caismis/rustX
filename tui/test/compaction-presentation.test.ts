@@ -79,7 +79,7 @@ it('shows one adoption entry in the transcript and keeps its operation available
   const boundary = [{ id: 'trace:21', checkpoint: head.checkpoint_id, response: 'a', label: 'Using compacted context' }];
   const collapsed = renderTranscript(state, prefs(), undefined, [head], { boundaries: boundary });
   assert.deepEqual(collapsed.filter(block => block.kind === 'compaction'), []);
-  assert.equal(collapsed.filter(block => blockText(block).includes('/context input history')).length, 1);
+  assert.equal(collapsed.filter(block => blockText(block).includes('/context input trace:21')).length, 1);
   const expanded = renderTranscript(state, withToggledCompaction(prefs(), compactionKey(head)), undefined, [head], { boundaries: boundary });
   assert.match(blockText(expanded.find(block => block.kind === 'compaction')!), /保留的事实/);
 });

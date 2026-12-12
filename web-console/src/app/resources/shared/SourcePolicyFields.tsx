@@ -1,6 +1,6 @@
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
-import type { McpIcon, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v89';
+import type { McpIcon, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v90';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';

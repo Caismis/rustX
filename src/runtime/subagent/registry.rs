@@ -153,8 +153,9 @@ enum Decision {
 struct TerminalCandidate {
     physical_settlement_proven: bool,
     state: TerminalState,
-    /// The bounded result content (succeeded only).
+    /// Complete inline content or an exact UTF-8 prefix of a sealed report.
     content: Option<String>,
+    report: Option<rustx_types::runtime::subagent::ChildReport>,
     /// The parent-validated Workflow value, when this is a successful
     /// Workflow-owned child. Keeping the parsed value on the frozen terminal
     /// candidate lets a retry rebuild the exact compound durable transition.
@@ -523,6 +524,10 @@ struct RegistryState {
     /// sequence, or a lifecycle fact.
     next_guidance_id: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
+    /// Initial durable creation order for keyset reads. The append-only
+    /// observation ordinals below independently define visible membership.
+    agent_creation_order: std::collections::BTreeSet<(std::cmp::Reverse<u64>, AgentId)>,
+    agent_cursor_key: std::hash::RandomState,
     agent_observation_order: Vec<AgentId>,
     agent_observation_index: HashMap<AgentId, usize>,
     observation_generation: u64,
@@ -712,6 +717,8 @@ impl SubagentRegistry {
                 activity_fault_records: std::collections::BTreeSet::new(),
                 failed_admissions: std::collections::BTreeSet::new(),
                 agents: BTreeMap::new(),
+                agent_creation_order: std::collections::BTreeSet::new(),
+                agent_cursor_key: std::hash::RandomState::new(),
                 agent_observation_order: Vec::new(),
                 agent_observation_index: HashMap::new(),
                 observation_generation: 0,

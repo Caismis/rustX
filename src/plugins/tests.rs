@@ -464,6 +464,140 @@ fn plug641_p1_versionless_binding_and_force_change_index_once() {
 }
 
 #[test]
+fn plugin_scale_observe_watch_decode_and_advance_cross_pages() {
+    let root = temp_root();
+    let agents = root.path().join(".agents");
+    let collection = agents.join(PLUGIN_COLLECTION);
+    fs::create_dir_all(&collection).unwrap();
+    let source = PluginCollection {
+        path: collection.clone(),
+        scope: PluginSourceScope::User,
+        host_home: root.path(),
+        endpoint: None,
+    };
+    let signal = CancellationSignal::new();
+    let index = PluginIndex::default();
+    let state_path = agents.join(PLUGIN_REFRESH_STATE);
+    let mut revisions = serde_json::Map::new();
+    for number in 0..4097 {
+        fs::write(collection.join(format!("extra-{number}")), []).unwrap();
+    }
+    for number in 1..=257 {
+        let name = format!("slot-{number:03}");
+        let path = collection.join(&name);
+        fs::create_dir(&path).unwrap();
+        write_manifest(&path, Some("1"));
+        if matches!(number, 129 | 257) {
+            // Seed the preceding bindings in one write to exercise a real
+            // boundary publication without a quadratic setup scan.
+            fs::write(
+                &state_path,
+                serde_json::to_vec(&serde_json::json!({"revisions": revisions})).unwrap(),
+            )
+            .unwrap();
+            let initial = index.observe_binding(&source, Some("session"), &signal);
+            assert!(initial.complete, "{:?}", initial.diagnostics);
+            assert_eq!(initial.installations.len(), number);
+            let binding = key(&name);
+            let reference = initial.installations[&binding].reference.as_ref().unwrap();
+            let revision = force_local_plugin_refresh(&agents, reference, None).unwrap();
+            let bytes = fs::read(&state_path).unwrap();
+            let mut state = PluginRefreshState::decode(&bytes).unwrap();
+            assert_eq!(state.take(&binding).latest(), Some(revision.as_str()));
+            assert_eq!(
+                force_local_plugin_refresh(&agents, reference, None)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read(&state_path).unwrap(), bytes);
+            let full = index.observe(&source, Some("session"), &signal);
+            assert!(full.complete, "{:?}", full.diagnostics);
+            assert_ne!(initial.revision, full.revision);
+            let watches = super::local_manifest_watch_paths(&collection);
+            for (slot, installation) in &full.installations {
+                let package = collection.join(slot.as_str());
+                assert!(installation.descriptor.is_some());
+                assert!(installation.refreshes.latest().is_some());
+                assert!(
+                    watches[&package]
+                        .as_ref()
+                        .unwrap()
+                        .contains(std::ffi::OsStr::new("plugin.json"))
+                );
+                assert_eq!(watches[&package], full.watch_paths[&package]);
+            }
+            assert_eq!(full.installations.len(), number);
+            assert_eq!(
+                full.installations[&binding]
+                    .reference
+                    .as_ref()
+                    .unwrap()
+                    .refresh
+                    .as_deref(),
+                Some(revision.as_str())
+            );
+        }
+        revisions.insert(
+            name,
+            serde_json::json!([["b".repeat(64), format!("{number:032x}")]]),
+        );
+    }
+}
+
+#[test]
+fn plugin_scale_first_release_keeps_its_refreshed_key_after_65_releases() {
+    let root = temp_root();
+    let agents = root.path().join(".agents");
+    let collection = agents.join(PLUGIN_COLLECTION);
+    let path = collection.join("cad");
+    fs::create_dir_all(&path).unwrap();
+    let source = PluginCollection {
+        path: collection,
+        scope: PluginSourceScope::User,
+        host_home: root.path(),
+        endpoint: None,
+    };
+    let signal = CancellationSignal::new();
+    let index = PluginIndex::default();
+    let observe = || index.observe_binding(&source, Some("session"), &signal);
+    let mut latest = None;
+    let mut first = None;
+    for version in 1..=65 {
+        write_manifest(&path, Some(&version.to_string()));
+        let catalog = observe();
+        let reference = catalog.installations[&key("cad")]
+            .reference
+            .as_ref()
+            .unwrap();
+        let generation = force_local_plugin_refresh(&agents, reference, latest.as_deref()).unwrap();
+        if version == 1 {
+            first = Some(generation.clone());
+        }
+        latest = Some(generation);
+    }
+    let catalog = observe();
+    let history = &catalog.installations[&key("cad")].refreshes;
+    assert_eq!(
+        history.revision("cad", &PluginRelease::Version("1".into())),
+        first.as_deref()
+    );
+    write_manifest(&path, Some("1"));
+    let restored = PluginIndex::default().observe_binding(&source, Some("restarted"), &signal);
+    let installation = &restored.installations[&key("cad")];
+    assert_eq!(installation.cache_key.as_ref().unwrap().refresh, first);
+    assert_eq!(installation.refreshes.latest(), latest.as_deref());
+    let reference = installation.reference.as_ref().unwrap();
+    assert_eq!(
+        force_local_plugin_refresh(&agents, reference, first.as_deref())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    force_local_plugin_refresh(&agents, reference, latest.as_deref()).unwrap();
+}
+
+#[test]
 fn plug641_review_refresh_prunes_removed_installations() {
     let root = temp_root();
     let agents = root.path().join(".agents");

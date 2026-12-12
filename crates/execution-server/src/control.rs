@@ -378,7 +378,8 @@ impl ControlHandle {
     /// [`ProcessCancelDisposition::CancelledBeforeStart`] proves zero
     /// business spawn, [`ProcessCancelDisposition::CancellationRequested`]
     /// that containment is physically underway (never already complete),
-    /// and `Unknown` that no record matched the exact key.
+    /// and `Unknown` when the Client cannot prove a disposition. Cold
+    /// lookups are retried under the same deadline while the lane stays free.
     ///
     /// # Errors
     ///
@@ -414,25 +415,49 @@ impl ControlHandle {
         {
             return Err(connection::unknown_context());
         }
-        let receipt = self.enqueue_until(
-            &ControlRequest::CancelProcess { key: key.clone() },
-            deadline,
-        )?;
-        match receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(ControlReply::ProcessCancelled {
-                key: echoed,
-                disposition,
-            })) if echoed == *key => Ok(disposition),
-            Ok(Ok(ControlReply::UnknownContext { .. })) => Err(connection::unknown_context()),
-            Ok(Ok(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "control cancel receipt answers a foreign process key",
-            )),
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "control command outlived its budget",
-            )),
+        let mut pending = false;
+        loop {
+            let receipt = self
+                .enqueue_until(
+                    &ControlRequest::CancelProcess { key: key.clone() },
+                    deadline,
+                )
+                .map_err(|error| {
+                    if pending && error.kind() == io::ErrorKind::WouldBlock {
+                        io::ErrorKind::TimedOut.into()
+                    } else {
+                        error
+                    }
+                })?;
+            match receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(ControlReply::ProcessCancelled {
+                    key: echoed,
+                    disposition,
+                })) if echoed == *key => {
+                    if disposition != ProcessCancelDisposition::Pending {
+                        return Ok(disposition);
+                    }
+                    // Yield the lane to live cancellations and health checks while the
+                    // Client's blocking worker looks up this identity.
+                    pending = true;
+                    std::thread::sleep(
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(std::time::Duration::from_millis(1)),
+                    );
+                }
+                Ok(Ok(ControlReply::UnknownContext { .. })) => {
+                    return Err(connection::unknown_context());
+                }
+                Ok(Ok(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "control cancel receipt answers a foreign process key",
+                    ));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(io::ErrorKind::TimedOut.into()),
+            }
         }
     }
 

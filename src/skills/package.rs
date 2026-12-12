@@ -1949,21 +1949,21 @@ mod frontmatter_tests {
     }
 
     #[test]
-    fn skill_collections_have_no_package_entry_or_depth_limit() {
+    fn skill_collections_keep_all_candidates_across_large_directories() {
         let (_temp, _base, workspace) = workspace_fixture();
         let root = workspace.root().join(".agents/skills");
         std::fs::create_dir_all(&root).unwrap();
         for index in 0..1025 {
             std::fs::write(root.join(format!(".ignored-{index}")), "").unwrap();
         }
-        for index in 0..129 {
+        for index in 0..257 {
             write_skill(&root, &format!("guide-{index}"), "Guide", "");
         }
         let deep = (0..70).fold(root.clone(), |path, _| path.join("deep"));
         write_skill(&deep, "deep-guide", "Deep guide", "");
         let outcome =
             SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(root)).discover();
-        assert_eq!(outcome.packages.len(), 130);
+        assert_eq!(outcome.packages.len(), 258);
         assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
     }
 

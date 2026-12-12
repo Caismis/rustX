@@ -1,4 +1,4 @@
-import type { WorkflowCheckReport, WorkflowDependencyFailure } from '../../../../../protocol/app-server/v89';
+import type { WorkflowCheckReport, WorkflowDependencyFailure } from '../../../../../protocol/app-server/v90';
 import { locate } from './diagnostics';
 import { nodePresentation } from './geometry';
 import { blockAt, blockKey, childSteps, edgesOf, isContainer, nodeAt, startOf, type Block, type BlockPath, type NodeDefinition, type Value, type WorkflowDocument } from './model';
@@ -11,7 +11,7 @@ export interface ChecklistMessage {
   readonly text: { kind: 'required'; field: ChecklistField } | { kind: 'unconnected' } | { kind: 'native'; reason: string } | { kind: 'dependency'; failure: WorkflowDependencyFailure };
   readonly field?: string;
 }
-export type ChecklistField = 'model' | 'prompt' | 'agent' | 'task' | 'tool' | 'input' | 'output' | 'assigned' | 'variable' | 'value' | 'if' | 'elif';
+export type ChecklistField = 'model' | 'prompt' | 'agent' | 'task' | 'tool' | 'source' | 'offset' | 'input' | 'output' | 'assigned' | 'variable' | 'value' | 'if' | 'elif';
 
 /** One node with problems, or the workflow itself (`node` absent). */
 export interface ChecklistItem {
@@ -32,6 +32,10 @@ function nodeProblems(node: NodeDefinition): ChecklistMessage[] {
   switch (node.type) {
     case 'code': return !node.code.trim() ? [required('value','code')] : !Object.keys(node.outputs).length ? [required('output','outputs')] : Object.entries(node.variables).filter(([,value])=>empty(value)).map(([name])=>required('input',`variables.${name}`));
     case 'template': return !node.template ? [required('value','template')] : Object.entries(node.variables).filter(([,value]) => empty(value)).map(([name]) => required('input',`variables.${name}`));
+    case 'read_content': return [
+      ...(empty(node.source) ? [required('source', 'source')] : []),
+      ...(empty(node.offset) ? [required('offset', 'offset')] : []),
+    ];
     case 'list': return empty(node.input) ? [required('input','input')] : [];
     case 'classifier': return empty(node.input) ? [required('input','input')] : (!node.classes.length || node.classes.some(item => !item.label.trim() || !item.description.length || item.description.every(part => part.type === 'literal' && typeof part.value === 'string' && !part.value.trim()))) ? [required('value','classes')] : [];
     case 'aggregate': return (node.grouped ? node.groups : node.groups.slice(0,1)).some(group => !group.variables.length || group.variables.some(path => !path.length)) ? [required('input','groups')] : [];

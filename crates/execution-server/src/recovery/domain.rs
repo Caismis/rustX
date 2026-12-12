@@ -153,6 +153,7 @@ pub(super) fn reconcile(directory: &File, session: &SessionId) -> io::Result<boo
     if !domain.proved(directory)? {
         return Ok(false);
     }
+    let _writer = super::inventory_writer(directory)?;
     let retained = fstat(&marker)?;
     let current = match fstatat(directory, name.as_os_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
         Ok(identity) => identity,

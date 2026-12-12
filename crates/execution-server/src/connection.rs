@@ -1,6 +1,7 @@
 //! Typed data exchanges and validation on the admitted execution channel.
 
 use super::*;
+use rustx_execution_protocol::{TreeControl, TreeProgress};
 
 pub(super) fn unknown_context() -> io::Error {
     read_error(ReadError::UnknownContext)
@@ -165,6 +166,10 @@ pub struct SearchResult {
     pub byte_limit: bool,
     /// At least one record preview was shortened — grep only.
     pub short_lines: bool,
+    /// Opaque resume token for the same query.
+    pub next_cursor: Option<String>,
+    /// Why an incomplete scan stopped, including an empty prefix.
+    pub incomplete: Option<rustx_execution_protocol::SearchIncomplete>,
 }
 
 /// Result of cleaning uploads at the Workspace identity recorded by the Server.
@@ -404,12 +409,15 @@ impl LocalConnection {
         if !self.supports(Capability::TreeMutations) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        match self.exchange_machine(&MachineRequest::RemoveSessionUploads { workspace, session })? {
-            ClientReply::TreeMutated => Ok(SessionUploadCleanup::Complete),
+        match self.tree_exchange(
+            &MachineRequest::RemoveSessionUploads { workspace, session },
+            || Ok(()),
+            |_, _| {},
+        )? {
+            ClientReply::TreeMutated(_) => Ok(SessionUploadCleanup::Complete),
             ClientReply::UploadCleanupWorkspaceReplaced => {
                 Ok(SessionUploadCleanup::WorkspaceReplaced)
             }
-            ClientReply::TreeOutcomeUnknown => Err(io::Error::other(WriteOutcomeUnknown)),
             ClientReply::Error { kind } => Err(read_error(kind)),
             _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
         }
@@ -677,7 +685,7 @@ impl LocalConnection {
             .receive(reply_deadline)
             .map_err(ExchangeFailure::Unknown)?
         {
-            delegation::DataReply::Client(reply) => Ok(reply),
+            delegation::DataReply::Client(reply) => Ok(*reply),
             delegation::DataReply::Rejected(error) => Err(ExchangeFailure::Refused(error.into())),
             delegation::DataReply::Unknown(error) => Err(ExchangeFailure::Unknown(error.into())),
         }
@@ -1374,6 +1382,7 @@ impl LocalConnection {
         if matches!(
             request,
             rustx_execution_protocol::process::ProcessRequest::RegisterAgentBash { .. }
+                | rustx_execution_protocol::process::ProcessRequest::StageStdin { .. }
         ) && !self.capabilities.contains(&Capability::AgentBash)
         {
             return Err(io::Error::new(
@@ -1680,8 +1689,15 @@ impl LocalConnection {
         deadline: Instant,
         admit: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<ContinuationPage> {
+        if let ClientRequest::SearchBashOutput { spec, .. }
+        | ClientRequest::SearchSavedOutput { spec, .. } = request
+            && !spec.is_valid()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let capability = match request {
             ClientRequest::ReadBashOutput { .. }
+            | ClientRequest::ReadBashOutputRange { .. }
             | ClientRequest::SearchBashOutput {
                 spec: SearchSpec::Grep { .. },
                 ..
@@ -1706,6 +1722,14 @@ impl LocalConnection {
             | ClientRequest::ReadSavedOutput { offset, limit, .. } => self
                 .validate_lines(offset.get(), limit.map(DecimalU64::get), None, &reply)
                 .map(ContinuationPage::Lines),
+            ClientRequest::ReadBashOutputRange { offset, .. } => self
+                .validate_range(
+                    offset.get(),
+                    rustx_execution_protocol::MAX_RAW_CHUNK_BYTES,
+                    None,
+                    &reply,
+                )
+                .map(ContinuationPage::Range),
             ClientRequest::ReadSavedOutputRange { offset, .. } => self
                 .validate_range(
                     offset.get(),
@@ -1714,15 +1738,9 @@ impl LocalConnection {
                     &reply,
                 )
                 .map(ContinuationPage::Range),
-            ClientRequest::SearchBashOutput {
-                spec: SearchSpec::Grep { context, limit, .. },
-                ..
-            }
-            | ClientRequest::SearchSavedOutput {
-                spec: SearchSpec::Grep { context, limit, .. },
-                ..
-            } => self
-                .validate_search(false, *context, *limit, &reply)
+            ClientRequest::SearchBashOutput { spec, .. }
+            | ClientRequest::SearchSavedOutput { spec, .. } => self
+                .validate_search(spec, &reply)
                 .map(ContinuationPage::Search),
             _ => unreachable!("Continuation exchange must name Read or Grep"),
         }
@@ -1800,31 +1818,109 @@ impl LocalConnection {
     pub fn mutate_tree(
         &mut self,
         mutation: TreeMutation,
-        authorize: impl FnOnce() -> io::Result<()>,
+        authorize: impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
-        if !self.capabilities.contains(&Capability::TreeMutations) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "peer admitted no tree mutation capability",
-            ));
+        self.mutate_tree_observed(mutation, authorize, |_, _| {})
+    }
+
+    /// Report verified progress, including the final reason on partial failure.
+    /// Each renewal checks the same grant while the Client retains the original walk.
+    ///
+    /// # Errors
+    /// As for [`Self::mutate_tree`]. A progress receipt never permits a blind retry.
+    pub fn mutate_tree_observed(
+        &mut self,
+        mutation: TreeMutation,
+        authorize: impl Fn() -> io::Result<()>,
+        report: impl FnMut(TreeProgress, Option<ReadError>),
+    ) -> io::Result<()> {
+        if !self.supports(Capability::TreeMutations) {
+            return Err(io::ErrorKind::Unsupported.into());
         }
-        let admitted = std::cell::Cell::new(false);
-        let reply = self.exchange_admitted(
-            &ClientRequest::MutateTree(mutation),
-            Some(Instant::now() + PAGE_REQUEST_TIMEOUT),
-            || {
-                authorize()?;
-                admitted.set(true);
-                Ok(())
-            },
-            || (),
-        );
-        match reply {
-            Ok(ClientReply::TreeMutated) => Ok(()),
-            Ok(ClientReply::Error { kind }) => Err(read_error(kind)),
-            Ok(_) => Err(self.retire(io::Error::other(WriteOutcomeUnknown))),
-            Err(_) if admitted.get() => Err(io::Error::other(WriteOutcomeUnknown)),
-            Err(error) => Err(error),
+        let request = MachineRequest::Session {
+            context: ContextId::from(self.admission().ok_or_else(unknown_context)?),
+            request: ClientRequest::MutateTree(mutation),
+        };
+        match self.tree_exchange(&request, authorize, report)? {
+            ClientReply::TreeMutated(_) => Ok(()),
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::Error::other(WriteOutcomeUnknown))),
+        }
+    }
+
+    fn tree_exchange(
+        &mut self,
+        request: &MachineRequest,
+        authorize: impl Fn() -> io::Result<()>,
+        mut report: impl FnMut(TreeProgress, Option<ReadError>),
+    ) -> io::Result<ClientReply> {
+        // Tree operations require the physical data lane. The delegated child
+        // relay has no tree grant and cannot participate in this exchange.
+        if self.machine_admission.is_none() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let encoded = encode_record(request)?;
+        self.gate()?;
+        authorize()?;
+        let mut last = TreeProgress::ZERO;
+        let mut denied = None;
+        let mut deadline = Some(Instant::now() + PAGE_REQUEST_TIMEOUT);
+        self.channel
+            .send(&encoded, deadline)
+            .map_err(|_| self.retire(io::Error::other(WriteOutcomeUnknown)))?;
+        loop {
+            let reply = self
+                .channel
+                .receive::<ClientReply>(deadline)
+                .map_err(|_| self.retire(io::Error::other(WriteOutcomeUnknown)))?;
+            let valid = |p: TreeProgress| {
+                p.steps >= last.steps
+                    && p.changes >= last.changes
+                    && p.staged_bytes >= last.staged_bytes
+            };
+            match reply {
+                ClientReply::TreeProgress(progress)
+                    if denied.is_none() && valid(progress) && progress.steps > last.steps =>
+                {
+                    report(progress, None);
+                    last = progress;
+                    denied = self.gate().and_then(|()| authorize()).err();
+                    let control = TreeControl {
+                        steps: progress.steps,
+                        proceed: denied.is_none(),
+                    };
+                    deadline = Some(Instant::now() + PAGE_REQUEST_TIMEOUT);
+                    encode_record(&control)
+                        .and_then(|record| self.channel.send(&record, deadline))
+                        .map_err(|_| self.retire(io::Error::other(WriteOutcomeUnknown)))?;
+                }
+                ClientReply::TreeMutated(progress) if denied.is_none() && valid(progress) => {
+                    report(progress, None);
+                    return Ok(reply);
+                }
+                ClientReply::TreeOutcomeUnknown { progress, kind }
+                    if valid(progress) && progress.changes.get() > 0 =>
+                {
+                    report(progress, Some(kind));
+                    let error = io::Error::other(WriteOutcomeUnknown);
+                    // Cleanup has its own durable retry owner and can resume by
+                    // rechecking the exact registered workspace on this pair.
+                    if matches!(request, MachineRequest::RemoveSessionUploads { .. }) {
+                        return Err(error);
+                    }
+                    return Err(self.retire(error));
+                }
+                ClientReply::Error { .. } if last.changes.get() == 0 => {
+                    return denied.map_or(Ok(reply), Err);
+                }
+                ClientReply::UploadCleanupWorkspaceReplaced
+                    if matches!(request, MachineRequest::RemoveSessionUploads { .. })
+                        && last == TreeProgress::ZERO =>
+                {
+                    return Ok(reply);
+                }
+                _ => return Err(self.retire(io::Error::other(WriteOutcomeUnknown))),
+            }
         }
     }
 
@@ -1978,7 +2074,7 @@ impl LocalConnection {
         permit: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<rustx_execution_protocol::changes::ChangeReply> {
         use rustx_execution_protocol::changes::{
-            ChangeReply, ChangeRequest, MAX_CHANGE_BYTES, MAX_CHANGE_FILES,
+            CHANGE_PAGE_BYTES, CHANGE_PAGE_FILES, ChangeReply, ChangeRequest, MAX_CHANGE_BYTES,
         };
 
         if !self.capabilities.contains(&Capability::WorkspaceChanges) {
@@ -2016,8 +2112,21 @@ impl LocalConnection {
                 ChangeRequest::Summary { .. } | ChangeRequest::Comparison { .. },
                 ChangeReply::Pending,
             ) => true,
-            (ChangeRequest::Summary { .. }, ChangeReply::Summary(Some(summary))) => {
-                summary.files.len() <= MAX_CHANGE_FILES && summary.total >= summary.files.len()
+            (ChangeRequest::Summary { offset, .. }, ChangeReply::Summary(Some(summary))) => {
+                summary.offset == *offset
+                    && (1..=CHANGE_PAGE_FILES).contains(&summary.files.len())
+                    && match summary.previous_offset {
+                        Some(previous) => {
+                            previous < *offset && *offset - previous <= CHANGE_PAGE_FILES
+                        }
+                        None => *offset == 0,
+                    }
+                    && offset.checked_add(summary.files.len()).is_some_and(|end| {
+                        end <= summary.total
+                            && summary.next_offset == (end < summary.total).then_some(end)
+                    })
+                    && serde_json::to_vec(summary)
+                        .is_ok_and(|bytes| bytes.len() <= CHANGE_PAGE_BYTES)
             }
             (
                 ChangeRequest::Comparison { index, .. },
@@ -2213,6 +2322,91 @@ impl LocalConnection {
         }
     }
 
+    /// Read resource candidates in key order under one directory revision.
+    /// A full page resumes strictly after its final name.
+    ///
+    /// # Errors
+    /// Rejects stale revisions, invalid replies and non-advancing pages.
+    pub fn resource_directory_page_until(
+        &mut self,
+        relative: &Path,
+        extension: Option<&str>,
+        after: Option<&str>,
+        expected: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<DirectoryListing> {
+        if !self.capabilities.contains(&Capability::DirectoryMetadata) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ReadResourceDirectory {
+                relative_path: relative.to_path_buf(),
+                extension: extension.map(str::to_owned),
+                after: after.map(str::to_owned),
+                expected_revision: expected.map(str::to_owned),
+            },
+            Some(deadline),
+            || Ok(()),
+            || (),
+        )?;
+        if let ClientReply::Error { kind } = reply {
+            return Err(read_error(kind));
+        }
+        let limit =
+            u32::try_from(MAX_DIRECTORY_PAGE_ENTRIES).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let page = self.validate_directory(0, limit, expected, extension.is_none(), &reply)?;
+        if page.skipped != 0
+            || page.next_offset.is_some()
+            || page
+                .entries
+                .first()
+                .is_some_and(|entry| after.is_some_and(|key| entry.name.as_str() <= key))
+        {
+            return Err(self.retire(io::ErrorKind::InvalidData.into()));
+        }
+        Ok(page)
+    }
+
+    /// Read one page of the Workspace plugin collection. Resume a full
+    /// page with its final name and revision, without a cumulative offset.
+    ///
+    /// # Errors
+    /// Rejects unsupported reads, stale revisions and invalid or repeated names.
+    pub fn plugin_directory_page_until(
+        &mut self,
+        after: Option<&str>,
+        expected: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<DirectoryListing> {
+        if !self.capabilities.contains(&Capability::DirectoryMetadata) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ReadPluginDirectory {
+                after: after.map(str::to_owned),
+                expected_revision: expected.map(str::to_owned),
+            },
+            Some(deadline),
+            || Ok(()),
+            || (),
+        )?;
+        if let ClientReply::Error { kind } = reply {
+            return Err(read_error(kind));
+        }
+        let limit =
+            u32::try_from(MAX_DIRECTORY_PAGE_ENTRIES).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let page = self.validate_directory(0, limit, expected, false, &reply)?;
+        if page.next_offset.is_some()
+            || page
+                .entries
+                .first()
+                .is_some_and(|first| after.is_some_and(|key| first.name.as_str() <= key))
+        {
+            return Err(self.retire(io::ErrorKind::InvalidData.into()));
+        }
+        Ok(page)
+    }
+
     /// Reads the opaque physical Workspace plugin authority.
     ///
     /// # Errors
@@ -2241,20 +2435,15 @@ impl LocalConnection {
     /// workspace.
     ///
     /// The peer must have advertised [`Capability::DirectoryMetadata`] at
-    /// admission. `limit` must be within `1..=`[`MAX_DIRECTORY_PAGE_ENTRIES`]
-    /// and `offset` within [`MAX_DIRECTORY_NAMES`] — bounds are enforced
-    /// before any request is sent. The reply is trusted only after
+    /// admission. Only a `limit` within `1..=`[`MAX_DIRECTORY_PAGE_ENTRIES`]
+    /// is sent to the peer. The reply is trusted only after
     /// validation: at most `limit` entries, each name a single component
     /// of at most 255 bytes — never `/`, `.`, or `..` — in strictly
     /// increasing order, every stamp passing `stamp_violation`, the
     /// directory revision well-formed, and a `next_offset` cursor that
     /// equals exactly `offset + entries.len()`, may only continue a
-    /// page that filled the requested `limit`, and must stay strictly
-    /// inside [`MAX_DIRECTORY_NAMES`] — delivered names may end exactly
-    /// at the cap, but a continuation there could never exist. A
-    /// violation retires the
-    /// stream — it is never reused with reply accounting that cannot be
-    /// trusted.
+    /// page that filled the requested `limit`, and must leave room to
+    /// account for the next entry. A violation retires the stream.
     ///
     /// # Errors
     ///
@@ -2338,10 +2527,7 @@ impl LocalConnection {
                 "peer admitted no directory metadata capability",
             ));
         }
-        let name_cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap_or(u32::MAX);
-        if !(1..=u32::try_from(MAX_DIRECTORY_PAGE_ENTRIES).unwrap_or(u32::MAX)).contains(&limit)
-            || offset > name_cap
-        {
+        if !(1..=u32::try_from(MAX_DIRECTORY_PAGE_ENTRIES).unwrap_or(u32::MAX)).contains(&limit) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid directory page request",
@@ -2424,19 +2610,9 @@ impl LocalConnection {
         let Some(cursor) = offset.checked_add(delivered) else {
             return Err(self.retire(violation("directory reply overflows the name space")));
         };
-        // The delivered names must stay inside the physical listing
-        // bound even on a final page: a reply claiming entries past the
-        // name cap is corrupt regardless of the cursor it carries.
-        let name_cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap_or(u32::MAX);
-        if cursor > name_cap {
-            return Err(self.retire(violation("directory reply exceeds the name cap")));
-        }
-        // Continuation is legal only after a page that filled the
-        // requested limit, and the cursor must land exactly past the
-        // delivered entries — strictly inside the name cap, since a
-        // resumption at the cap could never deliver another entry.
+        // A continuation promises at least one more representable entry.
         match next_offset {
-            Some(next) if delivered == limit && *next == cursor && cursor < name_cap => {}
+            Some(next) if delivered == limit && *next == cursor && cursor < u32::MAX => {}
             Some(_) => {
                 return Err(self.retire(violation("directory reply cursor is inconsistent")));
             }
@@ -2776,7 +2952,7 @@ impl LocalConnection {
     /// admission or the call is [`io::ErrorKind::Unsupported`] and no
     /// request is sent. The reply is trusted only after validation: the
     /// body must fit [`MAX_TEXT_BYTES`], the match count must stay within
-    /// the requested bound and agree with the body's emptiness, a glob
+    /// the requested bound, context can occupy a page by itself, a glob
     /// page can never claim shortened lines, and `hit_limit` is a proof —
     /// it requires `matches` to equal the request's bound exactly. A
     /// violation retires the stream — it is never reused with a reply
@@ -2827,38 +3003,12 @@ impl LocalConnection {
                 "peer admitted no search capability",
             ));
         }
-        let limit = match spec {
-            SearchSpec::Glob { pattern, limit } => {
-                if pattern.len() > MAX_SEARCH_PATTERN_BYTES || limit.get() == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid search request",
-                    ));
-                }
-                *limit
-            }
-            SearchSpec::Grep {
-                pattern,
-                glob,
-                context,
-                limit,
-                ..
-            } => {
-                if pattern.len() > MAX_SEARCH_PATTERN_BYTES
-                    || glob
-                        .as_ref()
-                        .is_some_and(|glob| glob.len() > MAX_SEARCH_PATTERN_BYTES)
-                    || *context > MAX_SEARCH_CONTEXT_LINES
-                    || limit.get() == 0
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid search request",
-                    ));
-                }
-                *limit
-            }
-        };
+        if !spec.is_valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid search request",
+            ));
+        }
         let reply = self.exchange_admitted(
             &ClientRequest::Search {
                 relative_root: relative_root.to_path_buf(),
@@ -2871,40 +3021,20 @@ impl LocalConnection {
         if let ClientReply::Error { kind } = reply {
             return Err(read_error(kind));
         }
-        let context = match spec {
-            SearchSpec::Glob { .. } => 0,
-            SearchSpec::Grep { context, .. } => *context,
-        };
-        self.validate_search(
-            matches!(spec, SearchSpec::Glob { .. }),
-            context,
-            limit,
-            &reply,
-        )
+        self.validate_search(spec, &reply)
     }
 
-    /// Verifies a `SearchPage` reply against the request's bound before
-    /// trusting it. Any deviation means the peer cannot account for its
-    /// answers honestly, so the connection is retired.
-    ///
-    /// The one honest zero-match body: a Grep with before-context can
-    /// fill the 50 KiB projection on context rows alone — the matching
-    /// line's own record never fits — so `matches == 0` may pair with a
-    /// nonempty body only when `context > 0` *and* `byte_limit` explains
-    /// the cut; an empty body under `byte_limit` is the same overflow
-    /// landing before the first record. Glob has no context rows: a
-    /// nonempty body without a match is impossible there. Every other
-    /// combination — an over-cap body, a count past the requested limit
-    /// or past the body's own byte length, `short_lines` on Glob,
-    /// `hit_limit` without a proven full limit, or the mutually
-    /// exclusive `hit_limit && byte_limit` — retires the connection.
+    /// Verify accounting without parsing display bytes. A context-only page
+    /// can precede the first match or finish a previous page's trailing context.
     fn validate_search(
         &mut self,
-        glob: bool,
-        context: u32,
-        limit: DecimalU64,
+        spec: &SearchSpec,
         reply: &ClientReply,
     ) -> io::Result<SearchResult> {
+        let (glob, context, limit) = match spec {
+            SearchSpec::Glob { limit, .. } => (true, 0, *limit),
+            SearchSpec::Grep { context, limit, .. } => (false, *context, *limit),
+        };
         let violation = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
         let ClientReply::SearchPage {
             body,
@@ -2912,17 +3042,32 @@ impl LocalConnection {
             hit_limit,
             byte_limit,
             short_lines,
+            next_cursor,
+            incomplete,
         } = reply
         else {
             return Err(self.retire(violation("unexpected reply to search")));
         };
         let matches = matches.get();
-        let zero_match_context_overflow = !glob && context > 0 && *byte_limit;
+        let context_only = !glob
+            && context > 0
+            && (*byte_limit || spec.cursor().is_some() || incomplete.is_some());
+        let limited = *hit_limit || *byte_limit;
+        let invalid_cursor = next_cursor.as_deref().is_some_and(|cursor| {
+            !rustx_execution_protocol::valid_search_cursor(cursor) || Some(cursor) == spec.cursor()
+        });
+        let resumable_stop = incomplete.is_some_and(|stop| {
+            stop.reason == rustx_execution_protocol::SearchStop::Deadline && stop.files.get() > 0
+        });
         if body.len() > MAX_TEXT_BYTES
             || matches > limit.get()
             || matches > body.len() as u64
             || (matches > 0 && body.is_empty())
-            || (!body.is_empty() && matches == 0 && !zero_match_context_overflow)
+            || (!body.is_empty() && matches == 0 && !context_only)
+            || invalid_cursor
+            || (limited && (body.is_empty() || incomplete.is_some()))
+            || next_cursor.is_some() != (limited || resumable_stop)
+            || (*short_lines && body.is_empty())
             || (glob && *short_lines)
             || (*hit_limit && matches != limit.get())
             || (*hit_limit && *byte_limit)
@@ -2935,6 +3080,8 @@ impl LocalConnection {
             hit_limit: *hit_limit,
             byte_limit: *byte_limit,
             short_lines: *short_lines,
+            next_cursor: next_cursor.clone(),
+            incomplete: *incomplete,
         })
     }
 
@@ -3431,16 +3578,8 @@ impl LocalConnection {
                 "peer admitted no conditional edit capability",
             ));
         }
-        let request_bytes = replacements.iter().fold(0_usize, |total, edit| {
-            total
-                .saturating_add(edit.old_text.len())
-                .saturating_add(edit.new_text.len())
-        });
         if matches!(expectation, WriteExpectation::Absent)
-            || replacements.is_empty()
-            || replacements.len() > MAX_EDIT_REPLACEMENTS
-            || request_bytes > MAX_EDIT_REQUEST_BYTES
-            || replacements.iter().any(|edit| edit.old_text.is_empty())
+            || rustx_execution_protocol::validate_edit_request(replacements).is_err()
             || matches!(expectation, WriteExpectation::Revision(revision) if !valid_revision(revision))
         {
             return Err(io::Error::new(
@@ -3507,13 +3646,17 @@ impl LocalConnection {
         if !revision_holds || stamp_violation(&original).is_some() {
             return Err(self.retire(violation("edit reply ignores the expected revision")));
         }
-        // The source it claims to have applied is bounded too: a Client
-        // could never have decoded an over-cap original, and the promised
-        // result must stay within the file cap.
-        if original.size.get() > MAX_EDIT_FILE_BYTES as u64
-            || published_size.get() > MAX_EDIT_FILE_BYTES as u64
-        {
-            return Err(self.retire(violation("edit reply exceeds the file bound")));
+        // Normalization never grows the source or new text, and restoring
+        // CRLF adds at most one byte per LF. Reject an impossible receipt
+        // independently of file size. No nonempty anchor matches an empty file.
+        let possible = replacements
+            .iter()
+            .fold(original.size.get(), |bytes, edit| {
+                bytes.saturating_add(edit.new_text.len() as u64)
+            })
+            .saturating_mul(2);
+        if original.size.get() == 0 || published_size.get() > possible {
+            return Err(self.retire(violation("impossible edit source or result size")));
         }
         Ok(PreparedMutation {
             ticket,
@@ -3646,11 +3789,12 @@ fn valid_edit_refusal(reason: &EditRefusal, replacements: &[TextReplacement]) ->
         EditRefusal::Missing { index } | EditRefusal::UnsafeNormalization { index } => {
             in_range(index)
         }
-        EditRefusal::Ambiguous { index, occurrences } => in_range(index) && occurrences >= 2,
+        EditRefusal::Ambiguous { index, occurrences } => in_range(index) && occurrences.get() >= 2,
         EditRefusal::Overlap { first, second } => {
             first != second && in_range(first) && in_range(second)
         }
-        EditRefusal::NoChange | EditRefusal::TooLarge => true,
+        EditRefusal::RequestTooLarge => false,
+        EditRefusal::NoChange | EditRefusal::FuzzyCapacity => true,
     }
 }
 
@@ -3659,7 +3803,7 @@ fn valid_edit_refusal(reason: &EditRefusal, replacements: &[TextReplacement]) ->
 fn edit_refusal_kind(reason: &EditRefusal) -> io::ErrorKind {
     match reason {
         EditRefusal::Missing { .. } => io::ErrorKind::NotFound,
-        EditRefusal::TooLarge => io::ErrorKind::FileTooLarge,
+        EditRefusal::FuzzyCapacity => io::ErrorKind::Other,
         _ => io::ErrorKind::InvalidInput,
     }
 }
@@ -3893,7 +4037,7 @@ impl PhysicalError {
             ReadError::NoTextLayer => "document has no extractable text layer",
             ReadError::SearchBudgetExceeded => "search exceeded a bounded budget",
             ReadError::SearchNeedsDirectory => "search root is not a directory",
-            ReadError::DirectoryEntryLimit => "directory exceeds the entry bound",
+            ReadError::DirectoryEntryLimit => "directory page exceeds the cursor range",
             ReadError::SkillTooLarge => {
                 "User Skill exceeds a sync or cache bound; exclude it with .ignore"
             }

@@ -7,11 +7,12 @@ use super::{
 };
 use crate::capabilities::selection::ExactToolSelector;
 use crate::tools::invocation::{
-    InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationFact,
-    invoke_fixed_leaf, terminal,
+    FixedLeafArguments, InvocationControlFailure, LeafInvocationError, LeafInvocationEvent,
+    NativeInvocationFact, invoke_fixed_leaf, terminal,
 };
+use crate::tools::output::stdout::{BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef};
 use crate::tools::types::{
-    ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId,
+    ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId, ToolResultContent,
 };
 
 pub(super) fn eligible(definition: &ToolDefinition) -> bool {
@@ -61,16 +62,26 @@ impl WorkflowToolArguments {
     pub(super) fn evaluate(
         &self,
         input: &Value,
-        values: &imbl::OrdMap<String, Value>,
-    ) -> Result<Value, WorkflowRunError> {
-        let evaluate = |value: &super::WorkflowValue| super::evaluate_value(value, input, values);
+        values: &execution::Variables,
+    ) -> Result<FixedLeafArguments, WorkflowRunError> {
         match self {
-            Self::Value(value) => evaluate(value),
+            Self::Value(value) => {
+                super::evaluate_value(value, input, values).map(FixedLeafArguments::Native)
+            }
             Self::Code {
                 language,
                 variables,
                 code,
-            } => super::code::arguments(*language, variables, code, evaluate),
+            } => {
+                let inputs = expressions::evaluate_object(
+                    variables.iter().map(|(name, value)| (name.as_str(), value)),
+                    input,
+                    values,
+                )?;
+                Ok(FixedLeafArguments::WorkflowCode(super::code::arguments(
+                    *language, inputs, code,
+                )))
+            }
         }
     }
 }
@@ -89,36 +100,130 @@ impl WorkflowToolProjection {
         }
     }
 
-    pub(super) fn project(
+    pub(super) fn stdout_capture(
+        &self,
+        selector: &ExactToolSelector,
+    ) -> Option<BoundedStdoutCapture> {
+        let format = match self {
+            Self::Code { .. } => StdoutFormat::Code,
+            Self::Native(result) if matches!(selector, ExactToolSelector::Builtin { name } if name == crate::tools::native::BASH_TOOL_NAME) => {
+                match result {
+                    WorkflowToolResult::Text {} => StdoutFormat::Text,
+                    WorkflowToolResult::Json { schema }
+                        if schema["properties"]["stdout"]["type"] == "string" =>
+                    {
+                        StdoutFormat::BashString
+                    }
+                    WorkflowToolResult::Json { .. } => StdoutFormat::Bash,
+                }
+            }
+            Self::Native(_) => return None,
+        };
+        Some(BoundedStdoutCapture::new(format, super::MAX_VALUE_BYTES))
+    }
+
+    pub(super) async fn project(
         &self,
         result: &ToolExecutionResult,
         node: &WorkflowNodeInstance,
-        stdout: Option<&crate::tools::output::BoundedStdoutCapture>,
+        stdout: Option<&BoundedStdoutCapture>,
+        context: &WorkflowExecutionContext,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
-        match self {
-            Self::Native(projection) => tool_result_project(projection, result, node),
-            Self::Code { schema } => {
-                if result.status != ToolExecutionStatus::Success {
-                    return Err(WorkflowRunError::ToolFailed {
-                        node: node.to_string(),
-                        status: bounded_status(&result.status),
-                    });
-                }
-                let bytes = stdout
-                    .ok_or_else(|| {
-                        WorkflowRunError::InvalidValue("Code has no result channel".into())
-                    })?
-                    .take_complete()
-                    .map_err(|error| WorkflowRunError::InvalidValue(error.into()))?;
-                let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        if result.status != ToolExecutionStatus::Success {
+            return Err(WorkflowRunError::ToolFailed {
+                node: node.to_string(),
+                status: bounded_status(&result.status),
+            });
+        }
+        let Some(stdout) = stdout else {
+            return match self {
+                Self::Native(projection) => tool_result_project(projection, result, node),
+                Self::Code { .. } => Err(WorkflowRunError::InvalidValue(
+                    "Code has no result channel".into(),
+                )),
+            };
+        };
+        let output = stdout
+            .take_complete()
+            .map_err(WorkflowRunError::InvalidValue)?;
+        let value = match self {
+            Self::Native(_) => {
+                let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+                    return Err(WorkflowRunError::InvalidValue(
+                        "Bash result has no single structured JSON part".into(),
+                    ));
+                };
+                stdout
+                    .format
+                    .native_value(value, &output, stdout.limit)
+                    .map_err(|error| WorkflowRunError::InvalidValue(error.into()))?
+            }
+            Self::Code { .. } => {
+                let bytes = match output {
+                    StdoutContent::Inline(bytes) => bytes,
+                    StdoutContent::Artifact(reference) => {
+                        let store = context.native.runtime.artifacts().clone();
+                        let cancellation = cancellation.clone();
+                        tokio::task::spawn_blocking(move || {
+                            read_code_stdout(&store, &reference, &cancellation)
+                        })
+                        .await
+                        .map_err(|error| WorkflowRunError::InvalidValue(error.to_string()))??
+                    }
+                };
+                serde_json::from_slice(&bytes).map_err(|_| {
                     WorkflowRunError::InvalidValue("Code stdout must be one JSON object".into())
-                })?;
-                expressions::bounded_value_bytes(&value)?;
-                execution::validate_commit(schema, &value)?;
-                Ok(value)
+                })?
+            }
+        };
+        expressions::bounded_value_bytes(&value)?;
+        execution::validate_commit(&self.schema(), &value)?;
+        Ok(value)
+    }
+}
+
+/// Code must still return its declared JSON object. Discard only insignificant
+/// JSON padding while reading a large original, never whitespace inside strings
+/// or between adjacent scalar tokens (which could repair invalid JSON).
+fn read_code_stdout(
+    store: &crate::tools::ArtifactStore,
+    reference: &StdoutRef,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> Result<Vec<u8>, WorkflowRunError> {
+    let mut bytes = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut space = false;
+    let separator = |byte| matches!(byte, b'[' | b']' | b'{' | b'}' | b',' | b':');
+    crate::tools::output::read_stdout(store, reference, cancellation, |page| {
+        for &byte in page {
+            if !quoted && matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
+                space = true;
+                continue;
+            }
+            if space && !separator(byte) && bytes.last().is_some_and(|&last| !separator(last)) {
+                bytes.push(b' ');
+            }
+            space = false;
+            if bytes.len() >= super::MAX_VALUE_BYTES {
+                return Err(std::io::Error::other(
+                    "structured stdout exceeds its byte bound",
+                ));
+            }
+            bytes.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'"' {
+                quoted = !quoted;
+            } else if quoted && byte == b'\\' {
+                escaped = true;
             }
         }
-    }
+        Ok(())
+    })
+    .map_err(|error| WorkflowRunError::InvalidValue(error.to_string()))?;
+    Ok(bytes)
 }
 
 /// The builtin Tools a Workflow Tool node can select at all, in the native
@@ -179,7 +284,7 @@ impl WorkflowRuntime {
         context: &WorkflowExecutionContext,
         node: &WorkflowNodeInstance,
         selector: &ExactToolSelector,
-        arguments: Value,
+        arguments: &FixedLeafArguments,
         stdout: Option<crate::tools::output::BoundedStdoutCapture>,
         retry: u32,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
@@ -237,7 +342,7 @@ impl WorkflowRuntime {
             &context.invocation_scope(cancellation),
             id.clone(),
             definition,
-            &arguments,
+            arguments,
             stdout,
             observe,
         )
@@ -319,6 +424,24 @@ fn bounded_status(status: &ToolExecutionStatus) -> ToolExecutionStatus {
     }
 }
 
+/// Only the native Bash projection owns this tagged stdout contract. A
+/// similarly shaped ordinary Tool schema does not opt into artifact access.
+pub(super) fn typed_result(
+    selector: &super::WorkflowToolSelector,
+    result: &WorkflowToolResult,
+) -> WorkflowToolResult {
+    let mut result = result.clone();
+    if let super::WorkflowToolSelector::Builtin { name } = selector
+        && name == crate::tools::native::BASH_TOOL_NAME
+        && let WorkflowToolResult::Json { schema } = &mut result
+        && let Some(native) = crate::tools::native::output_schema(name)
+        && schema["properties"]["stdout"] == native["properties"]["stdout"]
+    {
+        schema["properties"]["stdout"] = super::content::schema();
+    }
+    result
+}
+
 /// The committed result schema of one declared Tool result.
 pub(super) fn tool_result_schema(result: &WorkflowToolResult) -> Value {
     match result {
@@ -338,7 +461,6 @@ pub(super) fn tool_result_project(
     execution: &crate::tools::types::ToolExecutionResult,
     node: &WorkflowNodeInstance,
 ) -> Result<Value, WorkflowRunError> {
-    use crate::tools::types::{ToolExecutionStatus, ToolResultContent};
     if execution.status != ToolExecutionStatus::Success {
         return Err(WorkflowRunError::ToolFailed {
             node: node.to_string(),

@@ -31,7 +31,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v89';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v90';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -599,9 +599,9 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v89').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v90').CheckpointReadCut;
   inputReader?:import('../../client/trace').TraceFieldReader;
-  detailPage?:import('../../../../protocol/app-server/v89').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v90').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -898,7 +898,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       </div></>;
     }
     switch (active) {
-      case 'request-input': return <RequestInput record={record} records={records} cut={hasInputReader ? inputCut : detailPage?.read_cut} reader={hasInputReader ? inputReader : detailReader} inline={requestDetail} error={error} retry={() => onLoadDetail(record.id)} />;
+      case 'request-input': return <RequestInput record={record} cut={hasInputReader ? inputCut : detailPage?.read_cut} reader={hasInputReader ? inputReader : detailReader} inline={requestDetail} error={error} retry={() => onLoadDetail(record.id)} />;
       case 'overview': return overview();
       case 'system-prompt': {
         const prompt = resolved?.request?.effective_system_prompt ?? requestDetail?.effective_system_prompt;

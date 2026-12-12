@@ -54,7 +54,7 @@ fn both_model_outputs_round_trip_and_derive_one_native_local_type() {
         assert_eq!(program.inspect().conservative_agent_runs, 0);
         assert_eq!(
             program.inspect().caps["model_calls"],
-            MAX_WORKFLOW_MODEL_CALLS
+            WorkflowRunPolicy::default().model_calls as usize
         );
         let view = &program.inspect().blocks["block"].nodes["generate"];
         assert_eq!(view.kind, "model");
@@ -145,6 +145,19 @@ fn model_static_fields_reject_unbounded_or_dynamic_authority() {
     let message = |role, content| WorkflowModelMessage { role, content };
     let system = || message(WorkflowModelRole::System, vec![text("Fixed.")]);
     let user = |content| message(WorkflowModelRole::User, content);
+    let mut large = definition(WorkflowModelOutput::Text {});
+    let WorkflowNodeDefinition::Model { messages, .. } =
+        large.block.nodes.get_mut("generate").unwrap()
+    else {
+        panic!("model")
+    };
+    *messages = vec![
+        system(),
+        user(vec![text(&"x".repeat(32769))]),
+        user(vec![reference("args.task"); 65]),
+    ];
+    messages.extend((0..30).map(|_| user(vec![text("continue")])));
+    compile_test(large).unwrap();
     for messages in [
         Vec::new(),
         vec![user(vec![reference("args.task")])],
@@ -159,19 +172,8 @@ fn model_static_fields_reject_unbounded_or_dynamic_authority() {
             system(),
             user(vec![WorkflowValue::Literal { value: json!(1) }]),
         ],
-        vec![
-            system(),
-            user(vec![text(&"x".repeat(MAX_MODEL_MESSAGE_BYTES + 1))]),
-        ],
-        vec![
-            system(),
-            user(vec![reference("args.task"); MAX_MODEL_MESSAGE_PARTS + 1]),
-        ],
         vec![system(), user(vec![reference("args.missing")])],
         vec![system(), user(vec![reference("generate")])],
-        std::iter::once(system())
-            .chain((0..MAX_MODEL_MESSAGES).map(|_| user(vec![reference("args.task")])))
-            .collect(),
     ] {
         let mut authored = definition(WorkflowModelOutput::Text {});
         let WorkflowNodeDefinition::Model {
@@ -270,22 +272,50 @@ fn loop_definition(id: &str, iterations: u32, mut body: WorkflowBlock) -> Workfl
 }
 
 #[test]
+fn huge_nested_loops_saturate_estimates_and_respect_the_owner_depth() {
+    let mut graph = definition(WorkflowModelOutput::Text {});
+    for id in ["inner", "middle", "outer"] {
+        graph = loop_definition(id, u32::MAX, graph.block);
+    }
+    let mut policy = WorkflowPolicy::default();
+    let id = WorkflowId::parse("test_workflow").unwrap();
+    policy.compile.block_depth = 2;
+    let error =
+        WorkflowProgram::compile_with_policy(id.clone(), graph.clone(), policy).unwrap_err();
+    assert!(matches!(error.cause(), WorkflowCompileError::Capacity(_)));
+    policy.compile.block_depth = 3;
+    policy.run.steps = 9000;
+    policy.run.model_calls = 400;
+    let view = WorkflowProgram::compile_with_policy(id, graph, policy)
+        .unwrap()
+        .inspect();
+    assert_eq!(view.conservative_steps, 9000);
+    assert_eq!(view.conservative_model_calls, 400);
+    assert_eq!(view.caps["block_depth"], 3);
+    assert!(!view.caps.contains_key("loop_count"));
+}
+
+#[test]
 fn expanded_model_calls_are_independent_of_agents_steps_and_live_retention() {
     let body = definition(WorkflowModelOutput::Text {}).block;
     let at_cap = loop_definition("outer", 64, loop_definition("inner", 4, body.clone()).block);
     let program = compile_test(at_cap).unwrap();
     assert_eq!(
         program.inspect().conservative_model_calls,
-        MAX_WORKFLOW_MODEL_CALLS
+        WorkflowRunPolicy::default().model_calls as usize
     );
     assert_eq!(program.inspect().conservative_agent_runs, 0);
-    assert!(program.inspect().conservative_steps < MAX_WORKFLOW_STEPS);
+    assert!(program.inspect().conservative_steps < WorkflowRunPolicy::default().steps as usize);
     let nested = loop_definition("outer", 65, loop_definition("inner", 4, body).block);
-    let error = compile_test(nested).unwrap_err();
-    assert!(matches!(
-        error.cause(),
-        WorkflowCompileError::InvalidField(_)
-    ));
+    let default = compile_test(nested.clone()).unwrap();
+    assert_eq!(default.inspect().conservative_model_calls, 256);
+    let mut policy = WorkflowPolicy::default();
+    policy.run.model_calls = 300;
+    let raised =
+        WorkflowProgram::compile_with_policy(default.id().clone(), nested, policy).unwrap();
+    assert_eq!(raised.inspect().conservative_model_calls, 260);
+    assert_eq!(raised.inspect().caps["model_calls"], 300);
+    assert_ne!(default.tool_identity(), raised.tool_identity());
 }
 
 /// A Model whose failure handling is `on_error`, with a `done` Return on its
@@ -334,7 +364,7 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
     .unwrap();
     compile_test(handled(
         json!({"type":"default_value","text":"fallback"}),
-        Some(json!({"max_retries":3,"interval_ms":1000})),
+        Some(json!({"max_retries":3,"interval_ms":60000})),
         "generate.text",
         None,
     ))
@@ -356,7 +386,6 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
             "generate.text",
             Some("args.task"),
         ),
-        // Dify's retry bounds.
         handled(
             fail.clone(),
             Some(json!({"max_retries":0,"interval_ms":100})),
@@ -377,7 +406,7 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
         ),
         handled(
             fail,
-            Some(json!({"max_retries":1,"interval_ms":5001})),
+            Some(json!({"max_retries":1,"interval_ms":60001})),
             "generate.text",
             Some("generate.error_message"),
         ),

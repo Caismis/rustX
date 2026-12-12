@@ -1,6 +1,6 @@
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v89';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v90';
 import { OutcomeUncertain, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -165,7 +165,7 @@ it.each(['conversation/changes', 'conversation/changeDiff'] as const)('%s shares
   const changes = Array.from({ length: 6 }, (_, index) => {
     const params = { target, attempt_id: `historical-attempt-${index}` };
     return method === 'conversation/changes'
-      ? s.client.request({ method, params }, 'workspace_changes')
+      ? s.client.request({ method, params: {...params, offset: 0} }, 'workspace_changes')
       : s.client.request({ method, params: { ...params, index: 0 } }, 'workspace_change_diff');
   });
   const settledChanges = Promise.all(changes); void settledChanges.catch(() => {});

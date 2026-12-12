@@ -6359,35 +6359,33 @@ async fn job_list_preserves_domain_bound_order_and_omission_metadata() {
             .collect::<Vec<_>>()
     );
     receive_until(&subscription, |event| complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { job, .. } if Some(&job.job_id) == ids.last() && job.state == crate::tools::background::BackgroundLifecycle::Succeeded))).await;
-    let RuntimeClientResult::DomainPage { page } = attachment.job_list().unwrap() else {
+    let RuntimeClientResult::JobPage { page } = attachment.job_list(false, None).unwrap() else {
         panic!("bounded jobs page");
     };
-    assert_eq!(page.total, ids.len() as u64);
-    assert_eq!(page.items.len(), 32);
-    assert_eq!(page.next_offset, Some(32));
-    let mut observed: Vec<_> = page
-        .items
-        .iter()
-        .map(|item| item.identity.clone())
-        .collect();
-    let mut after = page.next_offset;
-    while let Some(offset) = after {
-        let next = fixture
-            .host
-            .inner
-            .checkpoint_page(&page.read_cut, "jobs", offset, 32)
-            .unwrap();
-        assert!(next.items.len() <= 32);
-        observed.extend(next.items.iter().map(|item| item.identity.clone()));
-        assert!(next.next_offset.is_none_or(|next| next > offset));
-        after = next.next_offset;
-    }
-    assert_eq!(
-        observed,
-        ids.iter()
-            .rev()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
+    assert_eq!(page.matched, ids.len() as u64);
+    assert_eq!(page.returned, MAX_JOB_LIST_LIMIT);
+    assert_eq!(page.jobs, jobs);
+    assert_eq!(page.next_cursor, listing.next_cursor);
+    let cursor = page.next_cursor.as_deref().unwrap();
+    assert!(matches!(
+        attachment.job_list(true, Some(cursor)),
+        Err(RuntimeClientError::InvalidRequest { .. })
+    ));
+    let RuntimeClientResult::JobPage { page: last } =
+        attachment.job_list(false, Some(cursor)).unwrap()
+    else {
+        panic!("last jobs page");
+    };
+    assert_eq!(last.matched, page.matched);
+    assert_eq!(last.returned, 3);
+    assert!(!last.truncated);
+    assert!(last.next_cursor.is_none());
+    assert!(
+        page.jobs
+            .iter()
+            .chain(&last.jobs)
+            .map(|job| &job.job_id)
+            .eq(ids.iter().rev())
     );
 }
 

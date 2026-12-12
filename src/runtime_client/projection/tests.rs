@@ -3010,6 +3010,55 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
 }
 
 #[test]
+fn client_replays_257_durable_fragments_and_continues_to_complete_coverage() {
+    use crate::scripted_suites::durable::projection_tests::fragment_progress;
+    fragment_progress::run(Some(|store, expected, plan| {
+        let mut client = projection();
+        let mut after = None;
+        let mut seen = 0;
+        loop {
+            let page = store.read_events(after, 64).unwrap();
+            if page.events.is_empty() {
+                break;
+            }
+            for envelope in page.events {
+                match envelope.event {
+                    RuntimeEvent::CompactionStarted { .. } => {
+                        apply_event(&mut client, envelope.event);
+                    }
+                    RuntimeEvent::CompactionChunkAccepted {
+                        accepted_fragments,
+                        ref source_ranges,
+                        ..
+                    } => {
+                        let request = fragment_progress::next_byte(plan, None);
+                        assert_eq!(&request.fragment.as_ref().unwrap().ranges, source_ranges);
+                        plan.accept(&request).unwrap();
+                        seen += 1;
+                        assert_eq!(accepted_fragments, seen);
+                        let facts = client.fold_compaction_event(None, &envelope.event);
+                        assert!(
+                            matches!(facts.as_slice(), [RuntimeClientEvent::ContextCompactionProgressed { context, .. }]
+                            if context.compaction_progress.as_ref().unwrap().accepted_fragments == seen)
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            after = Some(page.next_sequence.unwrap());
+        }
+        assert_eq!(seen, expected);
+        client
+            .snapshot()
+            .unwrap()
+            .0
+            .context
+            .compaction_progress
+            .unwrap()
+    }));
+}
+
+#[test]
 fn accepted_compaction_fragments_advance_only_matching_live_progress() {
     use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
     use crate::runtime::identity::CompactionOperationId;

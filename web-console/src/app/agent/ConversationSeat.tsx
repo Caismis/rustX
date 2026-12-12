@@ -10,7 +10,7 @@ import { sameTarget } from '../../../../protocol/app-server/attachment-identity'
 import { useClientSelector, sameValue, transportSelection } from '../../client/selectors';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { UserInputBlock } from '../../../../protocol/app-server/v89';
+import type { UserInputBlock } from '../../../../protocol/app-server/v90';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
 import { goalDock, queueRows } from '../../bindings/composer-context';
 import { deriveSessionProductState, type SessionRecovery, type SessionTransition } from '../../bindings/session-product';

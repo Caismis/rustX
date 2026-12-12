@@ -106,19 +106,14 @@ fn parent(items: Vec<CheckpointItem>) -> crate::durable::projection::ProjectionC
 }
 
 // Check exactly the shape that generation emits against the actual budget validator.
-fn assert_admission_matches_candidate(
-    provenance: &SummaryProvenance,
-    retained: &[CheckpointItem],
-    admitted: bool,
-) {
+fn assert_candidate_fits(provenance: &SummaryProvenance, retained: &[CheckpointItem]) {
     let mut items = vec![item(derived(
         provenance.sources.values().cloned().collect(),
         provenance.checkpoint_sources.values().cloned().collect(),
         true,
     ))];
     items.extend_from_slice(retained);
-    assert_eq!(provenance.admit(retained).is_ok(), admitted);
-    assert_eq!(candidate(items).validate_budget().is_ok(), admitted);
+    candidate(items).validate_budget().unwrap();
 }
 
 #[test]
@@ -141,7 +136,7 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
     );
     // The Derived item is followed by canonical Tail, exactly as
     // HistoricalModelInput::checkpoint_items constructs it.
-    for (canonical_count, admitted) in [(1, true), (2, false)] {
+    for canonical_count in [1, 2] {
         let input: crate::model::SelectedModelInput =
             std::iter::once(ModelInputMessage::Derived(original.clone()))
                 .chain((0..canonical_count).map(|i| ModelInputMessage::Canonical(message(i))))
@@ -151,19 +146,18 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
                 .unwrap();
         assert_eq!(provenance.checkpoint_sources.len(), 1023);
         assert!(!provenance.includes_previous_summary);
-        assert_admission_matches_candidate(&provenance, &[], admitted);
+        assert_candidate_fits(&provenance, &[]);
     }
 
-    // Retained Derived refs consume slots independently from retired refs.
     let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(original)].into();
     let provenance = SummaryProvenance::collect(&input, 1, &scope(), Some(&previous)).unwrap();
-    for (count, admitted) in [(1, true), (2, false)] {
+    for count in [1, 2] {
         let retained = vec![item(derived(
             vec![],
             (0..count).map(source).collect(),
             false,
         ))];
-        assert_admission_matches_candidate(&provenance, &retained, admitted);
+        assert_candidate_fits(&provenance, &retained);
     }
 }
 
@@ -176,7 +170,7 @@ fn parent_is_counted_only_when_a_summary_is_retired() {
             .chain((0..count).map(|i| ModelInputMessage::Canonical(message(i))))
             .collect::<crate::model::SelectedModelInput>()
     };
-    for (canonical_count, admitted) in [(1023, true), (1024, false)] {
+    for canonical_count in [1023, 1024] {
         let input = make_input(canonical_count);
         let provenance =
             SummaryProvenance::collect(&input, canonical_count + 1, &scope(), Some(&previous))
@@ -191,6 +185,6 @@ fn parent_is_counted_only_when_a_summary_is_retired() {
                 .checkpoint_id,
             previous.candidate.checkpoint_id
         );
-        assert_admission_matches_candidate(&provenance, &[], admitted);
+        assert_candidate_fits(&provenance, &[]);
     }
 }

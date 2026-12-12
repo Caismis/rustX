@@ -481,6 +481,19 @@ pub struct InboundDrainView {
     pub count: usize,
 }
 
+/// One newest-first Job page. Membership is fixed across continuations,
+/// while each row observes lifecycle and result at this page's read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeClientJobPage {
+    pub jobs: Vec<RuntimeClientJob>,
+    pub returned: usize,
+    pub matched: u64,
+    pub limit: usize,
+    pub truncated: bool,
+    pub next_cursor: Option<String>,
+}
+
 /// The external background execution read model.
 ///
 /// Projected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the

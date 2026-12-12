@@ -3,8 +3,7 @@
 
 use super::*;
 use crate::durable::JournalStore;
-use crate::runtime::subagent::MAX_CONTEXT_PACKAGE_BYTES;
-use crate::runtime::subagent::MAX_TASK_BYTES;
+use crate::runtime::subagent::input::INBOUND_TEXT_BYTES;
 use crate::runtime::subagent::process::StagedChild;
 
 /// Issue #145 removed the temporary #144 refusal: an externally
@@ -560,21 +559,22 @@ async fn prepare_rejects_an_invalid_task_before_any_spawn() {
         .await
         .expect_err("empty task");
     assert!(matches!(error, SubagentStartError::InvalidTask { .. }));
-    let oversized = "x".repeat(MAX_TASK_BYTES + 1);
+    let oversized = "x".repeat(INBOUND_TEXT_BYTES + 1);
     let error = plane
         .registry
         .prepare(&start_spec(&oversized), &CancellationSignal::new())
         .await
         .expect_err("oversized task");
-    assert!(matches!(error, SubagentStartError::InvalidTask { .. }));
+    assert!(matches!(error, SubagentStartError::DelegationInput { .. }));
     let mut oversized_context = start_spec("inspect");
-    oversized_context.admission.context = Some("x".repeat(MAX_CONTEXT_PACKAGE_BYTES + 1));
+    oversized_context.admission.context =
+        Some("x".repeat(INBOUND_TEXT_BYTES - "inspect".len() + 1).into());
     let error = plane
         .registry
         .prepare(&oversized_context, &CancellationSignal::new())
         .await
         .expect_err("oversized context");
-    assert!(matches!(error, SubagentStartError::ContextOversized { .. }));
+    assert!(matches!(error, SubagentStartError::DelegationInput { .. }));
     assert_eq!(
         plane.registry.all_snapshots(),
         [] as [crate::runtime::subagent::registry::observation::SubagentSnapshot; 0]

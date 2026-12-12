@@ -1,5 +1,5 @@
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from '@/components/ui/menu';
-import type { WorkflowAssignment, WorkflowLoopVariable, WorkflowVarType, WorkflowWriteMode } from '../../../../../../../protocol/app-server/v89';
+import type { WorkflowAssignment, WorkflowLoopVariable, WorkflowVarType, WorkflowWriteMode } from '../../../../../../../protocol/app-server/v90';
 import { useTranslation } from '../../../../../locale/react';
 import { IconChevronDownOutline14, IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
@@ -9,15 +9,14 @@ import { renameLoopVariable } from '../../../document/commands';
 import { blockAt, nodeAt, type Value } from '../../../document/model';
 import { IconPlus } from '../../icons';
 import { ReferencePicker } from '../forms/ReferencePicker';
-import { DraftTextField, HelpTip, JsonField, Section } from '../forms/fields';
+import { DraftTextField, HelpTip, JsonField, NumberField, Section } from '../forms/fields';
 import { ConditionList } from './Conditions';
-import { RouteId, SliderField } from './InferencePanels';
+import { RouteId } from './InferencePanels';
 import { useNode, type PanelProps } from './shared';
 import { editorCss } from '../editorCss';
 import { inputFieldsCss } from '../forms/inputFieldsCss';
 
-/** Dify's `LOOP_NODE_MAX_COUNT` and `MAX_PARALLEL_LIMIT`. */
-const LOOP_MAX_COUNT = 100, PARALLEL_LIMIT = 10;
+const U32_MAX = 4294967295;
 const VAR_TYPES: readonly WorkflowVarType[] = ['string', 'number', 'boolean', 'object', 'array[string]', 'array[number]', 'array[boolean]', 'array[object]'];
 const ITERATION_ERRORS = ['terminated', 'continue_on_error', 'remove_abnormal_output'] as const;
 const unset = (): Value => ({ type: 'reference', path: [] });
@@ -77,8 +76,7 @@ export function LoopPanel(props: PanelProps) {
         set={(condition, array) => update(({ break_condition: _, ...current }) => condition ? { ...current, break_condition: condition } : current, at('break_condition'), array)} />
     </Section>
     <Section title={tx('workflows:loop.max-count')}>
-      <SliderField label={tx('workflows:loop.max-count')} numberFirst min={1} max={LOOP_MAX_COUNT} step={1} value={node.loop_count}
-        onChange={loop_count => update(current => ({ ...current, loop_count }), at('loop_count'))} />
+      <NumberField label={tx('workflows:loop.max-count')} min={1} max={U32_MAX} value={node.loop_count} address={at('loop_count')} />
     </Section>
   </>;
 }
@@ -99,8 +97,7 @@ export function IterationPanel(props: PanelProps) {
     <section className={editorCss.group} aria-label={tx('workflows:iteration.parallel')}>
       <h3 className={editorCss.groupHeading}><span className={editorCss.headingText}>{tx('workflows:iteration.parallel')}<HelpTip text={tx('workflows:iteration.parallel-desc')} /></span>
         <Switch checked={!!node.is_parallel} label={tx('workflows:iteration.parallel')} onChange={on => update(({ is_parallel: _, ...current }) => on ? { ...current, is_parallel: true } : current, at('is_parallel'))} /></h3>
-      {node.is_parallel && <SliderField label={tx('workflows:iteration.max-parallelism')} min={1} max={PARALLEL_LIMIT} step={1} value={node.parallel_nums ?? 10}
-        onChange={parallel_nums => update(current => ({ ...current, parallel_nums }), at('parallel_nums'))} />}
+      {node.is_parallel && <NumberField label={tx('workflows:iteration.max-parallelism')} min={1} max={U32_MAX} value={node.parallel_nums ?? 10} address={at('parallel_nums')} />}
     </section>
     <section className={editorCss.group} aria-label={tx('workflows:iteration.error-method')}>
       <h3 className={editorCss.groupHeading}><span className={editorCss.headingText}>{tx('workflows:iteration.error-method')}</span>
@@ -151,7 +148,7 @@ export function AssignerPanel(props: PanelProps) {
   const setItems = (items: WorkflowAssignment[], array?: ArrayEdit) => update(current => ({ ...current, items }), at('items'), array);
   const typeOf = (item: WorkflowAssignment) => item.variable[0] === step?.node ? variables.find(variable => variable.label === item.variable[1])?.var_type : undefined;
   if (owner?.type !== 'loop') return <Section title={tx('workflows:assigner.variables')}><p className={editorCss.noteCls}>{tx('workflows:assigner.outside-loop')}</p></Section>;
-  return <Section title={tx('workflows:assigner.variables')} aside={<button type="button" className={editorCss.iconButton} aria-label={tx('workflows:assigner.add')} disabled={!variables.length||node.items.length>=32}
+  return <Section title={tx('workflows:assigner.variables')} aside={<button type="button" className={editorCss.iconButton} aria-label={tx('workflows:assigner.add')} disabled={!variables.length}
     onClick={() => { const first = variables[0]; setItems([...node.items, { variable: [step!.node, first.label], operation: 'overwrite', value: unset() }], { array: at('items'), inserted: node.items.length }); }}><IconPlus size={14} /></button>}>
     {!variables.length && <p className={editorCss.noteCls}>{tx('workflows:assigner.no-loop-variables')}</p>}
     {node.items.length ? node.items.map((item, index) => {

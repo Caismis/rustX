@@ -7,7 +7,8 @@ use crate::runtime::subagent::{AgentControlError, MAX_AGENT_LIST_LIMIT, Subagent
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::types::{
-    ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
+    ToolReplayPolicy,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -21,7 +22,14 @@ pub(crate) const NAMES: [&str; 4] = [
 ];
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ListInput {}
+struct ListInput {
+    /// Omit to refresh membership, or copy `next_cursor` from the preceding page.
+    #[schemars(length(min = 1, max = SubagentRegistry::MAX_AGENT_CURSOR_LEN))]
+    cursor: Option<String>,
+    /// Number of identities per page. Defaults to the maximum.
+    #[schemars(range(min = 1, max = MAX_AGENT_LIST_LIMIT))]
+    limit: Option<usize>,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TargetInput {
@@ -36,7 +44,7 @@ struct MessageInput {
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     let list_description = format!(
-        "List this conversation's durable child Agents, bounded to {MAX_AGENT_LIST_LIMIT} stable identities. Newest-created first, with matched/truncated counts. Active accepts messages; Admitting and Stopping reject new messages transiently; Inactive resumes through send_message. Unavailable requires explicit settlement repair."
+        "List this conversation's durable child Agents newest-created first, up to {MAX_AGENT_LIST_LIMIT} per page. Pass next_cursor as cursor until null. Membership and matched stay fixed while each page shows current states. Omit cursor to refresh. Active accepts messages; Admitting and Stopping reject new messages transiently; Inactive resumes through send_message. Unavailable requires explicit settlement repair."
     );
     [
         (NAMES[0], list_description.as_str(), input_schema::<ListInput>()),
@@ -93,15 +101,7 @@ impl ToolExecutor for AgentExecutor {
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 if invocation.tool_name == NAMES[0] {
-                    if let Err(error) = decode::<ListInput>(NAMES[0], &invocation.arguments) {
-                        return failed_result(error);
-                    }
-                    let listing = self.0.list_agents(MAX_AGENT_LIST_LIMIT);
-                    return success_json(serde_json::json!({
-                        "returned": listing.agents.len(), "matched": listing.matched,
-                        "truncated": listing.matched > listing.agents.len(), "limit":MAX_AGENT_LIST_LIMIT,
-                        "agents": listing.agents.iter().map(|(agent, _)| agent).collect::<Vec<_>>(),
-                    }));
+                    return list_agents(&self.0, &invocation.arguments);
                 }
                 if invocation.tool_name == NAMES[1] {
                     let input = match decode::<MessageInput>(NAMES[1], &invocation.arguments) {
@@ -159,6 +159,34 @@ impl ToolExecutor for AgentExecutor {
     }
 }
 
+pub(crate) fn list_agents(
+    registry: &SubagentRegistry,
+    arguments: &serde_json::Value,
+) -> ToolExecutionResult {
+    let input = match decode::<ListInput>(NAMES[0], arguments) {
+        Ok(input) => input,
+        Err(error) => return failed_result(error),
+    };
+    let limit = input.limit.unwrap_or(MAX_AGENT_LIST_LIMIT);
+    if !(1..=MAX_AGENT_LIST_LIMIT).contains(&limit) {
+        return failed_result(format!(
+            "list_agents limit must be 1..={MAX_AGENT_LIST_LIMIT}"
+        ));
+    }
+    let listing = match registry.list_agents_page(limit, input.cursor.as_deref()) {
+        Ok(listing) => listing,
+        Err(error) => return failed_result(error),
+    };
+    success_json(serde_json::json!({
+        "returned": listing.agents.len(),
+        "matched": listing.matched,
+        "limit": limit,
+        "truncated": listing.next_cursor.is_some(),
+        "next_cursor": listing.next_cursor,
+        "agents": listing.agents.iter().map(|(agent, _)| agent).collect::<Vec<_>>(),
+    }))
+}
+
 /// A failed send retains the delivery classification for the caller. Neither
 /// branch fabricates acceptance or authorizes automatic replay.
 fn message_error(error: &AgentControlError) -> crate::tools::types::ToolExecutionResult {
@@ -184,6 +212,32 @@ fn message_error(error: &AgentControlError) -> crate::tools::types::ToolExecutio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_agents_schema_accepts_continuations_and_enforces_page_size() {
+        let definition = definitions().remove(0);
+        assert_eq!(definition.name, "list_agents");
+        let schema = jsonschema::validator_for(&definition.input_schema).unwrap();
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({"cursor": "opaque"}),
+            serde_json::json!({"limit": 1}),
+            serde_json::json!({"cursor": "opaque", "limit": MAX_AGENT_LIST_LIMIT}),
+        ] {
+            assert!(schema.is_valid(&input), "{input}");
+        }
+        for input in [
+            serde_json::json!({"limit": 0}),
+            serde_json::json!({"limit": MAX_AGENT_LIST_LIMIT + 1}),
+            serde_json::json!({"cursor": 1}),
+            serde_json::json!({"cursor": null}),
+            serde_json::json!({"cursor": ""}),
+            serde_json::json!({"cursor": "x".repeat(SubagentRegistry::MAX_AGENT_CURSOR_LEN + 1)}),
+            serde_json::json!({"offset": 1}),
+        ] {
+            assert!(!schema.is_valid(&input), "{input}");
+        }
+    }
 
     #[test]
     fn failed_send_preserves_proven_non_delivery_and_unknown_delivery() {

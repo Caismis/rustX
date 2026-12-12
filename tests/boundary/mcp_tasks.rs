@@ -34,10 +34,10 @@ use crate::runtime::types::{CancellationReason, ConversationLifecycle};
 use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::mcp::fixture::tasks::{
     CANCEL_TASK, GET_TASK, TASK_CANCELLED_TOOL, TASK_EMPTY_INPUT_TOOL, TASK_FAILED_TOOL,
-    TASK_FOREIGN_TOOL, TASK_FOREVER_TOOL, TASK_INPUT_TOOL, TASK_MRTR_TOOL, TASK_NEW_INPUT_TOOL,
-    TASK_OBSERVATION_FILE_ENV, TASK_SAMPLING_TOOL, TASK_SIMPLE_TOOL, TASK_STALE_INPUT_TOOL,
-    TASK_TOOLS_ENV, TASK_UNADVERTISED_ENV, TaskObservation, UPDATE_TASK, fixture_task_id,
-    task_observations,
+    TASK_FOREIGN_TOOL, TASK_FOREVER_TOOL, TASK_INPUT_LIMIT_TOOL, TASK_INPUT_TOOL, TASK_MRTR_TOOL,
+    TASK_NEW_INPUT_TOOL, TASK_OBSERVATION_FILE_ENV, TASK_SAMPLING_TOOL, TASK_SIMPLE_TOOL,
+    TASK_STALE_INPUT_TOOL, TASK_TOOLS_ENV, TASK_UNADVERTISED_ENV, TaskObservation, UPDATE_TASK,
+    fixture_task_id, task_observations,
 };
 use crate::tools::mcp::fixture::{
     FIXTURE_MODE_ENV, FixtureServer, PROTOCOL_VERSIONS_ENV, TOOL_PREFIX_ENV, fixture_spawn_args,
@@ -351,20 +351,24 @@ impl Harness {
             .expect("one pending interaction")
     }
 
-    /// Answers a published questionnaire by choosing `label` for question 0.
     async fn answer(&self, request: &InteractionRequest, label: &str) {
         let questionnaire = questionnaire_of(request);
-        let option_index = option_index(&questionnaire.questions[0], label);
+        let answers = questionnaire
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(question_index, question)| QuestionnaireAnswerEntry {
+                question_index,
+                answer: QuestionnaireAnswer::Option(OptionAnswer {
+                    option_index: option_index(question, label),
+                }),
+            })
+            .collect();
         self.coordinator
             .respond_async(
                 &request.id,
                 InteractionResponse::Questionnaire {
-                    response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
-                        answers: vec![QuestionnaireAnswerEntry {
-                            question_index: 0,
-                            answer: QuestionnaireAnswer::Option(OptionAnswer { option_index }),
-                        }],
-                    }),
+                    response: QuestionnaireResponse::Submitted(QuestionnaireSubmission { answers }),
                 },
             )
             .await
@@ -882,6 +886,39 @@ async fn a_stale_input_request_creates_no_duplicate_interaction_or_update() {
         2,
         "one requested, one settled"
     );
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_excess_task_input_round_is_never_published() {
+    if serve_if_fixture_mode(FixtureServer::from_env()).await {
+        return;
+    }
+    let harness = Harness::connect(
+        "boundary_suites::mcp_tasks::an_excess_task_input_round_is_never_published",
+        FixtureOptions::default(),
+    )
+    .await;
+    let progress = RecordingProgress::default();
+    let call = harness.invoke(TASK_INPUT_LIMIT_TOOL, "input-limit", &progress, true);
+    tokio::pin!(call);
+    let mut rounds = Vec::new();
+    let result = loop {
+        tokio::select! {
+            result = &mut call => break result,
+            request = harness.next_pending() => {
+                rounds.push(questionnaire_of(&request).questions.len());
+                assert!(rounds.len() <= 8, "published an inadmissible round");
+                harness.answer(&request, "stable").await;
+            }
+        }
+    };
+    assert!(unknown(&result).contains("33 distinct input requests"));
+    assert_eq!(rounds, [4, 4, 4, 4, 4, 4, 4, 1]);
+    assert_eq!(harness.audit.events().len(), 16);
+    assert_eq!(harness.coordinator.pending_count(), 0);
+    assert_eq!(harness.observed_method(UPDATE_TASK).len(), 8);
+    assert_eq!(harness.observed_method(CANCEL_TASK).len(), 1);
     harness.shutdown().await;
 }
 

@@ -6,7 +6,7 @@ use rustx_types::events::types::{
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
 use rustx_types::runtime::identity::{AgentId, ConversationId, EventId, MessageId, SubagentId};
-use rustx_types::runtime::subagent::{AgentActivationOrigin, SubagentName};
+use rustx_types::runtime::subagent::{AgentActivationOrigin, ChildReport, SubagentName};
 
 use crate::inbox::InboundDraft;
 
@@ -126,7 +126,22 @@ pub fn terminal_notice_correlation(subagent_id: &SubagentId) -> String {
 /// finite activation identity are explicit and never supplied by child content.
 /// The store validates this exact notice in the same transaction as the report.
 #[must_use]
-pub fn terminal_notice_text(agent_id: &AgentId, subagent_id: &SubagentId, agent: &str) -> String {
+pub fn terminal_notice_text(
+    agent_id: &AgentId,
+    subagent_id: &SubagentId,
+    agent: &str,
+    report: Option<&ChildReport>,
+) -> String {
+    if let Some(ChildReport {
+        source,
+        artifact_id: Some(id),
+    }) = report
+    {
+        return format!(
+            r#"Agent {agent_id} activation {subagent_id} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). Read the complete report with read({{"artifact_id":"{id}"}}). Continue with the returned artifact_version and next_byte_offset as byte_offset until EOF. Decode each base64 page and interpret the concatenated bytes as UTF-8."#,
+            source.bytes, source.sha256,
+        );
+    }
     format!(
         "Agent {agent_id} activation {subagent_id} (profile \"{agent}\") completed; the message that follows \
          is its final report."
@@ -147,6 +162,7 @@ pub fn terminal_notice(
     agent_id: &AgentId,
     subagent_id: &SubagentId,
     agent: &SubagentName,
+    report: Option<&ChildReport>,
     timestamp: DateTime<Utc>,
 ) -> InboundDraft {
     InboundDraft {
@@ -154,7 +170,7 @@ pub fn terminal_notice(
         source: UserSource::Runtime,
         kind: InboundKind::Message,
         content: vec![UserContentBlock::Text(TextBlock {
-            text: terminal_notice_text(agent_id, subagent_id, agent.as_str()),
+            text: terminal_notice_text(agent_id, subagent_id, agent.as_str(), report),
         })],
         timestamp,
         correlation: Some(terminal_notice_correlation(subagent_id)),
@@ -332,6 +348,7 @@ pub fn terminal_publication(
     child_agent_id: &AgentId,
     state: SubagentTerminalState,
     content: Vec<UserContentBlock>,
+    report: Option<ChildReport>,
     physical_settlement_proven: bool,
     timestamp: DateTime<Utc>,
 ) -> (InboundDraft, RuntimeEventEnvelope) {
@@ -363,6 +380,7 @@ pub fn terminal_publication(
             subagent_id: subagent_id.clone(),
             child_agent_id: child_agent_id.clone(),
             message_id: message.id.clone(),
+            report,
             state,
             physical_settlement_proven,
         },
@@ -421,6 +439,7 @@ pub fn recovery_terminal_publication(
                  not restarted."
             ),
         })],
+        None,
         false,
         timestamp,
     )

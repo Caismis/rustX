@@ -160,13 +160,7 @@ impl ScheduledWorkflowPreparation {
         {
             return Err(Error::RootPermissionDenied);
         }
-        if serde_json::to_vec(args)
-            .map_err(|_| Error::InvalidArguments)?
-            .len()
-            > MAX_SCHEDULED_WORKFLOW_ARGUMENT_BYTES
-        {
-            return Err(Error::InvalidArguments);
-        }
+        super::expressions::bounded_value_bytes(args).map_err(|_| Error::InvalidArguments)?;
         let program = self
             .resources
             .workflows()
@@ -174,6 +168,12 @@ impl ScheduledWorkflowPreparation {
             .map_err(|_| Error::DefinitionUnavailable)?
             .clone();
         super::execution::validate_commit(program.input_schema(), args)
+            .map_err(|_| Error::InvalidArguments)?;
+        // Check the same normalized value execution will admit, but freeze the
+        // original arguments and their digest for reconstruction.
+        let mut normalized = args.clone();
+        super::apply_schema_defaults(program.input_schema(), &mut normalized)
+            .and_then(|()| super::execution::validate_commit(program.input_schema(), &normalized))
             .map_err(|_| Error::InvalidArguments)?;
         let mut dependencies = Vec::new();
         let mut agents = Vec::new();
@@ -208,6 +208,7 @@ impl ScheduledWorkflowPreparation {
             definition: program.tool_identity(),
             arguments_digest: digest(args),
             limits: ScheduledWorkflowLimits {
+                policy: program.policy(),
                 steps: u32::try_from(program.execution_bound)
                     .map_err(|_| Error::ContractTooLarge)?,
                 agents: u32::try_from(program.agent_bound).map_err(|_| Error::ContractTooLarge)?,
@@ -399,6 +400,7 @@ impl ScheduledWorkflowPreparation {
                 | WorkflowNodeProgram::Return { .. }
                 | WorkflowNodeProgram::LoopEnd
                 | WorkflowNodeProgram::Assigner { .. }
+                | WorkflowNodeProgram::ReadContent { .. }
                 | WorkflowNodeProgram::Template { .. }
                 | WorkflowNodeProgram::List { .. }
                 | WorkflowNodeProgram::Aggregate { .. } => {}

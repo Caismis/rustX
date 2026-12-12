@@ -2,7 +2,7 @@ import { domainReceipt } from './fixture';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { CatalogModelView, ForegroundToolExecution, RuntimeClientSnapshot } from '../../protocol/app-server/v89';
+import type { CatalogModelView, ForegroundToolExecution, RuntimeClientSnapshot } from '../../protocol/app-server/v90';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
 import { ComposerDraft } from '../src/app/composer/draft';
 import { localeController } from '../src/locale/controller';
@@ -68,6 +68,28 @@ async function openModels() {
  await waitFor(() => expect(screen.getByRole('menu').getAttribute('aria-busy')).toBe('false'));
  if (document.querySelector('[data-model-menu]')?.getAttribute('data-pane') !== 'root') fireEvent.keyDown(screen.getByRole('button', { name: 'Model and thinking effort' }), { key: 'Escape' });
 }
+it('selects profile 33 from the same catalog cut without retaining the first page', async () => {
+ const catalog = modelFixture();
+ catalog[0].profiles = Array.from({ length: 32 }, (_, index) => ({ id: `profile-${index + 1}` }));
+ const receipt = domainReceipt('model_catalog.models', catalog);
+ const domain = 'model_catalog.models.0.profiles';
+ receipt.page.collections = [{ domain, revision: receipt.page.read_cut.revision, total: '33', loaded: '0', next_offset: '0' }];
+ server.handlers.set('session/models', () => receipt);
+ server.handlers.set('conversation/checkpointPage', request => {
+   expect(request.params).toMatchObject({ cut: receipt.page.read_cut, domain, offset: 32 });
+   const { page } = domainReceipt(domain, [{ id: 'profile-33' }], { total: 33 });
+   page.items[0].offset = '32';
+   page.read_cut = receipt.page.read_cut;
+   return { type: 'checkpoint_page', page };
+ });
+ await server.attached('A'); render(<Control/>); await openModels();
+ fireEvent.click(screen.getByRole('menuitem', { name: 'Thinking effort' }));
+ await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /show more/i })));
+ const last = await screen.findByRole('menuitemradio', { name: 'profile-33' });
+ expect(screen.queryByRole('menuitemradio', { name: 'profile-1' })).toBeNull();
+ await act(async () => fireEvent.click(last));
+ expect((await server.waitFor('session/setModel', 1)).params).toMatchObject({ config: { model: 'exact/model', profile: 'profile-33' } });
+});
 it('selects a profile during execution without changing its frozen profile, parameters, output limit or summary', async () => {
  modelFixture();
  const initial = server.snapshots.get('A')!;
@@ -609,7 +631,7 @@ it('a late acknowledgement for the current-model gesture cannot report success a
 
 /** One Model, `example/chat`, whose Profiles resolve like native: a pinned
  * Profile is itself, an absent one follows the catalog's current default. */
-function profileFixture(configured: import('../../protocol/app-server/v89').SessionModelConfig, models = ['example/chat'], profiles = ['balanced', 'fast']) {
+function profileFixture(configured: import('../../protocol/app-server/v90').SessionModelConfig, models = ['example/chat'], profiles = ['balanced', 'fast']) {
   const state = { profiles, defaultProfile: profiles.length ? 'balanced' : undefined as string | undefined, revision: 1 };
   const base = cfg3Effective().effective_model;
   const resolve = (config: typeof configured) => ({ ...base, configured: config, effective: { ...base.effective!, model: config.model, profile: config.profile ?? state.defaultProfile ?? null } });

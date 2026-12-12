@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v89.ts';
+import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v90.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -84,6 +84,7 @@ import {
 } from "./subagent-navigation.ts";
 import { SelectorSurfaces } from "./selectors.ts";
 import { compactDiagnostic } from "../diagnostic-text.ts";
+import { requestSelections } from '../app-server/request-input.ts';
 import { inputBoundaries, type InputBoundary } from '../presentation/input-boundaries.ts';
 import { RequestInputView } from './components/request-input.ts';
 import { InspectionView } from "./components/inspection-view.ts";
@@ -458,7 +459,9 @@ export class RustxTuiApp {
     this.#removeClosedListener?.();
     this.#session = session;
     this.#sessionInfo = undefined;
-    this.#inputBoundaries = inputBoundaries(session?.checkpoint?.snapshot.trace.records ?? []);
+    const checkpoint = session?.checkpoint;
+    const trace = checkpoint?.snapshot.trace;
+    this.#inputBoundaries = trace ? inputBoundaries(trace.records, requestSelections(trace, checkpoint?.read_cut)) : [];
     this.#dispatcher.setSession(session);
     const deletion = new SessionDeletionWorkflow(
       this.#host,
@@ -495,7 +498,7 @@ export class RustxTuiApp {
       const page = await session.requestChoices();
       if (this.#session !== session || requestCount !== count || this.#finished) return;
       const rows = new Map(this.#inputBoundaries.map(row => [row.id, row]));
-      for (const row of inputBoundaries(page.records)) rows.set(row.id, row);
+      for (const row of inputBoundaries(page.records, page.choices)) rows.set(row.id, row);
       this.#inputBoundaries = [...rows.values()].slice(-32);
       this.#renderState(session.state);
     };
@@ -1164,7 +1167,10 @@ export class RustxTuiApp {
         });
         this.#showPopup(view, { width: '95%', heightPercent: 80 }, () => { view.retire(); this.#requestInput = undefined; });
         this.#requestInput = view;
-        view.start(outcome.history);
+        if (outcome.traceId) {
+          const boundary = this.#inputBoundaries.find(row => row.id === outcome.traceId);
+          view.openBoundary(outcome.traceId, boundary?.selection);
+        } else view.start(outcome.history);
         return;
       }
       case "inspect":

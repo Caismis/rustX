@@ -165,8 +165,10 @@ impl SummaryProvenance {
             checkpoint_sources: std::collections::BTreeMap::new(),
             includes_previous_summary: false,
         };
-        for message in messages.iter().take(retired_count) {
-            match message {
+        for message in messages.try_shared_iter().take(retired_count) {
+            let message =
+                message.map_err(|error| CompactionExecutionError::Durable(error.to_string()))?;
+            match message.as_ref() {
                 crate::model::ModelInputMessage::Canonical(original) => {
                     let source = CanonicalMessageRef::of(conversation_id, original);
                     result.sources.insert(source.message_id.clone(), source);
@@ -210,21 +212,6 @@ impl SummaryProvenance {
                 .insert(source.checkpoint_id.clone(), source);
         }
         Ok(result)
-    }
-
-    fn admit(&self, retained: &[CheckpointItem]) -> Result<(), CompactionExecutionError> {
-        let refs = self
-            .sources
-            .len()
-            .saturating_add(self.checkpoint_sources.len());
-        if !crate::context::checkpoint::inline_provenance_fits(refs, retained) {
-            return Err(ContextError::new(
-                ContextErrorKind::CannotFit,
-                "compaction provenance exceeds inline budget before summary invocation",
-            )
-            .into());
-        }
-        Ok(())
     }
 }
 
@@ -637,7 +624,6 @@ pub(crate) async fn capture_compaction(
         conversation_id,
         previous.as_ref(),
     )?;
-    provenance.admit(&historical_items[retired_count..])?;
     // This is the same already-captured media projection the primary request
     // sees. It renders upload paths without reading the referenced files and
     // preserves every projected occurrence's index for coverage evidence.
@@ -701,7 +687,7 @@ pub(crate) async fn generate_compaction(
     }
     budget.check(cancellation)?;
     let mut prepared = Some(prepared);
-    let mut resources = super::resources::CompactionResources::at_cut(
+    let resources = super::resources::CompactionResources::at_cut(
         store,
         source.cut.clone(),
         super::resources::ResourceLimits::default(),
@@ -815,6 +801,12 @@ pub(crate) async fn generate_compaction(
             }
             Err(error) => return Err(error.into()),
         };
+        let next_fragment = accepted_fragments.checked_add(1).ok_or_else(|| {
+            ContextError::new(
+                ContextErrorKind::CompactionBudgetExceeded,
+                "compaction fragment ordinal exceeds u32",
+            )
+        })?;
         before_call()?;
         let call = match prepared.take() {
             Some(call) => call,
@@ -830,7 +822,7 @@ pub(crate) async fn generate_compaction(
                 // generation authority. Keep their cursor private rather than
                 // publishing a progress fact that cannot be substantiated.
                 if accepted.generation.is_some() {
-                    accepted_fragments += 1;
+                    accepted_fragments = next_fragment;
                     progress(crate::events::types::RuntimeEventEnvelope {
                         tool_occurrence: None,
                         observation: None,
@@ -926,29 +918,35 @@ pub(crate) async fn generate_compaction(
         checkpoint_sources,
         includes_previous_summary,
     } = &source.provenance;
-    let ids: Vec<_> = sources.keys().cloned().collect();
-    let mut canonical_sources = Vec::new();
-    for ids in ids.chunks(64) {
-        canonical_sources.extend(
-            resources
-                .originals(ids)
-                .map_err(resource_failure)?
-                .rows
-                .into_iter()
-                .map(|(_, m)| m),
-        );
-    }
-    let physical_metadata =
-        crate::context::compaction_metadata::retired_span_metadata(&canonical_sources);
-    let inherited_metadata = previous
+    let mut metadata = previous
         .as_ref()
         .filter(|_| *includes_previous_summary)
-        .and_then(|p| p.candidate.summary_metadata.as_ref());
-    let metadata = crate::message::types::CompactionSummaryMetadata::accumulate(
-        inherited_metadata,
-        physical_metadata.read_files().to_vec(),
-        physical_metadata.modified_files().to_vec(),
-    );
+        .and_then(|p| p.candidate.summary_metadata.clone())
+        .unwrap_or_else(crate::message::types::CompactionSummaryMetadata::empty);
+    for reference in sources.values() {
+        budget.check(cancellation)?;
+        let dependency = resources
+            .dependency(reference, true)
+            .map_err(resource_failure)?;
+        if dependency.reference != *reference {
+            return Err(CompactionExecutionError::Durable(
+                "retired metadata source changed".into(),
+            ));
+        }
+        let message = dependency.body.ok_or_else(|| {
+            CompactionExecutionError::Durable("retired metadata source missing".into())
+        })?;
+        let physical = crate::context::compaction_metadata::retired_span_metadata(
+            std::slice::from_ref(&message),
+        );
+        if !physical.read_files().is_empty() || !physical.modified_files().is_empty() {
+            metadata = crate::message::types::CompactionSummaryMetadata::accumulate(
+                [&metadata, &physical],
+                [],
+                [],
+            );
+        }
+    }
     let source_values: Vec<_> = sources.values().cloned().collect();
     let checkpoint_values: Vec<_> = checkpoint_sources.values().cloned().collect();
     let history_before = engine.estimate_model_input(&projection.messages, "", &[]);
@@ -1014,7 +1012,7 @@ pub(crate) async fn generate_compaction(
             })?;
         let after_projection = engine.build_projection_input(
             projection.surface_revision,
-            compiled.messages.into(),
+            compiled.messages,
             tools,
             None,
             effective_system_prompt,
@@ -1165,22 +1163,11 @@ pub(crate) fn commit_compaction(
             return Err("execution ownership changed before current-head installation".into());
         }
         let current = store.projected_history().map_err(|e| e.to_string())?;
-        let messages: Vec<_> = current
-            .messages
-            .shared_iter()
-            .filter(|m| m.as_canonical().is_some())
-            .collect();
-        let ids = messages
-            .iter()
-            .map(|m| m.canonical_id().expect("canonical Ledger body").clone())
-            .collect();
-        ConversationState::from_shared_durable_head(
-            messages,
-            ids,
+        ConversationState::from_projected_head(
+            current.messages,
             crate::conversation::SurfaceRevision::new(current.cut.ledger.0),
             current.cut.activation.0,
         )
-        .map_err(|e| e.to_string())
     };
     // A transient hot read/install failure gets one authoritative reconciliation.
     // Both reads fence ownership and load the current head, never the old receipt.

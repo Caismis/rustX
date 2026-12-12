@@ -318,27 +318,21 @@ impl RecoveryEvidence {
     /// Recovery then fails closed.
     pub fn reconstruct(store: &dyn ConversationStore) -> Result<Self, RecoveryError> {
         let conversation_id = store.conversation_id().clone();
-        let unsettled = store.unsettled_canonical_tool_calls(8192)?;
+        let unsettled = store.unsettled_canonical_tool_calls(None)?;
         let mut active = Vec::new();
-        let mut missing = unsettled
+        let missing = unsettled
             .iter()
             .map(|(occurrence, _)| occurrence.assistant_message_id.clone())
             .collect::<std::collections::BTreeSet<_>>();
         // Preserve the original Surface order, then the retired occurrence
         // order. The head also validates the native frontier before recovery
         // can plan any writes; only unresolved Assistant bodies are loaded.
-        let mut ordered = if missing.is_empty() {
+        let ordered = if missing.is_empty() {
             store.validate_head()?;
             Vec::new()
         } else {
-            store
-                .load_head()?
-                .active_message_ids
-                .into_iter()
-                .filter(|id| missing.remove(id))
-                .collect::<Vec<_>>()
+            store.recovery_order(missing)?
         };
-        ordered.extend(missing);
         for ids in ordered.chunks(64) {
             // Native keyed reads preserve the canonical record's own size
             // contract. Recovery must not impose compaction's 1 MiB policy on
@@ -1820,7 +1814,11 @@ pub fn recover(
     let report = plan.reconcile(store, clock)?;
     // The post-condition of the whole pipeline, re-read from the durable
     // authority rather than from the pre-reconciliation working set.
-    if let Some((_, tool_call_id)) = store.unsettled_canonical_tool_calls(1)?.into_iter().next() {
+    if let Some((_, tool_call_id)) = store
+        .unsettled_canonical_tool_calls(Some(1))?
+        .into_iter()
+        .next()
+    {
         return Err(RecoveryError::Unrecoverable(format!(
             "the reconciled Surface still ends inside an incomplete tool turn: tool call \
              {tool_call_id} has no committed ToolResult"

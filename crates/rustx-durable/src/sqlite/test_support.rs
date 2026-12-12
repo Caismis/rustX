@@ -508,6 +508,14 @@ pub fn success_publication(
         vec![UserContentBlock::Text(TextBlock {
             text: report_text.to_owned(),
         })],
+        Some(rustx_types::runtime::subagent::ChildReport {
+            source: rustx_types::runtime::subagent::ChildReportSource::new(
+                rustx_types::runtime::identity::AttemptId::new("attempt"),
+                MessageId::new("assistant"),
+                report_text,
+            ),
+            artifact_id: None,
+        }),
         true,
         timestamp,
     );
@@ -515,6 +523,7 @@ pub fn success_publication(
         child_agent_id,
         subagent_id,
         &rustx_types::runtime::subagent::SubagentName::parse("explore").expect("canonical name"),
+        None,
         timestamp,
     );
     (notice, report, event)
@@ -537,6 +546,7 @@ pub fn non_success_publication(
         vec![UserContentBlock::Text(TextBlock {
             text: text.to_owned(),
         })],
+        None,
         true,
         Utc.with_ymd_and_hms(2026, 8, 7, 12, 0, 0).unwrap(),
     )

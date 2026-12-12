@@ -115,19 +115,19 @@ describe('layered import boundaries', () => {
   it('permits valid cross-layer imports according to the semantic matrix', () => {
     expect(checkSourceFileBoundaries(
       resolve(webDir, 'src/app/valid.ts'),
-      `import { sameEndpoint } from '../../shared/workspaces/endpoint.ts';\nimport type { Request1 } from '../../../protocol/app-server/v89.ts';`,
+      `import { sameEndpoint } from '../../shared/workspaces/endpoint.ts';\nimport type { Request1 } from '../../../protocol/app-server/v90.ts';`,
       { webDir, repoDir },
     )).toEqual([]);
 
     expect(checkSourceFileBoundaries(
       resolve(webDir, 'host/valid.ts'),
-      `import { sameEndpoint } from '../shared/workspaces/endpoint.ts';\nimport { readFileSync } from 'node:fs';\nimport type { Request1 } from '../../protocol/app-server/v89.ts';`,
+      `import { sameEndpoint } from '../shared/workspaces/endpoint.ts';\nimport { readFileSync } from 'node:fs';\nimport type { Request1 } from '../../protocol/app-server/v90.ts';`,
       { webDir, repoDir },
     )).toEqual([]);
 
     expect(checkSourceFileBoundaries(
       resolve(webDir, 'shared/valid.ts'),
-      `import type { Request1 } from '../../protocol/app-server/v89.ts';`,
+      `import type { Request1 } from '../../protocol/app-server/v90.ts';`,
       { webDir, repoDir },
     )).toEqual([]);
   });

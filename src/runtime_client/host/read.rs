@@ -1340,25 +1340,23 @@ impl ClientInner {
             .map_err(RuntimeClientError::observation_store_error)
     }
 
-    /// Read a bounded conversation-owned artifact without exposing its path.
+    /// Resolve the addressed session's immutable object without exposing its path.
     pub(crate) fn artifact_read(
         &self,
         id: &crate::runtime::identity::ArtifactId,
-    ) -> Result<String, RuntimeClientError> {
-        use base64::Engine;
+    ) -> Result<crate::tools::artifacts::ArtifactReadHandle, RuntimeClientError> {
         let runtime = self
             .runtime
             .as_ref()
             .ok_or_else(|| RuntimeClientError::InvalidState {
                 message: "artifact runtime unavailable".into(),
             })?;
-        let bytes = runtime
-            .tool_runtime()
-            .artifacts()
-            .read_bounded(id)
-            .map_err(|_| RuntimeClientError::InvalidState {
-                message: "artifact unavailable or exceeds 256 KiB".into(),
-            })?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+        crate::tools::ArtifactStore::open_archive_reader(
+            runtime.tool_runtime().artifacts().root(),
+            id,
+        )
+        .map_err(|_| RuntimeClientError::InvalidState {
+            message: "artifact unavailable".into(),
+        })
     }
 }

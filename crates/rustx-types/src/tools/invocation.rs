@@ -5,6 +5,9 @@ use crate::tools::types::{
     ManagedOutputContinuation, ToolExecutionStatus, ToolProgress, ToolResultContent,
 };
 
+/// Cumulative side-effect admissions for one foreground Code Mode invocation.
+pub const PROGRAMMATIC_CALL_BUDGET: u32 = 256;
+
 /// Full-value reply to a programmatic caller. This projection is invocation-local.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +36,10 @@ pub enum ProgrammaticResultContent {
         structured_content: Option<serde_json::Value>,
         content: Vec<ToolResultContent>,
     },
-    ProgrammaticResultTooLarge,
+    /// A complete, sealed MCP response outside the inline bridge window.
+    Referenced {
+        original: crate::message::content::FileReference,
+    },
     Unavailable,
 }
 

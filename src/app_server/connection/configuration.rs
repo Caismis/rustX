@@ -506,6 +506,7 @@ impl AppServerConnection {
             Method::McpSourceRead {
                 target,
                 execution_session,
+                cursor,
             } => {
                 if target.workspace().is_none() {
                     return Err(domain(ErrorData::InvalidParams));
@@ -518,16 +519,19 @@ impl AppServerConnection {
                     &SourceCatalogExecution::Session(Some(execution_session)),
                 )?
                 else {
+                    if cursor.is_some() {
+                        return Err(domain(ErrorData::CatalogExpired));
+                    }
                     return Ok(MethodResult::McpSource {
                         authority:
                             crate::app_server::protocol::WorkspaceCatalogAuthority::Authoring,
                         plugins: Vec::new(),
-                        plugins_truncated: false,
+                        next_cursor: None,
                         source: None,
                     });
                 };
                 let manager = self.host.manager().clone();
-                let (source, plugins, plugins_truncated) = tokio::task::spawn_blocking(move || {
+                let (source, plugins, next_cursor) = tokio::task::spawn_blocking(move || {
                     let document =
                         crate::local_runtime::configuration::capture::read_bound_mcp(&endpoint)
                             .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
@@ -538,19 +542,22 @@ impl AppServerConnection {
                         path,
                         document.as_deref(),
                     );
-                    let (plugins, truncated) = manager.bound_plugin_mcp_definitions(
-                        &target,
-                        &endpoint,
-                        source.authored.as_ref(),
-                    );
-                    Ok::<_, RpcError>((source, plugins, truncated))
+                    let (plugins, next_cursor) = manager
+                        .bound_plugin_mcp_definitions(
+                            &target,
+                            &endpoint,
+                            &source,
+                            cursor.as_deref(),
+                        )
+                        .map_err(source_error)?;
+                    Ok::<_, RpcError>((source, plugins, next_cursor))
                 })
                 .await
                 .map_err(|_| domain(ErrorData::OperationFailed))??;
                 Ok(MethodResult::McpSource {
                     authority: crate::app_server::protocol::WorkspaceCatalogAuthority::Client,
                     plugins,
-                    plugins_truncated,
+                    next_cursor,
                     source: Some(source),
                 })
             }

@@ -28,7 +28,9 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
       case 'browse-info': return { home: '/client', cwd: '/client', roots: ['/'], capabilities: ['connection'] };
       case 'list-directory': return { path: request.path, home: '/client', breadcrumbs: ['/'], entries: [], hidden_count: 0, truncated: false };
       case 'read-settings': return { workspace: { revision: request.workspace_id } };
-      case 'write-settings': notifyDispatch(request); await release; return { revision: 'saved' };
+      case 'begin-settings': return { upload_id: 'pending' };
+      case 'write-settings-chunk': return null;
+      case 'commit-settings': notifyDispatch(request); await release; return { revision: 'saved' };
       default: throw new Error(`Unexpected workspace operation ${request.operation}`);
     }
   });
@@ -87,8 +89,8 @@ it('refreshes uncertain removal, preserves the pending row, and only retries on 
 
 it.each([
   ['create-directory', 'close'],
-  ['write-settings', 'close'],
-  ['write-settings', 'abort'],
+  ['commit-settings', 'close'],
+  ['commit-settings', 'abort'],
 ])('reports a lost %s acknowledgement after %s without replaying the request', async (operation, event) => {
   const { workspaceRequest: exchange } = await vi.importActual<typeof import('../host/workspace-picker.ts')>('../host/workspace-picker.ts');
   const controller = new AbortController();

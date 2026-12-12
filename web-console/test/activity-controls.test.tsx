@@ -1,11 +1,11 @@
 import { JobItemHarness } from './job-item-harness';
-import { domainReceipt } from './fixture';
+import { BackgroundJobs } from '../src/app/agent/BackgroundJobs';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v89';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v90';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -280,15 +280,41 @@ it('Job cancellation failure preserves native owner state and translates the dia
   act(() => localeController.setLocale('en'));
 });
 
-it('Job list returns the complete owner metadata through the Web client', async () => {
-  const server = new Server(); servers.push(server); await server.attached('A');
-  const jobs = Array.from({ length: 32 }, (_, index): RuntimeClientJob => ({ job_id: `exec_00000000-0000-7000-8000-${(66 - index).toString(16).padStart(12, "0")}`, tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded' }));
-  const listing = domainReceipt('jobs',jobs,{total:67,next:(jobs).length});
-  server.handlers.set('job/list', () => listing);
-  const received = await server.client.request({ method: 'job/list', params: { target: server.client.target('A') } }, 'domain_page');
-  expect(received).toEqual(listing);
-  expect((received.page.items[0].value as RuntimeClientJob).job_id).toBe('exec_00000000-0000-7000-8000-000000000042');
-  expect((received.page.items.at(-1)?.value as RuntimeClientJob).job_id).toBe('exec_00000000-0000-7000-8000-000000000023');
+it.each([false, true])('browses 129 Jobs through the Session panel with active_only=%s', async activeOnly => {
+  const server = new Server(); servers.push(server);
+  const jobs = Array.from({ length: 129 }, (_, i): RuntimeClientJob => ({
+    job_id: `job-${128 - i}`, tool_id: 'tool-bash', tool_name: 'bash', state: activeOnly ? 'running' : 'succeeded',
+  }));
+  server.snapshots.set('A', { ...snapshot(), jobs: jobs.slice(0, 32) });
+  await server.attached('A');
+  let offset = 0;
+  server.handlers.set('job/list', request => {
+    if (request.method !== 'job/list') throw new Error('Unexpected method');
+    expect(request.params.active_only).toBe(activeOnly);
+    expect(request.params.cursor).toBe(offset ? `cut-${offset}` : undefined);
+    const rows = jobs.slice(offset, offset + 64);
+    offset += rows.length;
+    return { type: 'job_page', page: { jobs: rows, returned: rows.length, matched: '129', limit: 64,
+      truncated: offset < jobs.length, next_cursor: offset < jobs.length ? `cut-${offset}` : null } };
+  });
+  const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+  const click = async (name: string) => act(async () => { fireEvent.click(ui.getByRole('button', { name })); });
+  if (!activeOnly) await click('Clear finished jobs');
+  const displayed = () => Array.from(ui.container.querySelectorAll('[data-job-id]'), element => element.getAttribute('data-job-id'));
+  await click(activeOnly ? 'Active jobs' : 'Browse all jobs');
+  const seen = displayed();
+  expect(ui.getByRole('status').textContent).toContain('64 of 129');
+  await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...jobs[0]!, job_id: 'new-job' }] }));
+  expect(ui.container.querySelector('[data-job-id="new-job"]')).toBeNull();
+  await click('Older jobs');
+  seen.push(...displayed());
+  await click('Older jobs');
+  seen.push(...displayed());
+  expect(seen).toEqual(jobs.map(job => job.job_id));
+  expect(ui.queryByRole('button', { name: 'Older jobs' })).toBeNull();
+  expect(ui.getByRole('status').textContent).toContain('1 of 129');
+  await click('Live preview');
+  expect(ui.container.querySelector('[data-job-id="new-job"]')).not.toBeNull();
 });
 
 it.each([['agent_not_delivered', 'input was not delivered'], ['agent_delivery_unknown', 'do not replay automatically']] as const)('send-message renders %s and preserves the unacknowledged draft', async (kind, expected) => {

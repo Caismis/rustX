@@ -71,7 +71,7 @@ use rustx::tools::python::{
 };
 use rustx::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
-    ToolInvocationPolicy, ToolOrigin, ToolResultContent,
+    ToolInvocationPolicy, ToolOrigin, ToolResultContent, TruncationState,
 };
 use rustx::tools::{Workspace, executor::ToolExecutionContext, executor::ToolExecutor};
 
@@ -1181,11 +1181,48 @@ def greet(name: str) -> str:
         "the modern-revision call succeeds: {:?}",
         result.status
     );
-    assert_eq!(result_text(&result), "hello:issue241");
-    assert!(
-        result.exit_code.is_none() && result.artifacts.is_empty() && result.workflow.is_none(),
-        "an MCP call maps onto the ordinary canonical result shape: {result:?}"
+    let [
+        ToolResultContent::Text(text),
+        ToolResultContent::Json { value },
+    ] = result.content.as_slice()
+    else {
+        panic!("expected the greeting and its structured value: {result:?}");
+    };
+    assert_eq!(text.text, "hello:issue241");
+    assert_eq!(value, &serde_json::json!({"result": "hello:issue241"}));
+    assert!(result.exit_code.is_none() && result.workflow.is_none());
+    assert!(result.deliveries.is_empty() && result.managed_output.is_none());
+
+    // The modern serverInfo stamp is absent from the preview. The original
+    // envelope retains it even when all the greeting text fits inline.
+    assert_eq!(
+        result.truncation,
+        Some(TruncationState {
+            truncated: true,
+            original_bytes: None,
+        })
     );
+    let [original] = result.artifacts.as_slice() else {
+        panic!("expected one original MCP result: {result:?}");
+    };
+    assert_eq!(original.name.as_deref(), Some("mcp-result.json"));
+    assert_eq!(original.mime_type.as_deref(), Some("application/json"));
+    let bytes = server
+        .bundle
+        .artifacts()
+        .read_bounded(&original.artifact_id)
+        .expect("sealed MCP result");
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).expect("MCP result JSON");
+    assert_eq!(envelope["resultType"], "complete");
+    assert_eq!(
+        envelope["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "modern"
+    );
+    assert_eq!(
+        envelope["content"],
+        serde_json::json!([{"type": "text", "text": "hello:issue241"}])
+    );
+    assert_eq!(&envelope["structuredContent"], value);
 
     // The revision is stable across the connection's whole lifetime: the
     // call did not silently renegotiate a different one.

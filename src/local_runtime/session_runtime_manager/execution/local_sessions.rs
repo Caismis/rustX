@@ -237,8 +237,25 @@ impl SessionRuntimeManager {
             let machine = self.workspace_machine().await.map_err(error)?;
             let context_session = rustx_execution_protocol::SessionId::new(session.as_str());
             let slot = claim.clone();
+            let initialization = flight.map(|flight| flight.initialization.clone());
+            let cancelled = tokio_util::sync::CancellationToken::new();
+            let _cancel_on_drop = cancelled.clone().drop_guard();
+            let preparing = session.clone();
             let endpoint = tokio::task::spawn_blocking(move || {
-                owner.open_registered_session(&machine, context_session, &row, &slot)
+                let result =
+                    owner.open_registered_session(&machine, context_session, &row, &slot, || {
+                        cancelled.is_cancelled()
+                            || initialization
+                                .as_ref()
+                                .is_some_and(|init| init.is_retiring())
+                    });
+                // A dropped waiter cannot retire a failed preparation itself.
+                // This worker owns the only possible publication for this slot.
+                if result.is_err() {
+                    slot.close_admission(None);
+                    owner.execution.retire_claim(&preparing, Some(&slot));
+                }
+                result
             })
             .await
             .map_err(error)?

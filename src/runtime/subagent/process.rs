@@ -1020,6 +1020,10 @@ pub(crate) enum PhysicalOutcome {
 }
 
 impl StagedChild {
+    pub(super) fn input_root(&self) -> &Path {
+        self.runtime_root.path()
+    }
+
     /// Moves the staged child into the driver task at the ownership commit.
     ///
     /// This is the **exactly-once** ownership transfer of both physical
@@ -2396,7 +2400,9 @@ mod tests {
         let driver = harness.staged.into_driver(
             DelegationFrame {
                 attachments: Vec::new(),
-                task: "ordered admission".to_owned(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(
+                    "ordered admission".to_owned(),
+                ),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -2468,6 +2474,7 @@ mod tests {
             &ChildFrame::Result(ResultFrame {
                 status: ChildResultStatus::Cancelled,
                 content: None,
+                report: None,
                 diagnostic: None,
             }),
         )
@@ -2784,7 +2791,7 @@ mod tests {
         let driver = harness.staged.into_driver(
             DelegationFrame {
                 attachments: Vec::new(),
-                task: "inspect".to_owned(),
+                task: crate::runtime::subagent::ipc::WireText::Inline("inspect".to_owned()),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -2803,6 +2810,7 @@ mod tests {
             &ChildFrame::Result(ResultFrame {
                 status: ChildResultStatus::Succeeded,
                 content: Some("done".to_owned()),
+                report: None,
                 diagnostic: None,
             }),
         )
@@ -2869,6 +2877,7 @@ mod tests {
         let terminal = ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("candidate".into()),
+            report: None,
             diagnostic: None,
         });
         for (after_result, frame, expected) in [
@@ -2893,7 +2902,9 @@ mod tests {
             let driver = harness.staged.into_driver(
                 DelegationFrame {
                     attachments: Vec::new(),
-                    task: "protocol precedence".into(),
+                    task: crate::runtime::subagent::ipc::WireText::Inline(
+                        "protocol precedence".into(),
+                    ),
                     context: None,
                     interaction_provider_available: false,
                 },
@@ -2970,7 +2981,9 @@ mod tests {
         let driver = harness.staged.into_driver(
             DelegationFrame {
                 attachments: Vec::new(),
-                task: "protocol containment".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(
+                    "protocol containment".into(),
+                ),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -3033,7 +3046,9 @@ mod tests {
         let driver = harness.staged.into_driver(
             DelegationFrame {
                 attachments: Vec::new(),
-                task: "post-result containment".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(
+                    "post-result containment".into(),
+                ),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -3052,6 +3067,7 @@ mod tests {
             &ChildFrame::Result(ResultFrame {
                 status: ChildResultStatus::Succeeded,
                 content: Some("candidate".into()),
+                report: None,
                 diagnostic: None,
             }),
         )
@@ -3098,7 +3114,9 @@ mod tests {
         let driver = harness.staged.into_driver(
             DelegationFrame {
                 attachments: Vec::new(),
-                task: "invalid post-result anchor".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(
+                    "invalid post-result anchor".into(),
+                ),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -3117,6 +3135,7 @@ mod tests {
             &ChildFrame::Result(ResultFrame {
                 status: ChildResultStatus::Succeeded,
                 content: Some("candidate".into()),
+                report: None,
                 diagnostic: None,
             }),
         )
@@ -3172,7 +3191,7 @@ mod tests {
         let driver = staged.into_driver(
             crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: "inspect".to_owned(),
+                task: crate::runtime::subagent::ipc::WireText::Inline("inspect".to_owned()),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -3235,7 +3254,7 @@ mod tests {
         let driver = staged.into_driver(
             crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: "shared workspace".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline("shared workspace".into()),
                 context: None,
                 interaction_provider_available: false,
             },
@@ -3276,7 +3295,7 @@ mod tests {
         let driver = harness.staged.into_driver(
             crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: "inspect".to_owned(),
+                task: crate::runtime::subagent::ipc::WireText::Inline("inspect".to_owned()),
                 context: None,
                 interaction_provider_available: false,
             },

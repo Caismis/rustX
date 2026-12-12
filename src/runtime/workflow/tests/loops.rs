@@ -3,6 +3,9 @@
 //! Iteration rounds with parallelism and error modes.
 use super::*;
 
+#[path = "loops/locals.rs"]
+mod locals;
+
 /// Records each call and answers `passed` from the call count.
 struct Checker {
     starts: AtomicUsize,
@@ -160,6 +163,25 @@ async fn run(
     workflow: WorkflowDefinition,
     input: Value,
 ) -> Result<Value, WorkflowRunError> {
+    run_with_policy(
+        plane,
+        runtime,
+        executor,
+        workflow,
+        input,
+        WorkflowPolicy::default(),
+    )
+    .await
+}
+
+async fn run_with_policy(
+    plane: &WorkflowTestPlane,
+    runtime: WorkflowRuntime,
+    executor: Arc<dyn ToolExecutor>,
+    workflow: WorkflowDefinition,
+    input: Value,
+    policy: WorkflowPolicy,
+) -> Result<Value, WorkflowRunError> {
     // Parallel rounds may call the Tool at once.
     let tool = definition();
     let context = context_with_registration(
@@ -170,7 +192,14 @@ async fn run(
     let (_, cancellation) = workflow_cancellation();
     runtime
         .run_test_foreground(
-            Arc::new(compile_test(workflow).unwrap()),
+            Arc::new(
+                WorkflowProgram::compile_with_policy(
+                    WorkflowId::parse("test_workflow").unwrap(),
+                    workflow,
+                    policy,
+                )
+                .unwrap(),
+            ),
             ToolCallId::new("container"),
             context,
             input,
@@ -186,7 +215,8 @@ fn count(events: &[RuntimeEvent], matches: impl Fn(&RuntimeEvent) -> bool) -> us
 #[tokio::test]
 async fn a_loop_carries_its_variables_until_the_break_condition_holds() {
     for (satisfied_at, loop_count, rounds, reason) in [
-        (1, 4, 1, WorkflowLoopExit::LoopBreak),
+        (1, u32::MAX, 1, WorkflowLoopExit::LoopBreak),
+        (3, 101, 3, WorkflowLoopExit::LoopBreak),
         (3, 4, 3, WorkflowLoopExit::LoopBreak),
         (9, 4, 4, WorkflowLoopExit::LoopCompleted),
     ] {
@@ -392,6 +422,85 @@ async fn an_iteration_runs_its_body_once_per_item_in_order() {
 }
 
 #[tokio::test]
+async fn loop_can_complete_more_than_one_hundred_rounds() {
+    let plane = workflow_test_plane(1);
+    let executor = checker(102);
+    let result = run(
+        &plane,
+        workflow_runtime(&plane),
+        executor.clone(),
+        checker_loop(101),
+        json!({"passed":false,"label":"initial"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, json!({"passed":false,"label":"committed-101"}));
+    assert_eq!(executor.starts.load(Ordering::SeqCst), 101);
+}
+
+#[tokio::test]
+async fn loop_rounds_and_body_steps_share_the_frozen_budget() {
+    let plane = workflow_test_plane(1);
+    let executor = checker(3);
+    let mut policy = WorkflowPolicy::default();
+    // Start + Loop + first round admission + body Start + Tool + Assigner.
+    policy.run.steps = 6;
+    let result = run_with_policy(
+        &plane,
+        workflow_runtime(&plane),
+        executor.clone(),
+        checker_loop(u32::MAX),
+        json!({"passed":false,"label":"initial"}),
+        policy,
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(WorkflowRunError::LimitExceeded(WorkflowLimit::Steps))
+    );
+    assert_eq!(executor.starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn authored_parallelism_cannot_raise_the_owner_limit() {
+    let plane = workflow_test_plane(1);
+    let echo = Arc::new(Echo::default());
+    let mut policy = WorkflowPolicy::default();
+    policy.run.parallel = 1;
+    let source = echo_iteration(&json!({"is_parallel":true,"parallel_nums":u32::MAX}));
+    let program = WorkflowProgram::compile_with_policy(
+        WorkflowId::parse("test_workflow").unwrap(),
+        source.clone(),
+        policy,
+    )
+    .unwrap();
+    assert_eq!(
+        program.inspect().blocks["block"].nodes["each"].bindings["parallel_max"],
+        1
+    );
+    let mut raised = policy;
+    raised.run.parallel = 20;
+    let expanded =
+        WorkflowProgram::compile_with_policy(program.id().clone(), source.clone(), raised).unwrap();
+    assert_eq!(
+        expanded.inspect().blocks["block"].nodes["each"].bindings["parallel_max"],
+        20
+    );
+    let output = run_with_policy(
+        &plane,
+        workflow_runtime(&plane),
+        echo.clone(),
+        source,
+        json!({"items":["a","b","c"]}),
+        policy,
+    )
+    .await
+    .unwrap();
+    assert_eq!(output, json!({"output":["a","b","c"]}));
+    assert_eq!(echo.peak.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn parallel_mode_runs_up_to_parallel_nums_rounds_at_once() {
     let plane = workflow_test_plane(1);
     let echo = Arc::new(Echo::default());
@@ -446,17 +555,7 @@ fn bodies_follow_difys_rules_at_compile() {
     let rejected = |definition: WorkflowDefinition, why: &str| {
         assert!(compile_test(definition).is_err(), "{why}");
     };
-    for loop_count in [0, LOOP_NODE_MAX_COUNT + 1] {
-        let mut definition = checker_loop(3);
-        let WorkflowNodeDefinition::Loop {
-            loop_count: count, ..
-        } = definition.block.nodes.get_mut("feedback").unwrap()
-        else {
-            unreachable!()
-        };
-        *count = loop_count;
-        rejected(definition, "loop_count out of range");
-    }
+    rejected(checker_loop(0), "loop_count must be positive");
     let save = |operation: &str, value: Option<Value>| {
         let mut definition = checker_loop(3);
         let mut item = json!({"variable":["feedback","label"],"operation":operation});
@@ -521,7 +620,7 @@ fn bodies_follow_difys_rules_at_compile() {
         "a literal iterator",
     );
     rejected(
-        echo_iteration(&json!({"is_parallel":true,"parallel_nums":MAX_PARALLEL_LIMIT + 1})),
+        echo_iteration(&json!({"is_parallel":true,"parallel_nums":0})),
         "parallel_nums out of range",
     );
 }
@@ -677,7 +776,7 @@ fn dynamic_execution_bounds_are_invariant_under_node_order_and_nesting() {
             edge(id, "done"),
         ];
         let program = compile_test(definition).unwrap();
-        assert_eq!(program.execution_bound, MAX_WORKFLOW_STEPS);
+        assert_eq!(program.execution_bound, program.policy().run.steps as usize);
     }
     let mut each = echo_iteration(&json!({}))
         .block
@@ -714,7 +813,7 @@ fn dynamic_execution_bounds_are_invariant_under_node_order_and_nesting() {
         );
     assert_eq!(
         compile_test(definition).unwrap().execution_bound,
-        MAX_WORKFLOW_STEPS
+        WorkflowRunPolicy::default().steps as usize
     );
 }
 
@@ -783,12 +882,24 @@ async fn continued_rounds_never_swallow_native_call_admission_limits() {
             }
             body.edges = vec![edge("start", "a"), edge("start", "b")];
             *output = serde_json::from_value(path(&["each", "item"])).unwrap();
-            let program = Arc::new(compile_test(definition).unwrap());
+            let mut policy = WorkflowPolicy::default();
+            if kind == "model" {
+                policy.run.model_calls = 0;
+            } else {
+                policy.run.agent_runs = 0;
+            }
+            let program = Arc::new(
+                WorkflowProgram::compile_with_policy(
+                    WorkflowId::parse("test_workflow").unwrap(),
+                    definition,
+                    policy,
+                )
+                .unwrap(),
+            );
             let run = WorkflowRun::new(
                 program.clone(),
                 test_instance("test_workflow", "each").block.run,
             );
-            run.budgets.lock().unwrap().exhaust(limit);
             let plane = workflow_test_plane(1);
             let runtime = workflow_runtime(&plane);
             let context = workflow_test_context(&plane);
@@ -861,6 +972,32 @@ fn assigned_loop(items: &Value) -> WorkflowDefinition {
 }
 
 #[tokio::test]
+async fn wide_assigner_commits_every_write_in_order_and_checks_the_last_operand() {
+    for count in [32, 33] {
+        let plane = workflow_test_plane(1);
+        let values = (1..=count).map(|i| format!("item_{i}")).collect::<Vec<_>>();
+        let mut items = values.iter().map(|value| json!({"variable":["repeat","xs"],"operation":"append","value":{"type":"literal","value":value}})).collect::<Vec<_>>();
+        let result = run(
+            &plane,
+            workflow_runtime(&plane),
+            checker(1),
+            assigned_loop(&json!(items)),
+            json!({"payload":""}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({"xs":values}));
+        items.last_mut().unwrap()["value"]["value"] = json!(42);
+        assert!(matches!(
+            compile_test(assigned_loop(&json!(items)))
+                .unwrap_err()
+                .cause(),
+            WorkflowCompileError::IncompatibleReference(_)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn append_then_clear_cannot_hide_intermediate_assignment_budget_overflow() {
     let mut items = vec![
         json!({"variable":["repeat","xs"],"operation":"append","value":path(&["args","payload"])});
@@ -894,7 +1031,12 @@ async fn observed_failure_closes_admission_before_a_queued_native_sibling() {
         unreachable!()
     };
     block.nodes.remove("save");
-    block.nodes.insert("a_error".into(), serde_json::from_value(json!({"type":"assigner","items":[{"variable":["repeat","n"],"operation":"divide","value":{"type":"literal","value":0}}]})).unwrap());
+    // Both peers are funded, but rendering the first Tool's arguments
+    // fails before either native invocation can start.
+    block.nodes.insert("a_error".into(), serde_json::from_value(check_node(&json!({"type":"object","fields":{
+        "passed":{"type":"literal","value":true},
+        "label":{"type":"template","parts":[path(&["args","payload"]),path(&["args","payload"])]}
+    }}))).unwrap());
     block.nodes.insert(
         "z_write".into(),
         serde_json::from_value(check_node(
@@ -922,7 +1064,7 @@ async fn observed_failure_closes_admission_before_a_queued_native_sibling() {
                 runtime,
                 executor,
                 definition,
-                json!({"payload":"x"}),
+                json!({"payload":"x".repeat(MAX_VALUE_BYTES / 2)}),
             )
             .await
         }
@@ -1029,7 +1171,7 @@ async fn many_ordered_boolean_assigners_remain_within_their_small_value_budget()
         previous = id;
     }
     let program = compile_test(definition.clone()).unwrap();
-    assert!(program.retained_bound < MAX_VALUE_BYTES);
+    assert_eq!(program.retained_bound, MAX_LOCAL_BYTES);
     let plane = workflow_test_plane(1);
     let result = run(
         &plane,
@@ -1064,12 +1206,7 @@ async fn shrinking_array_writes_release_their_construction_reservations() {
                     {"variable":["repeat","x3"],"operation":"overwrite","value":path(&["args","payload"])}]}},
                     "edges":[{"from":"start","to":"save"}]}}),
         );
-        // Keep the original static bound: retired array contents must release
-        // their credit, rather than inflating the run's frozen reservation.
-        assert_eq!(
-            compile_test(definition.clone()).unwrap().retained_bound,
-            458_760
-        );
+
         let plane = workflow_test_plane(1);
         let executor = checker(1);
         let result = run(
@@ -1077,7 +1214,7 @@ async fn shrinking_array_writes_release_their_construction_reservations() {
             workflow_runtime(&plane),
             executor.clone(),
             definition,
-            json!({"payload":["x".repeat(60_000)]}),
+            json!({"payload":["x".repeat(MAX_VALUE_BYTES / 2)]}),
         )
         .await;
         assert_eq!(result.unwrap(), json!({}), "{operation}");
@@ -1144,7 +1281,7 @@ fn merged_assignment_loop(parallel: bool) -> WorkflowDefinition {
 #[tokio::test]
 async fn merged_assignment_owners_are_bounded_before_successor_admission() {
     for parallel in [false, true] {
-        for bytes in [30_000, 40_000] {
+        for bytes in [MAX_VALUE_BYTES / 2 - 32, MAX_VALUE_BYTES / 2] {
             let plane = workflow_test_plane(1);
             let runtime = workflow_runtime(&plane);
             let observations = runtime.observations.subscribe();
@@ -1159,7 +1296,7 @@ async fn merged_assignment_owners_are_bounded_before_successor_admission() {
             )
             .await;
             let started=observations.borrow().iter().any(|event| matches!(event,RuntimeEvent::WorkflowNodeStarted {instance} if instance.node=="z_effect"));
-            if bytes == 40_000 {
+            if bytes == MAX_VALUE_BYTES / 2 {
                 assert_eq!(
                     result,
                     Err(WorkflowRunError::LimitExceeded(WorkflowLimit::RetainedData)),
@@ -1182,7 +1319,7 @@ async fn merged_assignment_owners_are_bounded_before_successor_admission() {
                 &observations.borrow(),
                 &read_model,
                 "c_y",
-                if bytes == 40_000 {
+                if bytes == MAX_VALUE_BYTES / 2 {
                     WorkflowExecutionOutcome::Failed
                 } else {
                     WorkflowExecutionOutcome::Completed
@@ -1193,7 +1330,7 @@ async fn merged_assignment_owners_are_bounded_before_successor_admission() {
 }
 
 #[tokio::test]
-async fn a_merge_budget_failure_drains_admitted_native_work_and_closes_queued_admission() {
+async fn merge_waits_for_funded_native_work_then_closes_queued_admission_on_overflow() {
     let mut definition = merged_assignment_loop(true);
     let WorkflowNodeDefinition::Loop { body, .. } =
         definition.block.nodes.get_mut("repeat").unwrap()
@@ -1210,13 +1347,6 @@ async fn a_merge_budget_failure_drains_admitted_native_work_and_closes_queued_ad
     let runtime = workflow_runtime(&plane);
     let observations = runtime.observations.subscribe();
     let read_model = runtime.read_model.clone();
-    let (entered, queued) = tokio::sync::oneshot::channel();
-    let (release, gate) = tokio::sync::oneshot::channel();
-    *runtime.node_frontier.lock().unwrap() = Some(execution::NodeFrontierHook {
-        node: "z_queued".into(),
-        entered,
-        release: gate,
-    });
     let mut executor = Probe::new(ToolExecutionStatus::Success);
     let native_release = Arc::new(tokio::sync::Notify::new());
     Arc::get_mut(&mut executor).unwrap().release = Some(native_release.clone());
@@ -1229,33 +1359,18 @@ async fn a_merge_budget_failure_drains_admitted_native_work_and_closes_queued_ad
                 runtime,
                 executor,
                 definition,
-                json!({"payload":"x".repeat(40_000)}),
+                json!({"payload":"x".repeat(MAX_VALUE_BYTES / 2)}),
             )
             .await
         }
     });
-    queued.await.unwrap(); // First polled while draining after c_y's failed merge.
-    assert_assignment_outcome(
-        &observations.borrow(),
-        &read_model,
-        "b_x",
-        WorkflowExecutionOutcome::Completed,
-    );
-    assert_assignment_outcome(
-        &observations.borrow(),
-        &read_model,
-        "c_y",
-        WorkflowExecutionOutcome::Failed,
-    );
     while *started.borrow() == 0 {
         started.changed().await.unwrap();
     }
+    // Assignment snapshots are charged dynamically. The executor drains
+    // the previous wave before making that decision, in ordinal order.
     assert!(!task.is_finished());
-    release.send(()).unwrap();
-    assert!(
-        !task.is_finished(),
-        "the admitted native owner still has to settle"
-    );
+    assert!(!observations.borrow().iter().any(|event| matches!(event, RuntimeEvent::WorkflowNodeStarted { instance } if ["b_x", "c_y", "z_queued"].contains(&instance.node.as_str()))));
     native_release.notify_one();
     assert_eq!(
         task.await.unwrap(),
@@ -1302,7 +1417,7 @@ async fn initial_loop_condition_errors_cannot_start_a_round_or_be_hidden_by_exit
             runtime,
             executor.clone(),
             definition,
-            json!({"payload":"x".repeat(40_000)}),
+            json!({"payload":"x".repeat(MAX_VALUE_BYTES / 2 + 1)}),
         )
         .await;
         assert!(matches!(result, Err(WorkflowRunError::InvalidValue(_))));
@@ -1485,7 +1600,8 @@ async fn explicit_loop_read_dependencies_are_deterministic_in_both_tool_completi
         admitted.sort_unstable();
         assert_eq!(admitted, [0, 1]);
         gates.gates[first].add_permits(1);
-        let settled = if first == 0 { "a_write" } else { "b_tool" };
+        // Successors are admitted after both funded siblings settle.
+        let settled = if first == 0 { "a_tool" } else { "b_tool" };
         while !observations.borrow().iter().any(|event| matches!(event,RuntimeEvent::WorkflowNodeSettled {instance,..} if instance.node==settled)) {
             observations.changed().await.unwrap();
         }

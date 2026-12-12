@@ -28,11 +28,11 @@ fn cold_request_values_keep_exact_flat_wire_and_only_scoped_freeze_creates_evide
         serde_json::to_vec(&input).unwrap(),
         serde_json::to_vec(&flat).unwrap()
     );
-    assert_eq!(input.0.root.as_ref().unwrap().frozen_count, 0);
+    assert_eq!(input.manifest().root.as_ref().unwrap().frozen_count, 0);
     let decoded: SelectedModelInput =
         serde_json::from_slice(&serde_json::to_vec(&input).unwrap()).unwrap();
     assert!(input.same_input(&decoded));
-    assert_eq!(decoded.0.root.as_ref().unwrap().frozen_count, 0);
+    assert_eq!(decoded.manifest().root.as_ref().unwrap().frozen_count, 0);
     let scope = ConversationId::generate();
     let frozen = input.freeze(&scope);
     assert_eq!(frozen.root.as_ref().unwrap().frozen_count, flat.len());
@@ -48,8 +48,8 @@ fn selected_request_clone_ranges_and_mutations_keep_original_root_and_exact_valu
     let original = frozen.messages();
     let mut changed = original.clone();
     assert!(Arc::ptr_eq(
-        original.0.root.as_ref().unwrap(),
-        changed.0.root.as_ref().unwrap()
+        original.manifest().root.as_ref().unwrap(),
+        changed.manifest().root.as_ref().unwrap()
     ));
     assert_eq!(original.range(21..73).to_vec(), flat[21..73]);
     assert_eq!(
@@ -61,7 +61,7 @@ fn selected_request_clone_ranges_and_mutations_keep_original_root_and_exact_valu
     assert_eq!(original.to_vec(), flat);
     assert_eq!(changed[49], original[49]);
     assert_eq!(changed[50], message(999));
-    assert_eq!(changed.0.root.as_ref().unwrap().frozen_count, 0);
+    assert_eq!(changed.manifest().root.as_ref().unwrap().frozen_count, 0);
     let rebound = changed.freeze(&scope);
     assert_eq!(rebound.root.as_ref().unwrap().frozen_count, flat.len());
     assert_eq!(

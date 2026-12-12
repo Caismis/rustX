@@ -330,7 +330,7 @@ impl ModelAdapter for ReductionModel {
 
     fn stream(&self, request: ModelRequest, _: CancellationSignal) -> ModelStream {
         let wire = serde_json::to_string(&request.messages).unwrap();
-        let reduction = !wire.contains("[source ");
+        let reduction = wire.contains("<summary-reduction>");
         let first_fragment = !reduction && !wire.contains("<previous-accepted-summary>");
         let exhausted = (reduction || (self.learn_before_reduction && first_fragment))
             && request.max_output_tokens() < 7_000;
@@ -393,7 +393,7 @@ impl rustx::context::TokenEstimator for RollingCapacityEstimator {
         );
         if wire.contains("<previous-accepted-summary>")
             && wire.contains("ROLLING-EXPANDED")
-            && wire.contains("[source ")
+            && !wire.contains("<summary-reduction>")
         {
             base.saturating_add(200_000)
         } else {
@@ -613,23 +613,23 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
     let reductions: Vec<_> = requests
         .iter()
         .filter(|request| {
-            !serde_json::to_string(&request.messages)
+            serde_json::to_string(&request.messages)
                 .unwrap()
-                .contains("[source ")
+                .contains("<summary-reduction>")
         })
         .collect();
     if learn_before_reduction {
         assert_eq!(requests[0].max_output_tokens(), 3_550);
         assert_eq!(requests[1].max_output_tokens(), 7_100);
         assert!(
-            serde_json::to_string(&requests[0].messages)
+            !serde_json::to_string(&requests[0].messages)
                 .unwrap()
-                .contains("[source ")
+                .contains("<summary-reduction>")
         );
         assert!(
-            serde_json::to_string(&requests[1].messages)
+            !serde_json::to_string(&requests[1].messages)
                 .unwrap()
-                .contains("[source ")
+                .contains("<summary-reduction>")
         );
         assert_eq!(
             reductions.len(),

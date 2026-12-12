@@ -1,6 +1,6 @@
 use super::*;
 use crate::message::content::UploadedFileRef;
-use crate::runtime::subagent::MAX_TASK_BYTES;
+use crate::runtime::subagent::MAX_GUIDANCE_BYTES;
 
 const FILE_COUNT: usize = 32;
 
@@ -26,7 +26,7 @@ async fn reject_without_effects(plane: &TestPlane, agent: &AgentId) {
         )
     };
     let before_admission = admission();
-    let oversized = "x".repeat(MAX_TASK_BYTES + 1);
+    let oversized = "x".repeat(MAX_GUIDANCE_BYTES + 1);
     // This must return before reserving an activation, preparing a child or
     // scheduling a guidance write. There is no executor yield to hide a task.
     let mut rejected = Box::pin(plane.registry.send_message_with_attachments(
@@ -148,6 +148,26 @@ async fn inactive_activation_preserves_text_budget_and_accepts_many_files() {
 }
 
 #[tokio::test]
+async fn failed_input_staging_reaps_the_private_child_without_publishing_ownership() {
+    let plane = plane(4);
+    let child = stage_exit0(&plane);
+    let root = plane.runtime_root.join(format!("test-child-{}", child.pid));
+    // An existing entry must never be reused as an input store.
+    std::fs::write(root.join("delegation"), b"unrelated").unwrap();
+    let before = serde_json::to_value(events(&plane)).unwrap();
+    let spec = start_spec(&"t".repeat(32 * 1024 + 1));
+    let error = plane
+        .registry
+        .prepare(&spec, &CancellationSignal::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SubagentStartError::DelegationInput { .. }));
+    assert!(!root.exists());
+    assert_eq!(plane.registry.all_snapshots().len(), 0);
+    assert_eq!(serde_json::to_value(events(&plane)).unwrap(), before);
+}
+
+#[tokio::test]
 async fn direct_preparation_validates_content_before_any_admission_effect() {
     let plane = plane(4);
     let counters = || {
@@ -159,10 +179,8 @@ async fn direct_preparation_validates_content_before_any_admission_effect() {
             state.staged_overrides.len(),
         )
     };
-    let oversized = "x".repeat(MAX_TASK_BYTES + 1);
-    for (text, count) in [("", 0), (oversized.as_str(), FILE_COUNT)] {
-        let mut spec = start_spec(text);
-        spec.admission.attachments = attachments(count);
+    for text in ["", "  \n"] {
+        let spec = start_spec(text);
         let before = counters();
         let journal = serde_json::to_value(events(&plane)).unwrap();
         let snapshots = plane.registry.all_snapshots();
@@ -193,7 +211,7 @@ async fn direct_preparation_validates_content_before_any_admission_effect() {
         let accepted = start(&plane, &spec).await;
         let delegate = child.accept_delegate().await;
         assert_eq!(delegate.attachments, spec.admission.attachments);
-        assert_eq!(delegate.task, text);
+        assert_eq!(delegate.task, WireText::Inline(text.into()));
         child
             .send_result(ChildResultStatus::Succeeded, Some("done"))
             .await;

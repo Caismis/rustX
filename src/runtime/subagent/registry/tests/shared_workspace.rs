@@ -294,7 +294,7 @@ async fn assert_resume_workspace_preflight(
         child.accept_delegate(),
     );
     let resumed = resumed.unwrap();
-    assert_eq!(delegation.task, "restored resume");
+    assert_eq!(delegation.task, WireText::Inline("restored resume".into()));
     assert_eq!(delegation.attachments, attachments);
     assert_eq!(resumed.agent_id, first.child_agent_id);
     let snapshot = plane.registry.snapshot(&resumed.activation_id).unwrap();

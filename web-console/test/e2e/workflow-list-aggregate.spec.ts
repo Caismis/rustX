@@ -7,7 +7,7 @@ import { viewId } from '../../src/app/workflows/ui/editor/selection';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, openEmptySession, choose } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
-import type { WorkflowCheckReport } from '../../../protocol/app-server/v89';
+import type { WorkflowCheckReport } from '../../../protocol/app-server/v90';
 import type { WorkflowDocument } from '../../src/app/workflows/document/model';
 import { rootBlock } from '../workflow-root';
 import { readCossOptions, selectCossOption } from './coss-select';
@@ -92,12 +92,10 @@ for (const width of [1440, 390])
         await serial.press('/');
         await picker.getByRole('button', { name: /^args \/ serial / }).click();
         await panel.getByRole('switch', { name: 'Limit', exact: true }).click();
-        const slider = panel.getByRole('slider', { name: 'Maximum results', exact: true });
-        await slider.focus();
-        await slider.press('Home');
-        await slider.press('ArrowRight');
-        await slider.press('ArrowRight');
-        await expect(slider).toHaveValue('3');
+        const take = panel.getByRole('textbox', { name: 'Take first N items', exact: true });
+        await take.fill('21');
+        await take.press('Enter');
+        await expect(take).toHaveValue('21');
         await panel.getByRole('switch', { name: 'Sort', exact: true }).click();
         await panel.getByRole('radio', { name: 'Descending', exact: true }).click();
         // Switching input resets type-specific conditions; no user-controlled value-type selector.
@@ -173,7 +171,7 @@ for (const width of [1440, 390])
         expect(saved.block.nodes.list).toMatchObject({
           filter: { operator: 'greater_equal', value: { type: 'literal', value: 2 } },
           extract: { type: 'template', parts: [{ type: 'reference', path: ['args', 'serial'] }] },
-          limit: 3,
+          limit: 21,
           sort: { order: 'desc' },
         });
         expect(saved.block.nodes.merge).toMatchObject({
@@ -189,6 +187,8 @@ for (const width of [1440, 390])
         ]);
         await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
         await page.getByRole('button', { name: 'data_align', exact: true }).click();
+        await activate('list');
+        await expect(take).toHaveValue('21');
         await activate('merge');
         await expect(panel.getByRole('textbox', { name: 'Output name', exact: true })).toHaveCount(2);
         await page.getByRole('button', { name: 'Settings', exact: true }).click();

@@ -5,6 +5,7 @@ import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere
 import { AppServerRequestError, UncertainOutcomeError } from '../../tui/src/app-server/client.ts';
 import { NativeFileReadError } from './file-read.ts';
 import { acknowledgeFile, finishFile } from './file-response.ts';
+import { SETTINGS_CHUNK_BASE64, SETTINGS_CHUNK_BODY } from '../shared/workspaces/settings-upload.ts';
 import { FileObservationHttp } from './file-observation-http.ts';
 /** Workspace authority only. The launcher carrier authenticates before this handler;
  * independently managed deployments supply their own browser authentication. */
@@ -32,7 +33,8 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
       const chunks: Buffer[] = []; let size = 0;
       // HTTP carries the independently bounded Workflow wire representation plus a small
       // operation envelope. Native RPC uses 64 KiB chunks and keeps its 1 MiB record bound.
-      const limit = request.url === '/product-host/workflow' ? 32 * 1024 * 1024 + 65536 : 65536;
+      const limit = request.url === '/product-host/workflow' ? 32 * 1024 * 1024 + 65536
+        : request.url === '/product-host/configuration-write' ? SETTINGS_CHUNK_BODY : 65536;
       for await (const chunk of request) {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += bytes.byteLength; if (size > limit) throw new Error('Host request too large');
@@ -210,9 +212,34 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
         case 'select': value = await host.selectWorkspace(scope(), string('id'), body.intent); break;
         case 'remove': value = await host.removeWorkspace(scope(), string('id')); break;
         case 'resolve': value = await host.resolveWorkspace(string('id'), string('endpoint')); break;
+        case 'configuration-begin': {
+          if (!host.settingsUpload || !Number.isSafeInteger(body.byte_length) || body.byte_length <= 0
+            || !/^[a-f0-9]{64}$/.test(string('sha256')) || !string('expected_revision')) throw new Error('Invalid settings upload');
+          value = await host.settingsUpload.begin({ id: string('id'), endpoint: string('endpoint'),
+            expected_directory: body.expected_directory === undefined ? undefined : string('expected_directory'),
+            expected_revision: body.expected_revision, byte_length: body.byte_length, sha256: body.sha256 });
+          break;
+        }
+        case 'configuration-write':
+        case 'configuration-abort':
+        case 'configuration-commit': {
+          const upload_id = string('upload_id');
+          if (!host.settingsUpload || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(upload_id)) throw new Error('Invalid settings upload');
+          if (request.url === '/product-host/configuration-abort') {
+            value = await host.settingsUpload.abort({ upload_id });
+          } else if (request.url === '/product-host/configuration-commit') {
+            value = await host.settingsUpload.commit({ upload_id, id: string('id'), endpoint: string('endpoint'), expected_directory: string('expected_directory') });
+          } else {
+            const data = string('data');
+            if (Object.keys(body).length !== 3 || !Number.isSafeInteger(body.offset) || body.offset < 0
+              || !data || data.length > SETTINGS_CHUNK_BASE64) throw new Error('Invalid settings chunk');
+            value = await host.settingsUpload.write({ upload_id, offset: body.offset, data });
+          }
+          break;
+        }
         case 'configuration':
           if (!host.configureWorkspace) throw new Error('Workspace configuration is unavailable on this Host');
-          if (!body.operation || typeof body.operation !== 'object' || Array.isArray(body.operation)
+          if (!body.operation || typeof body.operation !== 'object' || Array.isArray(body.operation) || body.operation.kind === 'write'
             || body.operation.expected_directory !== undefined && (typeof body.operation.expected_directory !== 'string' || !body.operation.expected_directory)) throw new Error('Invalid Workspace configuration operation');
           value = await host.configureWorkspace(string('id'), string('endpoint'), body.operation); break;
         case 'plugin-configuration':

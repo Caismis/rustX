@@ -58,6 +58,142 @@ fn invocation(command: &str) -> ToolInvocation {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thirty_three_sealed_bash_outputs_survive_client_shutdown() {
+    use crate::tools::types::ManagedOutputContinuation;
+    use std::io::Read as _;
+
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    let environment = ToolEnvironment::new();
+    let cancellation = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::UserRequested,
+    );
+    let mut paths = Vec::new();
+    for index in 0..33 {
+        let context = ToolExecutionContext::new(
+            artifacts.conversation_id(),
+            None,
+            cancellation.clone(),
+            &workspace,
+            &NoopProgress,
+            &artifacts,
+            &tool_output,
+            &environment,
+        );
+        let result = super::BashTool
+            .start(
+                invocation(&format!("printf 'result-{index}\\n%070000d' 0")),
+                context,
+            )
+            .completion
+            .await;
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        let Some(ManagedOutputContinuation::Complete { locator }) =
+            result.managed_output.as_deref()
+        else {
+            panic!("capture {index} unavailable: {result:?}");
+        };
+        paths.push(locator.clone());
+    }
+    execution.settle().await;
+    workspace.bind_execution_scope(None);
+    let reopened =
+        ArtifactStore::new(artifacts.conversation_id().clone(), artifacts.root()).unwrap();
+    let context = || {
+        ToolExecutionContext::new(
+            reopened.conversation_id(),
+            None,
+            cancellation.clone(),
+            &workspace,
+            &NoopProgress,
+            &reopened,
+            &tool_output,
+            &environment,
+        )
+    };
+    let read = super::super::read::ReadTool
+        .start(
+            ToolInvocation {
+                tool_id: ToolId::new("tool-read"),
+                tool_name: "read".into(),
+                arguments: serde_json::json!({"path": paths[0], "byte_offset": 0}),
+                ..invocation("")
+            },
+            context(),
+        )
+        .completion
+        .await;
+    assert_eq!(read.status, ToolExecutionStatus::Success);
+    assert!(
+        read.model_facing_projection()
+            .as_text()
+            .contains("result-0")
+    );
+    let grep = super::super::grep::GrepTool
+        .start(
+            ToolInvocation {
+                tool_id: ToolId::new("tool-grep"),
+                tool_name: "grep".into(),
+                arguments: serde_json::json!({"path": paths[32], "pattern": "result-32"}),
+                ..invocation("")
+            },
+            context(),
+        )
+        .completion
+        .await;
+    assert_eq!(grep.status, ToolExecutionStatus::Success);
+    assert!(
+        grep.model_facing_projection()
+            .as_text()
+            .contains("result-32")
+    );
+    for (index, path) in paths.iter().enumerate() {
+        let mut reader = crate::tools::capture::open(&reopened, path, &cancellation)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        assert_eq!(text, format!("result-{index}\n{}", "0".repeat(70_000)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_session_promotion_preserves_the_command_verdict_without_a_locator() {
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    std::fs::remove_dir(artifacts.root()).unwrap();
+    std::fs::write(artifacts.root(), b"unavailable").unwrap();
+    let environment = ToolEnvironment::new();
+    let context = ToolExecutionContext::new(
+        artifacts.conversation_id(),
+        None,
+        crate::runtime::ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            CancellationReason::UserRequested,
+        ),
+        &workspace,
+        &NoopProgress,
+        &artifacts,
+        &tool_output,
+        &environment,
+    );
+    let result = super::BashTool
+        .start(invocation("printf '%070000d' 0"), context)
+        .completion
+        .await;
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    assert!(matches!(
+        result.managed_output.as_deref(),
+        Some(crate::tools::types::ManagedOutputContinuation::Unavailable { .. })
+    ));
+    execution.settle().await;
+}
+
 /// The model-facing Bash deadline is measured in seconds; the tool
 /// boundary converts it to the internal `Duration`.
 fn invocation_with_timeout(command: &str, timeout_seconds: u64) -> ToolInvocation {

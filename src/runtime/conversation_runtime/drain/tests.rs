@@ -1791,7 +1791,7 @@ async fn runtime_shutdown_waits_for_workflow_child_native_quiescence() {
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
-                    task: "Produce the workflow result.".to_owned(),
+                    task: "Produce the workflow result.".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::Workflow {
                         node_id: Box::new(node_instance.clone()),
@@ -1864,6 +1864,7 @@ async fn runtime_shutdown_waits_for_workflow_child_native_quiescence() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Cancelled,
                 content: None,
+                report: None,
                 diagnostic: None,
             },
         ),
@@ -1961,6 +1962,9 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("semantic answer".into()),
+            report: Some(crate::runtime::subagent::report::fixture_source(
+                "semantic answer",
+            )),
             diagnostic: None,
         }),
     )
@@ -2070,6 +2074,9 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("semantic result".into()),
+            report: Some(crate::runtime::subagent::report::fixture_source(
+                "semantic result",
+            )),
             diagnostic: None,
         }),
     )
@@ -2854,6 +2861,7 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("done".into()),
+            report: Some(crate::runtime::subagent::report::fixture_source("done")),
             diagnostic: None,
         }),
     )
@@ -3013,6 +3021,9 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("done again".into()),
+            report: Some(crate::runtime::subagent::report::fixture_source(
+                "done again",
+            )),
             diagnostic: None,
         }),
     )

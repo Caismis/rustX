@@ -19,7 +19,7 @@ it('retains review requests through duplicate and floating tabs, then releases e
   const ref = createRef<WorkbenchHandle>();
   const request = (attemptId: string): ChangesReviewRequest => ({
     client: server!.client, target: server!.client.target('A')!, attemptId, index: 0, owned: () => true,
-    summary: { files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
+    summary: { offset: 0, files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
   });
   server.handlers.set('conversation/changeDiff', message => {
     if (message.method !== 'conversation/changeDiff') throw Error('Unexpected method');
@@ -78,7 +78,7 @@ it('shows Turn N changes tab title, split/wrap review controls, and Close others
   const ref = createRef<WorkbenchHandle>();
   const request = (attemptId: string, turn: number): ChangesReviewRequest => ({
     client: server!.client, target: server!.client.target('A')!, attemptId, index: 0, turn, owned: () => true,
-    summary: { files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
+    summary: { offset: 0, files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
   });
   server.handlers.set('conversation/changeDiff', message => {
     if (message.method !== 'conversation/changeDiff') throw Error('Unexpected method');
@@ -116,7 +116,7 @@ it('loads a pending comparison after the Workbench is collapsed and reopened', a
   const ref = createRef<WorkbenchHandle>();
   const request: ChangesReviewRequest = {
     client: server.client, target: server.target('A'), index: 0, attemptId: 'attempt-1', owned: () => true,
-    summary: { files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
+    summary: { offset: 0, files: [{ path: '/workspace/A/file.txt', display: 'file.txt', added: 1, deleted: 1, binary: false, oversized: false }], total: 1, added: 1, deleted: 1 },
   };
   const result = { type: 'workspace_change_diff' as const, comparison: { hunks: [{ old_start: 1, new_start: 1, old_text: 'before\n', new_text: 'updated line\n' }], binary: false, oversized: false, truncated: false } };
   server.handlers.set('conversation/changeDiff', () => result);

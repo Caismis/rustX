@@ -192,11 +192,12 @@ fn tree_reads_original_binary_bytes_from_its_session_after_cold_reopen() {
     let branch_store = store_for(&reopened, &branch.session_id, &branch.conversation_id);
     assert_original(&branch_store);
     assert_eq!(
-        ArtifactStore::archive_lengths(&ArtifactStore::session_root(&branch.database_path), || Ok(
-            ()
-        ))
-        .unwrap()
-        .len(),
+        ArtifactStore::visit_archive(
+            &ArtifactStore::session_root(&branch.database_path),
+            || Ok(()),
+            |_, _| Ok(())
+        )
+        .unwrap(),
         2
     );
 }

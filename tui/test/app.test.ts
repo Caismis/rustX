@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert/strict";
+import { deliveryReader } from "./support/delivery-range.ts";
 import { describe, it, type TestContext } from "node:test";
 import { TUI, Editor } from "@earendil-works/pi-tui";
 
@@ -53,7 +54,7 @@ import {
 } from "./support/fixtures.ts";
 
 const SESSION_SETTINGS = { cwd: "/work/project" };
-function observedChild(child:ReturnType<typeof subagent>):import('../../protocol/app-server/v89.ts').AgentObservation {
+function observedChild(child:ReturnType<typeof subagent>):import('../../protocol/app-server/v90.ts').AgentObservation {
   return {type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:checkpoint(snapshot({conversation_id:child.child_conversation_id}))};
 }
 
@@ -519,10 +520,10 @@ describe("RustxTuiApp lifecycle", () => {
           return { records: [record] };
         },
         // Refuse after observing the request: no client-local file is created.
-        readDelivery: async (requested: unknown) => {
+        deliveryRanges: (requested: unknown) => async () => {
           reads.push(requested);
           read.resolve(requested);
-          throw new AppServerRequestError("delivery/read", {
+          throw new AppServerRequestError("delivery/range", {
             code: -32000, message: "Session file access is not authorized",
             data: { kind: "session_file_read", reason: "unauthorized" },
           });
@@ -558,7 +559,9 @@ describe("RustxTuiApp lifecycle", () => {
       path: "out/报告 final.md", name: "报告 final.md", description: null, mime_type: "text/markdown",
     };
     const record = { conversationId: targetFor("ses_84097828-fc31-78c8-9292-10df48901a85").conversation_id, locator: {type:'by_message_id' as const,message_id:"tool-msg"}, index: 0, count: 1, file };
-    const bytes = Buffer.from("# 报告\r\n\u0000\xff", "latin1");
+    const small = Buffer.from("# 报告\r\n\u0000\xff", "latin1");
+    const large = Buffer.alloc(512 * 1024 + 1, 0x9b);
+    small.copy(large, large.length - small.length);
     const selectorPrototype = DeliverySelector.prototype as unknown as {
       settle: (operation: number, level: "info" | "error", text: string) => void;
     };
@@ -577,11 +580,20 @@ describe("RustxTuiApp lifecycle", () => {
         const destination = join(dir, "copy 报告.md");
         const session = fakeSession() as unknown as Record<string, unknown>;
         const page = deferred<void>();
-        let locates = 0;
+        const bytes = ownership === "external" ? large : small;
+        let locates = 0, reads = 0, closes = 0;
         Object.assign(session, {
           deliveryAccess: true,
           deliveryPage: async () => { page.resolve(); return { records: [record] }; },
-          readDelivery: async () => ({ file, data: bytes.toString("base64") }),
+          deliveryRanges: (selected: unknown) => {
+            assert.deepEqual(selected, record);
+            const read = deliveryReader(bytes);
+            return async (offset: number, length: number, signal: AbortSignal) => {
+              if (offset === 0 && length === 1) closes++;
+              else assert.equal(offset, reads++ * 65_536);
+              return read(offset, length, signal);
+            };
+          },
           locateDelivery: async () => { locates += 1; throw new Error("Save never locates"); },
         });
         const app = appOver(session as unknown as AppServerSession, fakeHost({ ownership }));
@@ -598,6 +610,7 @@ describe("RustxTuiApp lifecycle", () => {
           assert.equal(await settled.promise, `info: Saved 报告 final.md to ${destination}`, ownership);
           assert.deepEqual(readFileSync(destination), bytes, `${ownership}: the original bytes`);
           assert.deepEqual(readdirSync(dir), ["copy 报告.md"], `${ownership}: nothing else, no staging`);
+          assert.deepEqual([reads, closes], ownership === "external" ? [9, 1] : [1, 1]);
           assert.equal(locates, 0);
         } finally {
           await app.quit();
@@ -619,7 +632,7 @@ describe("RustxTuiApp lifecycle", () => {
       path: "out/报告 final.md", name: "报告 final.md", description: null, mime_type: "text/markdown",
     };
     const record = { conversationId: targetFor("ses_84097828-fc31-78c8-9292-10df48901a85").conversation_id, locator: {type:'by_message_id' as const,message_id:"tool-msg"}, index: 0, count: 1, file };
-    const body = { file, data: Buffer.from("bytes\r\n").toString("base64") };
+    const body = await deliveryReader(Buffer.from("bytes\r\n"))(0, 65_536, new AbortController().signal);
     for (const retirement of ["escape", "replacement", "snapshot", "disconnect", "quit"] as const) {
       const dir = mkdtempSync(join(tmpdir(), "rustx-files-retire-"));
       let teardown = async () => {};
@@ -633,7 +646,7 @@ describe("RustxTuiApp lifecycle", () => {
         Object.assign(session, {
           deliveryAccess: true,
           deliveryPage: async () => { page.resolve(); return { records: [record] }; },
-          readDelivery: async (_requested: unknown, signal: AbortSignal) => { reading.resolve(signal); return served.promise; },
+          deliveryRanges: () => async (_offset: number, _length: number, signal: AbortSignal) => { reading.resolve(signal); return served.promise; },
         });
         let disconnect: ((error: TransportClosedError) => void) | undefined;
         const app = appOver(
@@ -2939,7 +2952,7 @@ it("remote recovery reconstructs selected child from replacement authority witho
   const child = subagent("researcher", "sha256:child");
   const old = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
   const next = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
-  const late = deferred<import('../../protocol/app-server/v89.ts').AgentObservation>();
+  const late = deferred<import('../../protocol/app-server/v90.ts').AgentObservation>();
   const reads: string[] = [];
   Object.assign(old, { observeAgent: (id: string) => { reads.push(`old:${id}`); return late.promise; } });
   Object.assign(next, { observeAgent: async (id: string) => { reads.push(`new:${id}`); return observedChild(child); } });
@@ -2966,7 +2979,7 @@ it("switching parent Session fences a child page while the old parent remains at
   const child = subagent("researcher", "sha256:child");
   const old = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
   const next = fakeSession(emptyPresentationState(sessionModel("beta/model-b")), "ses_e8de016f-bd70-782f-ad23-25e81df82550");
-  const late = deferred<import('../../protocol/app-server/v89.ts').AgentObservation>();
+  const late = deferred<import('../../protocol/app-server/v90.ts').AgentObservation>();
   const read = deferred<void>(); const attached = deferred<void>();
   let detached = 0;
   Object.assign(old, { observeAgent: () => { read.resolve(); return late.promise; }, detach: async () => { detached++; } });

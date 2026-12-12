@@ -310,6 +310,121 @@ pub(super) fn node_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn trace_crosses_256_empty_forks_and_routes_the_original_detail_and_cut() {
+        use crate::durable::{JournalStore, SqliteConversationStore};
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session_controller::SessionController;
+        use crate::runtime::identity::{AttemptId, EventId};
+        let (root, catalog, _) = super::super::tests::open_catalog();
+        let id = catalog.document.sessions.keys().next().unwrap().clone();
+        let (source, settings) = catalog.lineage(&id, None).unwrap();
+        drop(catalog);
+        let controller = SessionController::open(root.path()).unwrap();
+        let selected = controller.create_session(settings).await.unwrap().session;
+        let access = controller.acquire_session(&id, None).await.unwrap();
+        let store =
+            SqliteConversationStore::open(source.conversation_id.clone(), &access.database_path)
+                .unwrap();
+        let attempt = AttemptId::new("ancestor");
+        store
+            .append_event(RuntimeEventEnvelope {
+                event_id: EventId::new("ancestor-start"),
+                sequence: 0,
+                conversation_id: source.conversation_id.clone(),
+                attempt_id: Some(attempt.clone()),
+                turn_id: None,
+                tool_occurrence: None,
+                observation: None,
+                timestamp: chrono::Utc::now(),
+                event: RuntimeEvent::AttemptStarted {
+                    attempt_id: attempt,
+                },
+            })
+            .unwrap();
+        drop(store);
+        drop(access);
+        // The empty intermediate nodes have no physical stores. Visiting their
+        // catalog edges must not open them or allocate a chain of leases.
+        let mut catalog = controller.catalog.lock().await;
+        let session = catalog.document.sessions.get_mut(&selected.id).unwrap();
+        let mut child = session.nodes[&selected.active_node].clone();
+        let mut parent = source.id.clone();
+        for ordinal in 2..=258 {
+            let mut node = child.clone();
+            if ordinal < 258 {
+                node.id = SessionNodeId::generate();
+                node.conversation_id = ConversationId::generate();
+            }
+            node.ordinal = ordinal;
+            node.parent = (ordinal > 2).then(|| parent.clone());
+            node.origin = SessionNodeOrigin::Fork {
+                source_session: if ordinal == 2 {
+                    id.clone()
+                } else {
+                    selected.id.clone()
+                },
+                source_node: parent,
+                source_retained: 0,
+                source_journal_through: u64::from(ordinal == 2),
+                source_locator: CanonicalContentLocator::ByLedgerPosition { position: 1 },
+                source_surface_revision: SurfaceRevision::INITIAL,
+                source_message: MessageId::new("boundary"),
+                side: LineageSide::Before,
+            };
+            parent = node.id.clone();
+            session.nodes.insert(node.id.clone(), node);
+        }
+        drop(catalog);
+        let (_, first) = controller
+            .read_lineage_trace(&selected.id, None, None, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(first.records.len(), 0);
+        let cursor = first.next_cursor.expect("continue across the empty window");
+        let (_, page) = controller
+            .read_lineage_trace(&selected.id, None, Some(cursor), 1, None)
+            .await
+            .unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert!(page.next_cursor.is_none());
+        let record = &page.records[0];
+        let (_, detail) = controller
+            .read_lineage_trace_detail(&selected.id, None, &record.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let cut = detail.unwrap().read_cut;
+        assert_eq!(cut, page.record_cuts[&record.id]);
+        let (owner, node, _) = controller
+            .lineage_trace_source(&selected.id, None, cut.source_cut.as_ref().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((owner, node), (id, source.id));
+        child.parent = Some(child.id.clone());
+        let mut catalog = controller.catalog.lock().await;
+        let node = catalog
+            .document
+            .sessions
+            .get_mut(&selected.id)
+            .unwrap()
+            .nodes
+            .get_mut(&child.id)
+            .unwrap();
+        node.parent = child.parent;
+        let SessionNodeOrigin::Fork { source_node, .. } = &mut node.origin else {
+            unreachable!()
+        };
+        *source_node = child.id;
+        drop(catalog);
+        assert!(
+            matches!(controller.read_lineage_trace(&selected.id, None, None, 1, None).await,
+            Err(SessionError::Catalog { detail }) if detail.contains("Cycle"))
+        );
+    }
+
     #[test]
     fn t13_t15_catalog_node_headers_and_immutable_range_reads_are_bounded() {
         let (root, mut catalog, _) = super::super::tests::open_catalog();

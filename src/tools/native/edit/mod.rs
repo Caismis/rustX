@@ -111,7 +111,7 @@ fn not_found_error(path: &str, index: usize, total: usize) -> String {
     }
 }
 
-fn ambiguous_error(path: &str, index: usize, total: usize, occurrences: usize) -> String {
+fn ambiguous_error(path: &str, index: usize, total: usize, occurrences: u64) -> String {
     if total == 1 {
         format!(
             "Found {occurrences} occurrences of the text in {path}. The text must be unique. Please provide more context to make it unique."
@@ -161,7 +161,7 @@ pub(crate) fn edit_failure(path: &str, total: usize, failure: EditFailure) -> St
         EditFailure::Ambiguous {
             index: at,
             occurrences,
-        } => ambiguous_error(path, index(at), total, occurrences as usize),
+        } => ambiguous_error(path, index(at), total, occurrences.get()),
         EditFailure::Overlap { first, second } => format!(
             "edits[{first}] and edits[{second}] overlap in {path}. Merge them into one edit or target disjoint regions."
         ),
@@ -169,8 +169,11 @@ pub(crate) fn edit_failure(path: &str, total: usize, failure: EditFailure) -> St
             unsafe_fuzzy_error(path, index(at), total)
         }
         EditFailure::NoChange => no_change_error(path, total),
-        EditFailure::TooLarge => format!(
-            "Could not apply the edit to {path}: the source or the replacement set exceeds a bounded edit resource."
+        EditFailure::RequestTooLarge => format!(
+            "Could not edit {path}. The replacement count or combined oldText and newText bytes exceed the request budget."
+        ),
+        EditFailure::FuzzyCapacity => format!(
+            "Could not edit {path}. Fuzzy matching exceeded its normalization budget. Provide unique oldText copied exactly from the file."
         ),
     }
 }

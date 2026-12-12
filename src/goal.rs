@@ -11,28 +11,20 @@ use std::sync::{Arc, Mutex};
 
 use crate::durable::{AcceptedInbound, ConversationStore, ConversationStoreError, InboundDraft};
 pub use rustx_types::goal::{GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot};
-
-/// Default number of driver-admitted autonomous rounds.
-pub const DEFAULT_ROUND_BUDGET: u32 = 10;
-/// Hard native autonomous-round limit.
-pub const MAX_ROUND_BUDGET: u32 = 100;
-/// UTF-8 byte bound for user task data.
-pub const MAX_OBJECTIVE_BYTES: usize = 8192;
-
-/// The current read model; observing it never starts or authorizes work.
-///
-/// The wrapper is retained deliberately, not to minimize a diff: an
-/// `Option<GoalView>` distinguishes *the Goal extension is not composed*
-/// (`None`) from *composed with no current Goal* (`Some` with `current:
-/// None`). A bare `Option<Option<GoalSnapshot>>` cannot spell that
-/// distinction on the wire. It carries durable state only — there is no
 pub use rustx_types::goal_lifecycle::*;
+
+/// Frozen when the current Human request is admitted, before any model Tool runs.
+#[derive(Clone)]
+pub(crate) struct GoalCreationAuthorization {
+    pub origin: GoalOrigin,
+    pub budget: u32,
+}
 
 /// Foreground-only authority borrowed from the owning `AgentExecution`.
 #[derive(Clone)]
 pub(crate) struct GoalToolContext<'a> {
     pub domain: GoalDomain,
-    pub creation_authorization: &'a Mutex<Option<GoalOrigin>>,
+    pub creation_authorization: &'a Mutex<Option<GoalCreationAuthorization>>,
     pub mailbox: crate::runtime::inbound::ConversationInboundMailbox,
 }
 
@@ -554,6 +546,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn user_budget_admits_exactly_two_hundred_distinct_rounds() {
+        let (store, domain) = fixture();
+        let mut goal = domain
+            .write(GoalWrite::Create {
+                objective: "Verify the release".into(),
+                budget: 200,
+                origin: GoalOrigin::RuntimeControl,
+            })
+            .unwrap()
+            .unwrap();
+        for round in 1..=200 {
+            let previous = goal.reference;
+            let accepted = domain.reserve_and_accept(draft).unwrap().unwrap();
+            store.adopt_pending_batch(accepted.sequence, None).unwrap();
+            goal = store.load_goal().unwrap().unwrap();
+            assert_eq!(goal.autonomous_rounds_consumed, round);
+            assert_eq!(goal.last_round_message_id, Some(accepted.message_id));
+            if round == 100 || round == 200 {
+                assert!(
+                    store
+                        .accept_goal_round(&previous, draft(previous.clone()))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+        assert!(!domain.authorizes_continuation().unwrap());
+        assert!(
+            domain
+                .reserve_and_accept(|_| panic!("exhausted budget must precede trigger creation"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .accept_goal_round(&goal.reference, draft(goal.reference.clone()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.load_pending().unwrap().len(), 0);
+        assert_eq!(store.load_goal().unwrap(), Some(goal));
+    }
+
     /// Issue #351: an explicit interrupt's durable half. `pause_if_current`
     /// reads and compare-and-sets inside one publication boundary, pauses
     /// only an Active Goal, and never fabricates a transition.
@@ -824,7 +860,14 @@ mod tests {
         assert_eq!(store.load_goal().unwrap(), Some(goal));
 
         let (store, domain) = fixture();
-        create(&domain);
+        let goal = create(&domain);
+        domain
+            .write(GoalWrite::Mutate {
+                expected: goal.reference,
+                mutation: GoalMutation::Budget { rounds: 1 },
+            })
+            .unwrap()
+            .unwrap();
         let gate = Arc::new(std::sync::Barrier::new(3));
         let mut threads = Vec::new();
         for _ in 0..2 {
@@ -841,6 +884,7 @@ mod tests {
             .map(|thread| usize::from(thread.join().unwrap()))
             .sum::<usize>();
         assert_eq!(admitted, 1);
+        assert!(!domain.authorizes_continuation().unwrap());
         assert_eq!(store.load_pending().unwrap().len(), 1);
         assert_eq!(
             store
@@ -958,11 +1002,17 @@ mod tests {
         let validator = jsonschema::validator_for(&schema).unwrap();
         for action in ["pause", "resume", "edit", "budget"] {
             assert!(!validator.is_valid(
-                &serde_json::json!({"action": action, "expected": goal.reference, "rounds": 100})
+                &serde_json::json!({"action": action, "expected": goal.reference, "rounds": 200})
             ));
         }
         let schema = serde_json::to_value(&baseline[1].input_schema).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(&serde_json::json!({"objective": "task"})));
+        for budget in [1, 10, 200, u32::MAX] {
+            assert!(!validator.is_valid(&serde_json::json!({
+                "objective": "task", "autonomous_round_budget": budget
+            })));
+        }
         assert!(
             !validator
                 .is_valid(&serde_json::json!({"objective": "task", "origin": "forged-human"}))

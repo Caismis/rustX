@@ -1,5 +1,6 @@
 import type { Translate } from '../../../../locale/translation';
 import type { NodeDefinition, Value } from '../../document/model';
+import { contentLiteral } from '../../document/content';
 import { predicateText, promptText, toolText, valueText } from './summary';
 import { VariableLabel, type VariableSources } from './VariableLabel';
 import { editorCss } from './editorCss';
@@ -19,6 +20,15 @@ function rows(tx: Translate, node: PreviewNode): Row[] {
   switch (node.type) {
     case 'code': return [{label:tx('workflows:code.language'),value:node.code_language==='python3'? /* i18n-raw: language name */ 'Python3': /* i18n-raw: language name */ 'JavaScript'},...Object.entries(node.variables).slice(0,2).map(([name,value])=>valueRow(name,value))];
     case 'template': return Object.entries(node.variables).map(([name,value]) => valueRow(name,value));
+    case 'read_content': {
+      const label = tx('workflows:content.source'), literal = contentLiteral(node.source);
+      return [
+        node.source.type === 'reference' && node.source.path.length ? valueRow(label, node.source)
+          : { label, value: literal ? tx(`workflows:content.${literal.type}`) : node.source.type === 'reference' ? tx('workflows:value.pick') : tx(`workflows:value.${node.source.type}`) },
+        valueRow(tx('workflows:content.offset'), node.offset),
+        { label: tx('workflows:content.limit'), value: String(node.limit) },
+      ];
+    }
     case 'list': return [valueRow(tx('workflows:data.input'),node.input)];
     case 'classifier': return [valueRow(tx('workflows:data.input'),node.input)];
     case 'aggregate': return (node.grouped?node.groups:node.groups.slice(0,1)).map(group => ({label:node.grouped?group.name:/* i18n-raw: native output identifier */ 'output',value:group.variables.map(path => path.join(' / ')).join(', ')}));

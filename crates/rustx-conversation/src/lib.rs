@@ -304,6 +304,44 @@ impl ConversationState {
         )
     }
 
+    /// Rebuild the active canonical index without materializing a second
+    /// copy of the selected history. Derived occurrences stay outside the Ledger.
+    pub fn from_projected_head(
+        messages: rustx_types::model::selected_input::SelectedModelInput,
+        revision: SurfaceRevision,
+        compaction_generation: u64,
+    ) -> Result<Self, String> {
+        let input = Arc::new(messages);
+        let mut ledger = MessageLedger::new();
+        let mut selected = selection::CanonicalSelection::default();
+        for (index, message) in input.try_shared_iter().enumerate() {
+            let message = message.map_err(|e| e.to_string())?;
+            let Some(body) = message.as_canonical() else {
+                continue;
+            };
+            if let Some(prior) = ledger.record(body.id()) {
+                if prior.lease().map_err(|e| e.to_string())? != message {
+                    return Err(LedgerError::DuplicateMessageId(body.id().clone()).to_string());
+                }
+                continue;
+            }
+            let record = bodies::CanonicalRecord::Projected {
+                input: input.clone(),
+                index,
+            };
+            ledger.append_record(body.id().clone(), record.clone());
+            selected.append_record(record, body);
+        }
+        Ok(Self {
+            ledger,
+            surface: ConversationSurface::from_current_head(
+                selected,
+                revision,
+                compaction_generation,
+            ),
+        })
+    }
+
     pub fn from_shared_durable_head(
         messages: impl IntoIterator<Item = Arc<rustx_types::model::input::ModelInputMessage>>,
         active_ids: Vec<MessageId>,
