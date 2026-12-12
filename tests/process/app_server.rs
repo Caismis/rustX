@@ -204,9 +204,10 @@ async fn app_server_stdio_real_process_shared_conformance() {
         let f = Fixture::new().await;
         let mut child = f.command("stdio").spawn().unwrap();
         let driver = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        let [first, second] = f.sessions;
         Box::pin(app_server_conformance::representative_scenario(
             &driver,
-            f.sessions.clone(),
+            [second, first],
         ))
         .await;
         driver.close().await;

@@ -262,40 +262,50 @@ pub async fn representative_scenario(
         );
     }
 
-    // Reconciliation is native, scope identified and does not fabricate a
-    // resource generation for unchanged inputs.
-    for (sequence, target) in [(3, &a), (4, &b)] {
-        let result = call(
-            driver,
-            sequence,
-            Method::ConfigurationReconcile {
-                target: rustx::local_runtime::configuration::settings::SourceTarget::User,
-            },
-        )
-        .await;
-        assert!(matches!(result, MethodResult::ConfigurationReceipt { .. }));
-        loop {
-            let notification = driver.next_notification().await;
-            if let NotificationMethod::ConfigurationChanged { application } =
-                notification.notification
-                && application.scope == target.session_id.to_string()
-            {
-                let application = application
-                    .inline
-                    .as_deref()
-                    .expect("bounded fixture application");
-                if application.units.values().all(|unit| {
-                    !matches!(
-                        unit,
-                        rustx::local_runtime::configuration::application::UnitApplication::Preparing
-                            | rustx::local_runtime::configuration::application::UnitApplication::Ready
-                    )
-                }) {
-                    break;
-                }
+    let receipt = call(
+        driver,
+        3,
+        Method::ConfigurationReconcile {
+            target: rustx::local_runtime::configuration::settings::SourceTarget::User,
+        },
+    )
+    .await;
+    assert!(matches!(receipt, MethodResult::ConfigurationReceipt { .. }));
+
+    let mut pending_scopes =
+        std::collections::HashSet::from([a.session_id.to_string(), b.session_id.to_string()]);
+    while !pending_scopes.is_empty() {
+        let notification = driver.next_notification().await;
+        if let NotificationMethod::ConfigurationChanged {
+            application: descriptor,
+        } = notification.notification
+            && pending_scopes.contains(&descriptor.scope)
+        {
+            let application = descriptor
+                .inline
+                .as_deref()
+                .expect("bounded fixture application");
+            if application.units.values().all(|unit| {
+                !matches!(
+                    unit,
+                    rustx::local_runtime::configuration::application::UnitApplication::Preparing
+                        | rustx::local_runtime::configuration::application::UnitApplication::Ready
+                )
+            }) {
+                pending_scopes.remove(&descriptor.scope);
             }
         }
     }
+
+    let result = call(
+        driver,
+        4,
+        Method::ConfigurationReconcile {
+            target: rustx::local_runtime::configuration::settings::SourceTarget::User,
+        },
+    )
+    .await;
+    assert_eq!(result, receipt);
 
     assert!(matches!(
         call(driver, 7, Method::SessionDetach { target: a.clone() }).await,
