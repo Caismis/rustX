@@ -11,17 +11,16 @@ import type { ForegroundToolExecution } from '../../../../protocol/app-server/v8
 import { codeModeReader, readToolOccurrence, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';
+import type { ToolDisclosureChoice } from './Tool';
 
 export function CodeModeTool({ tool: projected, disclosure }: {
   tool: ForegroundToolExecution;
-  disclosure?: { open: boolean; toggle: () => void };
+  disclosure?: { choice: ToolDisclosureChoice | undefined; toggle: () => void; openOnFailure: () => void };
 }) {
   const tx = useTranslation(), source = useObservationSource();
-  const [localOpen, setOpen] = useState(false);
-  const [choice, setChoice] = useState<'undecided' | 'automatic' | 'manual'>('undecided');
-  const selectedOpen = disclosure?.open ?? localOpen;
-  const open = selectedOpen || choice === 'automatic';
-  const toggleDisclosure = disclosure?.toggle ?? (() => setOpen(value => !value));
+  const [localChoice, setLocalChoice] = useState<ToolDisclosureChoice>();
+  const choice = disclosure?.choice ?? localChoice;
+  const open = choice === 'open' || choice === 'automatic';
   const ready = source !== undefined && source.owned() && projected.assembly_complete;
   const revision = ready ? source.cut()?.source_cut?.read.journal
     ?? ('historyCut' in source ? source.historyCut?.read.journal : undefined) : undefined;
@@ -48,20 +47,25 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const control = run.value?.control ?? tool.code_mode?.control_failure;
   const total = run.value?.total ?? tool.code_mode?.total;
   const failed = control != null || view.state === 'failure' || view.state === 'uncertain';
-  const input = useToolInput(projected, { initiallyExpanded: selectedOpen, automaticallyExpanded: choice === 'automatic' });
+  const input = useToolInput(projected, { initiallyExpanded: choice === 'open', automaticallyExpanded: choice === 'automatic' });
   const inspect = useToolInspection(input.tool);
-  // Remember the first failure even if a later observation replaces it.
-  if (failed && choice === 'undecided') setChoice(selectedOpen ? 'manual' : 'automatic');
+  if (failed && choice === undefined) setLocalChoice('automatic');
+  // Use the provisional choice for reads, then remember it when the open body mounts.
+  const commitAutomatic = disclosure && disclosure.choice === undefined && choice === 'automatic' ? (body: HTMLDivElement | null) => {
+    if (!body) return;
+    disclosure.openOnFailure();
+    setLocalChoice(undefined);
+  } : undefined;
   const code = codeModeSource(input.tool.state.arguments || tool.state.arguments);
   const status = control ? tx('tools:code-mode.control-failed') : tx(`common:state.${view.state}`);
   const summary = [status, total == null ? undefined : tx('tools:code-mode.count', { count: total }),
     result?.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: result.duration_ms })].filter(Boolean).join(' · ');
   return <ToolCard inspect={inspect} disclosure={{ open, toggle: () => {
     if (!open || choice === 'automatic') input.expand();
-    setChoice('manual');
-    if (choice !== 'automatic' || selectedOpen) toggleDisclosure();
+    if (disclosure) disclosure.toggle();
+    else setLocalChoice(open ? 'closed' : 'open');
   } }} tool={{ ...view, variant: 'code', title: tx('tools:code-mode.title'), summary, state: control ? 'failure' : view.state,
-    artifacts: result ? <ToolArtifacts result={result}/> : undefined }} body={<div className="flex flex-col gap-3">
+    artifacts: result ? <ToolArtifacts result={result}/> : undefined }} body={<div ref={commitAutomatic} className="flex flex-col gap-3">
       {input.pending ? <p role="status">{tx('common:activity.loading')}</p> : input.error ? <p role="alert">{input.error} <button type="button" onClick={input.retry}>{tx('agent:message.retry-tool')}</button></p>
         : typeof code === 'string' ? <CodeBlock code={code} lang="javascript" copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>
           : <p>{tx('tools:code-mode.source-unavailable')}</p>}

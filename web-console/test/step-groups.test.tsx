@@ -118,6 +118,36 @@ it('keeps an expanded live ToolCard open when its second message merges into an 
   expect(document.activeElement).toBe(focused);
 });
 
+it.each([false, true])('preserves Code Mode disclosure when a previous page reparents the row (manually collapsed: %s)', collapsed => {
+  const process = owner('running');
+  const callId = 'program-call';
+  const block = call(callId, 'code_mode');
+  const tool: ForegroundToolExecution = {
+    occurrence: { locator: { type: 'by_message_id', message_id: 'program' }, block_index: 0 },
+    message_id: 'program', block_index: 0, call_id: callId, tool_id: 'tool-code_mode', name: 'code_mode',
+    assembly_complete: true, committed_result_deferred: false,
+    state: { type: 'running', arguments: JSON.stringify({ code: 'throw Error("program-error")' }) },
+  };
+  const entry = { ...assistant('program', process, [block]), cursor: '100', tool_calls: [tool] };
+  const failed = { ...entry, tool_calls: [{ ...tool, code_mode: { total: 0, children: [], control_failure: 'program-error' } }] };
+  const earlier = { ...assistant('first', process, [{ type: 'reasoning', text: 'Earlier reasoning' }]), cursor: '99' };
+  const state = { ...snapshot(), conversation_id: 'c' };
+  const draw = (...entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...state, transcript: { entries } }}/>;
+  const ui = render(draw(entry));
+  const header = () => screen.getByRole('button', { name: /Code Mode/ });
+  expect(header().getAttribute('aria-expanded')).toBe('false');
+  ui.rerender(draw(failed));
+  expect(header().getAttribute('aria-expanded')).toBe('true');
+  if (collapsed) fireEvent.click(header());
+  expect(header().getAttribute('aria-expanded')).toBe(String(!collapsed));
+  const before = header();
+  // A later projection can omit the control observation. A manual collapse must
+  // also survive when the failure remains present and could otherwise reopen it.
+  ui.rerender(draw(earlier, collapsed ? failed : entry));
+  expect(before.isConnected).toBe(false);
+  expect(header().getAttribute('aria-expanded')).toBe(String(!collapsed));
+});
+
 it('keeps Tool disclosure and focus through revoked and renewed attachment admission, and isolates a new authority', async () => {
   act(() => conversationPreferences().update({ transcriptMode: 'standard' }));
   const server = new Server(); await server.attached('A');

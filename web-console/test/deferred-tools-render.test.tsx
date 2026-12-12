@@ -69,7 +69,7 @@ it('a remounted expanded Tool rehydrates its deferred arguments without another 
       if (request.method !== 'conversation/checkpointPage') throw Error('Tool occurrence');
       return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, cursor: cut.revision, total: '1', items: [{ offset: '0', identity: 'tool', value: { ...tool, state: { type: 'running', arguments: "{\"arguments\":{\"path\":\"deferred.txt\"}}" } } as never, deferred: false, content: [] }], collections: [], next_offset: null } };
     });
-    const ui = render(<ToolDisclosureContext.Provider value={{ scope: 'native-conversation', open: () => true, toggle: () => {} }}><JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => cut, owned: () => true }}><Tool tool={tool} messageId="m"/></JournalSourceProvider></ToolDisclosureContext.Provider>);
+    const ui = render(<ToolDisclosureContext.Provider value={{ scope: 'native-conversation', choice: () => 'open', toggle: () => {}, openOnFailure: () => {} }}><JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => cut, owned: () => true }}><Tool tool={tool} messageId="m"/></JournalSourceProvider></ToolDisclosureContext.Provider>);
     await ui.findByText('deferred.txt');
     await waitFor(() => expect(ui.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('true'));
     expect(server.requests.filter(row => row.request.method === 'conversation/checkpointPage')).toHaveLength(1);

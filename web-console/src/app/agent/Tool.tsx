@@ -20,16 +20,23 @@ import { createContext, useContext, type ContextType } from 'react';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { CodeModeTool } from './CodeModeTool';
+export type ToolDisclosureChoice = 'open' | 'closed' | 'automatic';
+
 /** One conversation presentation owns disclosure across process-group reparenting. */
-export const ToolDisclosureContext = createContext<{ scope: string; open: (key: string) => boolean; toggle: (key: string) => void } | undefined>(undefined);
+export const ToolDisclosureContext = createContext<{
+  scope: string;
+  choice: (key: string) => ToolDisclosureChoice | undefined;
+  toggle: (key: string) => void;
+  openOnFailure: (key: string) => void;
+} | undefined>(undefined);
 export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecution; messageId?: string }) {
   const disclosure = useContext(ToolDisclosureContext), locator = original.occurrence.locator;
   const message = messageId ?? original.message_id ?? (locator.type === 'by_message_id' ? locator.message_id : undefined);
   const key = JSON.stringify([disclosure?.scope, message === undefined ? ['locator', canonicalLocatorKey(locator)] : ['message', message], original.block_index]);
-  const open = disclosure?.open(key) ?? false;
+  const choice = disclosure?.choice(key);
   if (original.tool_id === CODE_MODE_TOOL_ID) return <CodeModeTool tool={original}
-    disclosure={disclosure && { open, toggle: () => disclosure.toggle(key) }}/>;
-  return <OtherTool original={original} open={open} disclosure={disclosure} disclosureKey={key}/>;
+    disclosure={disclosure && { choice, toggle: () => disclosure.toggle(key), openOnFailure: () => disclosure.openOnFailure(key) }}/>;
+  return <OtherTool original={original} open={choice === 'open'} disclosure={disclosure} disclosureKey={key}/>;
 }
 
 function OtherTool({ original, open, disclosure, disclosureKey: key }: {
