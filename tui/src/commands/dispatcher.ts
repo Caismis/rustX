@@ -351,12 +351,12 @@ export class CommandDispatcher {
           return inspect("Agent Status", renderStatus(state));
         case "/context": {
           const [action = "history", value] = argument.trim().split(/\s+/);
-          if (action === 'input' && argument.trim().split(/\s+/).length <= 2) return { kind: 'request_input', time: value };
+          if (/^input(?:\s+history)?$/.test(argument.trim())) return { kind: 'request_input', history: value === 'history' };
           if (action === "history") {
             const page = await session.projections(value ?? "0");
             return inspect("Historical model projections", page.records.map(head => `${head.activation_id} · ${head.checkpoint_id} · base ${head.base_frontier} · activation Ledger ${head.activation_ledger} · ${head.destination_installation == null ? "local" : "inherited"} from ${head.origin.conversation_id}/${head.origin.activation}\n${head.summary_preview?.text ?? ""}`).join("\n\n") + (page.next_activation ? `\n\n/context history ${page.next_activation}` : ""));
           }
-          return usage("/context input [time] | history [activation]");
+          return usage("/context input [history] | history [activation]");
         }
         case "/compact":
           return await this.#compact(session, argument);

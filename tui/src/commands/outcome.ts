@@ -11,7 +11,7 @@ import type { SessionTransition } from "../app-server/host.ts";
 export type CommandOutcome =
   | { kind: "none" }
   | { kind: "inspect"; title: string; body: string }
-  | { kind: 'request_input'; time?: string }
+  | { kind: 'request_input'; history: boolean }
   | { kind: "plugins" }
   | { kind: "inspect_agent"; agentId: string }
   | { kind: "transient"; level: "info" | "error"; text: string }

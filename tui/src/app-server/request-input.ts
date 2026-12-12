@@ -14,7 +14,7 @@ export interface InputSelection {
   retained: ReadonlySet<string>;
 }
 
-export function requestTime(record: TraceRecord) { return record.timing.started_at.split('T')[1]?.replace(/Z$/, '') ?? record.timing.started_at; }
+function requestTime(record: TraceRecord) { return record.timing.started_at.split('T')[1]?.replace(/Z$/, '') ?? record.timing.started_at; }
 
 export async function requestChoices(port: SessionReadPort, before?: string) {
   const target = port.target();
@@ -30,7 +30,12 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
     const prior = page.records.slice(0, index);
     const owner = record.location.attempt_id;
     const turn = owner && prior.find(row => row.kind === 'attempt' && row.location.attempt_id === owner);
-    const title = [turn && `Turn ${requestTime(turn).slice(0, 8)}`, record.location.step_id && `Step ${record.location.step_id}`, record.timing.started_at.replace('T', ' ').slice(0, 19), record.request.retry_number > 0 && `Retry ${record.request.retry_number}`].filter(Boolean).join(' · ');
+    const title = [
+      turn && `Turn ${requestTime(turn).slice(0, 8)}`,
+      record.location.step_id && `Step ${record.location.step_id}`,
+      record.timing.started_at.replace('T', ' ').replace(/Z$/, ''),
+      record.request.retry_number > 0 && `Retry ${record.request.retry_number}`,
+    ].filter(Boolean).join(' · ');
     const retained = new Set<string>();
     for (const row of prior) {
       if (row.request?.accepted_message_locator) retained.add(canonicalLocatorKey(row.request.accepted_message_locator));

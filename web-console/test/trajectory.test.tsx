@@ -489,6 +489,19 @@ it.each(['ready', 'superseded', 'no_effect'] as const)('compaction Inspector pre
   expect(status?.textContent).toBe(recordLabel(translator('en'), record));
 });
 
+it('opens a background failure without a waiting Turn or a search', () => {
+  const record = traceRecord(21, { kind: 'compaction', request: null, state: 'failed', has_detail: false,
+    compaction: { mode: 'proactive', outcome: 'failed', status: {
+      operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null,
+      phase: 'failed', accepted_fragments: 1, diagnostic: null,
+    } } });
+  show(cacheOf([record]));
+  const entry = row('RecordRow', record.id);
+  expect(entry).not.toBeNull();
+  fireEvent.click(entry!);
+  expect(within(screen.getByRole('tabpanel')).getByText('Status').nextElementSibling?.textContent).toBe(recordLabel(translator('en'), record));
+});
+
 it.each(['interrupted', 'failed', 'cancelled'] as const)('does not label a %s Summary as ready', state => {
   const record = traceRecord(21, { kind: 'compaction', request: null, state,
     compaction: { mode: 'proactive', outcome: state === 'interrupted' ? null : state, status: {

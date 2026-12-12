@@ -466,7 +466,7 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
   const ledgerItems = searching ? items : items.filter(item => {
     if (item.type !== 'RecordRow' || !item.record.compaction) return true;
     const { mode, status, outcome } = item.record.compaction;
-    if (mode === 'manual') return true;
+    if (mode === 'manual' || outcome === 'failed' || item.record.state === 'failed' || item.record.state === 'interrupted') return true;
     if (mode === 'proactive' && !status?.waiting_attempt_id) return false;
     return item.record.state !== 'completed' || outcome !== 'committed';
   });

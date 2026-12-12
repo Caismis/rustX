@@ -38,6 +38,32 @@ it('seats adoption at the owning request and leaves readiness and unconfirmed re
   assert.deepEqual(inputBoundaries(rows.slice(0, 4)), []);
 });
 
+it('selects same-second requests by Trace identity across pages without requests', async t => {
+  const h = await harness();
+  t.after(() => h.client.close());
+  const view = new RequestInputView(h.session, () => {}, () => view.retire());
+  const screen = () => view.render(100).map(plainText).join('\n');
+  const answer = async (index: number, records: TraceRecord[], next_cursor?: string) => {
+    const read = await nextRequest(h, 'session/trace', index);
+    assert.equal(paramsOf(read, 'session/trace').before, index ? String(10 - index) : undefined);
+    h.transport.respond(read.id, { type: 'trace', refreshed: 0, page: { read_cut: cut, records, next_cursor } });
+    await setImmediate();
+  };
+  const outcome = await h.dispatcher.submit('/context input history');
+  assert.deepEqual(outcome, { kind: 'request_input', history: true });
+  view.start(true);
+  await answer(0, [record(10, 'request', { ...initial, request_id: 'other' })], '9');
+  assert.match(screen(), /Older requests/);
+  view.handleInput('\x1b[B'); view.handleInput('\r');
+  await answer(1, [record(9, 'tool')], '8');
+  await answer(2, [record(7, 'request', initial), record(8, 'request', { ...initial, request_id: 'another', compaction_adoption: { checkpoint_id: 'cp', summary_ordinal: 0 } })]);
+  assert.match(screen(), /Using compacted context/);
+  assert.equal(h.transport.log.count('conversation/checkpointPage'), 0);
+  view.handleInput('\x1b[B'); view.handleInput('\r');
+  const messages = await nextRequest(h, 'conversation/checkpointPage');
+  assert.equal(paramsOf(messages, 'conversation/checkpointPage').domain, 'trace.records.7.detail.request.messages');
+});
+
 it('keeps duplicate input ordinals and roles in order, fetches missing pages on demand and offers a retry for a broken continuation', async t => {
   const h = await harness();
   t.after(() => h.client.close());

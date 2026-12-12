@@ -1151,8 +1151,7 @@ export class RustxTuiApp {
         });
         this.#showPopup(view, { width: '95%', heightPercent: 80 }, () => { view.retire(); this.#requestInput = undefined; });
         this.#requestInput = view;
-        const boundaryIds = outcome.time ? new Set(this.#inputBoundaries.filter(row => row.time === outcome.time).map(row => row.id)) : undefined;
-        view.start(boundaryIds);
+        view.start(outcome.history);
         return;
       }
       case "inspect":

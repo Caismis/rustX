@@ -62,21 +62,24 @@ export class RequestInputView implements PopupContent, Focusable {
     this.#close = close;
   }
 
-  start(boundaryIds?: ReadonlySet<string>) {
-    if (boundaryIds?.size === 0) { this.#text('Request input', 'This request is unavailable.'); return; }
+  start(history = false) {
     this.#load(async current => {
-      let before: string | undefined;
-      do {
-        const page = await this.#session.requestChoices(before);
-        if (!current()) return;
-        this.#choicePage ??= page;
-        if (boundaryIds && boundaryIds.size > 1) { this.#history(page, boundaryIds); return; }
-        const choice = boundaryIds ? page.choices.find(row => boundaryIds.has(row.record.id)) : page.choices[0];
-        if (choice) { this.#open(choice); return; }
-        before = page.before;
-      } while (before);
-      this.#text('Request input', boundaryIds ? 'This request is unavailable.' : 'No model requests yet.');
+      const page = await this.#requests(current);
+      if (!page) return;
+      this.#choicePage = page;
+      if (!page.choices.length) this.#text('Request input', 'No model requests yet.');
+      else if (history) this.#history(page);
+      else this.#open(page.choices[0]!);
     });
+  }
+
+  async #requests(current: () => boolean, before?: string) {
+    for (;;) {
+      const page = await this.#session.requestChoices(before);
+      if (!current()) return;
+      if (page.choices.length || !page.before) return page;
+      before = page.before;
+    }
   }
 
   retire() { this.#closed = true; }
@@ -140,12 +143,14 @@ export class RequestInputView implements PopupContent, Focusable {
       ]);
     });
   }
-  #history(page: ChoicePage, ids?: ReadonlySet<string>) {
-    const choices = ids ? page.choices.filter(choice => ids.has(choice.record.id)) : page.choices;
-    const rows = choices.map(choice => ({ label: choice.cut ? choice.title : `${choice.title} · Unavailable`, open: () => this.#open(choice) }));
+  #history(page: ChoicePage) {
+    const rows = page.choices.map(choice => ({
+      label: [choice.request.compaction_adoption && 'Using compacted context', choice.title, !choice.cut && 'Unavailable'].filter(Boolean).join(' · '),
+      open: () => this.#open(choice),
+    }));
     if (page.before) rows.push({ label: 'Older requests', open: () => this.#load(async current => {
-      const older = await this.#session.requestChoices(page.before);
-      if (current()) this.#history(older, ids);
+      const older = await this.#requests(current, page.before);
+      if (older) this.#history(older);
     }) });
     if (rows.length) this.#menu('Choose request', rows);
     else this.#text('Choose request', 'No earlier requests.');

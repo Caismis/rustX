@@ -173,7 +173,7 @@ export function renderTranscript(
   }).map(head => ({ kind: 'compaction', background: 'compaction', key: `compaction:${compactionKey(head)}`, head,
     receipt: state.context.latest_compaction, expanded: preferences.expandedCompactions.has(compactionKey(head)) }));
   const addBoundaries = (index: number) => {
-    for (const row of seats.get(index) ?? []) blocks.push({ kind: 'text', key: `request-input:${row.id}`, text: role.compactionText(`${row.label} · /context input ${row.time}`) });
+    for (const row of seats.get(index) ?? []) blocks.push({ kind: 'text', key: `request-input:${row.id}`, text: role.compactionText(`${row.label} · /context input history`) });
   };
   let nextMarker = 0;
   for (const [index, entry] of state.transcript.entries()) {

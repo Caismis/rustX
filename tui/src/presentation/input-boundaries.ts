@@ -1,12 +1,10 @@
 import type { TraceRecord } from '../../../protocol/app-server/v88.ts';
-import { requestTime } from '../app-server/request-input.ts';
 import type { TranscriptEntry } from './state.ts';
 
 export interface InputBoundary {
   id: string;
   label: string;
   checkpoint?: string;
-  time: string;
   response?: string;
   previous?: string;
   next?: string;
@@ -29,7 +27,7 @@ export function inputBoundaries(records: readonly TraceRecord[]): InputBoundary[
     const label = request.compaction_adoption ? 'Using compacted context'
       : relation.action === 'independent' && (relation.reason === 'header_changed' || relation.reason === 'input_shortened') ? 'Context updated' : undefined;
     if (!label) continue;
-    const row = { id: record.id, label, checkpoint: request.compaction_adoption?.checkpoint_id, time: requestTime(record).slice(0, 8), owner: record.location.attempt_id ?? undefined, response: request.assistant_message_id ?? undefined, previous };
+    const row = { id: record.id, label, checkpoint: request.compaction_adoption?.checkpoint_id, owner: record.location.attempt_id ?? undefined, response: request.assistant_message_id ?? undefined, previous };
     rows.push(row);
     waiting.push(row);
   }
