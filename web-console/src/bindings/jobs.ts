@@ -1,4 +1,4 @@
-import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v88';
+import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v89';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
 import { isJsonNumber } from '../presentation/primitives/json';

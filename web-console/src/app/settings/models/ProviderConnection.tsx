@@ -1,7 +1,7 @@
 import { SettingsNotice } from '../SettingsFeedback';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
-import type { ProviderView, ProviderWrite, SourceScope } from '../../../../../protocol/app-server/v88';
+import type { ProviderView, ProviderWrite, SourceScope } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

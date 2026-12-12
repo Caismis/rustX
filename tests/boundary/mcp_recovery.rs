@@ -117,7 +117,7 @@ async fn recovery_capability(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },
@@ -1452,6 +1452,24 @@ async fn drain_closes_every_connection_generation_and_refuses_reconnection() {
 // Last-known-good capability publication
 // ---------------------------------------------------------------------------
 
+const INITIAL_RECOVERY_TOOLS: [&str; 6] = [
+    recovery::TOOL_ANNOUNCE,
+    recovery::TOOL_ECHO,
+    recovery::TOOL_HANG,
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+];
+const EXPANDED_RECOVERY_TOOLS: [&str; 7] = [
+    INITIAL_RECOVERY_TOOLS[0],
+    INITIAL_RECOVERY_TOOLS[1],
+    recovery::TOOL_EXTRA,
+    INITIAL_RECOVERY_TOOLS[2],
+    INITIAL_RECOVERY_TOOLS[3],
+    INITIAL_RECOVERY_TOOLS[4],
+    INITIAL_RECOVERY_TOOLS[5],
+];
+
 /// Issue #205 regression 11: a capability refresh that cannot produce a
 /// complete validated generation keeps the last-known-good generation
 /// authoritative, and never publishes an empty or partial catalog.
@@ -1490,12 +1508,7 @@ async fn a_failed_capability_refresh_keeps_the_last_known_good_generation() {
     .await;
     let published = capability.definition_names();
     assert_eq!(
-        published,
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ],
+        published, INITIAL_RECOVERY_TOOLS,
         "G1 is the validated last-known-good catalog"
     );
     let before = capability.coordinator.current_snapshot();
@@ -1561,14 +1574,7 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
     )
     .await;
     let before = capability.coordinator.current_snapshot();
-    assert_eq!(
-        capability.definition_names(),
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ]
-    );
+    assert_eq!(capability.definition_names(), INITIAL_RECOVERY_TOOLS);
 
     let candidate = capability
         .coordinator
@@ -1579,11 +1585,7 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
     // is still exactly G1: preparation never mutates published knowledge.
     assert_eq!(
         capability.definition_names(),
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ],
+        INITIAL_RECOVERY_TOOLS,
         "a prepared candidate is not authoritative until it commits"
     );
     capability
@@ -1593,12 +1595,7 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
 
     assert_eq!(
         capability.definition_names(),
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_EXTRA.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ],
+        EXPANDED_RECOVERY_TOOLS,
         "the new generation is published whole"
     );
     assert!(
@@ -1614,11 +1611,7 @@ async fn a_successful_refresh_atomically_replaces_the_previous_generation() {
             .into_iter()
             .map(|definition| definition.name)
             .collect::<Vec<_>>(),
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ],
+        INITIAL_RECOVERY_TOOLS,
         "the previously pinned snapshot is an immutable value"
     );
     drop(capability);
@@ -1652,12 +1645,7 @@ async fn tool_admission_never_observes_a_candidate_under_construction() {
         },
     )
     .await;
-    let authoritative = vec![
-        recovery::TOOL_ANNOUNCE.to_owned(),
-        recovery::TOOL_ECHO.to_owned(),
-        recovery::TOOL_HANG.to_owned(),
-    ];
-    assert_eq!(capability.definition_names(), authoritative);
+    assert_eq!(capability.definition_names(), INITIAL_RECOVERY_TOOLS);
 
     let pause = Arc::new(rustx::tools::mcp::test_sync::ConnectOwnershipPause::default());
     capability
@@ -1677,7 +1665,7 @@ async fn tool_admission_never_observes_a_candidate_under_construction() {
         .map(|definition| definition.name)
         .collect();
     assert_eq!(
-        observed, authoritative,
+        observed, INITIAL_RECOVERY_TOOLS,
         "an admitted attempt resolves against the complete authoritative \
          generation while a candidate is under construction"
     );
@@ -1694,12 +1682,7 @@ async fn tool_admission_never_observes_a_candidate_under_construction() {
         .expect("the complete candidate commits");
     assert_eq!(
         capability.definition_names(),
-        vec![
-            recovery::TOOL_ANNOUNCE.to_owned(),
-            recovery::TOOL_ECHO.to_owned(),
-            recovery::TOOL_EXTRA.to_owned(),
-            recovery::TOOL_HANG.to_owned(),
-        ],
+        EXPANDED_RECOVERY_TOOLS,
         "only the completed candidate becomes authoritative"
     );
     drop(capability);
@@ -1925,7 +1908,7 @@ async fn http_capability(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },
@@ -2275,7 +2258,7 @@ fn reload_inputs(
                         .builtin,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourceToolSelection::All,
+                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 },

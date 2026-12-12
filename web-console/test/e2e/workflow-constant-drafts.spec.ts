@@ -66,7 +66,7 @@ for (const kind of ['object', 'literal'] as const) test(`catalog JSON payloads u
     mkdirSync(directory, { recursive: true });
     const file = join(directory, 'json_payload.yaml');
     const url = await fixture.serveMcpCatalog(payloadCatalog);
-    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.json_fixture]\nurl = "${url}"\n`);
+    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.json_fixture]\ntype = "http"\nurl = "${url}"\n`);
     writeFileSync(file, JSON.stringify({ description: 'Catalog payload projection', block: {
       input: { type: 'object', properties: {}, additionalProperties: false },
       nodes: { start: { type: 'start' }, payload: { type: 'tool', selector: { origin: 'source', source_id: 'json_fixture', name: 'accept_payload' },
@@ -82,6 +82,7 @@ for (const kind of ['object', 'literal'] as const) test(`catalog JSON payloads u
     const tool = page.getByRole('region', { name: 'Workflow canvas' }).getByLabel('Tool node payload', { exact: true });
     await tool.focus(); await tool.press('Enter');
     const panel = page.getByRole('complementary', { name: 'Inspector' });
+    await panel.getByRole('button', { name: 'Load tool catalog', exact: true }).click();
     const code = panel.getByText('metadata', { exact: true }).locator('../..').getByRole('textbox', { name: 'JSON', exact: true });
     const replace = async (value: unknown) => {
       await code.press('ControlOrMeta+a'); await page.keyboard.insertText(JSON.stringify(value, null, 2));
@@ -112,7 +113,7 @@ test('a resolved catalog preserves constructed object and array parameters with 
     const metadata = { type: 'object', fields: { x: ref, values: { type: 'array', items: [ref] } } };
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const url = await fixture.serveMcpCatalog(payloadCatalog);
-    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.json_fixture]\nurl = "${url}"\n`);
+    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.json_fixture]\ntype = "http"\nurl = "${url}"\n`);
     const file = join(directory, 'constructed_params.yaml');
     writeFileSync(file, JSON.stringify({ description: 'Constructed Tool parameters', block: {
       input: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
@@ -128,6 +129,7 @@ test('a resolved catalog preserves constructed object and array parameters with 
     const tool = page.getByRole('region', { name: 'Workflow canvas' }).getByLabel('Tool node payload', { exact: true });
     await tool.focus(); await tool.press('Enter');
     const panel = page.getByRole('complementary', { name: 'Inspector' });
+    await panel.getByRole('button', { name: 'Load tool catalog', exact: true }).click();
     await expect(panel.getByRole('region', { name: 'Input variables', exact: true })).toBeVisible();
     const parameter = panel.getByRole('group', { name: 'metadata', exact: true });
     await expect(parameter.getByRole('radio', { name: 'Object', exact: true, checked: true })).toHaveAttribute('aria-checked', 'true');

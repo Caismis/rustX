@@ -4,9 +4,9 @@ import { uploadOperationId } from '../../../../protocol/app-server/upload';
 import { isOutcomeUncertain } from '../../client/errors';
 import { WorkspaceHostError } from '../../../shared/workspaces/host';
 import type { AppServerClient } from '../../client/app-server';
-import type { McpDraftTarget, SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v88';
+import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v89';
 
-export interface FirstDraft { preparation?: McpDraftTarget; submission?: ComposerSubmission; workspaceId: string; text: string; files: readonly File[]; attachmentIds?: readonly string[]; model?: SessionModelConfig }
+export interface FirstDraft { submission?: ComposerSubmission; workspaceId: string; workspaceAuthority?: string; text: string; files: readonly File[]; attachmentIds?: readonly string[]; model?: SessionModelConfig }
 export interface CreatedSession { id: string; node?: string; conversation: string; diagnostic?: string }
 export interface FirstSubmitPort {
   current(): boolean;

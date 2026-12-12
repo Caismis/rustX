@@ -14,6 +14,7 @@ pub use rustx_types::observation::structural_json;
 pub mod bounded;
 
 pub mod capture;
+pub mod code_mode;
 pub mod cut;
 pub mod delivery;
 pub mod failure;
@@ -321,6 +322,7 @@ pub struct NativeToolResultHeader {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeToolObservationHeader {
+    pub code_mode: Option<code_mode::CodeModeObservation>,
     pub name: String,
     pub arguments_json: Option<String>,
     pub committed_result: Option<NativeToolResultHeader>,

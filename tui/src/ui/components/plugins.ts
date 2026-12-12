@@ -1,5 +1,6 @@
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
-import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation } from '../../../../protocol/app-server/v88.ts';
+import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
+import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v89.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
@@ -210,38 +211,67 @@ export class PluginPanel implements PopupContent {
         const mode = inventory.page.skill_selection_mode;
         if (mode && item.selected != null && (!item.selected || mode === 'exact')) choices.push({ label: `${item.selected ? 'Clear' : 'Select'} Skill ${item.name}`, choose: () => this.#config({unit: 'plugin_skill_selected', name: item.name, selected: !item.selected}) });
       } else if (item.kind === 'mcp') {
-        for (const kind of ['all', 'none', 'inherit'] as const) choices.push({ label: `Tools ${kind} · ${item.id}`, choose: () => this.#config({unit: 'plugin_tool_selection', id: item.id, edit: {kind}}) });
+        const policy = item.selection;
+        if (item.selection_mode != null) {
+          const selection = policy?.selection ?? 'all';
+          for (const [exposure, label] of [['direct', 'Direct'], ['code_mode', 'Code Mode'], ['disabled', 'Disabled']] as const) {
+            if (exposure !== policy?.exposure) choices.push({ label: `Root Agent ${label} · ${item.id}`, choose: () => this.#config({
+              unit: 'source_tools', id: item.id, authored: { exposure, selection },
+            }) });
+          }
+          if (selection !== 'all') choices.push({ label: `All tools · ${item.id}`, choose: () => this.#config({
+            unit: 'source_tools', id: item.id, authored: { exposure: policy?.exposure ?? 'disabled', selection: 'all' },
+          }) });
+          if (policy) choices.push({ label: `${this.#scope === 'workspace' ? 'Use Global' : 'Remove'} Root Agent policy · ${item.id}`,
+            choose: () => this.#config({ unit: 'source_tools', id: item.id, authored: null }) });
+        }
         if (item.probe_revision && (item.runs_on !== 'execution_client' || this.#options.session)) choices.push({label: `Browse tool catalog · ${item.id}`, choose: () => { void this.#browse(item); }});
       } else {
         const server = inventory.components.find((component): component is Registration => component.kind === 'mcp' && component.id === item.id);
-        if (server?.selection_mode && (!item.selected || server.selection_mode !== 'all')) choices.push(this.#toolChoice(item.id, item.raw_tool, !item.selected));
+        if (server?.selection_mode != null) choices.push(this.#toolChoice(server, item.raw_tool));
       }
     }
     return choices;
   }
-  #toolChoice(id: string, raw_tool: string, selected: boolean): Choice {
-    return { label: `${selected ? 'Select' : 'Clear'} tool ${raw_tool} · ${id}`, choose: () => this.#config({unit: 'plugin_tool_selection', id, edit: {kind: 'tool', raw_tool, selected}}) };
+  #toolChoice(server: Registration, name: string): Choice {
+    const policy = server.selection;
+    const selection = policy?.selection;
+    const exact: readonly string[] = Array.isArray(selection) ? selection : [];
+    const selected = exact.includes(name);
+    const [first, ...rest] = selected ? exact.filter(item => item !== name) : [...exact, name];
+    const authored: SourcePolicyDocument = first ? { exposure: policy?.exposure ?? 'disabled', selection: [first, ...rest] }
+      : { exposure: 'disabled', selection: [name] };
+    return { label: `${selection === 'all' ? 'Keep only' : selected ? 'Clear' : 'Select'} tool ${name} · ${server.id}`,
+      choose: () => this.#config({ unit: 'source_tools', id: server.id, authored }) };
   }
-  async #browse(server: Registration) {
+  async #browse(server: Registration, refresh = false) {
     const target = this.#inventory!.page.target;
+    const owner = server.provenance.reference.source.scope;
     if (target.kind === 'session' || !server.probe_revision) return;
     const epoch = ++this.#epoch;
+    const current = () => this.#current(epoch);
     this.#catalog = [];
     this.#message = 'Reading tool catalog…';
     this.#show('catalog');
+    const reload = { label: 'Refresh tool catalog', choose: () => { void this.#browse(server, true); } };
     try {
-      const { result } = await this.#options.client.call('mcp/catalog', {
-        target: target.kind === 'workspace' ? {kind: 'workspace', directory: target.directory} : target,
-        execution_session: this.#options.session?.sessionId, id: server.id, expected_revision: server.probe_revision, kind: 'tools',
-      }, 'mcp_probe');
-      if (!this.#current(epoch)) return;
-      this.#message = `Catalog · ${result.outcome}`;
-      if (result.page && server.selection_mode) for (const tool of result.page.tools) {
-        if (server.selection_mode === 'all') this.#catalog.push({label: `${tool.name} · all tools selected`, choose: () => {}});
-        else this.#catalog.push(this.#toolChoice(server.id, tool.name, !(Array.isArray(server.selection) && server.selection.includes(tool.name))));
-      }
-    } catch (error) { if (this.#current(epoch)) await this.#load(compactDiagnostic(error)); }
-    if (this.#current(epoch)) this.#options.render();
+      const { sources: [source] } = await readToolCatalog({ toolCatalog: async (source, cursor, expected_scope, _signal, refresh) => {
+        const response = await this.#options.client.call('tools/catalog', {
+          target, execution_session: this.#options.session?.sessionId, source, cursor, expected_scope, refresh,
+        }, 'workflow_tool_catalog');
+        return response.catalog;
+      } }, server.id, owner, { owns: current, refresh });
+      if (!current()) return;
+      if (!source) throw new Error('Missing source in tool catalog');
+      this.#message = `Catalog · ${source.state}`;
+      this.#catalog = [reload, ...(source.state === 'listed' && server.selection_mode != null
+        ? source.tools.map(tool => this.#toolChoice(server, tool.name)) : [])];
+    } catch (error) {
+      if (!current()) return;
+      this.#message = compactDiagnostic(error);
+      this.#catalog = [reload];
+    }
+    if (current()) this.#options.render();
   }
 
   async #machine(machine: 'server' | 'client') {

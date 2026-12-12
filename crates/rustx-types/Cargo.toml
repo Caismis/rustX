@@ -43,7 +43,7 @@ thiserror = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 http = "1"
 httpdate = "1"
-rmcp = { git = "https://github.com/Caismis/rust-sdk.git", rev = "53f7aaef44d40d769ab1c274819019c6c457eead", default-features = false, features = ["client"], optional = true }
+rmcp = { workspace = true, features = ["client"], optional = true }
 
 imbl = { version = "7.0.0", features = ["serde"] }
 

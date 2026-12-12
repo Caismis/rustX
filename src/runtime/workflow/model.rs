@@ -1,6 +1,7 @@
 //! Attempt-bound direct Calls through the existing Auxiliary physical owner.
 use std::sync::{Arc, Mutex};
 
+use super::WorkflowExecutionContext;
 use crate::context::{ContextError, ContextErrorKind, TokenEstimator as _};
 use crate::events::types::RuntimeEvent;
 use crate::model::{
@@ -13,7 +14,6 @@ use crate::runtime::auxiliary::executor::{
 use crate::runtime::auxiliary::output::{AuxiliaryOutput, AuxiliaryOutputFormat};
 use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::{AuxiliaryCallId, RequestId};
-use crate::runtime::subagent::NativeExecutionContext;
 use crate::tools::types::ToolExecutionStatus;
 
 use super::{
@@ -173,13 +173,13 @@ impl Drop for CloseScope {
 /// paths. This generation never consults runtime-current configuration.
 pub(super) fn freeze_models(
     block: &super::WorkflowBlockProgram,
-    context: &NativeExecutionContext,
+    context: &WorkflowExecutionContext,
 ) -> Result<super::BTreeMap<Vec<String>, crate::model::ResolvedModelInvocation>, WorkflowRunError> {
     let mut frozen = super::BTreeMap::new();
     for (id, node) in &block.nodes {
         match node {
             super::WorkflowNodeProgram::Model(program) => {
-                if context.workflow_model.is_none() {
+                if context.agent.workflow_model.is_none() {
                     return Err(WorkflowRunError::InvocationAuthority(
                         "attempt has no Workflow Model capability".into(),
                     ));
@@ -187,11 +187,12 @@ pub(super) fn freeze_models(
                 let mut key = block.path.clone();
                 key.push(id.clone());
                 let invocation = context
+                    .agent
                     .resolve_workflow_model(&program.model)
                     .map_err(|_| {
                         WorkflowRunError::InvocationAuthority(format!(
                             "Model/Profile unavailable under resource generation {} at {}",
-                            context.resources().revision().get(),
+                            context.agent.resources().revision().get(),
                             key.join("/")
                         ))
                     })?;
@@ -235,13 +236,13 @@ impl WorkflowRuntime {
     pub(super) async fn invoke_model(
         &self,
         run: &WorkflowRun,
-        context: &NativeExecutionContext,
+        context: &WorkflowExecutionContext,
         node: &WorkflowNodeInstance,
         program: &WorkflowModelProgram,
         prompt: RenderedPrompt,
         cancellation: &ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
-        let capability = context.workflow_model.as_ref().ok_or_else(|| {
+        let capability = context.agent.workflow_model.as_ref().ok_or_else(|| {
             WorkflowRunError::InvocationAuthority("attempt has no Workflow Model capability".into())
         })?;
         let mut key = node.block.definition.blocks.clone();
@@ -412,18 +413,13 @@ impl WorkflowRuntime {
             .expect("native fingerprint"),
             invocation_fingerprint: crate::runtime::auxiliary::executor::invocation_fingerprint(
                 &request.invocation,
-                context.resources().revision().get(),
+                context.agent.resources().revision().get(),
             )
             .map_err(|error| context_failure(node, &error, cancellation))?,
             selected_message_ids: Vec::new(),
         };
         let consumer = Arc::new(ModelConsumer {
-            lease: Mutex::new(
-                context
-                    .native
-                    .as_ref()
-                    .map(|services| services.descendants.enter()),
-            ),
+            lease: Mutex::new(Some(context.native.descendants.enter())),
         });
         let completed = reservation
             .with_consumer(consumer)
@@ -432,8 +428,8 @@ impl WorkflowRuntime {
                 request,
                 provider_body_limit: Some(MAX_RENDERED_PROMPT_BYTES),
                 invocation,
-                timeout: context.execution_policy().model_timeout,
-                resource_revision: context.resources().revision().get(),
+                timeout: context.agent.execution_policy().model_timeout,
+                resource_revision: context.agent.resources().revision().get(),
                 dispatch_check: None,
                 title_source: None,
             })

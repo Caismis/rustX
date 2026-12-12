@@ -239,6 +239,9 @@ pub(crate) fn messages_selection(domain: &str) -> Option<u64> {
 }
 
 pub(crate) fn canonical_selection(domain: &str) -> bool {
+    if super::super::history_observation::code_mode_selection(domain).is_some() {
+        return true;
+    }
     domain
         .strip_prefix("messages.")
         .and_then(|tail| {

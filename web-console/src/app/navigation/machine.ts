@@ -2,14 +2,13 @@ import { actionError } from '../../bindings/action-error';
 import type { Message } from '../../locale/translation';
 import { assign, enqueueActions, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../client/app-server';
-import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v88';
+import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v89';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { RpcFailure } from '../../client/errors';
 import { CommandSession, type HistoricalSelection, type HistoryAction } from '../commands/native';
 import type { CommandRequest } from '../commands/CommandPanel';
 import type { SettingsNavigationActor, SettingsNavigationEvent } from '../settings/machines/navigation';
 import { firstSubmissions } from '../new-conversation/first-submit';
-import type { DraftPreparations } from '../new-conversation/preparation';
 import { responseRetry, responseRetryReady, userMessageRetry, type ResponseRetry } from '../agent/response-retry';
 import { forkLatestSession } from '../commands/fork-session';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
@@ -44,7 +43,7 @@ type Destination =
   | { kind: 'node'; sessionId: string; nodeId: string; conversationId: string; messageId?: string };
 interface Pending { recovery?: true; destination: Destination; route: ShellRoute; generation: number; authority: number | undefined }
 interface Prepared { warning?: string; notice?: Message; pending: Pending; route: ShellRoute; observation?: Observation; content?: UserInputBlock[]; replay?: ResponseRetry['replay'] }
-interface Input { drafts?: DraftPreparations; client: AppServerClient; settings: SettingsNavigationActor; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; workflows: WorkflowSurfaceActor; route?: ShellRoute }
+interface Input { client: AppServerClient; settings: SettingsNavigationActor; host: ProductHostWorkspaces; workspaces: WorkspaceAuthority; workflows: WorkflowSurfaceActor; route?: ShellRoute }
 type NavigationEvent = Extract<ShellNavigationEvent, { type: 'OPEN' | 'DRAFT' | 'HOME' | 'WORKFLOWS' | 'SCHEDULES' | 'SETTINGS' | 'RESOURCES' }>;
 interface WorkflowLeave { event: NavigationEvent }
 export interface ShellNavigationContext extends Omit<Input, 'route'> {
@@ -284,21 +283,7 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
  * still preserve their committed route until preparation completes. */
 export const shellNavigationMachine = setup({
   types: { context: {} as ShellNavigationContext, input: {} as Input, events: {} as ShellNavigationEvent, emitted: {} as { type: 'editor.notice'; notice: Message } },
-  actors: { drafts: fromCallback<ShellNavigationEvent, { owner?: DraftPreparations; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'home' | 'binding' | 'client'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input }) => {
-    const follow = () => {
-      const { home: route, binding, client } = input.parent.getSnapshot().context;
-      const submission = route.kind === 'session-draft' ? firstSubmissions(client).session(route.sessionId) : undefined;
-      if (submission?.draft.preparation && !['rejected', 'discarded'].includes(submission.phase)) {
-        // A creation ACK publishes durable identity before native validated
-        // transfer. FirstSubmissions retains this exact binding even if Settings
-        // or same-Session selection replaces disposable navigation interest.
-        // A Session route may retain a sealed selection, never start a new one.
-        input.owner?.follow(submission.binding);
-      } else input.owner?.follow(route.kind === 'new-conversation' ? String(binding) : undefined, route.kind === 'new-conversation' ? route.workspaceId : undefined);
-    };
-    const subscription = input.parent.subscribe(follow); follow();
-    return () => subscription.unsubscribe();
-  }), authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input, sendBack }) => {
+  actors: { authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input, sendBack }) => {
     const observe = () => {
       const native = input.client.getSnapshot(), owner = input.parent.getSnapshot().context;
       if (native.generation !== owner.generation || native.authorityRevision !== owner.authority) sendBack({ type: 'AUTHORITY', generation: native.generation, authority: native.authorityRevision });
@@ -500,7 +485,7 @@ export const shellNavigationMachine = setup({
   },
 }).createMachine({
   id: 'shellNavigation', initial: 'idle',
-  invoke: [{ id: 'nativeAuthority', src: 'authority', input: ({ context, self }) => ({ client: context.client, parent: self }) }, { id: 'draftOwnership', src: 'drafts', input: ({ context, self }) => ({ owner: context.drafts, parent: self }) }],
+  invoke: [{ id: 'nativeAuthority', src: 'authority', input: ({ context, self }) => ({ client: context.client, parent: self }) }],
   context: ({ input }) => ({ ...input, binding: 0, intentRevision: 0, control: {}, home: input.route && isHomeRoute(input.route) ? input.route : { kind: 'new-conversation' }, route: input.route ?? { kind: 'new-conversation' }, generation: input.client.getSnapshot().generation, authority: input.client.getSnapshot().authorityRevision }),
   // Adoption can precede the replay acknowledgement. Retire presentation on
   // either ordering without depending on a mounted Chat surface.

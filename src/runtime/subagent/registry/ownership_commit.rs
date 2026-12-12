@@ -431,6 +431,7 @@ impl SubagentRegistry {
                                         conversation_id: child_conversation_id.clone(),
                                         latest_activation: subagent_id.clone(),
                                         resuming: None,
+                                        code_catalogs: std::collections::BTreeMap::new(),
                                     });
                             }
                             let cancelled = committed_cancellation.or_else(|| {

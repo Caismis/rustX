@@ -1321,7 +1321,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v87 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v89 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
@@ -1828,7 +1828,7 @@ not skipped.
 | T17 | Session inject/restore, candidate failure, safe activation | 3 |
 | T18 | Bootstrap has no circular dependency; unknown config never fakes empty | 1/3 |
 | T19 | MCP declaration cache isolated by identity and invalidated | 3 |
-| T20 | Optional MCP init never blocks the first inference round | 3 |
+| T20 | Direct MCP requires complete declarations before inference. Optional sources follow their own admission rules | 3 |
 | T21 | MCP versions, MRTR/Tasks, resources, interaction, cancel intact | 2/3 |
 | T22 | Skills stay plain read/bash with real reachable assets | 3 |
 | T23 | Committed history/previews/artifacts readable without Client | 4 |

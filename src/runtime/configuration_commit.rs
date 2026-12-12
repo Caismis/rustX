@@ -373,16 +373,11 @@ impl AgentEntry {
         snapshot: &RuntimeResourceSnapshot,
         name: &crate::runtime::subagent::SubagentName,
     ) -> Option<Self> {
-        use crate::capabilities::selection::AgentToolSelection;
         let profile = snapshot.resolved_agent(name)?;
         let sources = profile
             .tool_selection
             .iter()
-            .filter_map(|selection| match selection {
-                AgentToolSelection::Builtin { .. } => None,
-                AgentToolSelection::Source { source_id, .. }
-                | AgentToolSelection::All { source_id } => Some(source_id.clone()),
-            })
+            .filter_map(|selection| selection.source().cloned())
             .chain(profile.resource_sources.iter().cloned());
         Some(Self::new(
             snapshot,

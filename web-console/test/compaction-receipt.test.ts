@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
-import type { RuntimeClientCompactionOperation, RuntimeClientCompactionView } from '../../protocol/app-server/v88';
+import type { RuntimeClientCompactionOperation, RuntimeClientCompactionView } from '../../protocol/app-server/v89';
 import { RpcFailure } from '../src/client/errors';
 import { compactionPresentation, ContextSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';

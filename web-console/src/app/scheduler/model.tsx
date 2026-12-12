@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation, ScheduleCommand, ScheduleCommandResult, ScheduledWorkflowRecovery, SessionSummary, ScheduleCatalogCursor } from '../../../../protocol/app-server/v88';
+import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation, ScheduleCommand, ScheduleCommandResult, ScheduledWorkflowRecovery, SessionSummary, ScheduleCatalogCursor } from '../../../../protocol/app-server/v89';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain, RpcFailure, RequestNotDispatched } from '../../client/errors';
 import { TaskEditor } from './editor';

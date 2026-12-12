@@ -490,12 +490,10 @@ def stage_binary_beside(source: Path, dest_dir: Path) -> None:
         raise PreparationError(f"checksum mismatch after staging `{dest}` from `{source}`")
 
 
-# Packages whose test harnesses compose foreign-package binaries: the root
-# package stages the Execution Client and the physical supervisor helpers;
-# the Execution Client's own tests spawn `bash-supervisor` directly, so its
-# harnesses stage the supervisor helpers too.
+# The root harnesses compose the Execution Client, process supervisors, and
+# Code Mode worker. The Client's harnesses also spawn process supervisors.
 COMPANION_PACKAGES = {
-    "rustx": ("rustx-execution-client", "rustx-process-supervisor"),
+    "rustx": ("rustx-execution-client", "rustx-process-supervisor", "rustx-code-mode-worker"),
     "rustx-execution-client": ("rustx-process-supervisor",),
 }
 

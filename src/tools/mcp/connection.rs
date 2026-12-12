@@ -85,7 +85,7 @@ use crate::tools::mcp::{
 };
 use crate::tools::workspace::Workspace;
 
-mod catalog;
+pub(super) mod catalog;
 #[cfg(all(test, feature = "mcp-fixture"))]
 mod catalog_tests;
 
@@ -194,7 +194,7 @@ struct ConnectionState {
 /// The stable connection owner of one configured MCP server.
 pub(crate) struct McpConnection {
     catalog: catalog::ConnectionCatalog,
-    declaration_key: std::sync::OnceLock<super::declaration_cache::DeclarationKey>,
+    catalog_publication: std::sync::OnceLock<super::catalog_store::CatalogPublication>,
     #[cfg(test)]
     admission_pause: Mutex<Option<(bool, Arc<super::test_sync::ConnectOwnershipPause>)>>,
     #[cfg(test)]
@@ -244,24 +244,21 @@ impl McpConnection {
             }),
         )
     }
-    pub(crate) fn configure_declaration_cache(
+    pub(crate) fn configure_catalog_store(
         &self,
-        key: super::declaration_cache::DeclarationKey,
+        publication: super::catalog_store::CatalogPublication,
     ) {
-        let Some(authority) = &self.reconnect else {
-            return;
-        };
-        authority
-            .invalidation
-            .lock()
-            .set_declaration_domain(&self.server_id, key.domain);
-        let _ = self.declaration_key.set(key);
+        let _ = self.catalog_publication.set(publication);
+    }
+
+    pub(crate) fn catalog_publication(&self) -> Option<&super::catalog_store::CatalogPublication> {
+        self.catalog_publication.get()
     }
 
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn forget_cached_declarations(&self) {
-        if let Some(key) = self.declaration_key.get() {
-            super::declaration_cache::invalidate(key.domain);
+        if let Some(publication) = self.catalog_publication.get() {
+            publication.invalidate();
         }
     }
 
@@ -301,7 +298,7 @@ impl McpConnection {
     fn empty(server_id: McpServerId, reconnect: Option<McpReconnectAuthority>) -> Arc<Self> {
         Arc::new(Self {
             catalog: catalog::ConnectionCatalog::default(),
-            declaration_key: std::sync::OnceLock::new(),
+            catalog_publication: std::sync::OnceLock::new(),
             #[cfg(test)]
             admission_pause: Mutex::new(None),
             #[cfg(test)]
@@ -473,7 +470,8 @@ impl McpConnection {
             &reconnect.workspace,
             reconnect.invalidation.clone(),
             connect_cancellation.clone(),
-        );
+        )
+        .with_catalog_publication(self.catalog_publication.get().cloned());
         #[cfg(test)]
         let request =
             request.with_ownership_pause(self.reconnect_ownership_pause.lock().unwrap().clone());

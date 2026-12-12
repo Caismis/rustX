@@ -155,9 +155,6 @@ impl SessionRuntimeManager {
         &self,
         receipt: super::SubmissionReceipt,
     ) -> Result<(), RuntimeManagerError> {
-        if receipt.accepted.is_cancelled() {
-            return Err(RuntimeManagerError::LoadingCancelled);
-        }
         let session = &receipt.accepted.session;
         let node = &receipt.accepted.node;
         let intent = receipt.accepted.intent;
@@ -174,10 +171,22 @@ impl SessionRuntimeManager {
         let start = loop {
             let (start, storage) = {
                 let mut registry = self.registry.0.lock().expect("registry mutex");
-                if receipt.accepted.is_cancelled() {
-                    return Err(RuntimeManagerError::LoadingCancelled);
-                }
                 registry.check_session(session, &target.conversation_id)?;
+                if receipt.accepted.is_cancelled() {
+                    // The accepted receipt may have armed the clock before
+                    // this lookup. Acknowledge it if its exact initialization
+                    // settled with a retained failure. An unload or replacement
+                    // removes that authority and cannot restart the old receipt.
+                    return if registry
+                        .failed_submissions
+                        .get(&target.conversation_id)
+                        .is_some_and(|flight| receipt.accepted.belongs_to(&flight.initialization))
+                    {
+                        Ok(())
+                    } else {
+                        Err(RuntimeManagerError::LoadingCancelled)
+                    };
+                }
                 match registry.entries.get(&target.conversation_id) {
                     Some(Entry::Loading(flight)) => {
                         if !receipt.accepted.bind(&flight.initialization) {
@@ -1430,14 +1439,18 @@ impl TerminalGuard {
     }
 
     fn publish(&self, result: Result<(), RuntimeManagerError>) {
-        if result.is_err() {
-            self.flight.startup.release_preparation();
+        if result.is_err() && matches!(self.writer, WriterCertainty::Unproven) {
             self.flight.initialization.retire();
         }
         let mut registry = self.registry.0.lock().expect("registry mutex");
         let mut restart = None;
         let outcome = match self.writer {
             WriterCertainty::Absent => {
+                // Publish a settled failure and fence its receipt under the
+                // same registry lock. The native writer is already absent.
+                if result.is_err() {
+                    self.flight.initialization.request_retirement();
+                }
                 let requested = self
                     .flight
                     .submission_restart

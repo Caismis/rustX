@@ -3,7 +3,14 @@
 # extracted crates share the default verification surface. `-p` selection
 # keeps working unchanged for scripts that need the root alone.
 members = [".", "crates/*"]
+exclude = ["vendor/rmcp"]
 resolver = "3"
+
+[workspace.dependencies]
+rmcp = { git = "https://github.com/Caismis/rust-sdk.git", rev = "53f7aaef44d40d769ab1c274819019c6c457eead", default-features = false }
+
+[patch."https://github.com/Caismis/rust-sdk.git"]
+rmcp = { path = "vendor/rmcp" }
 
 [package]
 name = "rustx"
@@ -87,8 +94,6 @@ tower = { version = "0.5", default-features = false }
 # Schemas never acquire host file/network authority from a reference URI.
 # Generated meta validators avoid retaining bundled-draft trees at runtime.
 jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
-# Reuse the validator's resource resolver when compiling invocation envelopes.
-referencing = "=0.60.2"
 # Glob/Grep pattern validation compiled Server-side for model-facing
 # diagnostics; the physical engines live on the Execution Client. No `rg`
 # executable is ever spawned, and none of their defaults are part of the
@@ -133,8 +138,9 @@ httpdate = "1"
 # types directly. This is rmcp's own SSE crate, unified to one version.
 sse-stream = "0.2.5"
 # Observe queued SSE tools/list responses before publishing them (SEP-2243).
-# Bound buffered HTTP JSON and error bodies before parsing.
-rmcp = { git = "https://github.com/Caismis/rust-sdk.git", rev = "53f7aaef44d40d769ab1c274819019c6c457eead", default-features = false, features = [
+# Bound buffered HTTP JSON and error bodies before parsing and preserve
+# explicit null structuredContent in both JSON and SSE results.
+rmcp = { workspace = true, features = [
     "client",
     "transport-async-rw",
     "transport-streamable-http-client-reqwest",
@@ -158,6 +164,7 @@ rustx-execution-protocol = { path = "crates/execution-protocol" }
 rustx-execution-server = { path = "crates/execution-server" }
 rustx-execution-transport = { path = "crates/execution-transport" }
 rustx-process-supervisor = { path = "crates/process-supervisor" }
+rustx-code-mode-protocol = { path = "crates/rustx-code-mode-protocol" }
 rustx-text-edit = { path = "crates/text-edit" }
 biodivine-lib-bdd = "0.6.3"
 minijinja = { version = "=2.24.0", features = ["fuel", "json", "unstable_machinery"] }

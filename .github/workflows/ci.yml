@@ -506,7 +506,7 @@ jobs:
       # never run here.
 
   # The contracts lane's non-artifact tail — doctests, extracted member
-  # unit tests, and the lane coverage check — runs in parallel with the
+  # tests, and the lane coverage check — runs in parallel with the
   # shards instead of delaying their start. It rebuilds on its own runner;
   # the shards are the critical path.
   rust-contracts-post:
@@ -551,13 +551,13 @@ jobs:
         # crates keep executing; the lane checker forwards it the same way.
         run: cargo test --doc --workspace --all-features --locked
 
-      # Unit and binary tests of the extracted workspace crates: the sharded
-      # lanes select only the root package, so run every member except rustx
-      # once; `rustx-execution-client` and `rustx-process-supervisor` run in
-      # their own staged `-p` scopes so companion binaries sit beside each
-      # test harness.
+      # The sharded lanes select only the root package. Run the extracted
+      # members' library, binary, and example tests and the Code Mode
+      # integration tests here.
+      # `rustx-execution-client` and `rustx-process-supervisor` use separate
+      # staged `-p` scopes so companion binaries sit beside each harness.
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --all-features --locked
+        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
       - name: Stage the Process Supervisor harnesses
         run: >-
           python3 test-support/prepare_native_tests.py --
@@ -1146,16 +1146,16 @@ jobs:
 
       - *run-external-boundaries
 
-      # Unit and binary tests of the extracted workspace crates: the lanes
-      # above select only the root package, so run every member except rustx
-      # once; `rustx-execution-client` and `rustx-process-supervisor` run in
-      # their own staged `-p` scopes so companion binaries sit beside each
-      # test harness.
+      # The lanes above select only the root package. Run the extracted
+      # members' library, binary, and example tests and the Code Mode
+      # integration tests here.
+      # `rustx-execution-client` and `rustx-process-supervisor` use separate
+      # staged `-p` scopes so companion binaries sit beside each harness.
       # Kept in this job on purpose: macos-15 concurrency is limited to two
       # slots on the free tier, and a separate member job was measured to
       # delay this lane's start by ~40 minutes (run 45555289930).
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --all-features --locked
+        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
 
       - name: Stage the Process Supervisor harnesses
         run: >-

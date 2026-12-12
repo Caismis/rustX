@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use crate::runtime::workflow::{WorkflowCatalog, WorkflowProgram, WorkflowRuntime};
+use crate::runtime::workflow::{
+    WorkflowCatalog, WorkflowExecutionContext, WorkflowProgram, WorkflowRuntime,
+};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::NativeToolRegistration;
@@ -114,7 +116,9 @@ impl ToolExecutor for WorkflowToolExecutor {
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
-        let Some(subagent_context) = context.subagent_context().cloned() else {
+        let (Some(subagent_context), Some(services)) =
+            (context.subagent_context(), &context.native)
+        else {
             return ToolExecutionHandle::settled_by_operation(
                 Box::pin(async {
                     failed_result("Workflow Tools are available only inside an admitted Agent turn")
@@ -122,6 +126,8 @@ impl ToolExecutor for WorkflowToolExecutor {
                 context.cancellation.clone(),
             );
         };
+        let workflow_context =
+            WorkflowExecutionContext::new(subagent_context.clone(), services.clone());
         let runtime = self.runtime.clone();
         let program = Arc::clone(&self.program);
         let identity = program.tool_identity();
@@ -137,7 +143,7 @@ impl ToolExecutor for WorkflowToolExecutor {
                     .run_foreground(
                         program.id().clone(),
                         run_id,
-                        subagent_context,
+                        workflow_context,
                         invocation.arguments,
                         operation_cancellation.clone(),
                     )

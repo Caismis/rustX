@@ -1,6 +1,6 @@
 /** Pure Runtime Client read-model fold. Routing/cursor continuity belongs to
  * the attachment owner. No I/O, providers, React, or execution authority. */
-import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v88.ts';
+import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v89.ts';
 import { canonicalLocatorKey, contentSourceKey, sameContentRef } from './content-identity.ts';
 
 const cuts = new WeakMap<Snapshot, ProjectionMetadata>();
@@ -144,10 +144,10 @@ const frontierFields = {revision: 'scalar', total: 'scalar', loaded: 'scalar', n
 const applyFrontier: ItemCodec = (base, edit) => applyObjectDelta(base, edit, frontierFields);
 const toolFields = {
   occurrence: 'scalar', message_id: 'scalar', block_index: 'scalar', call_id: 'scalar', metadata_ref: 'scalar',
-  assembly_complete: 'scalar', result_source: 'scalar', result_metadata_ref: 'scalar', committed_result: 'scalar',
+  assembly_complete: 'scalar', result_source: 'scalar', result_metadata_ref: 'scalar', committed_result: 'scalar', code_mode: 'scalar',
   committed_result_deferred: 'scalar', tool_id: 'scalar', name: 'scalar', state: 'scalar',
 } satisfies Record<keyof ToolDelta, FieldCodec>;
-const applyTool: ItemCodec = (base, edit) => applyObjectDelta(base, edit, toolFields, ['result_source', 'result_metadata_ref', 'committed_result']);
+const applyTool: ItemCodec = (base, edit) => applyObjectDelta(base, edit, toolFields, ['result_source', 'result_metadata_ref', 'committed_result', 'code_mode']);
 const descriptorFields = {
   deliveries: 'scalar', identity: 'scalar', locator: 'scalar', role: 'scalar', kind: 'scalar', block_count: 'scalar',
   tool_call_count: 'scalar', turn_process: 'scalar', completed_response: 'scalar', tool_calls: applyTool, content: applyBinding, collections: applyFrontier,

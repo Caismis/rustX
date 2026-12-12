@@ -1,7 +1,7 @@
 import { HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, sameReadCut, acceptOlderTranscriptPage, extendTranscriptWindow, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptCoverageTarget, transcriptPresentation, transcriptRepairs, repairTranscript, turnKey, turnPageCount, validateTranscriptPage, type OlderTranscriptPage, type TurnSelection } from './transcript';
 import { transcriptWindowReady } from './history-policy';
 import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
-import type { ConversationWindowAt, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v88';
+import type { ConversationWindowAt, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v89';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OutlinePagingIntent, SessionView } from './contracts';
 

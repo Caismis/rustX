@@ -4,6 +4,10 @@ instructions = "Use the selected repository and data-analysis capabilities."
 [tools]
 builtin = ["read", "grep"]
 
-[tools.sources]
-github = "all"
-"python:data-analysis" = ["run_python", "inspect_dataframe"]
+[tools.sources.github]
+exposure = "direct"
+selection = "all"
+
+[tools.sources."python:data-analysis"]
+exposure = "direct"
+selection = ["run_python", "inspect_dataframe"]

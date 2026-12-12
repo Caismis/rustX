@@ -3,6 +3,7 @@ use crate::app_server::connection::AppServerConnection;
 use crate::app_server::protocol::{JsonRpcVersion, Method, Request, RequestId};
 use crate::local_runtime::configuration::settings::SourceTarget;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 async fn rpc(connection: &AppServerConnection, method: &str, params: Value) -> Value {
@@ -414,20 +415,28 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         })).await;
         let server = &mcp["page"]["data"][0]["item"];
         assert_eq!(server["selection_mode"], "absent");
-        let edit_tools = |edit| json!({
-            "kind":"config","mutation":{"unit":"plugin_tool_selection","id":server["id"],"edit":edit}
+        let edit_tools = |authored| json!({
+            "kind":"config","mutation":{"unit":"source_tools","id":server["id"],"authored":authored}
         });
         let page = list(&connection, &target).await;
-        let all = write(&connection, &target, &page["document_revision"], edit_tools(json!({"kind":"all"}))).await;
+        let direct = json!({"exposure":"direct","selection":"all"});
+        let all = write(&connection, &target, &page["document_revision"], edit_tools(direct.clone())).await;
         assert!(all.get("error").is_none(), "{all}");
         let all_revision = &all["result"]["revision"];
-        let same = write(&connection, &target, all_revision, edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":true}))).await;
+        let same = write(&connection, &target, all_revision, edit_tools(direct)).await;
         assert_eq!(same["result"]["revision"], *all_revision, "{same}");
-        let refused = write(&connection, &target, all_revision, edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":false}))).await;
-        assert_eq!(refused["error"]["data"]["kind"], "invalid_params");
-        let cleared = write(&connection, &target, all_revision, edit_tools(json!({"kind":"inherit"}))).await;
+        let disabled_policy = json!({"exposure":"disabled","selection":"all"});
+        let disabled = write(&connection, &target, all_revision, edit_tools(disabled_policy.clone())).await;
+        assert!(disabled.get("error").is_none(), "{disabled}");
+        let mcp = result(&connection, "plugin/list", json!({
+            "target":target,"limit":32,"binding":"demo","section":"mcp"
+        })).await;
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], disabled_policy);
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection_mode"], "disabled");
+        let cleared = write(&connection, &target, &disabled["result"]["revision"], edit_tools(json!(null))).await;
         assert!(cleared.get("error").is_none(), "{cleared}");
-        let reply = write(&connection, &target, &cleared["result"]["revision"], edit_tools(json!({"kind":"tool","raw_tool":"measure","selected":true}))).await;
+        let exact = json!({"exposure":"code_mode","selection":["measure"]});
+        let reply = write(&connection, &target, &cleared["result"]["revision"], edit_tools(exact.clone())).await;
         assert!(reply.get("error").is_none(), "{reply}");
         let page = list(&connection, &target).await;
         let permissions = json!({"plan":"deny","automatic":"ask","full_access":"allow"});
@@ -441,7 +450,7 @@ async fn plug641_p4_scoped_component_edits_preserve_unrelated_selectors() {
         let mcp = result(&connection, "plugin/list", json!({
             "target":target,"limit":32,"binding":"demo","section":"mcp"
         })).await;
-        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], json!(["measure"]));
+        assert_eq!(mcp["page"]["data"][0]["item"]["selection"], exact);
         assert_eq!(mcp["page"]["data"][0]["item"]["selection_mode"], "exact");
         fixture.close().await;
     }))
@@ -456,14 +465,14 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         plugin(&workspace.join(".agents/plugins"), "demo");
         let user_path = &fixture.manager.configuration.source_bindings().config_path;
         let user = std::fs::read_to_string(user_path).unwrap()
-            + "\n[agent.tools.sources]\n'plugin:demo:fixture' = ['retired-tool', 'keep-tool']\n";
+            + "\n[agent.tools.sources.'plugin:demo:fixture']\nexposure = 'direct'\nselection = ['retired-tool', 'keep-tool']\n";
         std::fs::write(user_path, &user).unwrap();
         let path = workspace.join("rustx.toml");
         let mut authored: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         authored.as_table_mut().unwrap().extend(
             toml::Table::try_from(json!({
-                "agent": {"skills":["retired:keep", "demo:check"],"tools":{"sources":{"other":["keep"]}}},
+                "agent": {"skills":["retired:keep", "demo:check"],"tools":{"sources":{"other":{"exposure":"direct","selection":["keep"]}}}},
                 "plugin_packages":{"demo":{"enabled":true}}
             }))
             .unwrap(),
@@ -502,17 +511,17 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         assert_eq!(refused["error"]["data"]["kind"], "source_conflict");
         let saved = edit(&page["document_revision"], unselect).await;
         assert!(saved.get("error").is_none(), "{saved}");
-        let add = json!({"unit":"plugin_tool_selection","id":"plugin:demo:fixture",
-            "edit":{"kind":"tool","raw_tool":"add-tool","selected":true}});
-        let stale = edit(&page["document_revision"], add.clone()).await;
+        let replace = json!({"unit":"source_tools","id":"plugin:demo:fixture",
+            "authored":{"exposure":"code_mode","selection":["retired-tool","keep-tool","add-tool"]}});
+        let stale = edit(&page["document_revision"], replace.clone()).await;
         assert_eq!(stale["error"]["data"]["kind"], "source_conflict");
-        let saved = edit(&saved["result"]["revision"], add).await;
+        let saved = edit(&saved["result"]["revision"], replace).await;
         assert!(saved.get("error").is_none(), "{saved}");
         let saved = edit(
             &saved["result"]["revision"],
             json!({
-                "unit":"plugin_tool_selection","id":"plugin:demo:fixture",
-                "edit":{"kind":"tool","raw_tool":"keep-tool","selected":false}
+                "unit":"source_tools","id":"plugin:demo:fixture",
+                "authored":{"exposure":"code_mode","selection":["retired-tool","add-tool"]}
             }),
         )
         .await;
@@ -524,7 +533,8 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         assert_eq!(
             agent["tools"]["sources"],
             json!({
-                "plugin:demo:fixture":["retired-tool","add-tool"],"other":["keep"]
+                "plugin:demo:fixture":{"exposure":"code_mode","selection":["retired-tool","add-tool"]},
+                "other":{"exposure":"direct","selection":["keep"]}
             })
         );
         assert_eq!(std::fs::read_to_string(user_path).unwrap(), user);
@@ -911,40 +921,159 @@ async fn plug641_p4_source_write_rejects_wrong_client_and_stale_installation() {
     })).await;
 }
 
+const MISSING_PLUGIN_COMMANDS: [(&str, &str); 2] = [
+    ("missing-bare", "rustx-fixture-missing-executable"),
+    ("missing-relative", "./bin/missing"),
+];
+
+async fn install_missing_command_plugin(fixture: &Fixture, connection: &AppServerConnection) {
+    let path = plugin(&user_root(fixture), "demo");
+    let servers: serde_json::Map<String, Value> = MISSING_PLUGIN_COMMANDS
+        .into_iter()
+        .map(|(server, command)| (server.into(), json!({"type":"stdio","command":command})))
+        .collect();
+    std::fs::write(
+        path.join("mcp.json"),
+        json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers":servers
+        })
+        .to_string(),
+    )
+    .unwrap();
+    binding(
+        connection,
+        &json!({"kind":"user"}),
+        "demo",
+        json!({"enabled":true}),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_direct_refuses_missing_client_dependencies_before_dispatch() {
+    Box::pin(bounded(async {
+        for (server, command) in MISSING_PLUGIN_COMMANDS {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let connection = connection(&fixture).await;
+            let source = format!("plugin:demo:{server}");
+            let config = fixture.workspaces[0].join("rustx.toml");
+            let mut authored = std::fs::read_to_string(&config).unwrap();
+            write!(
+                authored,
+                "\n[agent.tools.sources.'{source}']\nexposure = 'direct'\nselection = 'all'\n"
+            )
+            .unwrap();
+            std::fs::write(config, authored).unwrap();
+            install_missing_command_plugin(&fixture, &connection).await;
+            let mut client = fixture.start_execution(0).await;
+            let session = &fixture.sessions[0];
+            result(
+                &connection,
+                "session/submissionIntent",
+                json!({"session_id":session.id,"node_id":session.active_node}),
+            )
+            .await;
+            let refusal = fixture.load(0).await.unwrap().unwrap_err();
+            assert!(
+                matches!(&refusal, RuntimeManagerError::TransitionFailed(reason)
+                    if reason.contains("selected Agent capability cannot be admitted")
+                        && reason.contains(&source)
+                        && reason.contains("The Execution Client could not start")
+                        && reason.contains(command)),
+                "{server}: {refusal}"
+            );
+            assert_eq!(fixture.manager.diagnostics().loaded, 0);
+            assert_eq!(fixture.provider.request_bodies(), Vec::<String>::new());
+            fixture.close().await;
+            assert!(client.wait().await.unwrap().success());
+        }
+    }))
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_review_inventory_explains_missing_client_dependencies() {
+    use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
+
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let connection = connection(&fixture).await;
-        let path = plugin(&user_root(&fixture), "demo");
-        std::fs::write(path.join("mcp.json"), json!({
-            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers":{
-                "missing-bare":{"type":"stdio","command":"rustx-fixture-missing-executable"},
-                "missing-relative":{"type":"stdio","command":"./bin/missing"}
-            }
-        }).to_string()).unwrap();
-        let config = fixture.workspaces[0].join("rustx.toml");
+        let workspace = &fixture.workspaces[0];
+        let workflows = workspace.join(".agents/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("inspect.yaml"),
+            json!({
+                "description":"Inspect both plugin servers",
+                "block":{
+                    "input":{"type":"object","additionalProperties":false},
+                    "nodes":{
+                        "start":{"type":"start"},
+                        "bare":{
+                            "type":"tool",
+                            "selector":{"origin":"source","source_id":"plugin:demo:missing-bare","name":"inspect"},
+                            "arguments":{"type":"literal","value":{}},
+                            "result":{"type":"text"}
+                        },
+                        "relative":{
+                            "type":"tool",
+                            "selector":{"origin":"source","source_id":"plugin:demo:missing-relative","name":"inspect"},
+                            "arguments":{"type":"literal","value":{}},
+                            "result":{"type":"text"}
+                        },
+                        "done":{"type":"return","outputs":[]}
+                    },
+                    "edges":[
+                        {"from":"start","to":"bare"},
+                        {"from":"bare","to":"relative"},
+                        {"from":"relative","to":"done"}
+                    ]
+                }
+            }).to_string(),
+        ).unwrap();
+        let config = workspace.join("rustx.toml");
         let mut authored = std::fs::read_to_string(&config).unwrap();
-        authored.push_str("\n[agent.tools.sources]\n'plugin:demo:missing-bare' = 'all'\n'plugin:demo:missing-relative' = 'all'\n");
+        authored.push_str("\n[agent]\nworkflows = ['inspect']\n");
         std::fs::write(config, authored).unwrap();
-        binding(&connection, &json!({"kind":"user"}), "demo", json!({"enabled":true})).await;
+        install_missing_command_plugin(&fixture, &connection).await;
         let mut client = fixture.start_execution(0).await;
-        fixture.load(0).await.unwrap().unwrap();
+        let runtime = fixture.load(0).await.unwrap().unwrap();
+        let resources = runtime.inspect_runtime().unwrap().runtime_resources();
+        let workflow = WorkflowId::parse("inspect").unwrap();
+        let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
+            resources.workflows().executable(&workflow)
+        else {
+            panic!("both plugin sources are required by the Workflow");
+        };
+        assert_eq!(diagnostics.len(), MISSING_PLUGIN_COMMANDS.len());
         let page = result(&connection, "plugin/list", json!({
             "target":session_target(&fixture, 0),"binding":"demo","section":"mcp","limit":32
         })).await;
         let components = page["page"]["data"].as_array().unwrap();
-        assert_eq!(components.len(), 2, "{page}");
-        for (server, command) in [
-            ("missing-bare", "rustx-fixture-missing-executable"),
-            ("missing-relative", "./bin/missing"),
-        ] {
+        assert_eq!(components.len(), MISSING_PLUGIN_COMMANDS.len(), "{page}");
+        for (server, command) in MISSING_PLUGIN_COMMANDS {
             let item = components.iter().map(|entry| &entry["item"])
                 .find(|item| item["raw_server"] == server).unwrap();
             assert_eq!(item["preparation"], "unavailable", "{item}");
             let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
-            assert!(diagnostic.contains("Execution Client") && diagnostic.contains(command), "{diagnostic}");
+            assert!(
+                diagnostic.contains("The Execution Client could not start") && diagnostic.contains(command),
+                "{diagnostic}"
+            );
+            let source_id = format!("plugin:demo:{server}");
+            assert!(
+                diagnostics.iter().any(|entry| matches!(
+                    &entry.reason,
+                    WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
+                        source,
+                        reason: SourceResolutionFailure::Unavailable { reason },
+                        ..
+                    }) if source.to_string() == source_id && reason == diagnostic
+                )),
+                "{server}: {diagnostics:?}"
+            );
         }
         fixture.close().await;
         assert!(client.wait().await.unwrap().success());

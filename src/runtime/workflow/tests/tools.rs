@@ -134,7 +134,7 @@ fn context(
     plane: &WorkflowTestPlane,
     probe: Arc<Probe>,
     lifecycle: crate::agent::AttemptLifecycle,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     context_with_registration(
         plane,
         ToolRegistration::plain(definition(), probe),
@@ -146,7 +146,7 @@ fn context_with_registration(
     plane: &WorkflowTestPlane,
     registration: ToolRegistration,
     lifecycle: crate::agent::AttemptLifecycle,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     context_with_environment(plane, registration, lifecycle, ToolEnvironment::new(), None)
 }
 
@@ -156,7 +156,7 @@ fn context_with_environment(
     lifecycle: crate::agent::AttemptLifecycle,
     environment: ToolEnvironment,
     scope: Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     let model_catalog = ModelCatalog::from_toml_slice(WORKFLOW_TEST_MODELS.as_bytes()).unwrap();
     let models = ModelBindingRegistry::new(
         model_catalog
@@ -196,16 +196,16 @@ fn context_with_environment(
             crate::context::ContextAssembly::new(),
             capability,
         )
-        .with_subagent_catalog(agents.resources().subagents().clone()),
+        .with_subagent_catalog(agents.agent.resources().subagents().clone()),
     );
-    let mut context = crate::runtime::subagent::NativeExecutionContext::test_context(
+    let agent = crate::runtime::subagent::NativeExecutionContext::test_context(
         crate::runtime::identity::AttemptId::new("workflow-test-attempt"),
         resources,
         SessionModelConfig::of(model),
         models,
         ApprovalMode::Plan,
     );
-    context.native = Some(Arc::new(NativeInvocationServices {
+    let services = Arc::new(NativeInvocationServices {
         task: None,
         lifecycle,
         runtime: crate::tools::runtime::ConversationToolRuntime::from_config(
@@ -222,13 +222,12 @@ fn context_with_environment(
         clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
         leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         execution: crate::runtime::interaction::InteractionExecution::Attempt {
-            attempt_id: context.attempt_id().unwrap().clone(),
+            attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
-    }));
-    context
+    });
+    crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
 #[tokio::test]
@@ -313,7 +312,7 @@ async fn tool_only_inactive_capability_has_no_provider_or_canonical_history_and_
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
     let context = context(&plane, probe.clone(), full_access_lifecycle());
-    let frozen = context.resources().capability().clone();
+    let frozen = context.agent.resources().capability().clone();
     let (_, cancellation) = workflow_cancellation();
     let result = runtime
         .run_test_foreground(
@@ -561,7 +560,7 @@ async fn durable_approval_preparation_failure_never_publishes_or_starts() {
 async fn run_outer(
     runtime: WorkflowRuntime,
     program: Arc<WorkflowProgram>,
-    context: crate::runtime::subagent::NativeExecutionContext,
+    context: crate::runtime::workflow::WorkflowExecutionContext,
     cancellation: ExecutionCancellation,
 ) -> (
     ToolExecutionResult,
@@ -577,7 +576,7 @@ async fn drive_executor(
         Arc<dyn ToolExecutor>,
         crate::tools::deadline::ForegroundPolicy,
     ),
-    context: crate::runtime::subagent::NativeExecutionContext,
+    context: crate::runtime::workflow::WorkflowExecutionContext,
     cancellation: ExecutionCancellation,
     completion_won: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> (
@@ -585,7 +584,7 @@ async fn drive_executor(
     Vec<crate::tools::invocation::InvocationFact>,
 ) {
     let (executor, policy) = registration;
-    let services = context.native.as_ref().unwrap().clone();
+    let services = context.native.clone();
     let progress = NativeProgressForTest;
     let native_context = ToolExecutionContext::new(
         services.runtime.conversation_id(),
@@ -595,14 +594,20 @@ async fn drive_executor(
         &progress,
         services.runtime.artifacts(),
         services.runtime.tool_output(),
-        context.resources().capability().effective_environment(),
+        context
+            .agent
+            .resources()
+            .capability()
+            .effective_environment(),
     );
-    let native_context = native_context.with_subagent_context(context.clone());
+    let mut native_context = native_context.with_subagent_context(context.agent.clone());
+    native_context.native = Some(services.clone());
     let outcome = crate::tools::invocation::ForegroundInvocation {
         clock: &*services.clock,
         policy: services.leaf_policy,
         registration: policy,
         handoff: None,
+        on_control_failure: None,
         deadline_armed: None,
         cancellation_won: None,
         completion_won: completion_won.as_deref(),
@@ -641,7 +646,7 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
     Arc::get_mut(&mut probe).unwrap().settled = Some(settle.clone());
     let mut context = context(&plane, probe.clone(), full_access_lifecycle());
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let services = Arc::make_mut(context.native.as_mut().unwrap());
+    let services = Arc::make_mut(&mut context.native);
     services.clock = clock.clone();
     services.leaf_policy = crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
         std::time::Duration::from_secs(1),
@@ -1117,7 +1122,7 @@ async fn a_failed_tool_is_retried_as_new_invocations_then_handled() {
         .iter()
         .map(|id| match id {
             ToolInvocationId::Workflow { retry, .. } => *retry,
-            ToolInvocationId::Agent { .. } => panic!("workflow invocation"),
+            _ => panic!("workflow invocation"),
         })
         .collect();
     assert_eq!(retries, [0, 1, 2]);
@@ -1289,7 +1294,7 @@ fn scoped_context(
     availability: crate::capabilities::CapabilityAvailability,
     lifecycle: crate::agent::AttemptLifecycle,
     tool_runtime: crate::tools::runtime::ConversationToolRuntime,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     let model_catalog = ModelCatalog::from_toml_slice(WORKFLOW_TEST_MODELS.as_bytes()).unwrap();
     let models = ModelBindingRegistry::new(
         model_catalog
@@ -1327,30 +1332,29 @@ fn scoped_context(
             crate::context::ContextAssembly::new(),
             capability,
         )
-        .with_subagent_catalog(agents.resources().subagents().clone())
+        .with_subagent_catalog(agents.agent.resources().subagents().clone())
         .with_capability_availability(availability),
     );
-    let mut context = crate::runtime::subagent::NativeExecutionContext::test_context(
+    let agent = crate::runtime::subagent::NativeExecutionContext::test_context(
         crate::runtime::identity::AttemptId::new("workflow-test-attempt"),
         resources,
         SessionModelConfig::of(model),
         models,
         ApprovalMode::Plan,
     );
-    context.native = Some(Arc::new(NativeInvocationServices {
+    let services = Arc::new(NativeInvocationServices {
         task: None,
         lifecycle,
         runtime: tool_runtime,
         clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
         leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         execution: crate::runtime::interaction::InteractionExecution::Attempt {
-            attempt_id: context.attempt_id().unwrap().clone(),
+            attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        scheduling: Arc::new(tokio::sync::RwLock::new(())),
         descendants: crate::tools::invocation::NativeChildScope::default(),
-    }));
-    context
+    });
+    crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
 /// One trivial Workflow that calls the native `write` tool once, through
@@ -1385,7 +1389,7 @@ fn bound_plane(
     plane: &WorkflowTestPlane,
     lifecycle: crate::agent::AttemptLifecycle,
 ) -> (
-    crate::runtime::subagent::NativeExecutionContext,
+    crate::runtime::workflow::WorkflowExecutionContext,
     crate::session_execution_support::ExecutionFixture,
 ) {
     let workspace = plane.dir.path().join("workspace");

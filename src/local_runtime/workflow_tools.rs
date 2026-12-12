@@ -1,34 +1,23 @@
-//! The source Tools a Workflow of one scope can choose, as Dify lists the
-//! installed tools of each provider. A Global Workflow sees the User MCP
-//! servers and Managed Python packages; a Workspace Workflow also sees the
-//! Workspace's own. Each page connects, lists and closes its source, with
-//! a digest fence on continuation and the same owners and bounds as the settings probe. Choices, never
-//! admission: the native check decides.
+//! Management projection of the shared MCP tool catalog. Enumerating sources
+//! never connects. A continuation reads only the snapshot named by its cursor.
 use super::configuration::{
     UserConfigManager,
     settings::{SettingsError, SourceTarget},
 };
+use super::mcp_probe::{CancelOnDrop, McpProbeOutcome, ToolCatalogRead};
 use super::probes::{PROBE_TIMEOUT, ProbeState, await_owned};
 use super::session_runtime_manager::{
     SessionExecutionScope, SessionRuntimeManager, SourceCatalogExecution,
 };
-use crate::runtime::CancellationSignal;
-use crate::runtime::identity::McpServerId;
 use crate::runtime::resources::SourceScope;
 use crate::runtime::workflow::WorkflowToolChoice;
-use crate::tools::mcp::{McpInvalidationState, McpServerBinding, McpServerRuntime, OwnedConnect};
+use crate::runtime::{CancellationSignal, identity::McpServerId};
+use crate::tools::mcp::catalog::McpServerDisplay;
+use crate::tools::mcp::catalog_store::{self, CatalogKey, McpCatalogSnapshot};
+use crate::tools::mcp::{McpNegotiatedCapabilities, McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// Sources connected at once, across requests.
-static LISTINGS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-
-#[cfg(test)]
-pub(crate) fn listings_for_test() -> &'static tokio::sync::Semaphore {
-    &LISTINGS
-}
-/// Preparing a Python environment may install its requirements first.
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -39,15 +28,14 @@ pub enum WorkflowToolSourceKind {
     Python,
 }
 
-/// Why a source lists no Tools, or that it listed them.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowToolSourceState {
-    /// Not listed yet: list it by its `source_id`.
     Pending,
     Listed,
+    Unsupported,
     Invalid,
     PreparationFailed,
     ExecutionUnavailable,
@@ -55,17 +43,20 @@ pub enum WorkflowToolSourceState {
     ListFailed,
     TimedOut,
     Cancelled,
+    SettlementFailed,
 }
 
-/// One MCP server or Managed Python package and the Tools it lists.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowToolSource {
-    /// The selector's `source_id`: an MCP server ID or `python:<package>`.
     pub source_id: String,
     pub kind: WorkflowToolSourceKind,
     pub scope: SourceScope,
     pub state: WorkflowToolSourceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<McpServerDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<McpNegotiatedCapabilities>,
     pub tools: Vec<WorkflowToolChoice>,
 }
 
@@ -77,95 +68,103 @@ pub struct WorkflowToolCatalog {
     pub next: Option<WorkflowToolCatalogCursor>,
 }
 
-/// A continuation is accepted only against the same complete catalog.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowToolCatalogCursor {
     pub offset: u32,
-    pub digest: String,
+    pub version: u64,
+    pub domain: String,
 }
 
 const MAX_CATALOG_PAGE_BYTES: usize = 256 * 1024;
+// Leave room for the JSON-RPC result tag, correlation and framing.
+const MAX_CATALOG_ITEM_ENVELOPE: usize = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
+
+fn single(source: WorkflowToolSource) -> WorkflowToolCatalog {
+    WorkflowToolCatalog {
+        sources: vec![source],
+        next: None,
+    }
+}
 
 fn page(
-    mut catalog: WorkflowToolCatalog,
+    mut source: WorkflowToolSource,
+    snapshot: &McpCatalogSnapshot,
+    domain: Option<String>,
     cursor: Option<&WorkflowToolCatalogCursor>,
-    source: bool,
 ) -> Result<WorkflowToolCatalog, SettingsError> {
-    use sha2::{Digest, Sha256};
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&catalog)
-                .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
-        )
-    );
     let offset = cursor.map_or(0, |cursor| cursor.offset as usize);
-    if cursor.is_some_and(|cursor| cursor.digest != digest) {
-        return Err(SettingsError::Invalid);
+    let discovery = &snapshot.discovery;
+    if cursor.is_some_and(|cursor| {
+        domain.as_ref() != Some(&cursor.domain)
+            || cursor.version != snapshot.version
+            || offset == 0
+            || offset >= discovery.tools.len()
+    }) {
+        return Err(SettingsError::CatalogExpired);
     }
-    let sources = if source {
-        Vec::new()
+    source.server = Some(discovery.server.clone());
+    source.capabilities = Some(discovery.capabilities);
+    source.state = if discovery.capabilities.tools {
+        WorkflowToolSourceState::Listed
     } else {
-        std::mem::take(&mut catalog.sources)
+        WorkflowToolSourceState::Unsupported
     };
-    let tools = if source {
-        std::mem::take(&mut catalog.sources[0].tools)
-    } else {
-        Vec::new()
-    };
-    let total = if source { tools.len() } else { sources.len() };
-    if offset > total {
-        return Err(SettingsError::Invalid);
-    }
-    // Include the complete envelope and reserve the bounded continuation.
-    let mut bytes = serde_json::to_vec(&catalog)
-        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
+    let mut result = single(source);
+    let mut bytes = serde_json::to_vec(&result)
+        .expect("catalog envelope encodes")
         .len()
-        + 256;
-    let mut consumed = offset;
-    for index in offset..total {
-        let size = if source {
-            serde_json::to_vec(&tools[index])
-        } else {
-            serde_json::to_vec(&sources[index])
+        + 128;
+    let page_limit = if domain.is_some() {
+        MAX_CATALOG_PAGE_BYTES
+    } else {
+        MAX_CATALOG_ITEM_ENVELOPE
+    };
+    for (tool, tool_bytes) in discovery.tools[offset..]
+        .iter()
+        .zip(&snapshot.tool_bytes[offset..])
+    {
+        let tools = &mut result.sources[0].tools;
+        if domain.is_some() && !tools.is_empty() && bytes + tool_bytes > page_limit {
+            break;
         }
-        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
-        .len()
+        let entry = WorkflowToolChoice {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            title: tool.title.clone(),
+            icons: tool.icons.clone(),
+            input_schema: Arc::new(tool.input_schema.clone()),
+            result: crate::runtime::workflow::tool::tool_result_declared(
+                tool.output_schema.as_ref(),
+            ),
+        };
+        let size = serde_json::to_vec(&entry)
+            .expect("catalog entry encodes")
+            .len()
             + 1;
-        if bytes + size > MAX_CATALOG_PAGE_BYTES {
+        if !tools.is_empty() && bytes + size > page_limit {
             break;
         }
         bytes += size;
-        consumed += 1;
+        tools.push(entry);
     }
-    if consumed == offset && offset < total {
-        return Err(SettingsError::Invalid);
-    }
-    if source {
-        catalog.sources[0].tools = tools
-            .into_iter()
-            .skip(offset)
-            .take(consumed - offset)
-            .collect();
-    } else {
-        catalog.sources = sources
-            .into_iter()
-            .skip(offset)
-            .take(consumed - offset)
-            .collect();
-    }
-    if consumed < total {
-        catalog.next = Some(WorkflowToolCatalogCursor {
-            offset: u32::try_from(consumed).map_err(|_| SettingsError::Invalid)?,
-            digest,
+    let end = offset + result.sources[0].tools.len();
+    if end < discovery.tools.len() {
+        result.next = Some(WorkflowToolCatalogCursor {
+            offset: u32::try_from(end).expect("bounded MCP tool catalog"),
+            version: snapshot.version,
+            domain: domain.ok_or(SettingsError::CatalogItemTooLarge)?,
         });
     }
-    Ok(catalog)
+    if !rustx_bounded_file::json_fits(&result, MAX_CATALOG_ITEM_ENVELOPE) {
+        return Err(SettingsError::CatalogItemTooLarge);
+    }
+    Ok(result)
 }
 
 enum Connect {
     Mcp(Box<McpServerBinding>),
+    Plugin,
     Python(Box<crate::tools::python::PythonToolPackage>),
     Invalid,
 }
@@ -174,87 +173,308 @@ struct Plan {
     source_id: String,
     kind: WorkflowToolSourceKind,
     scope: SourceScope,
+    revision: String,
     connect: Connect,
 }
 
+impl Plan {
+    fn source(&self, state: WorkflowToolSourceState) -> WorkflowToolSource {
+        WorkflowToolSource {
+            source_id: self.source_id.clone(),
+            kind: self.kind,
+            scope: self.scope,
+            state,
+            tools: Vec::new(),
+            server: None,
+            capabilities: None,
+        }
+    }
+}
+
 impl SessionRuntimeManager {
-    /// The sources a Workflow of `target` can choose Tools from, each still
-    /// `pending` and connecting to nothing; or, for one `source`, that source
-    /// listed. A slow source (a package preparing its environment) then
-    /// delays only itself.
-    /// # Errors
-    /// Rejects a redirected target or a source outside it. If the caller
-    /// observed a specific source owner, its scope must still match the
-    /// captured binding before anything connects.
+    /// Resolve the reading authority and list metadata on its independently
+    /// settled observation owner. A dropped RPC cancels only its own work.
     pub(crate) async fn workflow_tool_catalog(
         &self,
         target: SourceTarget,
         execution: SourceCatalogExecution,
-        source: Option<String>,
-        cursor: Option<WorkflowToolCatalogCursor>,
-        expected_scope: Option<SourceScope>,
+        query: ToolCatalogQuery,
+        request_owner: impl Send + 'static,
     ) -> Result<WorkflowToolCatalog, SettingsError> {
-        if expected_scope.is_some() && source.is_none() {
+        if query.source.is_none()
+            && (query.expected_scope.is_some() || query.cursor.is_some() || query.refresh)
+            || query.cursor.is_some() && query.refresh
+        {
             return Err(SettingsError::Invalid);
         }
         let manager = self.clone();
-        let (plans, workspace) = tokio::task::spawn_blocking(move || {
-            let scope = execution
-                .scope(&manager, target.workspace())
-                .map_err(|_| SettingsError::ExecutionUnavailable)?;
-            capture(&manager.configuration, &target, scope)
-        })
-        .await
-        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))??;
-        let Some(source) = source else {
-            return page(
-                WorkflowToolCatalog {
-                    next: None,
+        let cancellation = self.configuration.resource_io.child();
+        let _cancel = CancelOnDrop(cancellation.clone());
+        tokio::spawn(async move {
+            let _request_owner = request_owner;
+            let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+            let capture_manager = manager.clone();
+            let capture_target = target.clone();
+            let (plans, workspace) = tokio::task::spawn_blocking(move || {
+                let scope = execution
+                    .scope(&capture_manager, capture_target.workspace())
+                    .map_err(|_| SettingsError::ExecutionUnavailable)?;
+                capture(&capture_manager.configuration, &capture_target, scope)
+            })
+            .await
+            .map_err(join_error)??;
+            let Some(source) = &query.source else {
+                return Ok(WorkflowToolCatalog {
                     sources: plans
-                        .into_iter()
-                        .map(|plan| WorkflowToolSource {
-                            state: if matches!(plan.connect, Connect::Invalid) {
+                        .iter()
+                        .map(|plan| {
+                            plan.source(if matches!(plan.connect, Connect::Invalid) {
                                 WorkflowToolSourceState::Invalid
                             } else {
                                 WorkflowToolSourceState::Pending
-                            },
-                            source_id: plan.source_id,
-                            kind: plan.kind,
-                            scope: plan.scope,
-                            tools: Vec::new(),
+                            })
                         })
                         .collect(),
-                },
-                cursor.as_ref(),
-                false,
-            );
+                    next: None,
+                });
+            };
+            let plan = plans
+                .into_iter()
+                .find(|plan| plan.source_id == *source)
+                .filter(|plan| query.expected_scope.is_none_or(|scope| plan.scope == scope))
+                .ok_or(if query.cursor.is_some() {
+                    SettingsError::CatalogExpired
+                } else {
+                    SettingsError::Invalid
+                })?;
+            manager
+                .read_source_catalog(target, &query, plan, workspace, &cancellation, deadline)
+                .await
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    async fn read_source_catalog(
+        &self,
+        target: SourceTarget,
+        query: &ToolCatalogQuery,
+        plan: Plan,
+        workspace: Workspace,
+        cancellation: &CancellationSignal,
+        deadline: tokio::time::Instant,
+    ) -> Result<WorkflowToolCatalog, SettingsError> {
+        let owner = &self.configuration;
+        let id = McpServerId::new(&plan.source_id);
+        let mut state = plan.source(WorkflowToolSourceState::Pending);
+        let Plan {
+            source_id,
+            revision,
+            connect,
+            ..
+        } = plan;
+        let CatalogBinding {
+            mut binding,
+            workspace,
+            python,
+        } = match resolve_binding(owner, &target, &id, &revision, connect, workspace).await? {
+            Ok(binding) => binding,
+            Err(unavailable_state) => {
+                state.state = unavailable_state;
+                return unavailable(state, query.cursor.as_ref());
+            }
         };
-        let plan = plans
-            .into_iter()
-            .find(|plan| plan.source_id == source)
-            .filter(|plan| expected_scope.is_none_or(|scope| plan.scope == scope))
-            .ok_or(SettingsError::Invalid)?;
-        let _permit = LISTINGS
-            .acquire()
+        if !matches!(binding.transport, McpTransportConfig::StreamableHttp { .. })
+            && workspace.execution_scope().is_none()
+        {
+            state.state = WorkflowToolSourceState::ExecutionUnavailable;
+            return unavailable(state, query.cursor.as_ref());
+        }
+        if let Some(scope) = workspace.execution_scope() {
+            crate::tools::mcp::hydrate_client_credentials_with_scope_until(
+                &id,
+                &mut binding,
+                scope,
+                deadline.into_std(),
+                cancellation,
+            )
+            .await;
+        }
+        let key = CatalogKey::for_source(owner.runtime_root(), &id, &binding, &workspace);
+        let reading_scope =
+            serde_json::to_vec(&(&target, state.scope, &revision)).expect("catalog scope encodes");
+        let domain = key.map(|key| key.cursor_domain(&reading_scope));
+        if let Some(cursor) = query.cursor.as_ref() {
+            let snapshot = key
+                .and_then(catalog_store::get)
+                .ok_or(SettingsError::CatalogExpired)?;
+            return page(state, &snapshot, domain, Some(cursor));
+        }
+        let scope = workspace.execution_scope().cloned();
+        let verify_scope = state.scope;
+        let verify = || async move {
+            let owner = owner.clone();
+            tokio::task::spawn_blocking(move || {
+                let (plans, _) = capture(&owner, &target, scope)?;
+                if plans.iter().any(|current| {
+                    current.source_id == source_id
+                        && current.scope == verify_scope
+                        && current.revision == revision
+                        && !matches!(current.connect, Connect::Invalid)
+                }) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::CatalogExpired)
+                }
+            })
             .await
-            .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?;
-        let mut listed = list(plan, &workspace, &self.configuration.resource_io).await;
-        listed
-            .tools
-            .sort_by(|left, right| left.name.cmp(&right.name));
-        page(
-            WorkflowToolCatalog {
-                sources: vec![listed],
-                next: None,
-            },
-            cursor.as_ref(),
-            true,
-        )
+            .map_err(join_error)?
+        };
+        let prepare = prepare_python(python, cancellation, deadline);
+        let read = ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key,
+            refresh: query.refresh,
+            cancellation,
+            deadline,
+            #[cfg(test)]
+            close: None,
+        };
+        match self.mcp_probes.tool_catalog(read, prepare, verify).await? {
+            Ok(snapshot) => {
+                let retained = key
+                    .and_then(catalog_store::get)
+                    .is_some_and(|current| current.version == snapshot.version);
+                page(state, &snapshot, domain.filter(|_| retained), None)
+            }
+            Err(outcome) => {
+                use WorkflowToolSourceState as State;
+                state.state = match outcome {
+                    McpProbeOutcome::ListFailed => State::ListFailed,
+                    McpProbeOutcome::TimedOut => State::TimedOut,
+                    McpProbeOutcome::Cancelled => State::Cancelled,
+                    McpProbeOutcome::SettlementFailed => State::SettlementFailed,
+                    McpProbeOutcome::PreparationFailed => State::PreparationFailed,
+                    _ => State::ConnectionFailed,
+                };
+                Ok(single(state))
+            }
+        }
     }
 }
 
-/// The scope's winning definitions, in identity order: MCP servers, then
-/// Managed Python packages.
+struct CatalogBinding {
+    binding: McpServerBinding,
+    workspace: Workspace,
+    python: Option<Box<crate::tools::python::PythonToolPackage>>,
+}
+
+async fn resolve_binding(
+    owner: &UserConfigManager,
+    target: &SourceTarget,
+    id: &McpServerId,
+    revision: &str,
+    connect: Connect,
+    workspace: Workspace,
+) -> Result<Result<CatalogBinding, WorkflowToolSourceState>, SettingsError> {
+    use WorkflowToolSourceState as State;
+    let (binding, workspace, python) = match connect {
+        Connect::Invalid => return Ok(Err(State::Invalid)),
+        Connect::Mcp(binding) => (*binding, workspace, None),
+        Connect::Python(package) => {
+            let Some(binding) = package.client_binding() else {
+                return Ok(Err(State::ExecutionUnavailable));
+            };
+            (binding, workspace, Some(package))
+        }
+        Connect::Plugin => {
+            let owner = owner.clone();
+            let target = target.clone();
+            let id = id.clone();
+            let revision = revision.to_owned();
+            let execution = workspace.execution_scope().cloned();
+            let plugin = tokio::task::spawn_blocking(move || {
+                let bound = execution.clone().filter(|_| target.workspace().is_some());
+                super::mcp_probe::capture_plugin(
+                    &owner,
+                    &target,
+                    &id,
+                    &revision,
+                    execution.as_ref(),
+                    bound,
+                )
+            })
+            .await
+            .map_err(join_error)?;
+            match plugin {
+                Ok((binding, workspace)) => (binding, workspace, None),
+                Err(SettingsError::ExecutionUnavailable) => {
+                    return Ok(Err(State::ExecutionUnavailable));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    Ok(Ok(CatalogBinding {
+        binding,
+        workspace,
+        python,
+    }))
+}
+
+async fn prepare_python(
+    python: Option<Box<crate::tools::python::PythonToolPackage>>,
+    cancellation: &CancellationSignal,
+    deadline: tokio::time::Instant,
+) -> Result<(), McpProbeOutcome> {
+    if let Some(python) = python {
+        let (status, result) = Box::pin(await_owned(
+            async {
+                python
+                    .prepare_on_client(cancellation)
+                    .await
+                    .unwrap_or_else(|| Err("Client source is unavailable".into()))
+            },
+            cancellation,
+            tokio::time::sleep_until(deadline),
+        ))
+        .await;
+        if result.is_err() {
+            return Err(match status {
+                ProbeState::Cancelled => McpProbeOutcome::Cancelled,
+                ProbeState::TimedOut => McpProbeOutcome::TimedOut,
+                _ => McpProbeOutcome::PreparationFailed,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct ToolCatalogQuery {
+    pub source: Option<String>,
+    pub cursor: Option<WorkflowToolCatalogCursor>,
+    pub expected_scope: Option<SourceScope>,
+    pub refresh: bool,
+}
+
+fn join_error(error: tokio::task::JoinError) -> SettingsError {
+    SettingsError::Io(std::io::Error::other(error))
+}
+
+fn unavailable(
+    source: WorkflowToolSource,
+    cursor: Option<&WorkflowToolCatalogCursor>,
+) -> Result<WorkflowToolCatalog, SettingsError> {
+    if cursor.is_some() {
+        Err(SettingsError::CatalogExpired)
+    } else {
+        Ok(single(source))
+    }
+}
+
+/// Resolve the effective definition before any lookup, in source identity order.
 fn capture(
     owner: &UserConfigManager,
     target: &SourceTarget,
@@ -287,23 +507,29 @@ fn capture(
         }
         None => super::mcp_resources::load(&user_root, directory),
     };
-    let credentials = crate::credentials::CredentialSnapshot::capture();
-    let scope_of = |location: Option<&crate::runtime::resources::ResourceLocation>| {
-        location.map_or(SourceScope::User, |location| location.scope)
-    };
-    let mut plans = Vec::new();
-    for (id, definition) in &mcp.definitions {
-        let source_scope = scope_of(mcp.locations.get(id));
-        let binding = definition
-            .as_ref()
-            .ok()
-            .and_then(|definition| mcp_binding(id, definition, source_scope, &credentials));
-        plans.push(Plan {
-            source_id: id.to_string(),
-            kind: WorkflowToolSourceKind::Mcp,
-            scope: source_scope,
-            connect: binding.map_or(Connect::Invalid, |binding| Connect::Mcp(Box::new(binding))),
-        });
+    let mut plans = mcp_plans(&mcp);
+    let (_, plugins) = owner.configured_plugin_components(target, endpoint.as_deref())?;
+    for plugin in plugins.enabled() {
+        let scope = match plugin.provenance.reference.source.scope {
+            rustx_types::plugins::PluginSourceScope::User => SourceScope::User,
+            rustx_types::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
+        };
+        for server in &plugin.descriptor.servers {
+            let source = crate::tools::mcp::plugin_registration(
+                &plugin.provenance.reference.name,
+                &server.raw_server,
+            );
+            plans.push(Plan {
+                source_id: source.to_string(),
+                kind: WorkflowToolSourceKind::Mcp,
+                scope,
+                revision: super::plugin_management::plugin_probe_revision(
+                    &plugin.provenance,
+                    &server.raw_server,
+                ),
+                connect: Connect::Plugin,
+            });
+        }
     }
     let python = match &endpoint {
         Some(endpoint) => super::managed_python_resources::discover_bound_for(
@@ -322,18 +548,52 @@ fn capture(
         plans.push(Plan {
             source_id: source.to_string(),
             kind: WorkflowToolSourceKind::Python,
-            scope: scope_of(python.locations.get(source)),
+            scope: python
+                .locations
+                .get(source)
+                .map_or(SourceScope::User, |location| location.scope),
+            revision: package.as_ref().map_or_else(
+                |_| String::new(),
+                |package| package.source_digest().to_owned(),
+            ),
             connect: package.as_ref().map_or(Connect::Invalid, |package| {
                 Connect::Python(Box::new(package.clone()))
             }),
         });
     }
+    plans.sort_by(|left, right| left.source_id.cmp(&right.source_id));
     let workspace = match (endpoint, scope) {
         (Some(endpoint), Some(scope)) => Workspace::for_session(endpoint.workspace(), scope),
         _ => Workspace::new(directory.unwrap_or(&owner.sources.home_directory)),
     }
     .map_err(|_| SettingsError::Invalid)?;
     Ok((plans, workspace))
+}
+
+fn mcp_plans(mcp: &super::mcp_resources::McpCatalog) -> Vec<Plan> {
+    let credentials = crate::credentials::CredentialSnapshot::capture();
+    mcp.definitions
+        .iter()
+        .map(|(id, definition)| {
+            let location = mcp.locations.get(id);
+            let scope = location.map_or(SourceScope::User, |location| location.scope);
+            let binding = definition
+                .as_ref()
+                .ok()
+                .and_then(|definition| mcp_binding(id, definition, scope, &credentials));
+            Plan {
+                source_id: id.to_string(),
+                kind: WorkflowToolSourceKind::Mcp,
+                scope,
+                revision: location
+                    .and_then(|location| mcp.revisions.get(&location.path))
+                    .cloned()
+                    .unwrap_or_default(),
+                connect: binding
+                    .map_or(Connect::Invalid, |binding| Connect::Mcp(Box::new(binding))),
+            }
+        })
+        .collect()
 }
 
 fn mcp_binding(
@@ -357,202 +617,110 @@ fn mcp_binding(
     Some(binding)
 }
 
-async fn list(
-    plan: Plan,
-    workspace: &Workspace,
-    cancellation: &CancellationSignal,
-) -> WorkflowToolSource {
-    let state = |state| WorkflowToolSource {
-        source_id: plan.source_id.clone(),
-        kind: plan.kind,
-        scope: plan.scope,
-        state,
-        tools: Vec::new(),
-    };
-    let owned = cancellation.child();
-    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    let binding = match plan.connect {
-        Connect::Invalid => return state(WorkflowToolSourceState::Invalid),
-        Connect::Mcp(binding) => {
-            if matches!(
-                &binding.transport,
-                crate::tools::mcp::McpTransportConfig::Stdio { .. }
-            ) && workspace.execution_scope().is_none()
-            {
-                return state(WorkflowToolSourceState::ExecutionUnavailable);
-            }
-            *binding
-        }
-        Connect::Python(package) => {
-            if workspace.execution_scope().is_none() {
-                return state(WorkflowToolSourceState::ExecutionUnavailable);
-            }
-            let preparing = package.prepare_on_client(&owned);
-            let (status, prepared) = Box::pin(await_owned(
-                async {
-                    preparing
-                        .await
-                        .unwrap_or_else(|| Err("Client source is unavailable".into()))
-                },
-                &owned,
-                tokio::time::sleep_until(deadline),
-            ))
-            .await;
-            match prepared {
-                Ok(binding) => binding,
-                Err(_) => {
-                    return state(match status {
-                        ProbeState::TimedOut => WorkflowToolSourceState::TimedOut,
-                        ProbeState::Cancelled => WorkflowToolSourceState::Cancelled,
-                        _ => WorkflowToolSourceState::PreparationFailed,
-                    });
-                }
-            }
-        }
-    };
-    let id = McpServerId::new(&plan.source_id);
-    let connect = McpServerRuntime::connect_owned(OwnedConnect::new(
-        &id,
-        &binding,
-        workspace,
-        Arc::new(McpInvalidationState::new()),
-        owned.clone(),
-    ));
-    let (connected_state, connected) = Box::pin(await_owned(
-        connect,
-        &owned,
-        tokio::time::sleep_until(deadline),
-    ))
-    .await;
-    let Ok(runtime) = connected else {
-        return state(match connected_state {
-            ProbeState::TimedOut => WorkflowToolSourceState::TimedOut,
-            ProbeState::Cancelled => WorkflowToolSourceState::Cancelled,
-            _ => WorkflowToolSourceState::ConnectionFailed,
-        });
-    };
-    let listed = tokio::select! {
-        biased;
-        () = owned.cancelled() => Err(WorkflowToolSourceState::Cancelled),
-        () = tokio::time::sleep_until(deadline) => Err(WorkflowToolSourceState::TimedOut),
-        tools = runtime.list_tools() => tools.map_err(|_| WorkflowToolSourceState::ListFailed),
-    };
-    // A source the runtime cannot close is not reported as listed.
-    let closed = runtime.close().await.is_ok();
-    match listed {
-        Ok(tools) if closed => WorkflowToolSource {
-            tools: tools
-                .into_iter()
-                .map(|tool| WorkflowToolChoice {
-                    result: crate::runtime::workflow::tool::tool_result_declared(
-                        tool.output_schema.as_ref(),
-                    ),
-                    name: tool.name,
-                    description: tool.description,
-                    input_schema: tool.input_schema.into(),
-                })
-                .collect(),
-            ..state(WorkflowToolSourceState::Listed)
-        },
-        Ok(_) => state(WorkflowToolSourceState::ConnectionFailed),
-        Err(failed) => state(failed),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustx_workflow::WorkflowToolResult;
-    use serde_json::json;
+    use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome};
 
-    #[test]
-    fn workflow_mcp_bindings_preserve_winning_scope_and_credential_authority() {
-        let id = McpServerId::new("shared");
-        let definition: super::super::authoring::McpAuthoring = crate::toml_authoring::parse(
-            b"url = 'https://example.invalid/mcp'\nsensitive_headers = { Authorization = '$TOKEN' }\n",
-        ).unwrap();
-        let host =
-            crate::credentials::CredentialSnapshot::new([("TOKEN".into(), "host-value".into())]);
-        let host_binding = mcp_binding(&id, &definition, SourceScope::User, &host).unwrap();
-        assert!(!host_binding.credentials.client_owned);
-        assert_eq!(
-            host_binding.credentials.resolve().unwrap().headers["Authorization"].expose(),
-            "host-value"
-        );
-        let workspace_binding =
-            mcp_binding(&id, &definition, SourceScope::Workspace, &host).unwrap();
-        assert!(workspace_binding.credentials.client_owned);
-        assert!(workspace_binding.credentials.workspace_source);
-        assert!(workspace_binding.credentials.resolve().is_err());
-        assert!(!format!("{workspace_binding:?}").contains("host-value"));
+    fn large_catalog() -> Arc<McpCatalogSnapshot> {
+        let discovery = McpDiscoveryOutcome {
+            capabilities: McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            server: McpServerDisplay {
+                name: "fixture".into(),
+                ..Default::default()
+            },
+            tools: (0..48)
+                .map(|index| CanonicalMcpTool {
+                    name: format!("tool_{index:03}"),
+                    description: "Quoted \"description\" and Unicode 界\n".repeat(300),
+                    title: Some(format!("Tool {index}")),
+                    icons: Vec::new(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                    output_schema: None,
+                })
+                .collect(),
+        };
+        McpCatalogSnapshot::new(Arc::new(discovery))
     }
 
-    fn large() -> WorkflowToolCatalog {
-        let properties = (0..64)
-            .map(|index| {
-                (
-                    format!("field_{index}"),
-                    json!({"type":"string","description":"A field description. ".repeat(6)}),
-                )
-            })
-            .collect::<serde_json::Map<_, _>>();
-        WorkflowToolCatalog {
-            next: None,
-            sources: vec![WorkflowToolSource {
-                source_id: "large".into(),
-                kind: WorkflowToolSourceKind::Mcp,
-                scope: SourceScope::User,
-                state: WorkflowToolSourceState::Listed,
-                tools: (0..128)
-                    .map(|index| WorkflowToolChoice {
-                        name: format!("tool_{index:03}"),
-                        description: "Quoted \"description\" and Unicode 界\n".repeat(8),
-                        input_schema: json!({"type":"object","properties":properties}).into(),
-                        result: WorkflowToolResult::Text {},
-                    })
-                    .collect(),
-            }],
+    fn source() -> WorkflowToolSource {
+        WorkflowToolSource {
+            source_id: "fixture".into(),
+            kind: WorkflowToolSourceKind::Mcp,
+            scope: SourceScope::User,
+            state: WorkflowToolSourceState::Pending,
+            server: None,
+            capabilities: None,
+            tools: Vec::new(),
         }
     }
 
     #[test]
-    fn legal_large_catalog_is_complete_in_encoded_byte_bounded_pages() {
-        let catalog = large();
-        assert!(serde_json::to_vec(&catalog).unwrap().len() > 1024 * 1024);
+    fn catalog_continuation_reads_one_byte_bounded_snapshot() {
+        let snapshot = large_catalog();
         let mut cursor = None;
-        let mut all = Vec::new();
+        let mut names = Vec::new();
         let mut pages = 0;
         loop {
-            let listed = page(catalog.clone(), cursor.as_ref(), true).unwrap();
-            assert!(serde_json::to_vec(&listed).unwrap().len() <= MAX_CATALOG_PAGE_BYTES);
-            all.extend(listed.sources[0].tools.clone());
+            let catalog = page(source(), &snapshot, Some("scope".into()), cursor.as_ref()).unwrap();
+            assert!(serde_json::to_vec(&catalog).unwrap().len() <= MAX_CATALOG_PAGE_BYTES);
+            assert_eq!(catalog.sources[0].server.as_ref().unwrap().name, "fixture");
+            names.extend(
+                catalog
+                    .sources
+                    .into_iter()
+                    .flat_map(|source| source.tools)
+                    .map(|tool| tool.name),
+            );
             pages += 1;
-            cursor = listed.next;
+            cursor = catalog.next;
             if cursor.is_none() {
                 break;
             }
         }
         assert!(pages > 1);
-        assert_eq!(all, catalog.sources[0].tools);
+        assert_eq!(
+            names,
+            snapshot
+                .discovery
+                .tools
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
-    fn changed_catalog_and_out_of_range_continuations_are_refused() {
-        let catalog = large();
-        let cursor = page(catalog.clone(), None, true).unwrap().next.unwrap();
-        let mut changed = catalog.clone();
-        changed.sources[0].tools[0].description.push('!');
-        assert!(page(changed, Some(&cursor), true).is_err());
-        assert!(
-            page(
-                catalog,
-                Some(&WorkflowToolCatalogCursor {
-                    offset: u32::MAX,
-                    ..cursor
-                }),
-                true
-            )
-            .is_err()
+    fn catalog_continuation_refuses_different_scope_version_and_offset() {
+        let snapshot = large_catalog();
+        let replacement = large_catalog();
+        let cursor = page(source(), &snapshot, Some("scope".into()), None)
+            .unwrap()
+            .next
+            .unwrap();
+        for (snapshot, domain, offset) in [
+            (&replacement, "scope", cursor.offset),
+            (&snapshot, "different", cursor.offset),
+            (&snapshot, "scope", 0),
+            (&snapshot, "scope", u32::MAX),
+        ] {
+            let cursor = WorkflowToolCatalogCursor {
+                offset,
+                ..cursor.clone()
+            };
+            assert!(matches!(
+                page(source(), snapshot, Some(domain.into()), Some(&cursor)),
+                Err(SettingsError::CatalogExpired)
+            ));
+        }
+        let one_off = page(source(), &snapshot, None, None).unwrap();
+        assert!(one_off.next.is_none());
+        assert_eq!(
+            one_off.sources[0].tools.len(),
+            snapshot.discovery.tools.len()
         );
     }
 }

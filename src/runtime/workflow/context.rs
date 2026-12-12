@@ -1,0 +1,88 @@
+//! The frozen Agent authority and native services for one Workflow run.
+
+use std::sync::Arc;
+
+use crate::runtime::MonotonicClock;
+use crate::runtime::cancellation::{ExecutionCancellation, ExecutionCancellationTrigger};
+use crate::runtime::subagent::NativeExecutionContext;
+use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
+use crate::tools::invocation::{NativeInvocationScope, NativeInvocationServices};
+
+#[derive(Clone)]
+pub(crate) struct WorkflowExecutionContext {
+    pub(super) agent: NativeExecutionContext,
+    pub(super) native: Arc<NativeInvocationServices>,
+    deadline: Option<Arc<ScheduledDeadline>>,
+}
+
+struct ScheduledDeadline {
+    clock: Arc<dyn MonotonicClock>,
+    due: u64,
+    trigger: Arc<ExecutionCancellationTrigger>,
+}
+
+impl WorkflowExecutionContext {
+    pub(crate) fn new(
+        agent: NativeExecutionContext,
+        native: Arc<NativeInvocationServices>,
+    ) -> Self {
+        Self {
+            agent,
+            native,
+            deadline: None,
+        }
+    }
+
+    pub(super) fn invocation_scope<'a>(
+        &'a self,
+        cancellation: &'a ExecutionCancellation,
+    ) -> NativeInvocationScope<'a> {
+        let capability = self.agent.resources().capability();
+        NativeInvocationScope::new(
+            &self.native,
+            capability.available_tools().registrations(),
+            capability.effective_environment(),
+            cancellation,
+        )
+    }
+
+    pub(super) fn with_workflow_deadline(
+        mut self,
+        clock: Arc<dyn MonotonicClock>,
+        due: u64,
+        trigger: Arc<ExecutionCancellationTrigger>,
+    ) -> Self {
+        self.deadline = Some(Arc::new(ScheduledDeadline {
+            clock,
+            due,
+            trigger,
+        }));
+        self
+    }
+
+    pub(super) fn check_workflow_deadline(&self, cancellation: &ExecutionCancellation) {
+        if !cancellation.is_cancelled()
+            && let Some(deadline) = &self.deadline
+            && deadline.clock.now_millis() >= deadline.due
+        {
+            deadline
+                .trigger
+                .cancel(ToolCancellationCause::Deadline(ToolDeadlineKind::Hard));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_workflow(mut self, program: &super::WorkflowProgram) -> Self {
+        self.agent = self.agent.with_test_workflow(program);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_policy(
+        mut self,
+        policy: crate::runtime::subagent::InheritedExecutionPolicy,
+    ) -> Self {
+        self.agent = self.agent.with_test_policy(policy);
+        self
+    }
+}

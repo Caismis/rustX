@@ -1071,7 +1071,9 @@ async fn cfg235_probe_verifies_mcp_without_business_calls_and_respects_inert_sou
             "unconfigured":{"command":"must-never-execute"}
         }),
     );
-    f.project(json!({"agent":{"tools":{"sources":{"enabled":"all"}}}}));
+    f.project(
+        json!({"agent":{"tools":{"sources":{"enabled":{"exposure":"direct","selection":"all"}}}}}),
+    );
     std::fs::create_dir_all(f.host.launch_directory.join(".agents/tools/optional")).unwrap();
     let (report, launch) = super::diagnostics::inspect("doctor", &f.request, &f.host);
     assert_eq!(report.validity, super::diagnostics::Validity::Valid);
@@ -1109,7 +1111,7 @@ async fn doctor_refuses_replaced_workspace_before_preparation() {
     fixture.mcp(false, json!({
         "local": {"command": "/bin/sh", "args": ["-c", format!("touch -- {}", marker.display())]}
     }));
-    fixture.project(json!({"agent": {"tools": {"sources": {"local": "all"}}}}));
+    fixture.project(json!({"agent": {"tools": {"sources": {"local": {"exposure":"direct","selection":"all"}}}}}));
     let launch = analyze(&fixture.request, &fixture.host).unwrap();
     let prepared = plan(&launch, false);
     assert!(
@@ -1196,7 +1198,7 @@ with socket.socket(socket.AF_UNIX) as witness:
             }}),
         );
         f.user(
-            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":"all"}}}}),
+            json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
         );
         let launch = analyze(&f.request, &f.host).unwrap();
         let mut plan = plan(&launch, false);
@@ -1270,7 +1272,9 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     let fixture = HttpFixture::start_workspace(HttpFixtureControl::new()).await;
     let f = Fixture::new();
     f.mcp(false, json!({"owned":{"url":fixture.endpoint}}));
-    f.project(json!({"agent":{"tools":{"sources":{"owned":"all"}}}}));
+    f.project(
+        json!({"agent":{"tools":{"sources":{"owned":{"exposure":"direct","selection":"all"}}}}}),
+    );
     let launch = analyze(&f.request, &f.host).unwrap();
     let mut plan = plan(&launch, false);
     let close = Arc::new(crate::tools::mcp::test_sync::CloseProbe::parking());
@@ -1419,7 +1423,7 @@ async fn cfg235_probe_credential_use_and_failures_never_leak_values() {
     let f = Fixture::new();
     f.mcp(true, json!({"secret":{"url":fixture.endpoint,"sensitive_headers":{"Authorization":"$CFG235_TOKEN"}}}));
     f.user(
-        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":"all"}}}}),
+        json!({ "agent": {"model": {"model":"host/one"}, "tools":{"sources":{"secret":{"exposure":"direct","selection":"all"}}}}}),
     );
     let launch = analyze(&f.request, &f.host).unwrap();
     for present in [false, true] {
@@ -1728,41 +1732,203 @@ async fn cfg233_provider_binding_uses_launch_snapshot_and_ignores_unused_missing
 }
 
 #[tokio::test]
-async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unused_sources() {
-    for source in ["credential", "connection"] {
+async fn cfg3_direct_root_failures_reject_admission_without_evaluating_unused_sources() {
+    for (source, selection) in [
+        ("credential", json!("all")),
+        ("connection", json!(["echo"])),
+    ] {
         let f = Fixture::new();
         f.mcp(true, json!({
             "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
             "connection":{"command":"/does/not/exist"},
             "unused":{"command":"must-never-spawn","sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
         }));
-        f.project(json!({"agent":{"tools":{"sources":{source:"all"}}}}));
-        let product = compose_admitted(&f.resolve()).await.unwrap();
-        let availability = product.capability().availability();
-        let selected = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(source));
-        let CapabilitySourceState::Unavailable { reason } = &availability[&selected] else {
-            panic!("failed optional source must report unavailable: {availability:?}");
+        f.project(
+            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":selection}}}}}),
+        );
+        let error = compose_admitted(&f.resolve()).await.unwrap_err();
+        let LocalRuntimeError::Capability { detail } = error else {
+            panic!("failed Direct selection must reject the candidate: {error:?}");
         };
-        assert_ne!(reason, "");
+        assert!(detail.contains("SourceUnavailable"), "{detail}");
+        assert!(detail.contains(source), "{detail}");
         if source == "credential" {
-            assert!(reason.contains("REQUIRED_KEY"));
+            assert!(detail.contains("REQUIRED_KEY"), "{detail}");
         }
-        assert!(!format!("{availability:?}").contains("IGNORED_KEY"));
-        assert_eq!(
-            availability[&ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("unused"))],
-            CapabilitySourceState::Unprepared
-        );
-        assert!(
-            product
-                .capability()
-                .current_snapshot()
-                .available_tools()
-                .tools()
-                .iter()
-                .all(|tool| tool.definition.origin.source().as_ref() != Some(&selected))
-        );
-        product.shutdown().await.unwrap();
+        assert!(!detail.contains("IGNORED_KEY"), "{detail}");
     }
+}
+
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test]
+async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_it() {
+    use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+
+    let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
+    let f = Fixture::new();
+    let configure = |offline_defined| {
+        let mut sources = json!({"healthy": {"url": fixture.endpoint}});
+        if offline_defined {
+            sources["offline"] = json!({"command":"/does/not/exist"});
+        }
+        f.mcp(true, sources);
+    };
+    configure(true);
+    let healthy = format!(
+        "origin: source, source_id: healthy, name: {}",
+        fixture.control.echo()
+    );
+    let offline = "origin: source, source_id: offline, name: inspect";
+    let workflow = format!(
+        "description: Check two tools.\nblock:
+  input: {{type: object}}
+  nodes:
+    start: {{type: start}}
+    healthy:
+      type: tool
+      selector: {{{healthy}}}
+      arguments: {{type: literal, value: {{}}}}
+      result: {{type: text}}
+    required:
+      type: tool
+      selector: {{{offline}}}
+      arguments: {{type: literal, value: {{}}}}
+      result: {{type: text}}
+    done: {{type: return, outputs: []}}
+  edges: [{{from: start, to: healthy}}, {{from: healthy, to: required}}, {{from: required, to: done}}]
+"
+    );
+    let file = install_workflow(&f, &workflow);
+    std::fs::write(
+        file.with_file_name("sibling.yaml"),
+        workflow.replace(offline, &healthy),
+    )
+    .unwrap();
+    f.project(json!({"agent": {
+        "tools": {"builtin": ["read"], "sources": {
+            "offline": {"exposure": "code_mode", "selection": "all"},
+            "healthy": {"exposure": "code_mode", "selection": "all"}
+        }}, "workflows": ["example", "sibling"]
+    }}));
+
+    let launch = f.resolve();
+    let controller = super::session_controller::SessionController::open(&launch.runtime_root)
+        .expect("one catalog owner for both admissions");
+    let product = compose_admitted_with_controller(&launch, &controller)
+        .await
+        .unwrap();
+    let resources = product.runtime().runtime_resources();
+    let broken = WorkflowId::parse("example").unwrap();
+    let sibling = WorkflowId::parse("sibling").unwrap();
+    let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
+        resources.workflows().executable(&broken)
+    else {
+        panic!("no part of a Workflow with an unavailable dependency may execute");
+    };
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].path, "block.nodes.required.selector");
+    assert!(matches!(
+        &diagnostics[0].reason,
+        WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
+            reason: SourceResolutionFailure::Unavailable { .. },
+            ..
+        })
+    ));
+    assert!(resources.workflows().executable(&sibling).is_ok());
+    let snapshot = product.capability().current_snapshot();
+    let tools = snapshot.tool_registry().definitions();
+    for name in ["read", "sibling", crate::tools::code_mode::NAME] {
+        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
+    }
+    assert!(!tools.iter().any(|tool| tool.name == "example"));
+    let directory = product.capability().build_code_directory(&snapshot);
+    let sources = directory.sources(None).unwrap();
+    let sources = sources["items"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source"], "healthy");
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
+
+    // Independent Workflow demand itself confers no authority to an undefined source.
+    configure(false);
+    let error = compose_admitted_with_controller(&f.resolve(), &controller)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Code Mode source offline"),
+        "{error}"
+    );
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test]
+async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
+    use crate::message::{content::TextBlock, types::UserContentBlock};
+    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::identity::McpServerId;
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+
+    let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
+    let f = Fixture::new();
+    f.mcp(
+        true,
+        json!({
+            "offline": {"command":"/does/not/exist"},
+            "healthy": {"url":fixture.endpoint}
+        }),
+    );
+    f.user(json!({
+        "agent": {"model": {"model":"host/one"}, "tools": {
+            "builtin": ["read"], "sources": {
+                "offline": {"exposure": "code_mode", "selection": "all"},
+                "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
+            }
+        }},
+        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_ms":1000,
+            "handler":{"type":"mcp_tool", "server":"offline", "tool":"decide", "arguments":{}}}]
+    }));
+    let launch = f.resolve();
+    let config = launch.config();
+    assert!(crate::runtime::hooks::mcp_authority(config, &config.hooks[0]).is_some());
+    let product = compose_admitted(&launch).await.unwrap();
+    let offline = McpServerId::new("offline");
+    let healthy = McpServerId::new("healthy");
+    let availability = product.capability().availability();
+    assert!(matches!(
+        availability[&ToolSourceId::Mcp(offline.clone())],
+        CapabilitySourceState::Unavailable { .. }
+    ));
+    assert_eq!(
+        availability[&ToolSourceId::Mcp(healthy.clone())],
+        CapabilitySourceState::Ready
+    );
+    let snapshot = product.capability().current_snapshot();
+    assert!(snapshot.hook_mcp_binding(&offline).is_none());
+    let sibling = crate::tools::mcp::mcp_tool_id(&healthy, &fixture.control.echo());
+    assert!(
+        snapshot
+            .tool_registry()
+            .definitions()
+            .iter()
+            .any(|tool| tool.id.as_str() == sibling)
+    );
+    let result = product
+        .runtime()
+        .submit_inbound(vec![UserContentBlock::Text(TextBlock {
+            text: "Require the hook to authorize this prompt".into(),
+        })])
+        .await;
+    assert!(
+        matches!(result, Err(InboundAdmissionError::HookGate { reason }) if reason.contains("authorized current tool contract"))
+    );
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1851,22 +2017,23 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
         socket.write_all(format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     });
     f.mcp(true, json!({"authenticated":{"url":format!("http://{endpoint}/mcp"),"sensitive_headers":{"Authorization":"$AUTH"}}}));
-    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":"all"}}}}));
+    f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":{"exposure":"direct","selection":"all"}}}}}));
     let launch = f.resolve();
-    let product = compose_admitted(&launch).await.unwrap();
+    let error = compose_admitted(&launch).await.unwrap_err();
     peer.await.unwrap();
-    let availability = product.capability().availability();
-    assert!(matches!(
-        &availability[&ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("authenticated"))],
-        CapabilitySourceState::Unavailable { reason } if !reason.is_empty()
-    ));
-    assert!(!format!("{availability:?} {product:?} {launch:?}").contains(SENTINEL));
+    let LocalRuntimeError::Capability { detail } = &error else {
+        panic!("failed authentication must reject Direct admission: {error:?}");
+    };
+    assert!(
+        detail.contains("SourceUnavailable") && detail.contains("authenticated"),
+        "{detail}"
+    );
+    assert!(!format!("{error:?} {launch:?}").contains(SENTINEL));
     assert!(
         !serde_json::to_string(launch.config())
             .unwrap()
             .contains(SENTINEL)
     );
-    product.shutdown().await.unwrap();
 }
 
 #[test]
@@ -2592,9 +2759,9 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         json!({"optional": {"command": "must-never-spawn", "env": {"TOKEN": "SECRET_SOURCE_ENV"}}}),
     );
     f.project(json!({
-        "agent": {"tools": {"builtin": ["read"], "sources": {"optional": ["inspect"]}}, "skills": "all", "workflows": ["example"]}
+        "agent": {"tools": {"builtin": ["read"], "sources": {"optional": {"exposure":"direct","selection":["inspect"]}}}, "skills": "all", "workflows": ["example"]}
     }));
-    f.role(false, "reviewer", json!({"description":"Review", "tools":{"builtin":["read"],"sources":{"absent":["inspect"]}}, "skills":["review"]}), "SECRET_AGENT_BODY");
+    f.role(false, "reviewer", json!({"description":"Review", "tools":{"builtin":["read"],"sources":{"absent":{"exposure":"direct","selection":["inspect"]}}}, "skills":["review"]}), "SECRET_AGENT_BODY");
     for root in [
         &f.host.home_directory.join("rustx"),
         &f.host.launch_directory,

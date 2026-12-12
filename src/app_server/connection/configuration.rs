@@ -687,6 +687,7 @@ impl AppServerConnection {
                 execution_session,
                 source,
                 cursor,
+                refresh,
                 expected_scope,
             } => {
                 let catalog = self
@@ -695,14 +696,17 @@ impl AppServerConnection {
                         execution_session,
                         request_owner,
                         move |manager, target, execution, owner| async move {
-                            let _owner = owner;
                             manager
                                 .workflow_tool_catalog(
                                     target,
                                     execution,
-                                    source,
-                                    cursor,
-                                    expected_scope,
+                                    crate::local_runtime::workflow_tools::ToolCatalogQuery {
+                                        source,
+                                        cursor,
+                                        expected_scope,
+                                        refresh,
+                                    },
+                                    owner,
                                 )
                                 .await
                                 .map_err(source_error)

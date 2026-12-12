@@ -333,7 +333,7 @@ async fn durable_session_operations_never_compose_a_runtime() {
             Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: Vec::new(),
-                submission: None,
+                submission: false,
                 settings,
             },
         )

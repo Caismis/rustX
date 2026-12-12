@@ -465,7 +465,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let mut machine = save_backpressure::PairedRelay::start(&manager, &scratch, winner.ends_with("_disk_full")).await;
             let MethodResult::SessionTransition { thread, session, .. } = machine.admit(async {
                 manager.seed_workspaces(std::slice::from_ref(&workspace)).await.unwrap();
-                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone(),submission:None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
+                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone(),submission:false,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
             }).await else { panic!("Thread start") };
             sessions.rename_session(&session.id,"Host conformance").await.unwrap();
             let context = manager.execution_endpoint(&session.id).unwrap();
@@ -648,7 +648,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             .rpc(Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: Vec::new(),
-                submission: None,
+                submission: false,
                 settings: SessionPersistentState {
                     session_config: None,
                     session_resources: None,

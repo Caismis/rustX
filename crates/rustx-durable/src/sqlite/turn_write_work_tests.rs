@@ -145,11 +145,14 @@ fn warmed_turn_write_work_is_fixed() {
     // reserved Journal tail and skips empty contribution lookups, so VM work falls.
     // Request starts reuse the Journal and document keys. Removing unused
     // indexes also saves WAL frames and skips Assistant index entries.
+    // The sparse Code Mode control and parent indexes add predicate checks to
+    // ordinary turn writes. These turns add no rows to the new indexes and
+    // retain the same WAL frame counts.
     let expected = [
         TurnWork {
             calls: 244,
             prepares: 37,
-            steps: 11_602,
+            steps: 11_700,
             commits: 7,
             wal_frames: 141,
             event_index_entries: 31,
@@ -157,7 +160,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 617,
             prepares: 71,
-            steps: 26_662,
+            steps: 26_844,
             commits: 13,
             wal_frames: 319,
             event_index_entries: 63,

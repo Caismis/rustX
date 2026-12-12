@@ -47,7 +47,7 @@ fn native_context(
     current: &ScheduledWorkflowPreparation,
     start: &ScheduledWorkflowHead,
     clock: Arc<crate::runtime::ManualMonotonicClock>,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     let snapshot = current.resources.capability();
     let capability = crate::capabilities::CapabilityCoordinator::new(
         crate::capabilities::CapabilityCoordinatorConfig {
@@ -73,31 +73,28 @@ fn native_context(
         },
     )
     .unwrap();
-    let mut context = current.execution_context(capability, start.id.clone());
-    context.native = Some(Arc::new(
-        crate::tools::invocation::NativeInvocationServices {
-            task: None,
-            lifecycle: crate::agent::AttemptLifecycle::default(),
-            runtime: crate::tools::runtime::ConversationToolRuntime::new(
-                current.binding.conversation_id.clone(),
-                snapshot.workspace_root(),
-                snapshot
-                    .workspace_root()
-                    .parent()
-                    .unwrap()
-                    .join("artifacts"),
-            )
-            .unwrap(),
-            clock,
-            leaf_policy: current.policy.tool_deadline,
-            execution: crate::runtime::interaction::InteractionExecution::Scheduled {
-                run: start.run_id.clone(),
-            },
-            scheduling: Arc::new(tokio::sync::RwLock::new(())),
-            descendants: crate::tools::invocation::NativeChildScope::default(),
+    let agent = current.execution_context(capability, start.id.clone());
+    let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
+        task: None,
+        lifecycle: crate::agent::AttemptLifecycle::default(),
+        runtime: crate::tools::runtime::ConversationToolRuntime::new(
+            current.binding.conversation_id.clone(),
+            snapshot.workspace_root(),
+            snapshot
+                .workspace_root()
+                .parent()
+                .unwrap()
+                .join("artifacts"),
+        )
+        .unwrap(),
+        clock,
+        leaf_policy: current.policy.tool_deadline,
+        execution: crate::runtime::interaction::InteractionExecution::Scheduled {
+            run: start.run_id.clone(),
         },
-    ));
-    context
+        descendants: crate::tools::invocation::NativeChildScope::default(),
+    });
+    crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
 async fn assert_uncertain_capacity(guard_expiry: bool) {

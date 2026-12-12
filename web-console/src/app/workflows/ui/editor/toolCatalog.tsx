@@ -1,54 +1,38 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { WorkflowToolSource } from '../../../../../../protocol/app-server/v88';
-import { readToolCatalog, type WorkflowScopePort } from '../../port';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import type { CatalogScope } from '../../../../client/tool-catalog';
+import { useCatalogRead } from '../../../tool-catalog';
 
-export type ToolCatalogState = { status: 'idle' | 'loading' | 'failed' } | { status: 'ready'; sources: readonly WorkflowToolSource[] };
+const Catalog = createContext<CatalogScope | undefined>(undefined);
+const subscribeIdle = () => () => {};
+const zero = () => 0;
 
-const Catalog = createContext<{ state: ToolCatalogState; load: () => void }>({ state: { status: 'idle' }, load: () => {} });
-
-/** Load on first use. Workspace listings share one HTTP request at a time
- * because each Product Host request takes a dedicated native connection. */
-export function ToolCatalogProvider({ port, children }: { port: WorkflowScopePort; children: ReactNode }) {
-  const [state, setState] = useState<ToolCatalogState>({ status: 'idle' });
-  const loading = useRef<AbortController | undefined>(undefined);
-  useLayoutEffect(() => () => {
-    loading.current?.abort();
-    loading.current = undefined;
-  }, [port]);
-  const load = useCallback(() => {
-    if (loading.current) return;
-    const abort = new AbortController();
-    const { signal } = abort;
-    loading.current = abort;
-    setState({ status: 'loading' });
-    const settle = (source: string, listed?: WorkflowToolSource) => {
-      if (signal.aborted) return;
-      setState(current => current.status !== 'ready' ? current : { status: 'ready',
-        sources: current.sources.map(item => item.source_id === source ? listed ?? { ...item, state: 'list_failed' } : item) });
-    };
-    const list = async (id: string) => {
-      try {
-        const listed = await readToolCatalog(port, id, undefined, { signal });
-        settle(id, listed.sources.find(item => item.source_id === id));
-      } catch { settle(id); }
-    };
-    void readToolCatalog(port, undefined, undefined, { signal }).then(async catalog => {
-      if (signal.aborted) return;
-      setState({ status: 'ready', sources: catalog.sources });
-      for (const { source_id, state } of catalog.sources) {
-        if (signal.aborted) break;
-        if (state !== 'pending') continue;
-        if (port.scope.kind === 'workspace') await list(source_id);
-        else void list(source_id);
-      }
-    }, () => {
-      if (signal.aborted) return;
-      loading.current = undefined;
-      setState({ status: 'failed' });
-    });
-  }, [port]);
-  const value = useMemo(() => ({ state, load }), [state, load]);
-  return <Catalog.Provider value={value}>{children}</Catalog.Provider>;
+export function ToolCatalogProvider({ catalog, children }: { catalog?: CatalogScope; children: ReactNode }) {
+  return <Catalog.Provider value={catalog}>{children}</Catalog.Provider>;
 }
 
-export const useToolCatalog = () => useContext(Catalog);
+export function useToolCatalog() {
+  const catalog = useContext(Catalog);
+  const revision = useSyncExternalStore(catalog?.subscribe ?? subscribeIdle, catalog?.getRevision ?? zero);
+  const directory = useCatalogRead(catalog?.sources);
+  const request = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => { request.current?.abort(); request.current = undefined; }, [catalog]);
+  const signal = () => (request.current ??= new AbortController()).signal;
+  const sources = useMemo(() => directory.status === 'ready' ? directory.value.map(source => {
+    const state = catalog?.source(source.source_id, source.scope).getSnapshot();
+    return { source: state?.status === 'ready' ? state.value : state?.status === 'failed' ? { ...source, state: 'list_failed' as const } : source,
+      loading: state?.status === 'loading' };
+  }) : [], [catalog, directory, revision]);
+  return {
+    status: directory.status, sources,
+    load: () => catalog?.sources.load(false, signal()),
+    loadSource: async (id: string, refresh = false) => {
+      if (!catalog) return;
+      const owner = signal();
+      if (catalog.sources.getSnapshot().status !== 'ready') await catalog.sources.load(false, owner);
+      if (owner.aborted) return;
+      const directory = catalog.sources.getSnapshot();
+      const source = directory.status === 'ready' ? directory.value.find(source => source.source_id === id) : undefined;
+      if (source) await catalog.source(id, source.scope).load(refresh, owner);
+    },
+  };
+}

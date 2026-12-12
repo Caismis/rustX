@@ -214,6 +214,28 @@ impl CanonicalStore for SqliteConversationStore {
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(result)
     }
+
+    fn code_mode_children(
+        &self,
+        cut: &crate::observation::ObservationReadCut,
+        locator: &rustx_types::observation::content::CanonicalContentLocator,
+        block: rustx_types::message::types::ContentBlockIndex,
+        window: std::ops::Range<usize>,
+    ) -> Result<crate::observation::code_mode::CodeModeObservation, ConversationStoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        observation_tools::programmatic_page(
+            &transaction,
+            &self.conversation_id,
+            cut,
+            locator,
+            block,
+            window,
+        )
+    }
+
     fn is_initialized(&self) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
         let (initialized, identity): (i64, Option<i64>) = connection

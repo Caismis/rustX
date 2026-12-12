@@ -1,4 +1,4 @@
-import type { CheckpointPageItem, TraceRequestMessage, TraceRequestSummary } from './v88.ts';
+import type { CheckpointPageItem, TraceRequestMessage, TraceRequestSummary } from './v89.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);

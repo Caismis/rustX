@@ -1000,13 +1000,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     Method::SessionCreate {
                         input_references: None,
                         dynamic_tools: Vec::new(),
-                        submission: submitted.then(|| {
-                            crate::local_runtime::mcp_drafts::McpDraftTarget {
-                                draft_id: "visibility-regression".into(),
-                                generation: 1,
-                                host_authority: "fixture-host".into(),
-                            }
-                        }),
+                        submission: submitted,
                         settings: SessionPersistentState {
                             cwd,
                             model: None,
@@ -2209,7 +2203,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                 input_references: Some(SessionInputReferences {
                     session_config: Some(source.clone()), session_resources: Some(source.clone()),
                 }),
-                submission: None,
+                submission: false,
                 dynamic_tools: Vec::new(),
             },
         ).await else { panic!("created from exact saved Session inputs"); };
@@ -3552,6 +3546,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
                 execution_session: Some(fixture.sessions[0].id.clone()),
                 source: Some("inventory".into()),
                 cursor: None,
+                refresh: false,
                 expected_scope: Some(crate::runtime::resources::SourceScope::Workspace),
             },
         )
@@ -3649,7 +3644,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         std::fs::write(overlay.join(".agents/mcp.toml"), &source_document).unwrap();
         let config_path = overlay.join("rustx.toml");
         let mut config = std::fs::read_to_string(&config_path).unwrap();
-        config.push_str("\n[agent.tools.sources]\ninventory = 'all'\n");
+        config.push_str("\n[agent.tools.sources.inventory]\nexposure = 'direct'\nselection = 'all'\n");
         std::fs::write(config_path, config).unwrap();
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
@@ -3699,7 +3694,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         assert_eq!(catalog.page.unwrap().tools.len(), 5);
         let MethodResult::WorkflowToolCatalog { catalog } = call(&connection, 703, Method::WorkflowToolCatalog {
             target, execution_session: Some(fixture.sessions[0].id.clone()),
-            source: Some("inventory".into()), cursor: None,
+            source: Some("inventory".into()), cursor: None, refresh: false,
             expected_scope: Some(crate::runtime::resources::SourceScope::Workspace),
         }).await else { panic!("Client-scoped Workflow MCP catalog"); };
         assert_eq!(catalog.sources[0].state, crate::local_runtime::workflow_tools::WorkflowToolSourceState::Listed);

@@ -11,7 +11,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import { routeFixture } from './shell-navigation-fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
-import { draftPreparations } from '../src/app/new-conversation/preparation';
 import { sessionObservation, WorkspaceNavigation } from '../src/workspaces/WorkspaceNavigation';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
@@ -20,7 +19,7 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, 
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { Server, endpoint, snapshot, boundedSettings } from './fixture';
 import { cfg3Source } from './cfg3-data';
-import type { SourceSettings } from '../../protocol/app-server/v88';
+import type { SourceSettings } from '../../protocol/app-server/v89';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 let server: Server;
 beforeEach(() => {
@@ -85,8 +84,7 @@ it('cold grouping and Workspace selection issue no attach, cancel, unload, setti
   expect(server.client.getSnapshot()).not.toHaveProperty('sessionResidencies');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Select Workspace Workspace A' })));
   expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy();
-  expect(withoutTaskReads().filter(method => !method.startsWith('mcp/draft'))).toEqual(['initialize', 'session/list']);
-  expect(methods().filter(method => method === 'mcp/draftPrepare')).toHaveLength(1);
+  expect(withoutTaskReads()).toEqual(['initialize', 'session/list']);
   expect(host.resolveWorkspace).toHaveBeenCalledWith('wA', endpoint); expect(methods()).not.toContain('thread/start'); expect(server.loaded.size).toBe(0);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   expect(server.coldLoads.get('A')).toBe(1);
@@ -481,9 +479,8 @@ it('focusing an authorized-unregistered Session clears old context and /new sele
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh list' })));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   expect(document.querySelector('[aria-label^="Select Workspace"][aria-current="page"]')).toBeNull();
-  vi.mocked(host.resolveWorkspace).mockClear();
   await invokeNew();
-  expect(host.resolveWorkspace).toHaveBeenCalledWith('wB', endpoint); expect(methods()).not.toContain('thread/start');
+  expect(methods()).not.toContain('thread/start');
   expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace B');
 });
 it('browser binding accepts the same URL normalization as Host routing', async () => {
@@ -520,8 +517,6 @@ it('repeated product remount, Session navigation and reconnect release every pre
   // client's whole lifetime. That is not a presentation subscription, so it is
   // established before the ones this test counts.
   configurationSystem(server.client);
-  const lifetimeHost = hostFixture();
-  draftPreparations(server.client, lifetimeHost, new WorkspaceAuthority(lifetimeHost));
   const subscribed = new Set<() => void>();
   const original = server.client.subscribe;
   vi.spyOn(server.client, 'subscribe').mockImplementation(listener => {
@@ -566,13 +561,13 @@ it('classification belongs to exactly the native summary page that requested it'
   await act(async () => pending.resolve([{ authorized: true, workspaceId: 'wB' }]));
   expect(groupContaining()).toContain('Workspace B');
   expect(JSON.parse(localStorage.getItem('rustx-console-view-v3')!).openViews).toEqual([]);
-  expect(withoutTaskReads()).toEqual(['initialize', 'session/list', 'mcp/draftPrepare', 'session/list']);
+  expect(withoutTaskReads()).toEqual(['initialize', 'session/list', 'session/list']);
 });
 
 // Blocking finding 2 — the whole real path: SessionConfiguration → App owner
 // navigation → the concrete Settings target. Nothing here mocks the callback or
 // inspects a fabricated `source:*` string.
-async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v88').SourceTarget[], host = hostFixture()) {
+async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v89').SourceTarget[], host = hostFixture()) {
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   server.handlers.set('session/configuration', () => ({
     type: 'session_configuration',
@@ -631,7 +626,7 @@ it('S1-10 Session focus changes never retarget an opened owning Settings editor'
 // Settings navigation is linearized by its dedicated actor. A delayed owning
 // Workspace catalog lookup is preparation, never authority to override a newer
 // navigation decision.
-async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v88').SourceTarget[]) {
+async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v89').SourceTarget[]) {
   const host = await failedSessionConfiguration(sources);
   const catalog = await host.listWorkspaces();
   const gate = deferred<WorkspaceCatalog>();
@@ -711,7 +706,6 @@ it.each(['success', 'failure'] as const)('UX-04 normal next-page demand settles 
   // Default selection may now prepare B; the old page must cause no further reads.
   const readyClassifications = vi.mocked(host.classifyLocations).mock.calls.length;
   const readyLists = vi.mocked(host.listWorkspaces).mock.calls.length;
-  expect(methods().filter(method => method === 'mcp/draftPrepare')).toHaveLength(1);
   // A remains unresolved until B's group and aggregate ready notice are proven.
   await act(async () => {
     if (outcome === 'success') a.resolve([{ authorized: true, workspaceId: 'wA' }]);

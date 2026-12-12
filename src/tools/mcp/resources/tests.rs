@@ -186,6 +186,11 @@ async fn negotiated_matrix_skips_unsupported_tool_lists_and_never_enumerates_at_
             );
             assert_eq!(peer.fixture.resource_state.lists.load(Ordering::SeqCst), 0);
         }
+        assert_eq!(
+            peer.fixture.list_tools_calls.load(Ordering::SeqCst),
+            usize::from(tools),
+            "a Resource call does not discover ordinary tools"
+        );
         assert_eq!(transport.runtime().outstanding_http_requests(), 0);
         assert_eq!(transport.runtime().tracked_progress_requests(), 0);
         peer.close(&connection).await;
@@ -388,7 +393,7 @@ async fn resource_cancellation_before_and_after_http_dispatch_settles_ownership_
 }
 
 #[tokio::test]
-async fn replacement_capability_removal_updates_existing_catalog_and_refuses_resource_dispatch() {
+async fn live_capability_removal_refuses_resource_dispatch_without_listing_tools() {
     let peer = HttpPeer::start(FixtureServer {
         resources_supported: true,
         tools_empty: true,
@@ -416,15 +421,15 @@ async fn replacement_capability_removal_updates_existing_catalog_and_refuses_res
         )
         .await;
     assert!(
-        matches!(refused.status, ToolExecutionStatus::Failed { error } if error.contains("unsupported"))
+        matches!(&refused.status, ToolExecutionStatus::Failed { error } if error.contains("unsupported"))
     );
+    assert!(matches!(
+        refused.content.as_slice(),
+        [ToolResultContent::Json { value }] if value["error"]["code"] == "unsupported"
+    ));
     assert_eq!(peer.fixture.resource_state.reads.load(Ordering::SeqCst), 0);
     assert!(connection.acquire().await.unwrap().generation() > old.generation());
-    let (_, discovery) = connection.catalog_snapshot().unwrap();
-    assert!(
-        !discovery.unwrap().capabilities.resources,
-        "safe adoption sees removal through the existing observation"
-    );
+    assert_eq!(peer.fixture.list_tools_calls.load(Ordering::SeqCst), 0);
     peer.close(&connection).await;
 }
 

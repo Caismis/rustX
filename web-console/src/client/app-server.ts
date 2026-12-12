@@ -1,5 +1,5 @@
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v88';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v89';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
@@ -32,10 +32,11 @@ import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v88';
+} from '../../../protocol/app-server/v89';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
+import { ToolCatalogReads } from './tool-catalog';
 import { RequestAdmissionDeferred, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
 import { interactionKey, type CancellationTarget, type ClientView, type ConnectionState, type OperationAdmission, type SessionView, type SessionSummary, type Socket, type SocketFactory, type Submission } from './contracts';
 
@@ -60,6 +61,7 @@ export class AppServerClient {
         error: error instanceof Error ? error.message : String(error) };
     }
   });
+  readonly toolCatalog = new ToolCatalogReads();
   readonly attachmentIntakes = new AttachmentIntakes();
   /** Final client lifetime ends only explicitly, never on a component unmount. */
   dispose() { this.attachmentIntakes.dispose(); for (const listener of [...this.disposeListeners]) listener(); this.disposeListeners.clear(); this.scheduleListeners.clear(); return this.disconnect(); }
@@ -113,7 +115,7 @@ export class AppServerClient {
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
   private retryJournalFrontiers = new WeakMap<ObservationChain<RuntimeClientEvent>, bigint>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v88').RuntimeClientCheckpoint;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v89').RuntimeClientCheckpoint;bytes:number}>();
   /** A disconnect or a retired claim can leave the native runtime resident.
    * Keep each view's last contiguous applied observation so a later attach
    * can resume it instead of paying a fresh cold checkpoint read; the
@@ -321,7 +323,7 @@ export class AppServerClient {
         this.resumeSeeds.delete(id);
         const resumable=previous&&previous.target.conversation_id===result.target.conversation_id
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
-        let checkpoint:import('../../../protocol/app-server/v88').RuntimeClientCheckpoint;
+        let checkpoint:import('../../../protocol/app-server/v89').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
         if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
@@ -462,7 +464,7 @@ export class AppServerClient {
     // Ownership commits after close/retirement, before attempting the new transport.
     committed?.();
     try {
-      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v88', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v89', credentialSubprotocol(token)]);
       this.socket = socket;
       await new Promise<void>((resolve, reject) => {
         const fail = (message: string) => {
@@ -480,12 +482,12 @@ export class AppServerClient {
         socket.onerror = () => { clearTimeout(timer); fail('WebSocket failed. Check endpoint and transport token.'); };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 88, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 89, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 88 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v88 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 89 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v89 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -563,6 +565,7 @@ export class AppServerClient {
     this.models.disconnect();
     this.uploads.retireAll();
     for (const chain of this.observationChains.values()) chain.retire(); this.observationChains.clear();
+    this.toolCatalog.invalidate();
     this.refreshes.clear(); this.traces.disconnect(); this.reading.disconnect(); this.acquiring.clear(); this.dirty.clear(); this.resubscribe.clear();
     const operations = { ...this.state.interactionOperations };
     for (const [key, operation] of Object.entries(operations)) operations[key] = {...operation,status:'uncertain'};
@@ -612,6 +615,7 @@ export class AppServerClient {
     if(value.method==='thread/status/resyncRequired'){void this.repairThreadStatuses();return;}
     if (value.method === 'configuration/changed') { this.configurations.changed(value.params.application, generation); return; }
     if (value.method === 'configuration/sourceRepairChanged') {
+      this.toolCatalog.invalidate();
       // Source-scoped (Issue #464): it addresses a configuration source, never
       // a Session, and never changes runtime application or conversation state.
       const { target } = value.params;

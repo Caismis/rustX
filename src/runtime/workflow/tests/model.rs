@@ -8,7 +8,7 @@ use crate::model::{
     ModelStreamItem,
 };
 use crate::runtime::auxiliary::executor::AuxiliaryExecutor;
-use crate::runtime::subagent::NativeExecutionContext;
+use crate::runtime::workflow::WorkflowExecutionContext;
 use crate::runtime::workflow::model::{ModelFrontier, ModelFrontierHook};
 use crate::scripted_suites::support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_catalog_document,
@@ -344,7 +344,7 @@ fn setup(
     items: Vec<ModelStreamItem>,
     native: bool,
 ) -> (
-    NativeExecutionContext,
+    WorkflowExecutionContext,
     AuxiliaryExecutor,
     mpsc::UnboundedReceiver<Entry>,
     crate::model::session::SessionModelState,
@@ -367,7 +367,7 @@ fn setup_with_retry(
     first_failure: Option<crate::model::ModelError>,
     clock: Arc<crate::runtime::ManualMonotonicClock>,
 ) -> (
-    NativeExecutionContext,
+    WorkflowExecutionContext,
     AuxiliaryExecutor,
     mpsc::UnboundedReceiver<Entry>,
     crate::model::session::SessionModelState,
@@ -384,7 +384,7 @@ fn setup_with_executor(
     first_failure: Option<crate::model::ModelError>,
     executor: AuxiliaryExecutor,
 ) -> (
-    NativeExecutionContext,
+    WorkflowExecutionContext,
     AuxiliaryExecutor,
     mpsc::UnboundedReceiver<Entry>,
     crate::model::session::SessionModelState,
@@ -429,36 +429,38 @@ fn setup_with_executor(
     )
     .unwrap();
     let ordinary = workflow_test_context(plane);
-    let mut context = NativeExecutionContext::test_context(
-        ordinary.attempt_id().unwrap().clone(),
-        ordinary.resources().clone(),
+    let agent = crate::runtime::subagent::NativeExecutionContext::test_context(
+        ordinary.agent.attempt_id().unwrap().clone(),
+        ordinary.agent.resources().clone(),
         SessionModelConfig::of(ModelRef::parse("fixture/primary").unwrap()),
         models,
         ApprovalMode::Plan,
     )
     .with_workflow_models(executor.clone())
     .with_test_workflow(program);
-    context.native = Some(Arc::new(
-        crate::tools::invocation::NativeInvocationServices {
-            task: None,
-            lifecycle: crate::agent::AttemptLifecycle::inert(),
-            runtime: crate::tools::runtime::ConversationToolRuntime::new(
-                plane.conversation_id.clone(),
-                plane.dir.path().join("workspace"),
-                plane.dir.path().join("artifacts"),
-            )
-            .unwrap(),
-            clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
-            leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
-                attempt_id: context.attempt_id().unwrap().clone(),
-                turn: 1,
-            },
-            scheduling: Arc::new(tokio::sync::RwLock::new(())),
-            descendants: crate::tools::invocation::NativeChildScope::default(),
+    let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
+        task: None,
+        lifecycle: crate::agent::AttemptLifecycle::inert(),
+        runtime: crate::tools::runtime::ConversationToolRuntime::new(
+            plane.conversation_id.clone(),
+            plane.dir.path().join("workspace"),
+            plane.dir.path().join("artifacts"),
+        )
+        .unwrap(),
+        clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            attempt_id: agent.attempt_id().unwrap().clone(),
+            turn: 1,
         },
-    ));
-    (context, executor, incoming, session)
+        descendants: crate::tools::invocation::NativeChildScope::default(),
+    });
+    (
+        WorkflowExecutionContext::new(agent, services),
+        executor,
+        incoming,
+        session,
+    )
 }
 async fn entry(entries: &mut mpsc::UnboundedReceiver<Entry>) -> Entry {
     tokio::time::timeout(std::time::Duration::from_secs(10), entries.recv())
@@ -474,7 +476,7 @@ async fn owner_gate(receiver: oneshot::Receiver<()>) {
 }
 fn start(
     runtime: &WorkflowRuntime,
-    context: NativeExecutionContext,
+    context: WorkflowExecutionContext,
     cancellation: ExecutionCancellation,
 ) -> tokio::task::JoinHandle<Result<Value, WorkflowRunError>> {
     let runtime = runtime.clone();
@@ -491,12 +493,13 @@ fn start(
     })
 }
 fn hook(
-    context: &NativeExecutionContext,
+    context: &WorkflowExecutionContext,
     frontier: ModelFrontier,
 ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
     let (entered, observed) = oneshot::channel();
     let (release, held) = oneshot::channel();
     *context
+        .agent
         .workflow_model
         .as_ref()
         .unwrap()
@@ -1074,7 +1077,7 @@ async fn abandoned_workflow_wait_keeps_descendant_until_auxiliary_confirmation()
         completed("answer", ModelFinishReason::Stop),
         false,
     );
-    let descendants = context.native.as_ref().unwrap().descendants.clone();
+    let descendants = context.native.descendants.clone();
     let runtime = workflow_runtime(&plane);
     let run = start(&runtime, context, workflow_cancellation().1);
     let entered = entry(&mut entries).await;

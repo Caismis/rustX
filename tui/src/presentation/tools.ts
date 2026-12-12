@@ -1,6 +1,7 @@
 import { messageDescriptors } from './message-descriptors.ts';
+import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode.ts';
 import { sameToolOccurrence } from '../../../protocol/app-server/projection.ts';
-import type { ContentRef } from '../../../protocol/app-server/v88.ts';
+import type { ContentRef, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v89.ts';
 /**
  * The presentation join between committed tool facts and live execution.
  *
@@ -104,6 +105,8 @@ export type ToolLifecycle =
 
 /** One logical tool call, as one visual entity. */
 export interface CorrelatedTool {
+  codeMode?: ForegroundToolExecution['code_mode'];
+  occurrence?: RuntimeClientToolOccurrence;
   /** Canonical C payload, independent of the execution lifecycle. */
   committedResult?: ToolExecutionResult;
   committedResultDeferred?:boolean;
@@ -205,14 +208,17 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
 
   // Native descriptor heads retain exact Tool C/J receipts even when the
   // loaded transcript cache has not reached that canonical message yet.
-  const nativeSlots = [
-    ...state.transcript.flatMap(entry => entry.kind === 'committed' ? entry.toolCalls ?? [] : []),
-    ...messageDescriptors(state).flatMap(descriptor => descriptor.tool_calls),
-  ];
-  for(const slot of nativeSlots){
-    const native=nativeToolPresentation(slot);if(!native)continue;
-    const existing=byCallId.get(native.callId);
-    byCallId.set(native.callId,{...native,lifecycle:laterOf(existing?.lifecycle,native.lifecycle)});
+  const transcriptSlots = state.transcript.flatMap(entry => entry.kind === 'committed' ? entry.toolCalls ?? [] : []);
+  // Code Mode paging starts from the occurrence the transcript actually rendered.
+  const codeModeSlots = new Map(transcriptSlots.filter(slot => slot.code_mode != null).map(slot => [slot.call_id, slot]));
+  const nativeSlots = [...transcriptSlots, ...messageDescriptors(state).flatMap(descriptor => descriptor.tool_calls)];
+  for (const slot of nativeSlots) {
+    const native = nativeToolPresentation(slot);
+    if (!native) continue;
+    const existing = byCallId.get(native.callId);
+    const visible = codeModeSlots.get(slot.call_id);
+    const codeMode = visible && sameToolOccurrence(visible, slot) ? visible.code_mode : native.codeMode;
+    byCallId.set(native.callId, { ...native, lifecycle: laterOf(existing?.lifecycle, native.lifecycle), codeMode });
   }
 
   // 2. Conversation content: committed canonical results, and where each one
@@ -227,6 +233,8 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     resultPositions.set(message.tool_call_id, index);
     const existing = byCallId.get(message.tool_call_id);
     byCallId.set(message.tool_call_id, {
+      codeMode: existing?.codeMode,
+      occurrence: existing?.occurrence,
       callId: message.tool_call_id,
       toolId: existing?.toolId ?? message.tool_id,
       name: existing?.name ?? "",
@@ -247,6 +255,10 @@ export function correlateTools(state: PresentationState): ToolCorrelation {
     byCallId.set(execution.call_id, {
       callId: execution.call_id,
       toolId: execution.tool_id,
+      occurrence: execution.tool_id === CODE_MODE_TOOL_ID
+        ? existing?.occurrence?.locator.type === 'by_ledger_position' ? existing.occurrence : execution.occurrence
+        : undefined,
+      codeMode: existing?.codeMode ?? execution.code_mode,
       // A published name always wins over an empty one, whichever fact
       // carried it first.
       name: existing?.name || execution.name,
@@ -471,7 +483,8 @@ function transcriptCalls(entry: TranscriptEntry): CorrelatedTool[] {
 /** Exact loaded native occurrence presentation; optional IDs never select another call's lifecycle. */
 export function nativeToolPresentation(execution: ForegroundToolExecution): CorrelatedTool | undefined {
   if(execution.call_id==null || execution.tool_id==null)return undefined;
-  return {callId:execution.call_id,toolId:execution.tool_id,name:execution.name,argumentsText:execution.state.arguments,
+  return {callId:execution.call_id,toolId:execution.tool_id,name:execution.name,argumentsText:execution.state.arguments,codeMode:execution.code_mode,
+    occurrence:execution.tool_id===CODE_MODE_TOOL_ID?execution.occurrence:undefined,
     lifecycle:foregroundLifecycle(execution),committed:true,resultCommitted:execution.committed_result!=null||execution.result_metadata_ref!=null,committedResult:execution.committed_result??undefined,committedResultDeferred:execution.committed_result_deferred,resultMetadataRef:execution.result_metadata_ref??undefined};
 }
 

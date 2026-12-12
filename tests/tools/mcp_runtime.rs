@@ -843,7 +843,7 @@ chat_reasoning_replay = "omit"
                 },
             }),
         );
-        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}, "tools": {"sources": {"exa-local": "all"}}}});
+        let session = serde_json::json!({"agent_id": "agent-46", "agent": {"model": {"model": "local/composed-model"}, "tools": {"sources": {"exa-local": {"exposure":"direct","selection":"all"}}}}});
         let config_path = root.path().join("rustx.toml");
         crate::launch_fixture::write_document(
             &config_path,
@@ -1253,7 +1253,7 @@ chat_reasoning_replay = "omit"
                 workspace: rustx::tools::Workspace::new(workspace_dir.path()).expect("workspace"),
                 base_tool_registry: Arc::new(rustx::tools::executor::ToolRegistry::new()),
                 extension_tools: rustx::extensions::ExtensionToolPlane::none(),
-                agent_activation: rustx::capabilities::AgentActivation {profile: rustx::local_runtime::config::AgentProfileDocument { tools: rustx::capabilities::selection::ToolSelectionDocument { builtin: rustx::capabilities::AgentActivation::default().profile.tools.builtin, sources: [(rustx::capabilities::ToolSourceId::Mcp(server_id.clone()), rustx::capabilities::selection::SourceToolSelection::All)].into() }, ..rustx::capabilities::AgentActivation::default().profile }, ..Default::default()},
+                agent_activation: rustx::capabilities::AgentActivation::default(),
                 skill_discovery: rustx::skills::SkillDiscoveryConfig::workspace_root(workspace_dir.path().join(".agents/skills")),
                 mcp_servers: BTreeMap::from([(
                     server_id.clone(),

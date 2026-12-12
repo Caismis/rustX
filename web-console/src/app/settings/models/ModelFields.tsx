@@ -2,7 +2,7 @@ import { SettingsNotice } from '../SettingsFeedback';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted typed request controls; see PROVENANCE.md. */
 import { useContext, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from 'lucide-react';
-import type { Model, Modality } from '../../../../../protocol/app-server/v88';
+import type { Model, Modality } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { message } from '../../../locale/translation';
 import { Button } from '@/components/ui/button';

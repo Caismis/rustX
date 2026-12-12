@@ -1528,26 +1528,51 @@ impl AgentExecution<'_> {
         // resources, so a reload that commits a newer generation mid-attempt
         // cannot be observed by this invocation.
         let context = match &self.subagent_context {
-            Some(subagent) => {
-                let mut subagent = subagent.clone();
-                subagent.native = Some(Arc::new(
-                    crate::tools::invocation::NativeInvocationServices {
-                        task: self.permission_task.clone(),
-                        lifecycle: self.lifecycle.clone(),
-                        runtime: self.tool_runtime.clone(),
-                        clock: self.monotonic_clock.clone(),
-                        leaf_policy: self.tool_deadline_policy,
-                        execution: crate::runtime::interaction::InteractionExecution::Attempt {
-                            attempt_id: self.request.attempt_id.clone(),
-                            turn: self.turn,
-                        },
-                        scheduling: Arc::new(tokio::sync::RwLock::new(())),
-                        descendants: crate::tools::invocation::NativeChildScope::default(),
-                    },
-                ));
-                context.with_subagent_context(subagent)
-            }
+            Some(subagent) => context.with_subagent_context(subagent.clone()),
             None => context,
+        };
+        let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
+        let mut context = context;
+        if registration.is_composite() {
+            context.canonical_occurrence = Some(occurrence);
+            context.native = Some(Arc::new(
+                crate::tools::invocation::NativeInvocationServices {
+                    task: self.permission_task.clone(),
+                    lifecycle: self.lifecycle.clone(),
+                    runtime: self.tool_runtime.clone(),
+                    clock: self.monotonic_clock.clone(),
+                    leaf_policy: self.tool_deadline_policy,
+                    execution: crate::runtime::interaction::InteractionExecution::Attempt {
+                        attempt_id: self.request.attempt_id.clone(),
+                        turn: self.turn,
+                    },
+                    descendants: crate::tools::invocation::NativeChildScope::default(),
+                },
+            ));
+        }
+
+        let code_control_failure = std::sync::OnceLock::new();
+        let emit_native =
+            |id: &crate::tools::types::ToolInvocationId,
+             tool_id: &crate::runtime::identity::ToolId,
+             fact: crate::tools::invocation::NativeInvocationFact| {
+                self.emit_shared(RuntimeEvent::NativeToolInvocation {
+                    invocation_id: id.clone(),
+                    tool_id: tool_id.clone(),
+                    fact,
+                })
+                .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
+            };
+        let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
+        if is_code_mode {
+            context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                directory: self.capability.code_directory(),
+                emit: &emit_native,
+                control_failure: &code_control_failure,
+            });
+        }
+        let retain_code_control_failure = |reason: &str| {
+            let _ = code_control_failure.set(reason.to_owned());
         };
 
         #[cfg(test)]
@@ -1566,7 +1591,6 @@ impl AgentExecution<'_> {
         let cancellation_won = || self.park_after_tool_cancellation_settlement();
         #[cfg(test)]
         let completion_won = || self.park_after_tool_physical_settlement();
-        let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut invocation_to_execute = invocation.clone();
         let handoff = if is_native_bash(prepared) {
             let explicit_timeout = explicit_bash_timeout(&invocation_to_execute.arguments);
@@ -1596,6 +1620,7 @@ impl AgentExecution<'_> {
             policy: self.tool_deadline_policy,
             registration,
             handoff: handoff.as_ref().map(|executor| &executor.handoff),
+            on_control_failure: is_code_mode.then_some(&retain_code_control_failure),
             #[cfg(test)]
             deadline_armed: Some(&armed),
             #[cfg(test)]

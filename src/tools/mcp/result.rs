@@ -13,6 +13,9 @@ use rmcp::model::{CallToolResult, ContentBlock};
 
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::executor::ToolExecutionContext;
+use crate::tools::invocation::{
+    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
+};
 use crate::tools::limits::{FOREGROUND_TOOL_RESULT_PREVIEW_BYTES, MAX_MODEL_TOOL_RESULT_BYTES};
 use crate::tools::managed_import::{BufferedImport, Import};
 use crate::tools::output::{
@@ -38,8 +41,23 @@ pub(super) async fn translate_remote_result(
     started: Instant,
     credentials: &crate::credentials::SourceCredentials,
 ) -> ToolExecutionResult {
+    let reply_id = context
+        .programmatic_output
+        .map(ProgrammaticOutput::reply_id);
     let Some(scope) = context.workspace.execution_scope() else {
-        return translate_result(scrub_credentials(result, credentials), context, started);
+        let result = scrub_credentials(result, credentials);
+        if let Some(output) = context.programmatic_output {
+            let (result, (is_error, projection)) = translate_programmatic(
+                result,
+                context.artifacts,
+                started,
+                output.reply_id(),
+                &mut |_| {},
+            );
+            output.publish(is_error, projection);
+            return result;
+        }
+        return translate_result(result, context, started);
     };
     let producer = Import::new(
         scope.clone(),
@@ -50,16 +68,26 @@ pub(super) async fn translate_remote_result(
     let credentials = credentials.clone();
     let task = tokio::task::spawn_blocking(move || {
         let mut producer = BufferedImport::new(producer);
-        let (result, validated) = translate_output(
-            scrub_credentials(result, &credentials),
-            &artifacts,
-            started,
-            &mut |text| producer.push(text),
-        );
+        let result = scrub_credentials(result, &credentials);
+        let (result, projection, validated) = if let Some(reply_id) = reply_id {
+            let (result, projection) =
+                translate_programmatic(result, &artifacts, started, reply_id, &mut |text| {
+                    producer.push(text);
+                });
+            let needs_save = matches!(
+                projection.1,
+                ProgrammaticResultContent::ProgrammaticResultTooLarge
+            );
+            (result, Some(projection), needs_save)
+        } else {
+            let (result, validated) =
+                translate_output(result, &artifacts, started, &mut |text| producer.push(text));
+            (result, None, validated)
+        };
         let producer = validated.then(|| producer.finish());
-        (result, producer)
+        (result, projection, producer)
     });
-    let Ok((mut result, producer)) = task.await else {
+    let Ok((mut result, projection, producer)) = task.await else {
         return mcp_empty_terminal(
             ToolExecutionStatus::OutcomeUnknown {
                 detail: "MCP result could not be projected".to_owned(),
@@ -77,6 +105,10 @@ pub(super) async fn translate_remote_result(
         {
             *diagnostic = "Full output was not saved through the selected Execution Client.".into();
         }
+    }
+    if let (Some(output), Some((is_error, projection))) = (context.programmatic_output, projection)
+    {
+        output.publish(is_error, projection);
     }
     result.duration_ms = duration_ms(started);
     result
@@ -97,6 +129,139 @@ pub(super) fn scrub_credentials(
     result
 }
 
+fn reported_status(is_error: Option<bool>) -> ToolExecutionStatus {
+    if is_error == Some(true) {
+        ToolExecutionStatus::Failed {
+            error: "MCP tool reported an execution error".into(),
+        }
+    } else {
+        ToolExecutionStatus::Success
+    }
+}
+
+/// The programmatic consumer gets complete JSON values and ordered canonical
+/// blocks. Only an oversized payload is offered to the existing text save owner.
+fn translate_programmatic(
+    result: CallToolResult,
+    artifacts: &ArtifactStore,
+    started: Instant,
+    reply_id: rustx_code_mode_protocol::RequestId,
+    import: &mut impl FnMut(&str),
+) -> (
+    ToolExecutionResult,
+    (Option<bool>, ProgrammaticResultContent),
+) {
+    use rustx_types::tools::invocation::ProgrammaticInvocationResult;
+
+    let CallToolResult {
+        content,
+        structured_content,
+        is_error,
+        ..
+    } = result;
+    let status = reported_status(is_error);
+    let output = match programmatic_content(content, artifacts) {
+        Ok(content) => ProgrammaticResultContent::Complete {
+            structured_content,
+            content,
+        },
+        Err(error) => {
+            return (
+                failed_mcp(&error, started),
+                (is_error, ProgrammaticResultContent::Unavailable),
+            );
+        }
+    };
+    let projection = ProgrammaticInvocationResult {
+        status,
+        settlement: crate::tools::deadline::ToolSettlementCertainty::Confirmed,
+        is_error,
+        managed_output: None,
+        output,
+    };
+    let result = mcp_empty_terminal(projection.status.clone(), started);
+    // Fit the actual fulfilled reply, including the request ID and result metadata.
+    let output = if programmatic_result_fits(reply_id, &projection) {
+        projection.output
+    } else {
+        if let ProgrammaticResultContent::Complete {
+            structured_content,
+            content,
+        } = projection.output
+        {
+            save_programmatic_text(content, structured_content.as_ref(), import);
+        }
+        ProgrammaticResultContent::ProgrammaticResultTooLarge
+    };
+    (result, (is_error, output))
+}
+
+fn programmatic_content(
+    content: Vec<ContentBlock>,
+    artifacts: &ArtifactStore,
+) -> Result<Vec<ToolResultContent>, String> {
+    let mut remaining_images = MAX_MODEL_TOOL_RESULT_BYTES;
+    content
+        .into_iter()
+        .map(|block| match block {
+            ContentBlock::Text(text) => Ok(ToolResultContent::Text(
+                crate::message::content::TextBlock { text: text.text },
+            )),
+            ContentBlock::Image(image) => {
+                if (image.data.len() / 4 * 3).saturating_sub(2) > remaining_images {
+                    return Err(MCP_IMAGE_AGGREGATE_BUDGET_ERROR.into());
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(image.data.as_bytes())
+                    .map_err(|error| format!("invalid MCP image data: {error}"))?;
+                remaining_images = remaining_images
+                    .checked_sub(bytes.len())
+                    .ok_or(MCP_IMAGE_AGGREGATE_BUDGET_ERROR)?;
+                let artifact_id = write_artifact(artifacts, &bytes)?;
+                Ok(ToolResultContent::Image(
+                    crate::message::content::ImageReference {
+                        artifact_id,
+                        alt: None,
+                    },
+                ))
+            }
+            ContentBlock::Audio(_) | ContentBlock::Resource(_) | ContentBlock::ResourceLink(_) => {
+                Err("MCP content variant has no canonical M7 representation".into())
+            }
+            _ => Err("unknown MCP content variant is unsupported in M7".into()),
+        })
+        .collect()
+}
+
+fn save_programmatic_text(
+    content: Vec<ToolResultContent>,
+    structured: Option<&serde_json::Value>,
+    import: &mut impl FnMut(&str),
+) {
+    let mut first = true;
+    for block in content {
+        if let ToolResultContent::Text(text) = block {
+            if !first {
+                import("\n");
+            }
+            first = false;
+            import(&text.text);
+        }
+    }
+    if let Some(value) = structured {
+        if !first {
+            import("\n");
+        }
+        let mut writer = ToolOutputWriter::over_sink(|text| {
+            import(text);
+            Ok(())
+        });
+        if serde_json::to_writer(&mut writer, value).is_ok() {
+            let _ = writer.finish();
+        }
+    }
+}
+
 fn translate_output(
     result: CallToolResult,
     artifacts: &ArtifactStore,
@@ -104,7 +269,7 @@ fn translate_output(
     import: &mut impl FnMut(&str),
 ) -> (ToolExecutionResult, bool) {
     let mut capture = ToolOutputCapture::preview_only();
-    let reported_error = result.is_error == Some(true);
+    let is_error = result.is_error;
     let captured = capture_mcp_content(
         result.content,
         result.structured_content,
@@ -133,12 +298,8 @@ fn translate_output(
         }
     } else if let Some(error) = unsupported {
         ToolExecutionStatus::Failed { error }
-    } else if reported_error {
-        ToolExecutionStatus::Failed {
-            error: "MCP tool reported an execution error".to_owned(),
-        }
     } else {
-        ToolExecutionStatus::Success
+        reported_status(is_error)
     };
     let truncation = truncation_for_capture(&capture_result);
     (
@@ -535,6 +696,114 @@ mod tests {
                 ToolResultContent::Image(_) => "image",
             })
             .collect()
+    }
+
+    #[test]
+    fn programmatic_projection_preserves_values_above_the_model_preview() {
+        use crate::tools::invocation::ProgrammaticResultContent;
+        use serde_json::json;
+
+        let (_directory, runtime) = runtime("conv_370df53a-f449-7a5c-a084-a1da3142d1bb");
+        let value = json!({
+            "large": "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES * 2),
+            "exact": [i64::MIN, u64::MAX],
+            "values": [null, false, 0, [], {}],
+        });
+        let mut call =
+            CallToolResult::success(vec![ContentBlock::text("{\"plain\":true}"), image_block(8)]);
+        call.structured_content = Some(value.clone());
+        let preview = translate_result(
+            call.clone(),
+            &context(&runtime, None, &NoProgress),
+            Instant::now(),
+        );
+        assert!(
+            !preview
+                .content
+                .iter()
+                .any(|part| matches!(part, ToolResultContent::Json { .. }))
+        );
+        let (result, (is_error, output)) = super::translate_programmatic(
+            call,
+            runtime.artifacts(),
+            Instant::now(),
+            1,
+            &mut |_| panic!("in-budget value"),
+        );
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        assert_eq!(result.content, [] as [ToolResultContent; 0]);
+        assert_eq!(is_error, Some(false));
+        let ProgrammaticResultContent::Complete {
+            structured_content,
+            content,
+        } = output
+        else {
+            panic!("expected complete projection");
+        };
+        assert_eq!(structured_content, Some(value));
+        assert_eq!(content_kinds(&content), ["text", "image"]);
+        assert!(
+            matches!(&content[0], ToolResultContent::Text(text) if text.text == "{\"plain\":true}")
+        );
+    }
+
+    #[test]
+    fn programmatic_oversize_keeps_the_remote_verdict_and_offers_complete_text_to_managed_save() {
+        use crate::tools::invocation::ProgrammaticResultContent;
+        use rustx_code_mode_protocol::MAX_RECORD_BYTES;
+
+        let (_directory, runtime) = runtime("conv_a4ce2648-cb1c-749c-ba38-42427add2a41");
+        // Escaping counts against the encoded envelope, even when raw text fits.
+        let text = "\"".repeat(MAX_RECORD_BYTES / 2);
+        for is_error in [false, true] {
+            let mut call = CallToolResult::success(vec![ContentBlock::text(&text)]);
+            call.is_error = Some(is_error);
+            let mut saved = String::new();
+            let (result, (remote_error, output)) = super::translate_programmatic(
+                call,
+                runtime.artifacts(),
+                Instant::now(),
+                1,
+                &mut |chunk| saved.push_str(chunk),
+            );
+            assert_eq!(remote_error, Some(is_error));
+            assert_eq!(
+                matches!(result.status, ToolExecutionStatus::Failed { .. }),
+                is_error
+            );
+            assert_eq!(
+                output,
+                ProgrammaticResultContent::ProgrammaticResultTooLarge
+            );
+            assert_eq!(saved, text);
+            assert!(result.managed_output.is_none(), "no save receipt yet");
+        }
+    }
+
+    #[test]
+    fn mcp_call_result_decoder_preserves_explicit_null() {
+        use rmcp::model::{ServerJsonRpcMessage, ServerResult};
+        use serde_json::{Value, json};
+        let null = json!({"structuredContent":null});
+        let missing = json!({"content":[],"isError":false});
+        for (result, expected) in [(null, Some(Value::Null)), (missing, None)] {
+            assert_eq!(
+                serde_json::from_value::<CallToolResult>(result.clone())
+                    .unwrap()
+                    .structured_content,
+                expected
+            );
+            let wire =
+                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"result":result})).unwrap();
+            let ServerJsonRpcMessage::Response(response) = serde_json::from_slice(&wire).unwrap()
+            else {
+                panic!("response");
+            };
+            let ServerResult::CallToolResult(call) = response.result else {
+                panic!("complete call result");
+            };
+            assert_eq!(call.structured_content, expected);
+        }
     }
 
     #[test]

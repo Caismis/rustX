@@ -3,7 +3,7 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceAuthority
 import { NativeFileReadError, validateDeliveryObservation } from './file-read.ts';
 import type { WorkbenchCall } from '../shared/workspaces/workbench.ts';
 import type { DeliveryRead } from '../shared/workspaces/host.ts';
-import type { SessionFileReference } from '../../protocol/app-server/v88.ts';
+import type { SessionFileReference } from '../../protocol/app-server/v89.ts';
 type Operation = { id: string; channel: string; scope: WorkspaceAuthorityScope; abort: AbortController };
 type Event = { kind: 'changed' | 'ended'; operationId: string };
 type Channel = { scope: WorkspaceAuthorityScope; send(event: Event): void };

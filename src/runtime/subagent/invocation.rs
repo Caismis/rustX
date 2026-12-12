@@ -45,7 +45,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::selection::{AgentToolSelection, ToolSelectionDocument};
+use crate::capabilities::selection::{
+    AgentToolSelection, SourceToolSelection, ToolSelectionDocument,
+};
 use crate::extensions::{NativeAgentExtensionSelection, NativeAgentExtensions};
 
 use super::catalog::NamedAgentDefinition;
@@ -191,10 +193,18 @@ impl SubagentInvocationOverride {
     pub fn validate_spelling(&self) -> Result<(), SubagentOverrideError> {
         if let Some(selection) = &self.tools {
             let selectors = selection.selectors();
-            if selectors.len() > MAX_OVERRIDE_TOOLS {
-                return Err(SubagentOverrideError::TooManyTools {
-                    count: selectors.len(),
-                });
+            let count = selectors
+                .iter()
+                .map(|selector| match selector {
+                    AgentToolSelection::CodeMode {
+                        selection: SourceToolSelection::Exact(names),
+                        ..
+                    } => names.as_slice().len(),
+                    _ => 1,
+                })
+                .sum();
+            if count > MAX_OVERRIDE_TOOLS {
+                return Err(SubagentOverrideError::TooManyTools { count });
             }
             for selector in &selectors {
                 if let AgentToolSelection::Builtin { name } = selector
@@ -297,7 +307,7 @@ impl std::error::Error for SubagentOverrideError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{SubagentInvocationOverride, SubagentOverrideError};
+    use super::{MAX_OVERRIDE_TOOLS, SubagentInvocationOverride, SubagentOverrideError};
     use crate::extensions::NativeAgentExtensions;
 
     fn parse(value: serde_json::Value) -> Result<SubagentInvocationOverride, String> {
@@ -364,6 +374,20 @@ mod tests {
             none.effective_profile(&role).skills,
             crate::runtime::agent_profile::AgentSkillSelection::Exact(Vec::new())
         );
+    }
+
+    #[test]
+    fn code_mode_exact_names_count_toward_the_override_limit() {
+        let count = MAX_OVERRIDE_TOOLS + 1;
+        let names: Vec<_> = (0..count).map(|index| format!("tool_{index}")).collect();
+        let request = serde_json::json!({"tools": {"sources": {
+            "docs": {"exposure": "code_mode", "selection": names}
+        }}});
+        let selection = parse(request).unwrap();
+        assert!(matches!(
+            selection.validate_spelling(),
+            Err(SubagentOverrideError::TooManyTools { count: actual }) if actual == count
+        ));
     }
 
     /// The whole contract of the missing/present distinction, on one role.

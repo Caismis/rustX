@@ -12,7 +12,7 @@ import { TrajectoryTimeline } from './TrajectoryTimeline';
 import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, isBetweenTurnsItem, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
 import { searchRecords, useTraceSearch, type TraceSearch } from './useTraceSearch';
-import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v88';
+import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v89';
 import { type TraceLiveReader, withPartialAssistant, useTraceLive } from './useTraceLive';
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange } from './timeline';
 import { useTrajectoryDurationMode } from './preferences';
@@ -242,7 +242,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, records, cache.readCuts, cache.fields, completeWorkflowNodes]);
-  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v88').TraceRecord, trigger: HTMLElement | null) => {
+  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v89').TraceRecord, trigger: HTMLElement | null) => {
     const loaded = workflowNodes.get(root.id);
     const cacheCut = cache.readCuts?.[root.id];
     const completeLoaded = completeWorkflowNodes(loaded, root.id);

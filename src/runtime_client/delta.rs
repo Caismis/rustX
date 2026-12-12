@@ -398,6 +398,7 @@ object_delta!(ToolDelta,crate::observation::tool::ForegroundToolExecution,|a:&cr
     call_id:Option<crate::runtime::identity::ToolCallId>,metadata_ref:Option<crate::observation::content::ContentRef>,assembly_complete:bool,
     result_source:Option<crate::observation::tool::JournalFieldRef>,result_metadata_ref:Option<crate::observation::content::ContentRef>,
     committed_result:Option<crate::tools::types::ToolExecutionResult>,committed_result_deferred:bool,
+    code_mode:Option<rustx_durable::observation::code_mode::CodeModeObservation>,
     tool_id:Option<crate::runtime::identity::ToolId>,name:String,state:crate::observation::tool::ForegroundToolState,
 } lists {});
 object_delta!(DescriptorDelta,crate::observation::transcript::RuntimeClientMessageDescriptor,|a:&crate::observation::transcript::RuntimeClientMessageDescriptor,b:&crate::observation::transcript::RuntimeClientMessageDescriptor|a.locator==b.locator,scalars {

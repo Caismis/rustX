@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v89';
 import { Server, snapshot, readingWindow } from './fixture';
 import { acceptOlderTranscriptPage, prependTranscript, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptRepairs } from '../src/client/transcript';
 const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });

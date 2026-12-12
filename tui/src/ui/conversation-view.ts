@@ -1,7 +1,7 @@
 import {threadStatusText} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v88.ts';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v89.ts';
 import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
-import type { CollectionFrontier } from "../../../protocol/app-server/v88.ts";
+import type { CodeModeObservation, CollectionFrontier } from "../../../protocol/app-server/v89.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import { correlateTools } from "../presentation/tools.ts";
 import { selectTodos } from "../presentation/todos.ts";
@@ -34,6 +34,7 @@ export interface ConversationRenderContext {
   selectedAgentId: string | undefined;
   interactionFocus: InteractionRef | undefined;
   collections: readonly CollectionFrontier[] | undefined;
+  codeModePages?: ReadonlyMap<string, CodeModeObservation>;
 }
 
 /**
@@ -116,7 +117,7 @@ export class ConversationView {
     }
 
     this.transcript.clear();
-    for (const block of renderTranscript(state, preferences, correlation, context.compactions, context.boundaries)) {
+    for (const block of renderTranscript(state, preferences, correlation, context.compactions, context)) {
       this.transcript.addChild(banded(block));
       this.transcript.addChild(new Spacer(1));
     }

@@ -222,7 +222,7 @@ partial!(AgentProfileLayer {
 });
 partial!(ToolsLayer {
     builtin: Vec<String>,
-    sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourceToolSelection>
+    sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
 });
 partial!(PluginsLayer {
     agent_status: crate::extensions::AgentStatusExtensionDocument,

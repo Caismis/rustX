@@ -68,6 +68,131 @@ fn saving_a_provider_before_its_first_model_is_valid_editable_configuration() {
     );
 }
 
+#[test]
+fn source_policy_writes_replace_whole_entries_and_deletion_restores_inheritance() {
+    use crate::local_runtime::configuration::settings::SourceMutation;
+    use serde_json::json;
+
+    let fixture = Fixture::new();
+    let user = format!(
+        "{USER}\n[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'\n[agent.tools.sources.other]\nexposure = 'direct'\nselection = ['lookup']\n"
+    );
+    fixture.write(&SourceTarget::User, &user);
+    fixture.write(&fixture.workspace, "");
+    let read = || {
+        fixture
+            .manager
+            .read_source_settings(&fixture.workspace)
+            .unwrap()
+    };
+    let docs = |settings: &super::super::settings::SourceSettings| {
+        let agent = settings.resolved.as_ref().unwrap().agent.as_ref().unwrap();
+        serde_json::to_value(agent.tools.as_ref().unwrap()).unwrap()["sources"]["docs"].clone()
+    };
+    let mutation = |authored| {
+        json!({
+            "kind":"config", "mutation":{"unit":"source_tools","id":"docs","authored":authored}
+        })
+    };
+    let initial = read();
+    let inherited = json!({"exposure":"direct","selection":"all"});
+    assert_eq!(docs(&initial), inherited);
+    assert!(matches!(
+        initial.provenance["agent.tools.sources.docs"],
+        super::super::Origin::User { .. }
+    ));
+    for invalid in [
+        json!("all"),
+        json!(["fetch"]),
+        json!(["direct", "all"]),
+        json!({"exposure":{"direct":null},"selection":"all"}),
+        json!({"exposure":"direct","selection":{"all":null}}),
+        json!({"exposure":"disabled"}),
+        json!({"exposure":"direct","selection":[]}),
+    ] {
+        assert!(serde_json::from_value::<SourceMutation>(mutation(invalid)).is_err());
+    }
+
+    let mut revision = initial.workspace.unwrap().revision;
+    for exposure in ["code_mode", "disabled"] {
+        let policy = json!({"exposure":exposure,"selection":["fetch"]});
+        revision = fixture
+            .manager
+            .write_source_settings(
+                &fixture.workspace,
+                &revision,
+                serde_json::from_value(mutation(policy.clone())).unwrap(),
+            )
+            .unwrap();
+        let updated = read();
+        assert_eq!(docs(&updated), policy);
+        assert!(matches!(
+            updated.provenance["agent.tools.sources.docs"],
+            super::super::Origin::Workspace { .. }
+        ));
+        let workspace = updated.workspace.unwrap();
+        assert_eq!(workspace.revision, revision);
+        let authored = workspace
+            .authored
+            .unwrap()
+            .agent
+            .unwrap()
+            .tools
+            .unwrap()
+            .sources
+            .unwrap();
+        assert_eq!(authored.len(), 1);
+        let stored: RuntimeLayer =
+            crate::toml_authoring::parse(fixture.read(&fixture.workspace).as_bytes()).unwrap();
+        assert_eq!(
+            stored.agent.unwrap().tools.unwrap().sources.unwrap(),
+            authored
+        );
+    }
+    fixture
+        .manager
+        .write_source_settings(
+            &fixture.workspace,
+            &revision,
+            serde_json::from_value(mutation(serde_json::Value::Null)).unwrap(),
+        )
+        .unwrap();
+    let cleared = read();
+    assert_eq!(docs(&cleared), inherited);
+    assert!(matches!(
+        cleared.provenance["agent.tools.sources.docs"],
+        super::super::Origin::User { .. }
+    ));
+    assert_eq!(fixture.read(&SourceTarget::User), user);
+}
+
+#[test]
+fn automatic_repair_does_not_turn_a_rejected_source_policy_into_a_grant() {
+    let fixture = Fixture::new();
+    fixture.write(&SourceTarget::User, USER);
+    for policy in [
+        "[agent.tools.sources]\ndocs = 'all'\n",
+        "[agent.tools.sources.docs]\nexposure = 'direct'\nselection = []\n",
+        "[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'\nenabled = false\n",
+        "[agent.tools.sources]\ndocs = { exposure = 'direct', selection = 'all', enabled = false }\n",
+    ] {
+        fixture.write(&fixture.workspace, policy);
+        assert_eq!(changes(policy), [] as [ConfigRepairChange; 0]);
+        assert!(
+            fixture
+                .manager
+                .read_source_settings(&fixture.workspace)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .authored
+                .is_none()
+        );
+        fixture.repair(&fixture.workspace, &fixture.workspace);
+        assert_eq!(fixture.read(&fixture.workspace), policy);
+    }
+}
+
 /// A complete, valid User source: Provider, Model and default selection.
 const USER: &str = r#"# User configuration — keep this comment.
 [providers.local]
@@ -333,8 +458,9 @@ fn dynamic_identities_and_opaque_request_params_are_never_fields() {
 [models."local/a".profiles."fast-🚀"]
 request_params = '{{"unknown_vendor_key":{{"nested":[1,2]}},"x-api-key":"SECRET_PARAM"}}'
 
-[agent.tools.sources]
-"mcp:docs" = ["search", "fetch"]
+[agent.tools.sources."mcp:docs"]
+exposure = 'direct'
+selection = ["search", "fetch"]
 
 [environment]
 CUSTOM_TOKEN = "SECRET_ENV"
@@ -3413,8 +3539,9 @@ model = "zsecretz-provider/zsecretz-model"
 [agent.tools]
 builtin = ["read", "zsecretz_tool", "read", "zsecretz-\u0007-tool"]
 
-[agent.tools.sources]
-"mcp:zsecretz-source" = ["zsecretz_search"]
+[agent.tools.sources."mcp:zsecretz-source"]
+exposure = 'direct'
+selection = ["zsecretz_search"]
 
 [zsecretz_table]
 zsecretz_nested = "zsecretz-value"
@@ -3473,11 +3600,17 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         "[models.\"zsecretz-provider/zsecretz-model\".profiles.\"zsecretz-profile\"]",
         "request_params = '{\"zsecretz_param\":\"zsecretz-value\"}'",
         "ZSECRETZ_ENV = \"zsecretz-value\"",
-        "\"mcp:zsecretz-source\" = [\"zsecretz_search\"]",
         "builtin = [\"read\"]",
     ] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
+    let document: toml::Value = repaired.parse().unwrap();
+    let source = &document["agent"]["tools"]["sources"]["mcp:zsecretz-source"];
+    assert_eq!(source["exposure"].as_str(), Some("direct"));
+    assert_eq!(
+        source["selection"].as_array().unwrap(),
+        &[toml::Value::from("zsecretz_search")]
+    );
     assert!(
         !repaired.contains("mcp_tool_policies"),
         "obsolete overlay survived:\n{repaired}"

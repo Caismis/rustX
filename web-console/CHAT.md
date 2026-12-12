@@ -484,10 +484,9 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v83 (`rustx.app-server.v88` and generated
-`protocol/app-server/v88.ts` / `v83.schema.json`). v62 and earlier initialization and
-WebSocket offers are rejected; there is no compatibility mode. Runtime Client
-retains its independently versioned contract.
+The mandatory App Server vocabulary is v89 (`rustx.app-server.v89` and generated
+`protocol/app-server/v89.ts` / `v89.schema.json`). Initialization and WebSocket
+offers require v89. The independently versioned Runtime Client is v93.
 
 Foreground, background and canonical Tool results all expose their typed
 artifact galleries. Subagents and Workflows remain current/live adjuncts, with
@@ -581,9 +580,7 @@ exact aggregate generation. Failed requests with evidence remain included.
 
 Immutable bootstrap provenance preserves response timing and usage through
 Branch/Fork/reopen/deeper lineage without copying source execution records.
-Destination execution totals remain destination-local. Mandatory versions are
-App Server v76, Runtime Client v81, SQLite v82, and Session catalog v18, with no
-old protocol artifacts or compatibility readers.
+Destination execution totals remain destination-local.
 
 Projection cost is currently O(J + R): indexed 128-event batches over the captured
 Journal prefix plus R inherited response summaries from bootstrap. The finite

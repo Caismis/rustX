@@ -136,13 +136,10 @@ impl AvailableToolCatalog {
     /// deterministic registration order. This projection performs no I/O.
     #[must_use]
     pub(crate) fn new(registrations: Vec<ValidatedToolRegistration>) -> Self {
-        let mut registrations: Vec<_> = registrations
+        let registrations: Vec<_> = registrations
             .into_iter()
             .map(ValidatedToolRegistration::into_registration)
             .collect();
-        for registration in &mut registrations {
-            registration.bind_schema();
-        }
         Self {
             tools: registrations
                 .iter()
@@ -159,7 +156,7 @@ impl AvailableToolCatalog {
         self
     }
 
-    /// Negotiated Resources support from this exact validated generation.
+    /// Sources with validated execution bindings eligible for a Resources grant.
     #[must_use]
     pub fn resource_sources(&self) -> &BTreeSet<super::ToolSourceId> {
         &self.resource_sources
@@ -210,39 +207,27 @@ impl AvailableToolCatalog {
 fn validate_root_selection(
     profile: &crate::runtime::agent_profile::ResolvedAgentProfile,
 ) -> Result<(), String> {
-    // Root MCP selection is optional availability, not a frozen child's
-    // exact executable contract. Keep its typed diagnostic and frozen intent
-    // while failed sources contribute no declarations. Undefined
-    // selections, live-confirmed missing exact tools and other profile errors
-    // remain fatal. An enabled Workflow that is not admitted is off.
+    use super::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::agent_profile::AgentProfileDiagnostic;
+
+    // Direct selections require a complete catalog. Workflows own their own
+    // admission and an unavailable Workflow stays disabled.
     if let Some(diagnostic) = profile.diagnostics.iter().find(|diagnostic| {
         !matches!(
             diagnostic,
-            crate::runtime::agent_profile::AgentProfileDiagnostic::WorkflowUnavailable { .. }
-                | crate::runtime::agent_profile::AgentProfileDiagnostic::Tool(
-                    super::selection::ToolSelectionError::SourceUnavailable {
-                        source: super::ToolSourceId::Mcp(_),
-                        reason: super::selection::SourceResolutionFailure::Unavailable { .. },
-                        ..
-                    }
-                )
+            AgentProfileDiagnostic::WorkflowUnavailable { .. }
         )
     }) {
-        use super::selection::{SourceResolutionFailure, ToolSelectionError};
-        use crate::runtime::agent_profile::AgentProfileDiagnostic;
-
         let mut failure = format!(
             "selected Agent capability cannot be admitted: {:?}",
             diagnostic.redacted()
         );
         if let AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
-            source: super::ToolSourceId::ManagedPython(_),
             reason: SourceResolutionFailure::Unavailable { reason },
             ..
         }) = diagnostic
         {
-            // Managed source availability already owns the bounded,
-            // credential-redacted diagnostic for this exact package.
+            // Source availability already owns the bounded, credential-redacted reason.
             failure.push_str("; ");
             failure.push_str(reason);
         }
@@ -375,7 +360,19 @@ pub(crate) fn select_tools(
                 .filter(|registration| plugin_tools.contains(&registration.definition.name))
                 .cloned(),
         )
-        .chain(resource_tools);
+        .chain(resource_tools)
+        .chain(
+            profile
+                .tool_selection
+                .iter()
+                .any(|selector| {
+                    matches!(
+                        selector,
+                        super::selection::AgentToolSelection::CodeMode { .. }
+                    )
+                })
+                .then(crate::tools::code_mode::registration),
+        );
     let active = ToolRegistry::from_registrations(registrations)
         .map_err(|error| format!("active Tool selection is invalid: {error}"))?;
     Ok((available_catalog, active, profile))
@@ -577,18 +574,45 @@ mod tests {
     }
 
     #[test]
-    fn source_all_exact_and_empty_are_distinct_from_discovery() {
-        use crate::capabilities::selection::SourceToolSelection;
+    fn source_policy_exposes_direct_tools_or_code_mode_by_policy() {
+        use crate::capabilities::selection::{
+            SourceExposure, SourcePolicyDocument, SourceToolSelection,
+        };
         let source = crate::capabilities::ToolSourceId::Mcp(
             crate::runtime::identity::McpServerId::new("search"),
         );
+        let exact = SourceToolSelection::exact(vec!["search".into()]).unwrap();
         for (selection, expected) in [
-            (SourceToolSelection::All, vec!["search"]),
+            (SourcePolicyDocument::DIRECT_ALL, vec!["search"]),
+            (SourcePolicyDocument::direct(exact.clone()), vec!["search"]),
             (
-                SourceToolSelection::Exact(vec!["search".into()]),
-                vec!["search"],
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: exact.clone(),
+                },
+                vec!["code_mode"],
             ),
-            (SourceToolSelection::Exact(vec![]), vec![]),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: SourceToolSelection::All,
+                },
+                vec!["code_mode"],
+            ),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::Disabled,
+                    selection: exact,
+                },
+                vec![],
+            ),
+            (
+                SourcePolicyDocument {
+                    exposure: SourceExposure::Disabled,
+                    selection: SourceToolSelection::All,
+                },
+                vec![],
+            ),
         ] {
             let mut intent = profile(&[]);
             intent
@@ -600,11 +624,12 @@ mod tests {
             assert_eq!(names(&active), expected);
         }
         let mut intent = profile(&[]);
-        intent
-            .profile
-            .tools
-            .sources
-            .insert(source, SourceToolSelection::Exact(vec!["missing".into()]));
+        intent.profile.tools.sources.insert(
+            source,
+            SourcePolicyDocument::direct(
+                SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
+            ),
+        );
         assert!(select_tools(&registrations(), &[], &intent).is_err());
     }
 
@@ -644,7 +669,7 @@ mod tests {
             if selected {
                 intent.profile.tools.sources.insert(
                     crate::capabilities::ToolSourceId::Mcp(server_id),
-                    crate::capabilities::selection::SourceToolSelection::All,
+                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 );
             }
             let uri = url::Url::from_file_path(&path).unwrap().to_string();

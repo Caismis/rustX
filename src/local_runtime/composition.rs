@@ -83,17 +83,11 @@
 //! store, a malformed Skill, a dependency conflict, shared environment
 //! materialization).
 //!
-//! Failures of **optional external capability sources** — each configured
-//! MCP server and each managed Python tool package independently — are
-//! isolated by the capability plane itself (preparation records
-//! them as typed [`CapabilitySourceState::Unavailable`](crate::capabilities::CapabilitySourceState)
-//! state instead of failing the candidate). The runtime therefore starts
-//! with, e.g., native tools ready, one MCP server unavailable and another
-//! ready; the base/native capability set is never
-//! conditional on an optional source, and one optional source's failure
-//! never suppresses another. The Runtime Client projection carries the
-//! typed availability state, so a client observes the reason instead of an
-//! opaque transport EOF.
+//! The capability plane prepares external sources independently and records
+//! typed [`CapabilitySourceState::Unavailable`](crate::capabilities::CapabilitySourceState)
+//! outcomes. Root Direct selections require complete declarations to admit
+//! the candidate. Workflow and hook admission consume the same per-source
+//! outcomes under their own authority.
 //!
 //! The conversation runtime is constructed **inactive** inside the core;
 //! the optional Runtime Client host binds over the inert runtime, and the
@@ -243,45 +237,14 @@ struct InitialSubmissionState {
 pub(crate) struct McpInitialSubmission {
     state: Arc<std::sync::Mutex<InitialSubmissionState>>,
     deadline: crate::capabilities::McpStartupDeadline,
-    claim: Arc<std::sync::Mutex<Option<super::mcp_drafts::DraftClaim>>>,
 }
 impl McpInitialSubmission {
-    pub(crate) fn with_claim(self, claim: super::mcp_drafts::DraftClaim) -> Self {
-        Self {
-            claim: Arc::new(std::sync::Mutex::new(Some(claim))),
-            ..self
-        }
-    }
     pub(crate) fn has_submission(&self) -> bool {
         self.state
             .lock()
             .expect("initial submission")
             .received
             .is_some()
-    }
-    pub(crate) fn release_preparation(&self) {
-        self.claim.lock().expect("initial MCP claim").take();
-    }
-    async fn consume_preparation(
-        &self,
-        paths: &AdmittedSessionConfig,
-        scope: Option<&super::session_runtime_manager::SessionExecutionScope>,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
-    ) -> Result<Option<crate::capabilities::McpPreparation>, LocalRuntimeError> {
-        let claim = self.claim.lock().expect("initial MCP claim").take();
-        match claim {
-            Some(claim) => claim
-                .consume(paths, scope, cancellation)
-                .await
-                .map_err(|detail| {
-                    if cancellation.is_cancelled() {
-                        LocalRuntimeError::Cancelled
-                    } else {
-                        LocalRuntimeError::Capability { detail }
-                    }
-                }),
-            None => Ok(None),
-        }
     }
     pub(crate) fn record(&self, intent: SubmissionIntent) -> Result<(), String> {
         let mut state = self.state.lock().expect("initial submission");
@@ -998,41 +961,31 @@ impl LocalConversationCore {
             if !source_demand.sources.is_empty() {
                 startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
             }
-            let preparation = startup
-                .consume_preparation(
-                    paths,
-                    tool_runtime.workspace().execution_scope(),
-                    cancellation,
-                )
-                .await?;
-            let capability = CapabilityCoordinator::new_with_mcp_preparation(
-                CapabilityCoordinatorConfig {
-                    source_demand,
-                    conversation_id: tool_runtime.conversation_id().clone(),
-                    workspace: tool_runtime.workspace().clone(),
-                    base_tool_registry: Arc::new(base_registry), // Stable owner-backed Plugin registrations. Each generation's
-                    // authored profile selects enabled Plugins independently of
-                    // ordinary Tool availability; Todo/Goal state remains domain-owned.
-                    extension_tools: tool_runtime.extension_tool_plane(),
-                    agent_activation: AgentActivation {
-                        profile: runtime_config.agent.clone(),
-                        admitted_agents: subagent_catalog.names().into_iter().cloned().collect(),
-                        admitted_workflows: workflows.entries().keys().cloned().collect(),
-                        delegated_skills: delegated_skill_selections(
-                            &runtime_config,
-                            &subagent_catalog,
-                            &workflows,
-                        ),
-                    },
-                    skill_discovery,
-                    mcp_servers: session_mcp_bindings(paths, &paths.credentials)?,
-                    base_environment,
-                    environment_store_root: product_root
-                        .join("environments")
-                        .join(conversation_id.as_str()),
+            let capability = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
+                source_demand,
+                conversation_id: tool_runtime.conversation_id().clone(),
+                workspace: tool_runtime.workspace().clone(),
+                base_tool_registry: Arc::new(base_registry), // Stable owner-backed Plugin registrations. Each generation's
+                // authored profile selects enabled Plugins independently of
+                // ordinary Tool availability; Todo/Goal state remains domain-owned.
+                extension_tools: tool_runtime.extension_tool_plane(),
+                agent_activation: AgentActivation {
+                    profile: runtime_config.agent.clone(),
+                    admitted_agents: subagent_catalog.names().into_iter().cloned().collect(),
+                    admitted_workflows: workflows.entries().keys().cloned().collect(),
+                    delegated_skills: delegated_skill_selections(
+                        &runtime_config,
+                        &subagent_catalog,
+                        &workflows,
+                    ),
                 },
-                preparation,
-            )
+                skill_discovery,
+                mcp_servers: session_mcp_bindings(paths, &paths.credentials)?,
+                base_environment,
+                environment_store_root: product_root
+                    .join("environments")
+                    .join(conversation_id.as_str()),
+            })
             .map_err(|error| LocalRuntimeError::Capability {
                 detail: format!("{error:?}"),
             })?;
@@ -1045,10 +998,8 @@ impl LocalConversationCore {
                 // capability or resource state. The named-subagent catalog, its two
                 // admission domains, the discovered Workflow programs, project
                 // instructions, and the capability candidate are validated as one
-                // coherent generation. Optional-source failures (individual MCP
-                // servers, including managed Python packages) remain typed
-                // availability state inside `prepare_candidate` (Issue #81); base
-                // capability failures remain fatal.
+                // coherent generation. Root Direct failures reject it, and
+                // Workflow and hook admission retain their own source outcomes.
                 let mut retried = false;
                 let (capability_snapshot, resource_data) = loop {
                     workflows = paths.workflows.as_ref().clone();
@@ -1363,12 +1314,8 @@ pub enum LocalRuntimeError {
         /// The failure detail.
         detail: String,
     },
-    /// The base capability plane could not be constructed, prepared, or
-    /// committed.
-    ///
-    /// This never carries an optional-source failure: each configured MCP
-    /// server and each managed Python tool package fail into typed
-    /// availability state instead (Issue #81).
+    /// The capability plane could not be constructed, prepared, or committed.
+    /// This includes a failure to admit the Agent's Direct selections.
     Capability {
         /// The failure detail.
         detail: String,

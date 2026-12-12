@@ -58,7 +58,7 @@ async fn stdio_preparation(dir: &tempfile::TempDir, test: &str) -> StdioPreparat
         owner
             .inner
             .mcp_owner
-            .connect_conversation_owned(&server, &binding, None)
+            .connect_conversation_owned(&server, &binding, None, None)
             .await
     });
     tokio::time::timeout(WAIT, pause.wait_entered())

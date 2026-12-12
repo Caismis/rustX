@@ -1,6 +1,6 @@
 //! Resources capability publication uses the ordinary candidate/epoch boundary.
 use super::*;
-use crate::capabilities::selection::SourceToolSelection;
+use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
 use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
 
 fn assert_helpers(snapshot: &CapabilitySnapshot, count: usize) {
@@ -68,24 +68,28 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     );
     assert_eq!(snapshot.to_capabilities_manifest().mcp[0].server_id, id);
 
+    let disabled = SourcePolicyDocument {
+        exposure: SourceExposure::Disabled,
+        selection: SourceToolSelection::All,
+    };
     let mut inputs = coordinator.inner.resource_inputs.lock().unwrap().clone();
     inputs
         .agent_activation
         .profile
         .tools
         .sources
-        .insert(source.clone(), SourceToolSelection::Exact(Vec::new()));
-    let exact = coordinator
+        .insert(source.clone(), disabled.clone());
+    let candidate = coordinator
         .prepare_candidate_with_inputs(inputs.clone())
         .await
         .unwrap();
-    let exact = coordinator.commit(exact).unwrap();
-    assert_helpers(&exact, 0);
+    let disabled_snapshot = coordinator.commit(candidate).unwrap();
+    assert_helpers(&disabled_snapshot, 0);
     assert_eq!(
-        exact.to_capabilities_manifest().mcp,
+        disabled_snapshot.to_capabilities_manifest().mcp,
         [] as [crate::protocol::manifest::McpBinding; 0]
     );
-    assert!(exact.resource_sources().contains(&source));
+    assert!(disabled_snapshot.resource_sources().contains(&source));
 
     // Workflow demand may prepare a source without granting Root read authority.
     inputs.agent_activation.profile.tools.sources.clear();
@@ -110,8 +114,8 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
         .insert(second_id, inputs.mcp_servers[&id].clone());
     inputs.source_demand.sources.insert(second.clone());
     inputs.agent_activation.profile.tools.sources = [
-        (source.clone(), SourceToolSelection::All),
-        (second.clone(), SourceToolSelection::All),
+        (source.clone(), SourcePolicyDocument::DIRECT_ALL),
+        (second.clone(), SourcePolicyDocument::DIRECT_ALL),
     ]
     .into();
     let several = coordinator
@@ -133,7 +137,7 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
         .profile
         .tools
         .sources
-        .insert(second, SourceToolSelection::Exact(Vec::new()));
+        .insert(second, disabled);
     let narrowed = coordinator
         .prepare_candidate_with_inputs(inputs.clone())
         .await

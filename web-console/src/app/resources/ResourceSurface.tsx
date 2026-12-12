@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v88';
-import { withWorkflowOperation } from '../../../../protocol/app-server/workflow-documents';
+import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v89';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -21,17 +20,18 @@ import { SettingsActorContext, useSettingsTarget } from '../settings/machines/re
 import { SourceContext } from '../settings/source-context';
 import { catalogIdentities, catalogProfiles, configAuthoring, settingsTargetKey, userSettingsTarget, workspaceSettingsTarget, type SettingsTarget } from '../settings/projection';
 import { SettingsFeedback, SettingsNotice } from '../settings/SettingsFeedback';
-import { createWorkflowPort, readToolCatalog, USER_SCOPE } from '../workflows/port';
+import { bindToolCatalog, type McpCatalog } from '../tool-catalog';
 import { McpActions, McpDetail, McpPage } from './mcp/McpPage';
 import { PageTransactionProvider } from '../settings/forms/bridge';
 import { useMcpProbes } from './mcp/useMcpProbes';
 import { TransferDialog, type TransferIntent, type TransferReopenReason } from './shared/ResourceTransfer';
 import { ResourceAvailability } from './shared/ResourceAvailability';
+import { AvailabilityDetail } from './shared/AvailabilityDetail';
 import { ResourceBrowser } from './shared/ResourceBrowser';
 import type { SkillDisplayWriter } from './skills/SkillDetail';
 import { AgentEditor, type AgentDraft } from './subagents/AgentEditor';
 import { SubagentList } from './subagents/SubagentList';
-import type { LoadMcpTools, McpFocus, PluginFocus, ResourceModule } from './types';
+import type { McpFocus, PluginFocus, ResourceModule } from './types';
 import { PluginsPage } from './plugins/PluginsPage';
 import { ResourceScopeControls } from './shared/ResourceScopeControls';
 
@@ -222,19 +222,13 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') { chosen.current = true; setWorkspace(next.id); }
   };
-  const mcpToolsLane = useRef({});
-  const loadMcpTools = useCallback<LoadMcpTools>(async (scope, server, owner, signal) => {
+  const mcpCatalog = useMemo<McpCatalog>(() => {
     const hostAuthority = authority.capture();
-    const currentHost = hostAuthority && JSON.stringify([hostAuthority.scope.authorityId, hostAuthority.scope.endpoint]);
-    if (scope === 'workspace' && (!workspaceId || !directory || !hostAuthority || currentHost !== hostOwner)) return;
-    const port = createWorkflowPort({ client, host: () => host, hostAuthority, expectedWorkspaceDirectory: directory, executionSession,
-      scope: scope === 'workspace' && workspaceId ? { kind: 'workspace', workspaceId } : USER_SCOPE });
-    const list = async () => {
-      const catalog = await readToolCatalog(port, server, owner, { signal, owns: () => scope === 'user' || !!hostAuthority?.current() });
-      return catalog.sources.find(entry => entry.source_id === server);
-    };
-    return scope === 'workspace' ? withWorkflowOperation(mcpToolsLane.current, list) : list();
-  }, [client, host, authority, workspaceId, directory, hostOwner, executionSession]);
+    const user = bindToolCatalog({ client, host: () => host, executionSession }).scope;
+    const workspace = workspaceId && hostAuthority && (directory || boundDirectory) ? bindToolCatalog({ client, host: () => host, hostAuthority,
+      workspaceId, expectedDirectory: directory ?? boundDirectory, executionSession }).scope : undefined;
+    return (scope, name, owner) => (scope === 'user' ? user : workspace)?.source(name, owner);
+  }, [client, host, authority, workspaceId, directory, boundDirectory, hostOwner, workspace?.location, executionSession?.id, executionSession?.cwd, transport.generation]);
   const listTitle = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
   useEffect(() => {
@@ -355,15 +349,21 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     const canOverride = inherited && scope === 'workspace' && editable
       ? (name: string) => !localNames?.has(name)
       : undefined;
+    const listingAuthority = JSON.stringify([lifetime, transport.generation]);
+    const listTools = visible && (inherited ? globalEditable : editable) ? mcpCatalog : undefined;
     const workspaceAvailability = workspaceRevision?.state === 'structured' && source
       ? (name: string, valid?: boolean) => localNames?.has(name) ? undefined
         : <SettingsActorContext value={actor}><SourceContext value={source}>
-          <ResourceAvailability family={module === 'subagents' ? 'agent' : 'mcp'} name={name} valid={valid}
-            source={source} scope="workspace" revision={workspaceRevision.revision} />
+          {module === 'mcp'
+            ? <AvailabilityDetail key={JSON.stringify([listingAuthority, shown.user_mcp.revision])} family="mcp" name={name}
+                definitionOwner="user" source={source} scope="workspace" revision={workspaceRevision.revision}
+                mcpCatalog={visible && editable && valid !== false ? mcpCatalog : undefined} />
+            : <ResourceAvailability family="agent" name={name} valid={valid} source={source} scope="workspace" revision={workspaceRevision.revision} />}
         </SourceContext></SettingsActorContext>
       : undefined;
     return module === 'mcp'
       ? <McpPage source={shown} openPlugin={openPlugin} scope={owner} revision={revision} onFocus={next => focusMcp(next, owner)}
+        mcpCatalog={listTools} listingAuthority={listingAuthority}
         query={query} view={view} group={group} probeStates={inherited ? undefined : probes.states}
         testConnection={probes.testConnection} probeAvailable={!inherited && probes.available}
         onOverride={canOverride ? name => focusMcp({ kind: 'mcp', name, mode: 'connection' }, 'workspace') : undefined} canOverride={canOverride}
@@ -390,7 +390,8 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <PageTransactionProvider>
         <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent} editable={editorEditable}
           client={client} executionSession={editorSource.target.kind === 'workspace' && executionSession?.cwd === editorSource.target.directory ? executionSession?.id : undefined}
-          discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} loadMcpTools={loadMcpTools}
+          discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} mcpCatalog={mcpCatalog}
+          listingAuthority={JSON.stringify([lifetime, transport.generation])}
           models={catalogIdentities(editorSource, editorTarget.kind, 'models')} profiles={catalogProfiles(editorSource, editorTarget.kind)} />
         </PageTransactionProvider>
       </SourceContext></SettingsActorContext> : <SettingsPageShell
@@ -409,7 +410,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <PageTransactionProvider>
         <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
           focus={mcpFocus} openPlugin={openPlugin} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
-          loadMcpTools={loadMcpTools} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
+          mcpCatalog={mcpCatalog} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
           listingAvailable={visible && editorEditable && !!focusedMcp} />
         </PageTransactionProvider>
       </SourceContext></SettingsActorContext> : <SettingsPageShell

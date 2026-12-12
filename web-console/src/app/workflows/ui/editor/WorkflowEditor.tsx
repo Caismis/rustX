@@ -196,7 +196,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
       <Button variant="primary" size="sm" onClick={() => editor.send({ type: 'RELOAD' })}>{tx('workflows:editor.reload')}</Button>
     </div>
   </div>;
-  else content = <ToolCatalogProvider port={context.port}><div className={editorCss.body}>
+  else content = <ToolCatalogProvider catalog={context.port.catalog}><div className={editorCss.body}>
     <ReactFlowProvider>
       <div className={editorCss.stage}>
         <Canvas document={document} path={block} viewKey={key} viewEpoch={viewEpoch} selection={selection} onSelect={setSelection} currentState={currentState} organizeEpoch={layoutEpoch}

@@ -197,34 +197,14 @@ pub(in crate::local_runtime) fn admitted_source_demand(
     workflows: &WorkflowCatalog,
     python: crate::runtime::resources::ManagedPythonCatalog,
 ) -> crate::capabilities::source::ToolSourceDemand {
-    let mut sources = BTreeSet::new();
-    {
-        let selection = &config.agent.tools;
-        sources.extend(
-            selection
-                .selectors()
-                .iter()
-                .filter_map(|selector| selector.source().cloned()),
-        );
-    }
+    let mut sources: BTreeSet<_> = config
+        .agent
+        .tools
+        .selectors()
+        .iter()
+        .filter_map(|selector| selector.preparation_source().cloned())
+        .collect();
     let mut live_mcp = workflow_source_demand(config, agents, workflows);
-    // An explicit name is a required selection. Startup must validate it
-    // against the actual peer, including on explicit initialization retry.
-    live_mcp.extend(
-        config
-            .agent
-            .tools
-            .sources
-            .iter()
-            .filter_map(|(source, selection)| {
-                matches!(
-                    selection,
-                    crate::capabilities::selection::SourceToolSelection::Exact(names)
-                        if !names.is_empty()
-                )
-                .then_some(source.clone())
-            }),
-    );
     live_mcp.extend(config.hooks.iter().filter_map(|rule| {
         let crate::runtime::hooks::HookHandler::McpTool { server, .. } = &rule.handler else {
             return None;
@@ -289,7 +269,7 @@ fn workflow_source_demand(
                     profile
                         .tools()
                         .iter()
-                        .filter_map(|selector| selector.source().cloned()),
+                        .filter_map(|selector| selector.preparation_source().cloned()),
                 );
             }
         }
@@ -432,7 +412,7 @@ mod tests {
     fn exact_workflow_leaves_and_agent_profile_sources_coalesce_source_demand() {
         use crate::runtime::workflow::{WorkflowId, WorkflowProgram};
         use serde_json::json;
-        let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({"agent": {"model": {"model":"local/test"}, "tools": {"sources":{"github":"all"}}}}))
+        let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({"agent": {"model": {"model":"local/test"}, "tools": {"sources":{"github":{"exposure":"direct","selection":"all"}}}}}))
         .unwrap();
         let id = WorkflowId::parse("source-demand").unwrap();
         config.agent.workflows = vec![id.clone()];
@@ -473,27 +453,60 @@ mod tests {
             .sources
         };
         let sourced = agents(
-            "description='Review'\ninstructions='Review'\n[tools.sources]\ngithub='all'\n'python:data-analysis'='all'",
+            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='direct'\nselection='all'\n[tools.sources.'python:data-analysis']\nexposure='direct'\nselection='all'",
         );
+        let github = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("github"));
         let expected = [
-            ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("github")),
+            github.clone(),
             ToolSourceId::ManagedPython("data-analysis".into()),
         ]
         .into();
         assert_eq!(demand(&config, &sourced), expected);
         config.agent.tools = crate::capabilities::selection::ToolSelectionDocument::default();
         assert_eq!(demand(&config, &sourced), expected);
-        // Without profile sources, the exact leaf alone still demands github.
-        assert_eq!(
-            demand(
-                &config,
-                &agents("description='Review'\ninstructions='Review'")
-            ),
-            [ToolSourceId::Mcp(
-                crate::runtime::identity::McpServerId::new("github")
-            )]
-            .into()
+
+        let code_mode = agents(
+            "description='Review'\ninstructions='Review'\n[tools.sources.github]\nexposure='code_mode'\nselection=['get_issue']\n[tools.sources.other]\nexposure='code_mode'\nselection='all'",
         );
+        config.agent.tools.sources.insert(
+            github.clone(),
+            crate::capabilities::selection::SourcePolicyDocument {
+                exposure: crate::capabilities::selection::SourceExposure::Disabled,
+                selection: crate::capabilities::selection::SourceToolSelection::All,
+            },
+        );
+        // Independent Workflow Tool authority still demands github. The Agent
+        // node does not add any live demand for its Code Mode policies.
+        assert_eq!(demand(&config, &code_mode), [github].into());
+    }
+
+    #[test]
+    fn ordinary_mcp_demand_requires_direct_exposure() {
+        use serde_json::json;
+
+        let config: CurrentRuntimeConfig = serde_json::from_value(json!({
+            "agent": {"tools": {"sources": {
+                "direct": {"exposure":"direct","selection":["inspect"]},
+                "script_all": {"exposure":"code_mode","selection":"all"},
+                "script_exact": {"exposure":"code_mode","selection":["inspect"]},
+                "disabled": {"exposure":"disabled","selection":"all"},
+                "python:script": {"exposure":"code_mode","selection":["inspect"]}
+            }}},
+            "mcpServers": {"only_defined":{"command":"unused"}}
+        }))
+        .unwrap();
+        let demand = admitted_source_demand(
+            &config,
+            &AgentCatalog::default(),
+            &WorkflowCatalog::empty(),
+            crate::runtime::resources::ManagedPythonCatalog::default(),
+        );
+        let direct = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("direct"));
+        assert_eq!(
+            demand.sources,
+            [direct, ToolSourceId::ManagedPython("script".into())].into()
+        );
+        assert!(demand.live_mcp.is_empty());
     }
 
     #[test]
@@ -608,7 +621,7 @@ mod tests {
         assert_eq!(first.sources, second.sources);
         config.agent.tools.sources.insert(
             shared.clone(),
-            crate::capabilities::selection::SourceToolSelection::All,
+            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
         );
         assert_eq!(
             admitted_source_demand(&config, &agents, &WorkflowCatalog::empty(), empty()).sources,

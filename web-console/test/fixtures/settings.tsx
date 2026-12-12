@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v88';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v89';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -40,7 +40,7 @@ source.user.authored!.providers![longProvider] = { protocol: 'openai_responses',
 };
 source.user.authored!.models![longModel] = { provider: longProvider, id: longModel, context_window: '1048576', max_output_tokens: 65536,
   capabilities: { input_modalities: ['text', 'image'], output_modalities: ['text'], json_schema_output: false } };
-source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', agents_md: { inherit: false }, tools: { builtin: ['read', 'glob'], sources: { 'python:analysis': 'all' } }, plugins: { goal: { enabled: true }, todo: { enabled: true } } }, models: effective.document.models, providers: source.user.authored!.providers };
+source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', agents_md: { inherit: false }, tools: { builtin: ['read', 'glob'], sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } }, plugins: { goal: { enabled: true }, todo: { enabled: true } } }, models: effective.document.models, providers: source.user.authored!.providers };
 effective.document.providers = source.user.authored!.providers;
 effective.provenance = { 'models.main': { kind: 'workspace', base: '/workspace', document: '/workspace/rustx.toml' }, 'providers.transport': { kind: 'user', base: '/bound', document: '/bound/rustx.toml' } };
 effective.resources.definitions = [
@@ -151,25 +151,27 @@ if (variant.get('scenario') === 'mcp-details') {
       source.user_mcp.revision = `mcp-external-${++externalRevision}`;
     };
   }
-  source.user.authored!.agent = { tools: { sources: { notes: ['previous_tool'] } } };
+  source.user.authored!.agent = { tools: { sources: { notes: { exposure: 'direct', selection: ['previous_tool'] } } } };
+  const icons = [{ src: 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2216%22 height=%2216%22%3E%3Crect width=%2216%22 height=%2216%22 fill=%22teal%22/%3E%3C/svg%3E' }];
   const tools = [
-    { name: 'read_note', description: 'Read the selected note.' },
+    { name: 'read_note', description: 'Read the selected note.', icons },
     { name: 'search_notes_with_a_deliberately_long_tool_identity_to_check_narrow_cards', description: 'Find notes that match a text query.' },
   ].map(tool => ({ ...tool, input_schema: { type: 'object' }, result: { type: 'text' as const } }));
   let retryRequests = 0;
-  server.handlers.set('workflow/toolCatalog', request => {
-    if (request.method !== 'workflow/toolCatalog' || !request.params.source || request.params.expected_scope !== 'user') throw new Error('Expected the selected Global server');
+  server.handlers.set('tools/catalog', request => {
+    if (request.method !== 'tools/catalog' || !request.params.source || request.params.expected_scope !== 'user') throw new Error('Expected the selected Global server');
     const id = request.params.source;
     const failed = id === 'retry' && retryRequests++ === 0;
     return { type: 'workflow_tool_catalog', catalog: { sources: [{
       source_id: id, kind: 'mcp', scope: 'user', state: failed ? 'list_failed' : 'listed', tools: failed || id === 'empty' ? [] : tools,
+      server: { name: id, icons },
     }] } };
   });
-  if (variant.has('hold-tools')) server.held.add('workflow/toolCatalog');
+  if (variant.has('hold-tools')) server.held.add('tools/catalog');
   (window as unknown as { rustxReleaseTools: () => void }).rustxReleaseTools = () => {
-    server.held.delete('workflow/toolCatalog');
+    server.held.delete('tools/catalog');
     for (const { request, socket } of server.requests) {
-      if (request.method === 'workflow/toolCatalog') server.reply(request, socket);
+      if (request.method === 'tools/catalog') server.reply(request, socket);
     }
   };
   server.handlers.set('configuration/sourceWrite', request => {
@@ -267,7 +269,7 @@ server.handlers.set('session/effectiveConfiguration', () => ({ type: 'effective_
 
 if (variant.get('scenario') === 'mcp-probe') {
   for (const scope of ['user', 'workspace'] as const) {
-    source[scope]!.authored!.agent = {tools:{sources:{exa:'all',broken:'all'}}};
+    source[scope]!.authored!.agent = { tools: { sources: { exa: { exposure: 'direct', selection: 'all' }, broken: { exposure: 'direct', selection: 'all' } } } };
     source[scope === 'user' ? 'user_mcp' : 'workspace_mcp']!.authored = {
       exa:{definition:{url:'https://example.invalid/mcp'},retained_env:[],retained_headers:[]},
       broken:{definition:{command:'missing-mcp'},retained_env:[],retained_headers:[]},

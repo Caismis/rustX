@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v88';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v89';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -23,7 +23,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
     relationship: 'unbound', desired_enabled: false,
   };
   let revision = 1;
-  let selection: string[] = ['measure'];
+  let selection: SourcePolicyDocument | null = { exposure: 'direct', selection: ['measure'] };
   let skillSelected = true;
   let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
@@ -34,9 +34,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
     ++revision;
     if (mutation.kind === 'plugin_directory') entry = mutation.operation.kind === 'remove' ? undefined : installed;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_skill_selected') skillSelected = mutation.mutation.selected;
-    if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_tool_selection' && mutation.mutation.edit.kind === 'tool') {
-      selection = [...selection, mutation.mutation.edit.raw_tool];
-    }
+    if (mutation.kind === 'config' && mutation.mutation.unit === 'source_tools') selection = mutation.mutation.authored ?? null;
     const diagnostics = mutation.kind === 'plugin_directory' && mutation.operation.kind === 'import' ? [
       { boundary: { kind: 'package_path' as const }, code: 'invalid' as const, severity: 'warning' as const, relative_location: 'assets/broken', message: 'Skipped a broken link' },
     ] : undefined;
@@ -54,7 +52,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string) => {
       kind: 'skill', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
     }}] : section === 'mcp' ? [{ kind: 'component', item: {
       kind: 'mcp', id: 'plugin:cad:tools', raw_server: 'tools', transport: 'stdio', runs_on: 'execution_client',
-      selection, selection_mode: 'exact', preparation: preparationDiagnostic ? 'unavailable' : 'unprepared',
+      selection, selection_mode: selection?.exposure === 'disabled' ? 'disabled' : selection ? 'exact' : 'absent', preparation: preparationDiagnostic ? 'unavailable' : 'unprepared',
       preparation_diagnostic: preparationDiagnostic, tool_count: 0, provenance,
     }}] : !section && row ? [{ kind: 'entry', item: row }] : [];
     return { target: scope === 'user' ? { kind: 'user' } : { kind: 'workspace', directory: '/workspace/B' }, authority: 'server',
@@ -148,6 +146,7 @@ it('submits exact member and permission edits and keeps the three refresh action
   expect(screen.queryByText('Applied to this Session')).toBeNull();
   fireEvent.click(screen.getByRole('checkbox', { name: 'cad:check' }));
   await screen.findByText('Unselected by the Agent');
+  fireEvent.click(button('Tool selection for plugin:cad:tools'));
   fireEvent.change(screen.getByLabelText('Raw tool name'), { target: { value: 'align' } });
   fireEvent.click(button('Select tool'));
   await screen.findByRole('checkbox', { name: 'align' });
@@ -158,7 +157,7 @@ it('submits exact member and permission edits and keeps the three refresh action
   fireEvent.click(within(rules).getByRole('button', { name: 'Save approval rules' }));
   await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
     { expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_skill_selected', name: 'cad:check', selected: false } } },
-    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_tool_selection', id: 'plugin:cad:tools', edit: { kind: 'tool', raw_tool: 'align', selected: true } } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'source_tools', id: 'plugin:cad:tools', authored: { exposure: 'direct', selection: ['measure', 'align'] } } } },
     { expected_revision: 'doc-3', mutation: { mutation: { unit: 'plugin_mcp_policy', binding: 'cad', raw_server: 'tools', permissions: { plan: 'deny' } } } },
   ]));
   await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
@@ -187,16 +186,15 @@ it('clicking the visible skill or tool name toggles its checkbox through its lab
   ]));
 });
 
-it('clicking the visible tool name submits the matching selection edit', async () => {
+it('disables a plugin source when its last exact tool is cleared through the visible label', async () => {
   const { request } = await open();
   await detail();
-  // The visible tool name is the label for its Checkbox: activating the text
-  // toggles the control through the associated input.
+  fireEvent.click(button('Tool selection for plugin:cad:tools'));
   const tool = await screen.findByRole('checkbox', { name: 'measure' });
   await waitFor(() => expect(tool.getAttribute('aria-checked')).toBe('true'));
-  fireEvent.click(screen.getByText('measure'));
-  await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
-    { mutation: { mutation: { unit: 'plugin_tool_selection', id: 'plugin:cad:tools', edit: { kind: 'tool', raw_tool: 'measure', selected: false } } } },
+  fireEvent.click(within(tool.closest('label')!).getByText('measure'));
+  await waitFor(() => expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params.mutation] : [])).toEqual([
+    { kind: 'config', mutation: { unit: 'source_tools', id: 'plugin:cad:tools', authored: { exposure: 'disabled', selection: ['measure'] } } },
   ]));
 });
 

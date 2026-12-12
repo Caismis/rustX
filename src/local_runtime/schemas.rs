@@ -177,6 +177,43 @@ mod tests {
     }
 
     #[test]
+    fn source_policy_authoring_schema_requires_a_complete_policy() {
+        let schemas = super::generate();
+        for (name, root) in [("rustx.schema.json", true), ("agent.schema.json", false)] {
+            let validator = jsonschema::validator_for(&schemas[name]).unwrap();
+            let document = |policy| {
+                let tools = json!({"sources": {"docs": policy}});
+                if root {
+                    json!({"agent": {"tools": tools}})
+                } else {
+                    json!({"description": "Review", "instructions": "Review code", "tools": tools})
+                }
+            };
+            for exposure in ["direct", "code_mode", "disabled"] {
+                for selection in [json!("all"), json!(["exact / Tool*?"])] {
+                    let valid = document(json!({"exposure": exposure, "selection": selection}));
+                    assert!(validator.is_valid(&valid), "{name}: {valid}");
+                }
+            }
+            for policy in [
+                json!("all"),
+                json!(["fetch"]),
+                json!({"selection": "all"}),
+                json!({"exposure": "disabled"}),
+                json!({"exposure": "both", "selection": "all"}),
+                json!({"exposure": "direct", "selection": "*"}),
+                json!({"exposure": "direct", "selection": []}),
+                json!({"exposure": "direct", "selection": [""]}),
+                json!({"exposure": "direct", "selection": ["fetch", "fetch"]}),
+                json!({"exposure": "direct", "selection": "all", "enabled": false}),
+            ] {
+                let invalid = document(policy);
+                assert!(!validator.is_valid(&invalid), "{name}: {invalid}");
+            }
+        }
+    }
+
+    #[test]
     fn source_request_parameter_schemas_are_json_strings() {
         for (name, schema) in super::generate() {
             if matches!(

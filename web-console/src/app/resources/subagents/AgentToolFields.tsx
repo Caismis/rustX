@@ -1,38 +1,49 @@
-import type { LoadMcpTools } from '../types';
-import { useId, useLayoutEffect, useState } from 'react';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v88';
+import { useId } from 'react';
+import type { NamedAgentProfileDocument, SourcePolicyDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
-import { CheckboxList, Selection, nativeTools } from '../../settings/forms/controls';
+import { CheckboxList, nativeTools } from '../../settings/forms/controls';
 import { McpIcon } from '../mcp/McpIcon';
-import { ResourceChoices, ScopedChoices, resourceScopes } from './ScopedChoices';
+import { extensionEntries } from '../shared/inventory';
+import { SourcePolicyFields } from '../shared/SourcePolicyFields';
+import { useCatalogRead, useMcpCatalog, type McpCatalog } from '../../tool-catalog';
+import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
+import { ScopedChoices, resourceScopes } from './ScopedChoices';
 import { subagentsCss } from './subagentsCss';
 
 type Tools = NonNullable<NamedAgentProfileDocument['tools']>;
 type Grants = Pick<NamedAgentProfileDocument, 'tools'>;
 
-export function AgentToolFields({ source, scope, value, change, loadMcpTools }: {
-  source: SourceSettings; scope: SourceScope; value: Grants; change: (grants: Partial<Grants>) => void;
-  loadMcpTools?: LoadMcpTools;
+export function AgentToolFields({ source, scope, agent, value, change, mcpCatalog, listingAuthority }: {
+  source: SourceSettings; scope: SourceScope; agent: string; value: Grants; change: (grants: Partial<Grants>) => void;
+  mcpCatalog?: McpCatalog; listingAuthority?: string;
 }) {
   const tx = useTranslation();
   const heading = useId();
   const tools = value.tools ?? {};
-  const sourceSelections = new Map(Object.entries(tools.sources ?? {}));
+  const policies = new Map(Object.entries(tools.sources ?? {}));
   const scopes = resourceScopes(scope);
-  const entries = source.prospective_resources?.definitions.filter(entry => entry.valid && scopes.includes(entry.location.scope)) ?? [];
-  const mcp = entries.filter(entry => entry.family === 'mcp');
-  const inherited = scope === 'user' && source.target.kind === 'workspace';
+  const workspaceEntries = scope === 'workspace' ? extensionEntries(source, 'workspace', 'mcp', 'owned') : [];
+  const workspaceNames = new Set(workspaceEntries.map(entry => entry.name));
+  const userEntries = extensionEntries(source, 'user', 'mcp', 'owned').filter(entry => !workspaceNames.has(entry.name));
+  const missing = new Set(policies.keys());
+  for (const entry of [...workspaceEntries, ...userEntries]) missing.delete(entry.name);
+  const changeSource = (name: string, policy: SourcePolicyDocument | undefined) => {
+    const sources = new Map(policies);
+    if (policy === undefined) sources.delete(name);
+    else sources.set(name, policy);
+    change({ tools: { ...tools, sources: Object.fromEntries(sources) } });
+  };
 
   return <section className={subagentsCss.section} aria-labelledby={heading}>
     <div className={subagentsCss.sectionHead}>
       <h2 id={heading} className={subagentsCss.sectionTitle}>{tx('resources:subagents.tools')}</h2>
-      {!!(tools.builtin?.length || sourceSelections.size) && <Button size="coss-sm" variant="outline"
+      {!!(tools.builtin?.length || policies.size) && <Button size="coss-sm" variant="outline"
         onClick={() => change({ tools: { builtin: [], sources: {} } })}>{tx('resources:subagents.clear-tools')}</Button>}
     </div>
     <p className={subagentsCss.panelHint}>{tx('resources:subagents.tools-help')}</p>
+    <p className={subagentsCss.panelHint}>{tx('resources:source-policy.new-agents')}</p>
     <div className={subagentsCss.nativeTools}>
       <CheckboxList label={tx('settings:extension-detail.native-tools')} values={nativeTools}
         selected={tools.builtin ?? []} change={builtin => change({ tools: { ...tools, builtin } })} />
@@ -40,102 +51,51 @@ export function AgentToolFields({ source, scope, value, change, loadMcpTools }: 
     <fieldset className={subagentsCss.choiceGroup}>
       <legend className={subagentsCss.choiceLegend}>{tx('resources:subagents.mcp-tools')}</legend>
       {scopes.map(owner => {
-        // An inherited profile still belongs to Global, even if the current
-        // Workspace shadows one of its MCP server definitions.
-        const servers = inherited ? Object.keys(source.user_mcp.authored ?? {})
-          : mcp.filter(entry => entry.location.scope === owner).map(entry => entry.name);
-        const mcpDocument = owner === 'workspace' ? source.workspace_mcp : source.user_mcp;
+        const entries = owner === 'workspace' ? workspaceEntries : userEntries;
+        const document = owner === 'workspace' ? source.workspace_mcp : source.user_mcp;
         return <ScopedChoices key={owner} owner={owner}>
-          {servers.length ? <div className={subagentsCss.serverList}>
-            {servers.map(name => {
-              const authored = mcpDocument?.authored && Object.hasOwn(mcpDocument.authored, name)
-                ? mcpDocument.authored[name] : undefined;
-              const identity = mcpConnectionIdentity(authored, mcpDocument?.revision) ?? mcpDocument?.revision;
-              return <McpServerTools key={JSON.stringify([scope, owner, name, identity])}
-                scope={scope} owner={owner} name={name} selected={sourceSelections.get(name)} loadMcpTools={loadMcpTools}
-                change={next => {
-                  const sources = new Map(sourceSelections);
-                  if (next === undefined) sources.delete(name);
-                  else sources.set(name, next);
-                  change({ tools: { ...tools, sources: Object.fromEntries(sources) } });
-                }} />;
+          {entries.length ? <div className={subagentsCss.serverList}>
+            {entries.map(({ name, valid }) => {
+              const authored = document?.authored && Object.hasOwn(document.authored, name) ? document.authored[name] : undefined;
+              const identity = mcpConnectionIdentity(authored, document?.revision) ?? document?.revision;
+              return <AgentSourcePolicy key={JSON.stringify([scope, owner, name, identity, listingAuthority])}
+                agent={agent} name={name} policy={policies.get(name)} change={policy => changeSource(name, policy)}
+                scope={scope} owner={owner} mcpCatalog={valid === false ? undefined : mcpCatalog} />;
             })}
           </div> : <p className={subagentsCss.panelHint}>{tx('resources:subagents.no-mcp-tools')}</p>}
         </ScopedChoices>;
       })}
+      {[...missing].filter(id => !id.startsWith('python:')).map(name => <AgentSourcePolicy key={name} agent={agent} name={name}
+        policy={policies.get(name)} change={policy => changeSource(name, policy)} />)}
     </fieldset>
   </section>;
 }
 
-function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: {
-  scope: SourceScope; owner: SourceScope; name: string; selected?: SourceToolSelection;
-  change: (value: SourceToolSelection | undefined) => void; loadMcpTools?: LoadMcpTools;
+function AgentSourcePolicy({ agent, name, policy, change, scope = 'user', owner = scope, mcpCatalog }: {
+  agent: string; name: string; policy?: SourcePolicyDocument; change: (policy: SourcePolicyDocument | undefined) => void;
+  scope?: SourceScope; owner?: SourceScope; mcpCatalog?: McpCatalog;
 }) {
   const tx = useTranslation();
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ attempt: number; tools?: WorkflowToolChoice[] }>();
-  const current = result?.attempt === attempt ? result : undefined;
-  const discovered = current?.tools;
-  const failed = current !== undefined && !discovered;
-  useLayoutEffect(() => {
-    if (!loadMcpTools || current) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void loadMcpTools(scope, name, owner, signal).then(
-      listed => {
-        if (signal.aborted) return;
-        const tools = listed?.kind === 'mcp' && listed.scope === owner && listed.state === 'listed' ? listed.tools : undefined;
-        setResult({ attempt, tools });
-      },
-      () => { if (!signal.aborted) setResult({ attempt }); },
-    );
-    return () => controller.abort();
-  }, [attempt, current, loadMcpTools, name, owner, scope]);
-  const all = selected === 'all';
-  const exact = all ? (discovered ?? []).map(tool => tool.name) : selected ?? [];
-  const options = new Map<string, { name: string; description?: string }>(discovered?.map(tool => [tool.name, tool]));
-  for (const tool of exact) if (!options.has(tool)) options.set(tool, { name: tool });
-
+  const catalog = useMcpCatalog(mcpCatalog, scope, name, owner);
+  const listing = useCatalogRead(catalog);
   return <section className={subagentsCss.toolServer} aria-label={name}>
-    <div className={subagentsCss.toolServerHead}>
-      <div className={subagentsCss.toolServerIdentity}>
-        <span className={subagentsCss.toolServerIcon} aria-hidden="true"><McpIcon /></span>
-        <div className="min-w-0">
-          <h3 className={subagentsCss.toolServerName}>{name}</h3>
-          {all ? <p className={subagentsCss.toolServerMeta}>{tx('resources:subagents.mcp-includes-new-tools')}</p>
-            : options.size > 0 && <p className={subagentsCss.toolServerMeta}>{tx('resources:subagents.mcp-selected-count', { selected: exact.length, total: options.size })}</p>}
-        </div>
-      </div>
-      <div className={subagentsCss.toolSwitch}>
-        <span>{tx('resources:subagents.all-mcp-tools')}</span>
-        <Switch aria-label={tx('resources:subagents.all-mcp-tools-for', { p0: name })} checked={all}
-          onCheckedChange={checked => change(checked ? 'all' : undefined)} />
-      </div>
+    <div className={subagentsCss.toolServerIdentity}>
+      <span className={subagentsCss.toolServerIcon} aria-hidden="true"><CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<McpIcon />} /></span>
+      <h3 className={subagentsCss.toolServerName}>{name}</h3>
     </div>
-    {options.size > 0 && <ResourceChoices compactTools label={tx('resources:subagents.mcp-tool-list', { p0: name })}
-      options={[...options.values()]} selected={exact} change={checked => change(checked.length ? checked : undefined)} />}
-    {failed ? <div className={subagentsCss.toolStatus}>
-      <p role="status" className="m-0">{tx('resources:subagents.mcp-tools-failed')}</p>
-      <Button size="coss-sm" variant="outline" disabled={!loadMcpTools} aria-label={tx('resources:subagents.retry-mcp-tools-for', { p0: name })}
-        onClick={() => setAttempt(value => value + 1)}>{tx('resources:subagents.retry-mcp-tools')}</Button>
-    </div> : !current && loadMcpTools ? <div className={subagentsCss.toolStatus}><p role="status" className="m-0">{tx('resources:subagents.loading-mcp-tools')}</p></div>
-      : discovered?.length === 0 && <div className={subagentsCss.toolStatus}><p className="m-0">{tx('resources:subagents.mcp-empty')}</p></div>}
+    <SourcePolicyFields name={name} agent={agent} value={policy} change={change} catalog={catalog} />
+    {policy && <div><Button type="button" size="coss-sm" variant="outline" onClick={() => change(undefined)}>
+      {tx('resources:source-policy.remove')}
+    </Button></div>}
   </section>;
 }
 
-/** Already authored Managed Python selections still use their native source
- * semantics. Keep this independent of the MCP catalog. */
-export function ManagedToolSelections({ tools, change }: { tools?: Tools | null; change: (tools: Tools) => void }) {
-  const tx = useTranslation();
+export function ManagedToolSelections({ agent, tools, change }: { agent: string; tools?: Tools | null; change: (tools: Tools) => void }) {
   const sources = Object.entries(tools?.sources ?? {}).filter(([id]) => id.startsWith('python:'));
-  return sources.map(([id, selection]) => <div key={id} className="flex flex-col gap-2">
-    <Selection label={id} value={selection} change={next => change({ ...tools, sources: { ...tools?.sources, [id]: next } })} />
-    <div>
-      <Button type="button" size="coss-sm" variant="outline" onClick={() => {
-        const next = { ...tools?.sources };
-        delete next[id];
-        change({ ...tools, sources: next });
-      }}>{tx('settings:extension-detail.remove-source-selection')} {id}</Button>
-    </div>
-  </div>);
+  return sources.map(([id, policy]) => <AgentSourcePolicy key={id} agent={agent} name={id} policy={policy} change={next => {
+    const sources = new Map(Object.entries(tools?.sources ?? {}));
+    if (next) sources.set(id, next);
+    else sources.delete(id);
+    change({ ...tools, sources: Object.fromEntries(sources) });
+  }} />);
 }

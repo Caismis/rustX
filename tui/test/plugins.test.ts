@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { TUI, type Component } from '@earendil-works/pi-tui';
-import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v88.ts';
+import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v89.ts';
 import { RustxTuiApp } from '../src/ui/app.ts';
 import { PopupFrame } from '../src/ui/components/popup-frame.ts';
 import { plainText } from '../src/ui/theme.ts';
@@ -15,7 +15,7 @@ const provenance = {binding: 'cad', reference};
 const registration = 'plugin:cad:tools';
 const components: PluginComponent[] = [
   {kind: 'skill', name: 'cad:check', raw_name: 'check', selected: true, provenance},
-  {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'unavailable', preparation_diagnostic: 'Install missing-command on the Execution Client.', selection: [], selection_mode: 'exact', tool_count: 1, provenance},
+  {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'unavailable', preparation_diagnostic: 'Install missing-command on the Execution Client.', selection: { exposure: 'disabled', selection: ['inspect'] }, selection_mode: 'disabled', tool_count: 1, provenance},
   {kind: 'tool', id: registration, raw_tool: 'measure', exposed_name: 'cad__tools__measure', selected: false, provenance},
 ];
 
@@ -99,7 +99,8 @@ test('Workspace member edits and package actions use the listed document CAS. Co
   const address = {target, execution_session: h.session.sessionId};
   for (const [index, [label, mutation]] of ([
     ['Clear Skill', {unit:'plugin_skill_selected',name:'cad:check',selected:false}],
-    ['Select tool measure', {unit:'plugin_tool_selection',id:registration,edit:{kind:'tool',raw_tool:'measure',selected:true}}],
+    ['Select tool measure', {unit:'source_tools',id:registration,authored:{ exposure:'disabled',selection:['inspect','measure'] }}],
+    ['Root Agent Code Mode', {unit:'source_tools',id:registration,authored:{ exposure:'code_mode',selection:['inspect'] }}],
     ['Disable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:false}}],
     ['Enable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true}}],
   ] as const).entries()) {

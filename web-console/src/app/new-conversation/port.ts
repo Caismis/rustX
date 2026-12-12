@@ -1,12 +1,11 @@
 import { UploadFailure } from '../../client/uploads';
-import { randomUuid } from '../../../../protocol/app-server/random';
 import { RequestNotDispatched } from '../../client/errors';
 import { modelPreferences } from '../model-preference';
 import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import type { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
-import type { AttachmentTarget } from '../../../../protocol/app-server/v88';
+import type { AttachmentTarget } from '../../../../protocol/app-server/v89';
 import type { FirstSubmitPort } from './first-submit';
 
 export function firstSubmitPort(client: AppServerClient, host: ProductHostWorkspaces, navigationCurrent: () => boolean, preparePublication: () => ((id: string) => (() => boolean) | void), existing = false): FirstSubmitPort {
@@ -19,7 +18,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
   const current = () => {
     const state = client.getSnapshot();
     // Existing Sessions keep the workspace assigned by App Server. The create
-    // path pins the revision because its submission embeds the observed authority.
+    // path pins the revision of the authorized Workspace selection.
     return navigation() && state.endpoint === endpoint && state.connection === 'connected' && state.generation === generation && (existing || state.authorityRevision === authorityRevision)
       && (!target || sameTarget(state.views[target.session_id]?.target, target));
   };
@@ -57,18 +56,18 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       if (!endpoint || !workspaceId) throw new Error('Choose a registered Workspace first.');
       const catalog = await host.listWorkspaces();
       if (!sameEndpoint(catalog.endpoint, endpoint) || !catalog.workspaces.some(workspace => workspace.id === workspaceId)) throw new Error('Workspace authority changed before submission.');
-      const submission = draft.preparation ?? { draft_id: randomUuid(), generation: 1, host_authority: catalog.authorityId };
-      if (submission.host_authority !== catalog.authorityId) throw new Error('Workspace Host authority changed before submission.');
+      const authority = draft.workspaceAuthority ?? catalog.authorityId;
+      if (authority !== catalog.authorityId) throw new Error('Workspace Host authority changed before submission.');
       const { cwd } = await host.resolveWorkspace(workspaceId, endpoint);
       requireCurrent();
       createdWorkspace = { id: workspaceId, authority: catalog.authorityId };
-      const result = await client.request({ method: 'thread/start', params: { submission, settings: { cwd, ...(draft.model ? { model: draft.model } : {}) } } }, 'session_transition', result => {
+      const result = await client.request({ method: 'thread/start', params: { submission: true, settings: { cwd, ...(draft.model ? { model: draft.model } : {}) } } }, 'session_transition', result => {
         acknowledged({ id: result.session.id, node: result.session.active_node, conversation: result.session.active_conversation_id, diagnostic: result.durability_diagnostic ?? undefined });
         const state = client.getSnapshot();
         if (draft.model && state.endpoint === endpoint && state.authorityRevision === authorityRevision) modelPreferences().select(endpoint, draft.model);
       }, { current, validate: async signal => {
         const fresh = await host.listWorkspaces(signal);
-        if (!current() || fresh.authorityId !== submission.host_authority || !sameEndpoint(fresh.endpoint, endpoint)) return false;
+        if (!current() || fresh.authorityId !== authority || !sameEndpoint(fresh.endpoint, endpoint)) return false;
         if (!fresh.workspaces.some(workspace => workspace.id === workspaceId)) throw new RequestNotDispatched('Workspace registration was removed before submission.');
         const resolved = await host.resolveWorkspace(workspaceId, endpoint);
         return current() && resolved.cwd === cwd;

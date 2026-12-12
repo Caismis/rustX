@@ -29,8 +29,10 @@ use super::subagent::SubagentName;
 mod admission;
 pub mod authoring;
 mod code;
+mod context;
 pub use authoring::{WorkflowModelPolicy, WorkflowToolSelector};
 pub use code::WorkflowCodeLanguage;
+pub(crate) use context::WorkflowExecutionContext;
 
 /// Internal entry point of the resource-bounded Template renderer binary.
 #[doc(hidden)]
@@ -660,7 +662,7 @@ impl WorkflowRuntime {
         &self,
         program: Arc<WorkflowProgram>,
         run_id: ToolCallId,
-        context: crate::runtime::subagent::NativeExecutionContext,
+        context: WorkflowExecutionContext,
         input: Value,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
@@ -681,20 +683,21 @@ impl WorkflowRuntime {
     /// flow, output validation, or cancellation prevents successful
     /// settlement.
     #[allow(clippy::too_many_lines)] // One admission and terminal settlement protocol.
-    pub async fn run_foreground(
+    pub(crate) async fn run_foreground(
         &self,
         workflow: WorkflowId,
         run_id: ToolCallId,
-        context: crate::runtime::subagent::NativeExecutionContext,
+        context: WorkflowExecutionContext,
         input: Value,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         let program = context
+            .agent
             .resources()
             .workflows()
             .executable(&workflow)?
             .clone();
-        let attempt_id = context.attempt_id().ok_or_else(|| {
+        let attempt_id = context.agent.attempt_id().ok_or_else(|| {
             WorkflowRunError::InvocationAuthority(
                 "foreground Workflow requires a Tool Attempt".into(),
             )
@@ -737,10 +740,10 @@ impl WorkflowRuntime {
         store: Arc<crate::durable::SqliteConversationStore>,
         claim: scheduled::lifecycle::ClaimedScheduledWorkflow,
         prepared: scheduled::PreparedScheduledWorkflow,
-        context: crate::runtime::subagent::NativeExecutionContext,
+        context: WorkflowExecutionContext,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
-        if context.origin() != &claim.start.head.run_id.origin
+        if context.agent.origin() != &claim.start.head.run_id.origin
             || prepared.contract().binding != claim.start.head.binding
         {
             return Err(WorkflowRunError::InvocationAuthority(
@@ -771,7 +774,7 @@ impl WorkflowRuntime {
         program: Arc<WorkflowProgram>,
         native_id: WorkflowRunId,
         tool_call_id: Option<ToolCallId>,
-        context: crate::runtime::subagent::NativeExecutionContext,
+        context: WorkflowExecutionContext,
         input: Value,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
         effects: Option<Arc<scheduled::effects::ScheduledEffects>>,
@@ -788,7 +791,7 @@ impl WorkflowRuntime {
             id: run.run_id.clone(),
             workflow_id: program.id.clone(),
             program_digest: program.digest.clone(),
-            resource_revision: context.resources().revision(),
+            resource_revision: context.agent.resources().revision(),
             tool_call_id: tool_call_id.clone(),
             state: read_model::WorkflowState::Running,
             instances: Vec::new(),
@@ -962,7 +965,7 @@ impl WorkflowRuntime {
     async fn admit_agent(
         &self,
         run: &WorkflowRun,
-        context: &crate::runtime::subagent::NativeExecutionContext,
+        context: &WorkflowExecutionContext,
         input: &Value,
         values: &imbl::OrdMap<String, Value>,
         node_id: &WorkflowNodeInstance,
@@ -970,6 +973,7 @@ impl WorkflowRuntime {
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<crate::runtime::identity::SubagentId, WorkflowRunError> {
         let resolved = context
+            .agent
             .bind_workflow_agent(
                 agent
                     .resolved
@@ -984,7 +988,7 @@ impl WorkflowRuntime {
         let spec = crate::runtime::subagent::SubagentStartSpec {
             authority: crate::runtime::subagent::DurableAgentAuthority {
                 title: node_id.node.clone().into(),
-                execution_policy: context.execution_policy(),
+                execution_policy: context.agent.execution_policy(),
                 resolved,
             },
             admission: crate::runtime::subagent::ActivationAdmission {
@@ -1000,22 +1004,19 @@ impl WorkflowRuntime {
                     run_id: run.run_id.clone(),
                     node_id: Box::new(node_id.clone()),
                 },
-                approval_mode: context.approval_mode(),
+                approval_mode: context.agent.approval_mode(),
             },
         };
         let child_cancellation = cancellation.child_signal();
-        let services = context.native.as_ref().ok_or_else(|| {
-            WorkflowRunError::InvocationAuthority(
-                "attempt has no native invocation services".into(),
-            )
-        })?;
-        let approval_mode = context.approval_mode();
+        let services = &context.native;
+        let approval_mode = context.agent.approval_mode();
         // Node-authored permissions win; otherwise inherit the Named Agent
         // profile's frozen permissions. Omitting the node field must not erase
         // an explicit profile Deny/Ask.
         let effective_permissions = admission::effective_agent_entry_resource_permissions(
             agent.resource_permissions,
             context
+                .agent
                 .resources()
                 .subagents()
                 .get(&agent.profile)

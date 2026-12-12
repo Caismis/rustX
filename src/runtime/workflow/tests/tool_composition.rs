@@ -38,7 +38,7 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
             crate::agent::AttemptLifecycle::default(),
         );
         let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-        Arc::make_mut(context.native.as_mut().unwrap()).clock = clock.clone();
+        Arc::make_mut(&mut context.native).clock = clock.clone();
         let mut started = probe.started.subscribe();
         let (trigger, cancellation) = workflow_cancellation();
         let task = tokio::spawn(run_outer(runtime, program(), context, cancellation));
@@ -120,7 +120,7 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let probe = Probe::new(ToolExecutionStatus::Success);
     let mut context = context(&plane, probe, crate::agent::AttemptLifecycle::default());
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    Arc::make_mut(context.native.as_mut().unwrap()).clock = clock.clone();
+    Arc::make_mut(&mut context.native).clock = clock.clone();
     let (trigger, cancellation) = workflow_cancellation();
     // The shared owner's narrow hook runs only AFTER physical completion won.
     let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -202,7 +202,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
         crate::agent::AttemptLifecycle::default(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    Arc::make_mut(context.native.as_mut().unwrap()).clock = clock.clone();
+    Arc::make_mut(&mut context.native).clock = clock.clone();
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();
     let (_, cancellation) = workflow_cancellation();
@@ -408,7 +408,7 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
         crate::agent::AttemptLifecycle::default(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    Arc::make_mut(context.native.as_mut().unwrap()).clock = clock.clone();
+    Arc::make_mut(&mut context.native).clock = clock.clone();
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();
     let (_, cancellation) = workflow_cancellation();
@@ -432,21 +432,13 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
     );
     let events = plane.store.read_events(None, 256).unwrap().events;
     assert_eq!(events.iter().filter(|event| matches!(&event.event,RuntimeEvent::NativeToolInvocation {fact:NativeInvocationFact::Lifecycle {fact:crate::tools::invocation::InvocationFact::SettlementControlFailed {..}},..})).count(),1);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(
-                &event.event,
-                RuntimeEvent::NativeToolInvocation {
-                    fact: NativeInvocationFact::Completed {
-                        status: ToolExecutionStatus::OutcomeUnknown { .. }
-                    },
-                    ..
-                }
-            ))
-            .count(),
-        1
-    );
+    assert!(!events.iter().any(|event| matches!(
+        &event.event,
+        RuntimeEvent::NativeToolInvocation {
+            fact: NativeInvocationFact::Completed { .. },
+            ..
+        }
+    )));
 }
 
 #[tokio::test]
@@ -461,7 +453,7 @@ async fn leaf_deadline_remains_independent_of_composite_total() {
         crate::agent::AttemptLifecycle::default(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let services = Arc::make_mut(context.native.as_mut().unwrap());
+    let services = Arc::make_mut(&mut context.native);
     services.clock = clock.clone();
     services.leaf_policy = crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
         std::time::Duration::from_millis(20),

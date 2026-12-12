@@ -28,8 +28,8 @@ timeout_ms = 120000
 [tools]
 builtin = ["read", "grep"]
 [tools.sources]
-github = ["get_diff"]
-"python:analysis" = "all"
+github = { exposure = "code_mode", selection = ["get_diff"] }
+"python:analysis" = { exposure = "direct", selection = "all" }
 [plugins.todo]
 enabled = true
 [agents_md]
@@ -40,7 +40,7 @@ inherit = true
 | --- | --- |
 | `model` | Root default or independent named selection. Omitted named selection inherits the invoking Attempt's complete frozen model. |
 | `tools.builtin` | Exact native whitelist; omission selects none. |
-| `tools.sources` | MCP identity or `python:<package>` to `"all"` (ordinary Tools and advertised MCP Resources), exact Tool names (Tools only), or `[]`. Definition or connection alone grants nothing. |
+| `tools.sources` | Complete policies keyed by MCP identity or `python:<package>`. Exposure is `direct`, `code_mode` or `disabled`. Selection is `"all"` or a nonempty array of raw Tool names. An enabled All policy with an admitted binding also grants Resources. |
 | `skills` | `"all"`, exact names, or `[]`, for both Root and named Agents; Root defaults to all, named Agents to none. Prompt visibility only. |
 | `plugins` | Closed Rust-owned Agent Status, Todo and Goal vocabulary, default off. Each Root Plugin object overlays atomically. |
 | `agents` | Root-only delegation allowlist. A nonempty list composes the five Agent controls automatically. |
@@ -78,8 +78,9 @@ Root coordination remain typed admission rules, not Root configuration ceilings.
 Global Tool execution, concurrency, approval, deadlines and child capacity belong
 to the runtime generation. Agent profiles select availability; they cannot alter
 those policies. Catalog discovery does not connect MCP or prepare Python. Root
-composition prepares Root demand; child preparation materializes only the
-admitted child's finite demand through the existing source lifecycle owner.
+composition prepares Root demand. Child preparation uses the child's admitted
+source policies, including lazy MCP Code Mode bindings. See [Tool source
+policies](tool-source-selection.md).
 
 An Attempt pins one immutable generation. Child resolution consumes that Attempt's
 resource/catalog/model snapshot, then freezes exact Tool definitions, source
@@ -88,6 +89,8 @@ current files or current Root defaults. Subsequent configuration publication can
 that child. Cold composition rereads current sources and validates deliberate
 Session model intent; materialized Agent profiles are not Session persistence.
 
-A native child Agent freezes its admitted resolved profile at creation and reuses
-it across later activations. Profile edits/reloads affect new Agents, never an
-existing Agent resumed by `send_message`. See [Jobs and Agents](jobs-and-agents.md).
+A Named Agent instance freezes its resolved profile and source authority at
+creation. Its Code Mode catalogs bind on first use and are retained across later
+activations. Profile edits and reloads affect newly admitted Agents. An existing
+Agent activated by `send_message` keeps its captured profile, grants, bindings
+and retained catalogs. See [Jobs and Agents](jobs-and-agents.md).

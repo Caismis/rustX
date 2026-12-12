@@ -4,6 +4,126 @@ use super::*;
 use rustx::durable::JournalStore;
 use rustx::runtime::subagent::{AgentState, SubagentState};
 
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_code_mode_reuses_its_first_binding_across_send_message() {
+    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService,
+    };
+    use rustx::tools::mcp::fixture::FixtureServer as McpFixture;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    let mcp = McpFixture {
+        list_tools_fail_from: Some(2),
+        ..McpFixture::default()
+    };
+    let list_count = mcp.list_tools_calls.clone();
+    let fixture = StreamableHttpService::<McpFixture, LocalSessionManager>::new(
+        move || Ok(mcp.clone()),
+        Arc::default(),
+        StreamableHttpServerConfig::default().with_json_response(true),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", fixture))
+            .await
+            .unwrap();
+    }));
+    let provider = crate::common::FixtureServer::start_with_body(|_, _, body| {
+        if body.contains("please delegate") || !body.contains("count the workspace files") {
+            return route(body);
+        }
+        let request: serde_json::Value = serde_json::from_str(body).unwrap();
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        let continuing = body.contains("RESUME-CATALOG");
+        let phase = if continuing { "resumed" } else { "created" };
+        if last["role"] == "tool" {
+            let answer = include_str!("../fixtures/m2/openai_chat/subagent_child_answer.sse")
+                .replace("CHILD-ANSWER: three files", &format!("CHILD-ANSWER: {phase}"));
+            return crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer);
+        }
+        let code = format!(r#"text({{ phase: "{phase}", tool: (await api({{source: "fixture", tool: "echo"}})).name }});"#);
+        let response = json!({
+            "id": "named-catalog", "object": "chat.completion.chunk", "created": 1,
+            "model": "subagent-model", "choices": [{
+                "index": 0, "finish_reason": "tool_calls", "delta": {
+                    "role": "assistant", "tool_calls": [{
+                        "index": 0, "id": format!("catalog-{phase}"), "type": "function", "function": {
+                            "name": "code_mode", "arguments": json!({"code": code}).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        crate::common::FixtureReply::body(200, "OK", "text/event-stream", format!("data: {response}\n\ndata: [DONE]\n\n"))
+    }).await;
+    let root = tempfile::tempdir().unwrap();
+    crate::launch_fixture::write_mcp(
+        &root.path().join("host/rustx"),
+        &json!({"fixture": {"url": format!("http://{address}/mcp")}}),
+    );
+    let session = SESSION_TOML.replace(
+        "builtin = [\"read\", \"glob\", \"grep\"]",
+        "[subagents.roles.explore.tools.sources]\nfixture = {exposure = \"code_mode\", selection = [\"echo\"]}",
+    );
+    let mut process = spawn_parent(
+        root.path(),
+        &models_json(&provider.url("/v1")),
+        &session,
+        "named-catalog",
+    )
+    .await;
+    process.attach().await;
+    process.start_turn("please delegate").await;
+    let created = snapshot_with_reports(&mut process, &["CHILD-ANSWER: created"]).await;
+    let agent = &created.agents[0];
+    assert_eq!(agent.state, AgentState::Inactive);
+    assert_eq!(agent.activation_state, SubagentState::Succeeded);
+    assert_eq!(list_count.load(Ordering::SeqCst), 1);
+
+    let (resumed, activation) = match process
+        .call(Method::AgentSendMessage {
+            target: process.target(),
+            agent_id: agent.agent_id.clone(),
+            message: "RESUME-CATALOG".into(),
+            attachments: Vec::new(),
+        })
+        .await
+    {
+        Ok(MethodResult::AgentMessage {
+            resumed,
+            activation_id,
+            ..
+        }) => (resumed, activation_id),
+        result => panic!("Named Agent resume refused: {result:?}"),
+    };
+    assert!(resumed);
+    assert_ne!(activation, agent.activation_id);
+    let settled = snapshot_with_reports(&mut process, &["CHILD-ANSWER: resumed"]).await;
+    assert_eq!(settled.agents[0].activation_state, SubagentState::Succeeded);
+    assert_eq!(settled.agents[0].activation_id, activation);
+    assert_eq!(list_count.load(Ordering::SeqCst), 1);
+    let output: std::collections::BTreeMap<String, String> = provider
+        .request_bodies()
+        .iter()
+        .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .filter_map(|request| {
+            let tool = request["messages"].as_array()?.last()?;
+            let id = tool["tool_call_id"].as_str()?.strip_prefix("catalog-")?;
+            Some((id.to_owned(), tool["content"].to_string()))
+        })
+        .collect();
+    for phase in ["created", "resumed"] {
+        let value = &output[phase];
+        assert!(value.contains(phase) && value.contains("echo"), "{value}");
+    }
+    let (status, stderr) = process.shutdown().await;
+    assert!(status.success(), "{stderr}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let first_gate = crate::common::HeaderGate::new();

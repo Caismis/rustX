@@ -5,6 +5,7 @@ export interface WorkspaceAuthorityObservation {
   readonly scope: WorkspaceAuthorityScope;
   readonly catalog: WorkspaceCatalog;
   readonly current: () => boolean;
+  readonly currentWorkspace?: (id: string) => boolean;
 }
 /** Authority scope: one Product Host process bound to one normalized rustX endpoint. */
 const sameAuthority = (left: WorkspaceCatalog | undefined, right: WorkspaceCatalog) =>
@@ -45,8 +46,7 @@ export class WorkspaceAuthority {
       if (replaced) this.replaced();
       this.publishCatalog();
     }
-    const captured = this.epoch;
-    return { scope: { authorityId: catalog.authorityId, endpoint: catalog.endpoint }, catalog, current: () => captured === this.epoch };
+    return this.observation(catalog);
   }
   /** Classification never leaves the observation's endpoint scope. */
   async classify(cwds: readonly string[], endpoint: string, observation: WorkspaceAuthorityObservation, signal?: AbortSignal) {
@@ -68,7 +68,16 @@ export class WorkspaceAuthority {
   /** Capture the current scope, optionally requiring a display catalog in that scope. */
   capture(catalog?: WorkspaceCatalog): WorkspaceAuthorityObservation | undefined {
     if (!this.catalog || (catalog && !sameAuthority(this.catalog, catalog))) return;
+    return this.observation(this.catalog);
+  }
+  private observation(catalog: WorkspaceCatalog): WorkspaceAuthorityObservation {
     const epoch = this.epoch;
-    return { scope: { authorityId: this.catalog.authorityId, endpoint: this.catalog.endpoint }, catalog: this.catalog, current: () => epoch === this.epoch };
+    const current = () => epoch === this.epoch;
+    const currentWorkspace = (id: string) => {
+      const original = catalog.workspaces.find(row => row.id === id);
+      const latest = this.catalog?.workspaces.find(row => row.id === id);
+      return current() && !!original && !!latest && !latest.removing && latest.location === original.location;
+    };
+    return { scope: { authorityId: catalog.authorityId, endpoint: catalog.endpoint }, catalog, current, currentWorkspace };
   }
 }

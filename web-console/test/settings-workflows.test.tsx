@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v88';
+import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v89';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { settingsTransactionOwners } from '../src/app/settings/Settings';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -330,8 +330,7 @@ async function mcpDetail(s: Subject) {
   await openResourceRow('search');
   fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'search-server-2' } });
   selectMcpDetailTab('Permissions');
-  const selection = screen.getByRole('form', { name: 'Tools: search' });
-  await chooseOption('Selection', 'All', within(selection));
+  await chooseOption('Root Agent exposure for search', 'Direct');
   selectMcpDetailTab('Connection');
 }
 
@@ -348,7 +347,7 @@ it('S2-06 an uncertain definition save never submits the root selection on its b
   // its own write — never folded into the definition's mutation — and the
   // uncertain definition is neither replayed nor reported as an aggregate.
   await waitFor(() => expect(writes(s)).toHaveLength(2));
-  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: 'all' } });
+  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
   expect(writes(s).filter(op => op.params.mutation.kind === 'mcp')).toHaveLength(1);
   expect(screen.queryByText(/Tools: search saved/)).toBeNull();
   await waitFor(() => expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false));
@@ -370,7 +369,7 @@ it('S2-06 a rejected definition and a saved selection are reported as two outcom
   // rejected definition keeps its draft and can still be submitted on its own.
   expect(screen.queryByText(/MCP search saved/)).toBeNull();
   expect(writes(s).map(op => op.params.mutation.kind)).toEqual(['config', 'mcp']);
-  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: 'all' } });
+  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
   // The page still reports dirty and the definition can still be submitted.
   expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -582,16 +581,16 @@ it('S2-07 an inherited MCP definition is inspected read-only; only Override begi
   expect(field('Command').value).toBe('search-workspace');
   expect(retained(s)).toContain('search-workspace');
   expect(definitionState('Edit MCP server')).toBe('overriding');
-  // Root availability is a second, independent draft.
+  // Root policy saves independently of the Workspace definition draft.
   selectMcpDetailTab('Permissions');
-  await chooseOption('Selection', 'All', within(screen.getByRole('form', { name: 'Tools: search' })));
+  await chooseOption('Root Agent exposure for search', 'Direct');
   selectMcpDetailTab('Connection');
 
   // One page Save commits every staged unit on the detail: the Workspace
   // definition and the independent root selection are two separate writes.
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
-  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: 'all' } });
+  expect(writes(s)[0].params.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } });
   expect(writes(s)[1].params).toEqual({
     target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'mcp-2',
     mutation: { kind: 'mcp', id: 'search', authored: {
@@ -646,7 +645,7 @@ it('S2-07 an inherited named Agent is inspected read-only; Override, Save and Us
   expect(disabled(field('Description'))).toBe(true);
   fireEvent.change(field('Description'), { target: { value: 'sneaked-edit' } });
   await waitFor(() => expect(field('Description').value).toBe('User reviewer'));
-  expect(methods(s)).not.toContain('workflow/toolCatalog');
+  expect(methods(s)).not.toContain('tools/catalog');
   expect(retained(s)).not.toContain('User reviewer');
   expect(writes(s)).toHaveLength(0);
 
@@ -905,8 +904,9 @@ it('S2-08 Skills offer read-only instructions and no definition mutation',async(
 it('S2-08 Python offers inventory and root selection but no definition mutation',async()=>{
   const s=cfg3Client();s.source.prospective_resources=inventory();await user(s,'Extensions');
   fireEvent.click(screen.getByRole('tab',{name:'Python'}));await openResourceRow('analysis');
-  expect(forms()).toEqual(['Tools: python:analysis']);
-  const selection=screen.getByRole('form',{name:'Tools: python:analysis'});
+  expect(forms()).toEqual([]);
+  const selection=screen.getByRole('region',{name:'Root Agent tool availability'});
+  expect(within(selection).getByRole('combobox', { name: 'Root Agent exposure for python:analysis' })).toBeTruthy();
   expect(screen.queryAllByRole('button',{name:/^(Edit|Remove|Delete|Save|Author|Override) /}).filter(button=>!selection.contains(button))).toEqual([]);
   expect(writes(s)).toHaveLength(0);
 });

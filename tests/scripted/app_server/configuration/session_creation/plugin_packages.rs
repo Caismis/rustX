@@ -93,7 +93,7 @@ fn configure(fixture: &Fixture, user: bool) -> PathBuf {
         ),
         (
             &workspace_config,
-            "\n[agent.tools.sources]\n\"plugin:fixture:tools\" = \"all\"\n",
+            "\n[agent.tools.sources.\"plugin:fixture:tools\"]\nexposure = 'direct'\nselection = \"all\"\n",
         ),
     ] {
         let mut config = std::fs::read_to_string(path).unwrap();

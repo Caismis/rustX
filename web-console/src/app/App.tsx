@@ -40,7 +40,7 @@ import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resu
 import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v88';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v89';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
@@ -73,7 +73,6 @@ import { inspectionAcknowledger, RepairAcknowledgements } from './repair-notices
 
 import { ComposerDraft } from './composer/draft';
 import { firstSubmissions } from './new-conversation/first-submit';
-import { draftPreparations } from './new-conversation/preparation';
 import { workflowSurfaceMachine, type WorkflowSurfaceActor } from './workflows/machines/surface';
 import { createWorkflowPort } from './workflows/port';
 import { WorkflowsSurface } from './workflows/ui/WorkflowsSurface';
@@ -117,7 +116,6 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
   } });
   const [preferences] = useState(readNavigationPreferences);
   const savedRoute = restoreRoute(preferences, client.getSnapshot());
-  const drafts = draftPreparations(client, workspaceHost, workspaceAuthority);
   const [composerDraft] = useState(() => new ComposerDraft());
   // Browser-lifetime Workflows surface: its open file target and unsaved
   // edits survive leaving the route, and never follow conversation focus.
@@ -134,7 +132,7 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
   // Restore a draft's Workspace once the current Host catalog is available.
   const initialRoute = savedRoute?.kind === 'new-conversation' ? { kind: 'new-conversation' as const }
     : savedRoute?.kind === 'session' && !client.isAttachmentControlCurrent(savedRoute.sessionId, client.getSnapshot().views[savedRoute.sessionId]?.attachmentObservation) ? undefined : savedRoute;
-  const navigation = useActorRef(shellNavigationMachine, { input: { drafts, client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: initialRoute } });
+  const navigation = useActorRef(shellNavigationMachine, { input: { client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: initialRoute } });
   shellForCatalogs.current = navigation;
   return <AppSurface composerDraft={composerDraft} client={client} workspaceHost={workspaceHost} workspaceAuthority={workspaceAuthority} connection={connection} navigation={navigation} repairAcknowledgements={repairAcknowledgements} workflows={workflows}/>;
 }

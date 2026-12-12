@@ -33,7 +33,7 @@ Settings is organized by product task into six sections:
 | **General** | Browser-owned preferences: Appearance (theme) and Language (English / 中文). Explicit User Settings opens here; the primary Settings item resumes its previous section. |
 | **Models** | Provider list → Provider detail (icon, Base URL, shared API format, API Key and its Models; credential source under Connection options) → one Model dialog (identity, limits, then capabilities and Model Profiles under Advanced). All Models and the default model for new Sessions follow the Provider panel. |
 | **Agent** | Direct editing of global `AGENTS.md` and the project-guidance switch. Root identity, description and inline instructions are not WebUI settings. |
-| **Tools & Permissions** | Approval mode, Native Tools, Managed Python source selections and per-Tool execution policies. Skill, Subagent and Workflow access is controlled in each independent module. |
+| **Tools & Permissions** | Approval mode, Native Tools, Managed Python source policies and per-Tool execution policies. Skill, Subagent and Workflow access is controlled in each independent module. |
 | **Extensions** | Managed Python sources and the native Todo, Goal and Agent Status extensions. |
 | **Advanced** | Context limits, timeouts, concurrent subagent limits, environment variables and **Rescan configuration files**. **Auto Repair** appears for a repair receipt, a malformed document or an explicit inspection request. **Connection** is a sub-surface of Advanced, not a separate Settings section. |
 
@@ -98,9 +98,11 @@ navigation fact of the one Settings navigation machine, so returning to a page
 restores the detail the user left, and a new target starts with none.
 
 Provider and Model edits address independent identities. Workspace
-replacement edits complete objects. Native Tools use an explicit checkbox whitelist;
-MCP, Python and Skill selections have all/exact/none controls. Skill guidance explains
-availability. Plugins default off.
+replacement edits complete objects. Native Tools use an explicit checkbox whitelist.
+MCP and Managed Python source policies offer Direct, Code Mode and Disabled,
+with All or exact Tools as the selection. Clearing a Workspace policy restores
+the inherited policy. Skills use All, exact or none for prompt visibility.
+Plugins default off.
 
 Freezing dynamic all-Skill visibility into an exact list requires complete,
 successful native discovery, including every page. Loading or failed discovery

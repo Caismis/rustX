@@ -16,7 +16,7 @@
 //! ```
 //!
 //! where `length` covers `kind + payload`, the payload is one JSON document,
-//! and every frame is bounded by [`MAX_FRAME_BYTES`]. The protocol is
+//! and every frame has a bounded payload. The protocol is
 //! versioned by the `Hello` handshake: a child that does not speak exactly
 //! [`SUBAGENT_IPC_VERSION`] exits before composing anything, and a parent
 //! rejects every malformed, oversized, unknown, or out-of-order frame as a
@@ -58,8 +58,8 @@ use super::resolver::ResolvedSubagentSpec;
 /// There is no compatibility decoding: a peer that does not speak exactly
 /// this version exits before composing anything.
 ///
-/// Version 41 adds the scoped Session execution descriptors.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 42;
+/// Version 43 carries Named Agent catalog bindings between activations.
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 43;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -81,6 +81,7 @@ const KIND_INTERACTION_ADMISSION_RESULT: u8 = 8;
 const KIND_GUIDANCE: u8 = 9;
 const KIND_SEAL_GRANTED: u8 = 10;
 const KIND_ADMISSION_REOPENED: u8 = 11;
+const KIND_CATALOG_REPLY: u8 = 12;
 
 // Child -> parent frame kinds (reliable control channel, fd 0).
 const KIND_READY: u8 = 101;
@@ -98,6 +99,17 @@ const KIND_SEAL_REQUESTED: u8 = 113;
 const KIND_DELEGATE_ACCEPTED: u8 = 114;
 const KIND_SEAL_OPEN: u8 = 115;
 const KIND_INTERACTION_REMOVED: u8 = 116;
+const KIND_CATALOG_REQUEST: u8 = 117;
+
+// One complete discovery plus the bounded server metadata and IPC envelope.
+const MAX_CATALOG_FRAME_BYTES: usize = MAX_FRAME_BYTES + 64 * 1024;
+
+fn frame_limit(kind: u8) -> usize {
+    match kind {
+        KIND_CATALOG_REQUEST | KIND_CATALOG_REPLY => MAX_CATALOG_FRAME_BYTES,
+        _ => MAX_FRAME_BYTES,
+    }
+}
 
 // Observation channel frame kind (disposable, fd 1, child -> parent only).
 const KIND_ACTIVITY: u8 = 107;
@@ -495,6 +507,7 @@ pub(crate) enum ChildFrame {
     /// The child conversation's authoritative answer to one guidance
     /// envelope (Issue #193).
     GuidanceResult(GuidanceResultFrame),
+    CatalogRequest(super::catalog_binding::CatalogRequest),
 }
 
 /// One decoded child-bound frame.
@@ -545,12 +558,13 @@ pub(crate) enum ParentFrame {
     /// One parent-authored in-flight guidance envelope (Issue #193). The
     /// child answers with exactly one `GuidanceResult`.
     Guidance(GuidanceFrame),
+    CatalogReply(super::catalog_binding::CatalogReply),
 }
 
 /// A control-protocol violation of the peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
-    /// A frame exceeded [`MAX_FRAME_BYTES`].
+    /// A frame exceeded the bound for its kind.
     OversizedFrame {
         /// The advertised frame length.
         length: usize,
@@ -601,7 +615,7 @@ pub(crate) async fn write_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
 ) -> Result<(), ProtocolError> {
     let frame_len = u32::try_from(1 + payload.len())
         .map_err(|_| ProtocolError::OversizedFrame { length: usize::MAX })?;
-    if 1 + payload.len() > MAX_FRAME_BYTES {
+    if 1 + payload.len() > frame_limit(kind) {
         return Err(ProtocolError::OversizedFrame {
             length: 1 + payload.len(),
         });
@@ -640,17 +654,26 @@ pub(crate) async fn read_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
         }
     }
     let length = u32::from_le_bytes(length_buf) as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
+    if length == 0 || length > MAX_CATALOG_FRAME_BYTES {
         return Err(ProtocolError::OversizedFrame { length });
     }
-    let mut payload = vec![0u8; length];
+    let kind = stream
+        .read_u8()
+        .await
+        .map_err(|error| ProtocolError::Transport {
+            detail: error.to_string(),
+        })?;
+    if length > frame_limit(kind) {
+        return Err(ProtocolError::OversizedFrame { length });
+    }
+    let mut payload = vec![0u8; length - 1];
     stream
         .read_exact(&mut payload)
         .await
         .map_err(|error| ProtocolError::Transport {
             detail: error.to_string(),
         })?;
-    Ok(Some((payload[0], payload.split_off(1))))
+    Ok(Some((kind, payload)))
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, ProtocolError> {
@@ -719,6 +742,9 @@ pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>
         ChildFrame::GuidanceResult(result) => {
             write_frame(stream, KIND_GUIDANCE_RESULT, &encode(result)?).await
         }
+        ChildFrame::CatalogRequest(request) => {
+            write_frame(stream, KIND_CATALOG_REQUEST, &encode(request)?).await
+        }
     }
 }
 
@@ -731,40 +757,54 @@ pub(crate) async fn read_child_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     let Some((kind, payload)) = read_frame(stream).await? else {
         return Ok(None);
     };
+    decode_child_frame(kind, &payload).map(Some)
+}
+
+pub(crate) fn child_frame_codec() -> tokio_util::codec::LengthDelimitedCodec {
+    tokio_util::codec::LengthDelimitedCodec::builder()
+        .little_endian()
+        .max_frame_length(MAX_CATALOG_FRAME_BYTES)
+        .new_codec()
+}
+
+pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame, ProtocolError> {
+    let length = 1 + payload.len();
+    if length > frame_limit(kind) {
+        return Err(ProtocolError::OversizedFrame { length });
+    }
     let frame = match kind {
         KIND_DELEGATE_ACCEPTED if payload.is_empty() => ChildFrame::DelegateAccepted,
         KIND_SEAL_OPEN if payload.is_empty() => ChildFrame::SealOpen,
         KIND_SEAL_REQUESTED if payload.is_empty() => ChildFrame::SealRequested,
-        KIND_READY => ChildFrame::Ready(decode(&payload)?),
-        KIND_STARTUP_ERROR => ChildFrame::StartupError(decode(&payload)?),
-        KIND_RESULT => ChildFrame::Result(decode(&payload)?),
-        KIND_DIAGNOSTIC => ChildFrame::Diagnostic(decode(&payload)?),
-        KIND_ANCHOR_OFFERED => ChildFrame::AnchorOffered(decode(&payload)?),
-        KIND_ANCHOR_RELEASED => ChildFrame::AnchorReleased(decode(&payload)?),
-        KIND_INTERACTION_REQUESTED => ChildFrame::InteractionRequested(decode(&payload)?),
+        KIND_READY => ChildFrame::Ready(decode(payload)?),
+        KIND_STARTUP_ERROR => ChildFrame::StartupError(decode(payload)?),
+        KIND_RESULT => ChildFrame::Result(decode(payload)?),
+        KIND_DIAGNOSTIC => ChildFrame::Diagnostic(decode(payload)?),
+        KIND_ANCHOR_OFFERED => ChildFrame::AnchorOffered(decode(payload)?),
+        KIND_ANCHOR_RELEASED => ChildFrame::AnchorReleased(decode(payload)?),
+        KIND_INTERACTION_REQUESTED => ChildFrame::InteractionRequested(decode(payload)?),
         KIND_INTERACTION_REMOVED => ChildFrame::InteractionRemoved {
-            interaction: decode(&payload)?,
+            interaction: decode(payload)?,
         },
         KIND_INTERACTION_SETTLED => {
             let (interaction, outcome): (
                 crate::runtime::interaction::InteractionRef,
                 crate::runtime::interaction::InteractionOutcome,
-            ) = decode(&payload)?;
+            ) = decode(payload)?;
             ChildFrame::InteractionSettled {
                 interaction,
                 outcome,
             }
         }
-        KIND_INTERACTION_RESPONSE_RESULT => {
-            ChildFrame::InteractionResponseResult(decode(&payload)?)
-        }
+        KIND_INTERACTION_RESPONSE_RESULT => ChildFrame::InteractionResponseResult(decode(payload)?),
         KIND_INTERACTION_ADMISSION_REQUESTED => {
-            ChildFrame::InteractionPublicationAdmissionRequested(decode(&payload)?)
+            ChildFrame::InteractionPublicationAdmissionRequested(decode(payload)?)
         }
-        KIND_GUIDANCE_RESULT => ChildFrame::GuidanceResult(decode(&payload)?),
+        KIND_GUIDANCE_RESULT => ChildFrame::GuidanceResult(decode(payload)?),
+        KIND_CATALOG_REQUEST => ChildFrame::CatalogRequest(decode(payload)?),
         other => return Err(ProtocolError::UnknownKind { kind: other }),
     };
-    Ok(Some(frame))
+    Ok(frame)
 }
 
 /// Writes one disposable activity frame to the observation channel.
@@ -830,6 +870,9 @@ pub(crate) async fn write_parent_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized
         ParentFrame::Guidance(payload) => {
             write_frame(stream, KIND_GUIDANCE, &encode(payload)?).await
         }
+        ParentFrame::CatalogReply(reply) => {
+            write_frame(stream, KIND_CATALOG_REPLY, &encode(reply)?).await
+        }
     }
 }
 
@@ -869,6 +912,7 @@ pub(crate) async fn read_parent_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
             ParentFrame::InteractionPublicationAdmissionResult(decode(&payload)?)
         }
         KIND_GUIDANCE => ParentFrame::Guidance(decode(&payload)?),
+        KIND_CATALOG_REPLY => ParentFrame::CatalogReply(decode(&payload)?),
         other => return Err(ProtocolError::UnknownKind { kind: other }),
     };
     Ok(Some(frame))
@@ -1167,7 +1211,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 42);
+        assert_eq!(SUBAGENT_IPC_VERSION, 43);
     }
 
     #[test]
@@ -1541,6 +1585,7 @@ mod tests {
             .write_all(&length.to_le_bytes())
             .await
             .expect("write length");
+        parent.write_u8(KIND_READY).await.expect("write kind");
         assert_eq!(
             read_child_frame(&mut child).await,
             Err(ProtocolError::OversizedFrame {

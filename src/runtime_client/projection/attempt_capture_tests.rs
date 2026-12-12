@@ -70,6 +70,7 @@ fn tool_result(bytes: usize) -> ToolExecutionResult {
 
 fn foreground(state: ForegroundToolState, committed: bool) -> ForegroundToolExecution {
     ForegroundToolExecution {
+        code_mode: None,
         occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
             locator: CanonicalContentLocator::ByLedgerPosition { position: 17 },
             block_index: ContentBlockIndex::new(3),

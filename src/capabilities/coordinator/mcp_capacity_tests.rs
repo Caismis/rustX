@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::*;
-use crate::capabilities::selection::SourceToolSelection;
+use crate::capabilities::selection::SourcePolicyDocument;
 use crate::tools::mcp::fixture::{
     FIXTURE_MODE_ENV, FixtureServer, TOOL_PREFIX_ENV, fixture_spawn_args, serve_if_fixture_mode,
 };
@@ -25,7 +25,7 @@ fn configure(inputs: &mut CapabilityResourceInputs, phase: &str, count: usize) {
             .profile
             .tools
             .sources
-            .insert(source, SourceToolSelection::All);
+            .insert(source, SourcePolicyDocument::DIRECT_ALL);
         inputs.mcp_servers.insert(
             id,
             crate::tools::mcp::McpServerBinding {

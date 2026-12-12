@@ -1,11 +1,10 @@
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { UnitOutcomeNotice, useUnitEditing, type UnitEditing } from '../../settings/forms/bridge';
 import { Choice } from '../../settings/primitives/aria';
 import { SettingsNotice } from '../../settings/SettingsFeedback';
-import { toolSourceId } from '../../settings/capability';
 import { resourceCatalogCss } from './resourceCatalogCss';
 
 type Selection = 'all' | string[];
@@ -46,7 +45,7 @@ export function SkillSelectionPolicy({ source, scope, revision, skillNames }: {
 /** A refused quick gesture keeps its draft intent — the control it disabled
  * must offer the recovery itself: rebase on the reviewed revision and retry,
  * or abandon the intent and show the committed fact again. */
-function FailedIntentRecovery({ unit }: { unit: UnitEditing<Selection> }) {
+export function FailedIntentRecovery<T>({ unit }: { unit: UnitEditing<T> }) {
   const tx = useTranslation();
   const failed = unit.outcome.kind === 'rejected' || unit.outcome.kind === 'uncertain' || unit.outcome.kind === 'conflict';
   // Recovery exists wherever intent could be discarded: a value draft, or a
@@ -61,35 +60,29 @@ function FailedIntentRecovery({ unit }: { unit: UnitEditing<Selection> }) {
 
 /** Quick selection edits the same semantic unit as the full permission editor. */
 export function ResourceAvailability({ family, name, valid, source, scope, revision, skillNames, skillEnabledByDefault }: {
-  family: 'mcp' | 'skill' | 'agent'; name: string; valid: boolean | undefined;
+  family: 'skill' | 'agent'; name: string; valid: boolean | undefined;
   source: SourceSettings; scope: SourceScope; revision: string; skillNames?: string[];
   skillEnabledByDefault?: boolean;
 }) {
   const tx = useTranslation();
   const agent = (scope === 'user' ? source.user : source.workspace)?.authored?.agent;
-  const sourceId = toolSourceId(family, name);
-  const authored = family === 'skill' ? agent?.skills : family === 'agent' ? agent?.agents : agent?.tools?.sources?.[sourceId];
+  const authored = family === 'skill' ? agent?.skills : agent?.agents;
   const mutation = (value: Selection | null): SourceMutation => family === 'skill'
     ? { kind: 'config', mutation: { unit: 'skills', authored: value } }
-    : family === 'agent' ? { kind: 'config', mutation: { unit: 'agents', authored: value as string[] | null } }
-      : { kind: 'config', mutation: { unit: 'source_tools', id: sourceId, authored: value } };
+    : { kind: 'config', mutation: { unit: 'agents', authored: value === 'all' ? null : value } };
   const unit = useUnitEditing<Selection>({ authored: authored ?? undefined, blank: [], revision, mutation });
   const main = source.prospective_resources?.main;
-  const sourceTools = main?.tool_selection.filter(tool => tool.origin !== 'builtin' && tool.source_id === sourceId) ?? [];
-  const sourceSelection: Selection = sourceTools.some(tool => tool.origin === 'all') ? 'all' : sourceTools.flatMap(tool => tool.origin === 'source' ? [tool.name] : []);
-  const effective = family === 'skill' ? source.resolved?.agent?.skills ?? 'all'
-    : family === 'agent' ? source.resolved?.agent?.agents ?? main?.agents
-      : source.resolved?.agent?.tools?.sources?.[sourceId] ?? sourceSelection;
+  const effective = family === 'skill' ? source.resolved?.agent?.skills ?? 'all' : source.resolved?.agent?.agents ?? main?.agents;
   const selection = unit.draft ? unit.displayed : authored ?? effective ?? [];
   const names = Array.isArray(selection) ? selection : skillNames ?? (source.prospective_resources?.definitions ?? []).filter(row => row.family === family && row.valid).map(row => row.name);
-  const selected = selection === 'all' ? skillEnabledByDefault ?? true : family === 'mcp' ? names.length > 0 : names.includes(name);
+  const selected = selection === 'all' ? skillEnabledByDefault ?? true : names.includes(name);
   const review = !!unit.draft || unit.reviewNeeded;
   const catalogIncomplete = family === 'skill' && selection === 'all' && skillNames === undefined;
   return <div className={resourceCatalogCss.availability} aria-busy={unit.busy || unit.awaitingObservation || catalogIncomplete}>
     <Switch aria-label={tx('settings:catalog.enable', { name })} checked={selected}
       disabled={review || !unit.writable || !unit.admitted || unit.busy || valid === false && !selected
         || family === 'skill' && selection === 'all' && skillNames === undefined}
-      onCheckedChange={enabled => unit.apply(family === 'mcp' ? enabled ? 'all' : [] : enabled ? [...new Set([...names, name])] : names.filter(item => item !== name))}/>
+      onCheckedChange={enabled => unit.apply(enabled ? [...new Set([...names, name])] : names.filter(item => item !== name))}/>
     <FailedIntentRecovery unit={unit} />
     <UnitOutcomeNotice title={name} outcome={unit.outcome}/>
   </div>;

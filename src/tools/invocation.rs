@@ -1,8 +1,23 @@
 //! Caller-independent foreground execution and physical settlement authority.
 //!
-//! Callers own admission, identity, and publication. This owner consumes exactly
-//! one executor handle and returns execution truth; it cannot commit history or
-//! advance a Workflow graph.
+//! Fixed callers submit through one native leaf boundary. Their orchestration
+//! and publication remain outside the driver.
+
+mod leaf;
+mod programmatic;
+
+pub(crate) use leaf::{
+    InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationScope,
+    invoke_fixed_leaf,
+};
+#[allow(
+    unused_imports,
+    reason = "the Code Mode bridge is integrated separately"
+)]
+pub(crate) use programmatic::ProgrammaticInvocationScope;
+pub(crate) use programmatic::{
+    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
+};
 
 use crate::runtime::MonotonicClock;
 use crate::tools::deadline::{
@@ -26,7 +41,6 @@ pub(crate) struct NativeInvocationServices {
     pub clock: std::sync::Arc<dyn MonotonicClock>,
     pub leaf_policy: ToolExecutionDeadlinePolicy,
     pub execution: crate::runtime::interaction::InteractionExecution,
-    pub scheduling: std::sync::Arc<tokio::sync::RwLock<()>>,
     pub descendants: NativeChildScope,
 }
 
@@ -168,6 +182,7 @@ pub(crate) struct ForegroundInvocation<'a> {
     pub policy: ToolExecutionDeadlinePolicy,
     pub registration: crate::tools::deadline::ForegroundPolicy,
     pub handoff: Option<&'a ForegroundHandoff>,
+    pub on_control_failure: Option<&'a (dyn Fn(&str) + Send + Sync)>,
     #[cfg(test)]
     pub deadline_armed: Option<&'a (dyn Fn(u64) + Send + Sync)>,
     #[cfg(test)]
@@ -206,6 +221,7 @@ pub(crate) struct InvocationOutcome {
     pub result: ToolExecutionResult,
     pub facts: Vec<InvocationFact>,
     pub physical_settlement: Option<ToolSettlementCertainty>,
+    pub control_failure: Option<String>,
 }
 
 enum Winner {
@@ -242,9 +258,11 @@ impl ForegroundInvocation<'_> {
         progress_capability: ToolProgressCapability,
         context: ToolExecutionContext<'_>,
     ) -> InvocationOutcome {
+        let code_control = context.code_mode.map(|code| code.control_failure);
+        let programmatic = context.programmatic_output;
         let descendants = context
-            .subagent_context()
-            .and_then(|context| context.native.as_ref())
+            .native
+            .as_ref()
             .map(|services| services.descendants.clone());
         let ingress = tokio::time::Instant::now();
         let started = self.clock.now_millis();
@@ -336,6 +354,10 @@ impl ForegroundInvocation<'_> {
         let mut facts = Vec::new();
         let cause = match winner {
             Winner::Physical(mut result) => {
+                if let Some(reason) = code_control.and_then(std::sync::OnceLock::get)
+                    .or_else(|| programmatic.and_then(crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure)) {
+                    return failed_control(facts, reason.clone());
+                }
                 if let ToolExecutionStatus::Cancelled { phase, .. } = &mut result.status {
                     *phase = ToolCancellationPhase::DuringExecution;
                 }
@@ -351,6 +373,7 @@ impl ForegroundInvocation<'_> {
                     result,
                     facts,
                     physical_settlement,
+                    control_failure: None,
                 };
             }
             Winner::Cancellation(cause) => cause,
@@ -363,23 +386,20 @@ impl ForegroundInvocation<'_> {
         facts.push(InvocationFact::CancellationRequested { cause });
         let guard = deadline_after(self.clock.now_millis(), TOOL_SETTLEMENT_CONTROL_GUARD);
         let guard_wait = async {
-            match self.registration {
-                crate::tools::deadline::ForegroundPolicy::Leaf => {
-                    self.clock.wait_until_millis(guard).await;
+            if self.registration.is_composite() {
+                if let Some(scope) = descendants {
+                    scope.drained().await;
                 }
-                crate::tools::deadline::ForegroundPolicy::Composite { .. } => {
-                    if let Some(scope) = descendants {
-                        scope.drained().await;
-                    }
-                    // Once native child ownership is gone, the composite's
-                    // own control plane has the same finite guard as a leaf.
-                    self.clock
-                        .wait_until_millis(deadline_after(
-                            self.clock.now_millis(),
-                            TOOL_SETTLEMENT_CONTROL_GUARD,
-                        ))
-                        .await;
-                }
+                // Once native child ownership is gone, the composite's
+                // own control plane has the same finite guard as a leaf.
+                self.clock
+                    .wait_until_millis(deadline_after(
+                        self.clock.now_millis(),
+                        TOOL_SETTLEMENT_CONTROL_GUARD,
+                    ))
+                    .await;
+            } else {
+                self.clock.wait_until_millis(guard).await;
             }
         };
         let evidence = tokio::select! {
@@ -387,6 +407,13 @@ impl ForegroundInvocation<'_> {
             evidence = settlement.as_mut() => Some(evidence),
             () = guard_wait => None,
         };
+        if let Some(reason) = code_control.and_then(std::sync::OnceLock::get).or_else(|| {
+            programmatic.and_then(
+                crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure,
+            )
+        }) {
+            return failed_control(facts, reason.clone());
+        }
         let (result, physical_settlement) = match evidence {
             Some(ToolSettlement::Confirmed(result))
                 if self.handoff.is_some_and(ForegroundHandoff::transferred) =>
@@ -398,6 +425,7 @@ impl ForegroundInvocation<'_> {
                     result,
                     facts: Vec::new(),
                     physical_settlement: None,
+                    control_failure: None,
                 };
             }
             Some(ToolSettlement::Confirmed(mut result)) => {
@@ -423,17 +451,33 @@ impl ForegroundInvocation<'_> {
             }
             None => {
                 let reason = "the executor's settlement control plane did not return within the guard window after the cancellation request; this is an executor settlement-contract violation, not proof about the physical operation".to_owned();
-                facts.push(InvocationFact::SettlementControlFailed {
-                    reason: reason.clone(),
-                });
-                (unknown(reason), ToolSettlementCertainty::Unconfirmed)
+                if let Some(failed) = self.on_control_failure {
+                    failed(&reason);
+                    // Keep the original owner and its permits until local cleanup
+                    // returns. The already-raised control failure is absorbing.
+                    let _ = settlement.as_mut().await;
+                }
+                return failed_control(facts, reason);
             }
         };
         InvocationOutcome {
             result,
             facts,
             physical_settlement: Some(physical_settlement),
+            control_failure: None,
         }
+    }
+}
+
+fn failed_control(mut facts: Vec<InvocationFact>, reason: String) -> InvocationOutcome {
+    facts.push(InvocationFact::SettlementControlFailed {
+        reason: reason.clone(),
+    });
+    InvocationOutcome {
+        result: unknown(reason.clone()),
+        facts,
+        physical_settlement: None,
+        control_failure: Some(reason),
     }
 }
 

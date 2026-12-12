@@ -221,9 +221,10 @@ Enter uses the current native projection to choose Send or Steer.
 
 Native owns initial MCP readiness, including the submission-triggered absolute
 budget from `[mcp_startup_policy].wait_timeout_ms` (default 15000). An attachment
-waiting before submission consumes no such budget. Successful live discovery
-needs no TUI configuration adoption, and neither do authored configuration
-changes: native commits them at the Session's safe boundary.
+waiting before submission consumes no such budget. A Direct source must supply
+complete declarations, including every selected name for Exact. Failure or expiry
+rejects initialization before the model request. Native commits successful
+catalog and authored configuration changes at the Session's safe boundary.
 
 Root Tool/Skill/Plugin/Agent/Workflow capability selection is authored in
 `rustx.toml`; named Agents own independent complete profiles. `/settings` shows

@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v88.ts';
+import type { Request1 } from './v89.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -131,7 +131,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'workflow/documentRead': { effect: 'read' },
   'workflow/documentRelease': { effect: 'connection_local' },
   'workflow/modelChoices': { effect: 'read' },
-  'workflow/toolCatalog': { effect: 'read', unbounded: true },
+  'tools/catalog': { effect: 'read', unbounded: true },
   'workflow/check': { effect: 'connection_local' },
   'workflow/checkReportRead': { effect: 'read' },
   'workflow/checkReportRelease': { effect: 'connection_local' },
@@ -177,8 +177,6 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/exportPrepare': { effect: 'connection_local' },
   'session/summary': { effect: 'read' },
   // Durable identity creation performs no runtime/MCP preparation.
-  'mcp/draftPrepare': { effect: 'connection_local' },
-  'mcp/draftCancel': { effect: 'connection_local', lane: 'control' },
   'thread/read': {effect:'read',lane:'metadata'},
   'thread/loaded/list': {effect:'read',lane:'metadata'},
   'thread/list': {effect:'read',lane:'metadata'},

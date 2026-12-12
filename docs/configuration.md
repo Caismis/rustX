@@ -454,57 +454,63 @@ workflows = []
 builtin = ["read", "glob", "grep"]
 
 [agent.tools.sources]
-github = ["search"]
-"python:analysis" = "all"
-unused = []
+github = { exposure = "direct", selection = ["search"] }
+reference = { exposure = "code_mode", selection = "all" }
+"python:analysis" = { exposure = "direct", selection = "all" }
+unused = { exposure = "disabled", selection = "all" }
 
 [agent.plugins.todo]
 enabled = true
 
 [agent.agents_md]
 inherit = true
-files = []
 ```
 
 Native Tools use an exact whitelist. An omitted whitelist grants none. MCP source
-identities use their server names; Managed Python uses `python:<package>`.
-Each source selection is `"all"`, an exact Tool-name array, or `[]` for none.
-`"all"` grants source-wide trust: ordinary Tools and MCP Resources when the
-connected server advertises Resources. Exact arrays authorize only the named
-Tools, never Resources. This rule also applies to Managed Python sources under
-their `python:<package>` identity. A source connected for a Workflow or another
-Agent grants no Resource authority to the Root.
+identities use their server names. Managed Python uses `python:<package>`.
+Each source policy requires both `exposure` and `selection`. Use `direct` to
+advertise the selected Tools individually, `code_mode` to make them available
+through one `code_mode` Tool, or `disabled` to grant no access through this
+profile. Selection is the literal `"all"` or a nonempty array of distinct raw
+Tool names. The example uses `selection = "all"` for the disabled entry, which
+has no effect while that policy is disabled. See [Tool source policies and Code
+Mode](tool-source-selection.md).
 
-At least one authorized source with a validated Resources capability composes
-exactly three native Agent Tools: `list_mcp_resources`,
-`list_mcp_resource_templates`, and `read_mcp_resource`. Do not add these names to
-`tools.builtin`; there is no separate Resource flag. Resource-only servers and
-servers with empty resource lists or only URI templates are eligible. Configured,
-unselected, failed and unconnected hint-only sources are not.
+An enabled `"all"` policy with an admitted source binding grants MCP Resources,
+including for Managed Python. One or more grants automatically compose one
+set of three native Tools `list_mcp_resources`, `list_mcp_resource_templates`,
+and `read_mcp_resource`. The helpers use the Agent's frozen grant set. Exact and
+disabled policies grant no Resources, and an independently prepared Workflow or
+hook source does not confer Agent access. The helper names are reserved.
+
+The helper negotiates the source on demand if needed and checks Resources
+support on that transport before dispatch. A peer without Resources reports
+`unsupported` for its source while the frozen helpers remain available. Peers
+with only Resources, empty listings, or only URI templates can serve helpers.
+Admission fetches no resource listings or bodies.
 
 The list Tools accept an optional `server` and `cursor`. A cursor requires its
-server. Named requests return one bounded page and its next cursor; aggregate
+server. Named requests return one bounded page and its next cursor. Aggregate
 requests return one page per server in source identity order, with independent
 statuses and cursors (at most 32 servers, four concurrent requests). Use a named
-request for larger sets. Reads require `server` and `uri`; the URI is passed only
+request for larger sets. Reads require `server` and `uri`. The URI is passed only
 to that peer, including `file://` URIs, and need not have appeared in a listing.
 Large text uses managed output continuations and blobs use managed artifacts.
-Resource bodies remain untrusted Tool output and enter model context only when
-the Agent invokes and commits an ordinary Tool call.
+Resource bodies enter model context as untrusted output from a committed Tool call.
 
-Named and Workflow Agents freeze their own source-wide intent and exact physical
-bindings. A resource-only child materializes its selected source even with zero
-ordinary Tools. Parent permissions and later configuration changes never expand
-that frozen set. A replacement connection that loses Resources fails a frozen
-Resource call before dispatch; current Attempts retain their declared Tool set
-until the existing safe capability commit boundary.
+Named and Workflow Agents freeze their own Resources grants and execution bindings.
+An All policy can admit a resource-only source with zero ordinary Tools. Later
+configuration changes affect future admissions. An existing Named Agent retains
+its frozen grants across `send_message` activations.
 
-An empty source map replaces no named source entries; set a particular source
-to `[]` to override its inherited selection. The Agent allowlist is a complete
-array, default empty. `agent.workflows` is the one accumulating unit: the User
-and Workspace arrays are merged, and each enables only the Workflow files its
-own scope owns: a Global file enabled in User `rustx.toml` is enabled in every
-Workspace that does not shadow it, and a Workspace enables its own files. The Workflows page edits it one
+A Workspace policy replaces the entire User policy for that source, including
+both exposure and selection. Use `disabled` to shadow it. Remove the Workspace
+entry to restore inheritance. An empty source map changes no entries. The Agent
+allowlist is a complete array, default empty. `agent.workflows` is the one
+accumulating unit. The User and Workspace arrays are merged, and each enables
+only the Workflow files its own scope owns. A Global file enabled in User
+`rustx.toml` is enabled in every Workspace that does not shadow it, and a
+Workspace enables its own files. The Workflows page edits it one
 file at a time (`workflow_enabled`). Dispatcher capabilities follow admission
 of those selections. Definition existence never selects a resource.
 
@@ -563,7 +569,7 @@ enabled = true
 skills = ["cad:review"]
 
 [agent.tools.sources]
-"plugin:cad:tools" = ["search"]
+"plugin:cad:tools" = { exposure = "direct", selection = ["search"] }
 
 [plugin_packages.cad.mcp.tools.tools.search.permissions]
 plan = "ask"
@@ -660,11 +666,19 @@ force. Provenance belongs to the winning object, including its defaulted member.
 Native source round trips preserve this object even when an editor has no control
 for it.
 
+The startup wait covers required preparation, including MCP Direct sources that
+need discovery and sources used by admitted Workflow Tool nodes or MCP hooks.
+Direct can use a qualified catalog snapshot for declarations without opening a
+Session connection. An MCP Code Mode policy alone adds no startup discovery
+work. Its directory binds on first tool search, schema lookup or call under the
+Tool execution deadline. An All Resources helper can also negotiate its source
+on demand.
+
 Without already accepted executable intent, preparation before submission consumes
-none of this budget. Native
-captures the first submission intent before any MCP-dependent load, attach,
-claim or wait and arms `deadline = submission_received_at + wait_timeout_ms`.
-The whole selected batch shares the deadline, including remaining queueing,
+none of this budget. Native captures the first submission intent before any
+MCP-dependent load, attach, claim or wait. The deadline is
+`submission_received_at + wait_timeout_ms`. The whole selected batch shares
+it, including remaining queueing,
 negotiation, all tool pages and validation. Waiters, handoff and reconnect never
 extend it; ordinary later messages sharing that initialization do not incur a
 new startup wait. A cold Conversation load after unload creates a new physical
@@ -784,9 +798,10 @@ A grant identifies the canonical `workspace`, the `rule_id` and its
 runtime compares the Client executable and directory identity, argv, environment
 bindings and credential references for commands. For MCP it checks the effective
 transport definition before hook-only demand and the published tool contract
-before invocation. Adding, editing, or removing a hook file applies to later
-admissions. Existing obligations keep their frozen rule and target, subject to
-current authorization. The Hooks sidebar lists each rule's declaring file and
+before invocation. Authorized MCP hooks prepare their exact targets independently
+of Agent source policy and add no Agent Tools or Resources. Hook file changes
+apply to later admissions. Existing obligations keep their frozen rule and target,
+subject to current authorization. The Hooks sidebar lists each rule's declaring file and
 authorization status. Conversation Trace contains the execution evidence.
 
 Grant digests are lowercase SHA-256 of the compact JSON bytes emitted by
@@ -813,8 +828,8 @@ units; there is no recursive TOML merge.
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
 | Native selection | Complete `agent.tools.builtin` array | `[]` selects no ordinary native Tool; it never suppresses the Agent control group |
-| MCP selection | Complete `agent.tools.sources.<server>` value | `[]` selects none for that source |
-| Python selection | Complete `agent.tools.sources."python:<package>"` value | `[]` selects none for that package |
+| MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
+| Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
 | Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
 | Native Extensions | Complete `agent.plugins.<plugin>` object | Empty object defaults off; omitted contributors use that Extension's defaults |
 | Agent Plugin packages | Complete `plugin_packages.<binding>` object | `enabled = false` shadows the lower binding |
@@ -937,28 +952,29 @@ environment references and never splice across resource shadowing:
   before publishing them to a model or the Workflow tool catalog.
 
 Discovery captures definitions and inert Python package bytes. Root selection
-produces finite Root demand. Merely listing a named Agent creates no demand for
-that Agent's MCP/Python sources. Child demand begins at child admission and
-preparation. Workflow demand follows its admission contract. The existing source
-lifecycle owner resolves credentials, connects MCP or prepares Python, then
-validates exact model-facing capability exposure. Failed required preparation
-rejects the candidate. Unselected sources cause zero connections or preparation.
-See [Workflow authoring](workflow-authoring.md) for the unchanged Workflow language.
+produces finite Root demand. Merely listing a Named Agent creates no demand for
+that Agent's MCP or Managed Python sources. Child demand begins at admission.
+Workflow Tool nodes and authorized MCP hooks prepare their exact targets through
+native admission. The source owner resolves credentials and prepares only the
+bindings and declarations that admission requires. Unreferenced definitions
+remain inert. See [Workflow authoring](workflow-authoring.md).
 
-Selected MCP sources prepare concurrently under the native four-source bound.
-The first executable Attempt waits for the finite selected batch's live readiness
-or terminal outcomes; a healthy source finishing within the submission budget is
-present in the first provider request. Each Conversation owns its connections.
-Earlier metadata never substitutes for protocol negotiation, complete paginated
-discovery, canonical registration validation and a stable invalidation epoch.
-A valid empty catalog is Ready. Missing credentials, a failed connection or an
-expired startup becomes Unavailable for an optional Root source while healthy
-siblings and native tools remain usable. Required Workflow and frozen child
-contracts remain strict. Unselected sources perform no initialization.
+Required MCP discovery runs concurrently under the native four-source bound.
+The first executable Attempt waits for the initial preparation batch to settle.
+Direct MCP can admit Tool declarations from a qualified snapshot, with the
+Session connection and live contract checked at use. A catalog miss and live
+Workflow or hook demand require negotiation and complete discovery during
+preparation. Code Mode alone leaves the MCP catalog lazy. Direct All requires a
+complete catalog, which may be empty. Direct Exact also requires every selected
+name from its configured source. Missing credentials, failed discovery, timeout,
+or a missing selected name rejects the candidate before the first model request.
+Named Agents prepare their own Direct selections at invocation and reject an
+incomplete child before it starts. Workflow Tool nodes and MCP hooks apply their
+own admission rules. Unselected sources perform no initialization.
 
-Deadline expiry cancels and retires pending initialization. That same attempt
-cannot later publish success. Resource counts and occupied preparation permits
-remain until physical settlement; timeout alone is not cleanup evidence.
+Deadline expiry cancels and retires pending source preparation. An expired source
+cannot publish Ready from that preparation. Resource counts and occupied permits
+remain until physical settlement.
 Successful supported runtime retry/reconnect/catalog reconciliation under an
 unchanged committed binding publishes automatically at the native idle/admission
 boundary. No Reload or Retry action is needed for normal success. An active Attempt keeps its complete capability snapshot throughout
@@ -1632,8 +1648,8 @@ CAS conflicts preserve drafts. Rescan is a diagnostics action.
 TUI `/settings` authors explicit User/Workspace sources; `/session settings` inspects
 Session selections and application; the footer shows the same transient status
 and the transcript shows each committed change as a concise notice. `/model` changes Session selection. Neither client parses,
-merges or classifies configuration. App Server protocol 16 is generated from Rust; obsolete
-development protocols are rejected without compatibility decoding.
+merges or classifies configuration. Rust generates the App Server protocol, and
+both clients require the current version.
 
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
@@ -1713,11 +1729,11 @@ builtin = ["read", "read_image", "bash"]
 The MCP settings list is passive: opening, switching scope, searching and Refresh
 only inspect configuration. An explicit per-definition Test connection action
 starts a finite native `mcp/probe` diagnostic rather than a Session connection.
-Each check captures one exact
-source document revision, performs initialization and `tools/list`, then awaits
-transport/process cleanup before returning. No business tool is called. The
-indicator describes the last configuration connectivity check, not live Agent
-availability. Missing transport evidence stays unknown.
+Each check captures one exact source document revision, negotiates with the peer,
+validates the available tool catalog and awaits transport/process cleanup. The
+explicit Tools picker uses the shared `tools/catalog` route. No business tool is
+called. The indicator describes the last configuration connectivity check.
+Missing transport evidence stays unknown.
 
 User and Workspace rows use the same diagnostic contract. Each check reads only
 the selected source, including a shadowed User definition; it does not resolve a

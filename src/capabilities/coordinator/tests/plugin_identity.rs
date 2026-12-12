@@ -235,7 +235,7 @@ fn inputs(
         .map(|(id, _)| {
             (
                 ToolSourceId::Mcp(id.clone()),
-                crate::capabilities::selection::SourceToolSelection::All,
+                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();
@@ -298,7 +298,7 @@ pub(crate) async fn prepare_workflow_plugin(
 }
 
 #[tokio::test]
-async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
+async fn plug641_p3_http_literal_preparation_and_direct_policy_refusal() {
     let peer = PeerServer::start(RAW_TOOL).await;
     let (user_id, mut user) = plugin_binding("server-user", &peer.endpoint);
     let McpTransportConfig::StreamableHttp { headers, .. } = &mut user.transport else {
@@ -325,7 +325,7 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
             .get(&ToolSourceId::Mcp(workspace_id.clone())),
         Some(crate::capabilities::CapabilitySourceState::Ready)
     ));
-    coordinator.commit_runtime(&publication, initial).unwrap();
+    let original = coordinator.commit_runtime(&publication, initial).unwrap();
     input
         .mcp_servers
         .get_mut(&workspace_id)
@@ -337,18 +337,17 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
         .reference
         .source
         .scope = PluginSourceScope::Workspace;
-    let candidate = coordinator
+    let outcome = coordinator
         .prepare_captured_inputs(input, empty_discovery(), &signal)
-        .await
-        .unwrap();
-    let user = ToolSourceId::Mcp(user_id);
-    let workspace = ToolSourceId::Mcp(workspace_id);
-    assert!(matches!(
-        candidate.availability().get(&user),
-        Some(crate::capabilities::CapabilitySourceState::Ready)
+        .await;
+    assert!(
+        matches!(outcome, Err(super::CapabilityPreparationError::ToolActivation(reason))
+        if reason.contains(workspace_id.as_str()) && reason.contains("denied by Workspace network policy"))
+    );
+    assert!(Arc::ptr_eq(
+        &original.snapshot,
+        &coordinator.current_snapshot()
     ));
-    let unavailable = candidate.availability().get(&workspace);
-    assert!(format!("{unavailable:?}").contains("denied by Workspace network policy"));
     let received = peer.literal_headers.lock().unwrap().clone();
     assert_ne!(received, [] as [String; 0]);
     assert!(
@@ -356,7 +355,7 @@ async fn plug641_p3_http_literal_and_policy_failures_are_per_entry() {
             .iter()
             .all(|value| value == "${PLUGIN_ROOT}:${env.TEST_KEY}")
     );
-    candidate.retire_uncommitted().await;
+    assert_eq!(coordinator.pending_mcp_retirements(), 0);
 }
 
 fn empty_discovery() -> crate::skills::SkillDiscoveryOutcome {
@@ -522,6 +521,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
+        code_sources: std::collections::BTreeSet::new(),
         source_tools: vec![SelectedSourceTool {
             source_id: ToolSourceId::Mcp(cad_id.clone()),
             raw_name: RAW_TOOL.to_owned(),
@@ -595,19 +595,19 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
     let native = McpServerId::new("native-tools");
     let (native_coordinator, native_inputs, _) =
         build_coordinator(&dir, &[(native, native_binding(&peer.endpoint))]);
-    let native_candidate = native_coordinator
+    let outcome = native_coordinator
         .prepare_captured_inputs(native_inputs, empty_discovery(), &CancellationSignal::new())
-        .await
-        .expect("an optional native source failure remains isolated");
-    assert_eq!(native_candidate.available_tools().tools(), []);
-    let native_state =
-        &native_candidate.availability()[&ToolSourceId::Mcp(McpServerId::new("native-tools"))];
+        .await;
     assert!(
-        matches!(
-            native_state,
-            crate::capabilities::CapabilitySourceState::Unavailable { reason }
-            if reason.contains("invalid or duplicate MCP catalog declarations")
-        ),
-        "unexpected native outcome: {native_state:?}"
+        matches!(outcome, Err(super::CapabilityPreparationError::ToolActivation(reason))
+        if reason.contains("source:native-tools") && reason.contains("workflow_output")
+            && reason.contains("reserved for Workflow Agent terminalization"))
+    );
+    assert_eq!(
+        native_coordinator
+            .current_snapshot()
+            .available_tools()
+            .tools(),
+        []
     );
 }

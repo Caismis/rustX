@@ -2,7 +2,7 @@ import { branchPortLabel } from '../../document/branch';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../../locale/react';
-import type { WorkflowToolChoice } from '../../../../../../protocol/app-server/v88';
+import type { WorkflowToolChoice } from '../../../../../../protocol/app-server/v89';
 import { IconCloseOutline16 } from '../../../../presentation/primitives/icons';
 import { addNode, connect, disconnect, freshNodeId } from '../../document/commands';
 import { nodePresentation, setNodePresentation } from '../../document/geometry';

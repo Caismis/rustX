@@ -1,6 +1,6 @@
 import {act,cleanup,render,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointReadCut,CheckpointValueChunk,TraceFieldSource} from '../../protocol/app-server/v88';
+import type {CheckpointReadCut,CheckpointValueChunk,TraceFieldSource} from '../../protocol/app-server/v89';
 import {TraceFields} from '../src/app/trajectory/TraceFields';
 import type {TraceFieldReader} from '../src/client/trace';
 afterEach(cleanup);

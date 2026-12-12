@@ -1,4 +1,4 @@
-"""Exercise package preflight and build commands without compiling a release."""
+"""Exercise package preflight, build commands and archive layouts without compiling a release."""
 
 from contextlib import redirect_stderr
 import io
@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from conformance import extract
 import package
 
 
@@ -27,11 +28,50 @@ class PackagePaths(unittest.TestCase):
                 patch.object(package, "run") as build,
             ):
                 package.build_server(target)
-                audit.assert_called_once_with("rustx", {"rustx-execution-client"}, target / "dependency-audit")
+                audit.assert_called_once_with(
+                    "rustx", {"rustx-execution-client", "rustx-code-mode-worker", "rquickjs", "rquickjs-sys"},
+                    target / "dependency-audit",
+                )
                 build.assert_called_once_with(
                     "cargo", "build", "--locked", "--release", *extra, "--target-dir", str(target),
-                    "-p", "rustx", "--bin", "rustx", "--bin", "workflow-renderer",
+                    "-p", "rustx", "-p", "rustx-code-mode-worker", "-p", "rustx-process-supervisor",
+                    "--bin", "rustx", "--bin", "workflow-renderer", "--bin", "rustx-code-mode-worker",
+                    "--bin", "interactive-supervisor",
                 )
+
+    def test_code_mode_worker_is_executable_in_server_products_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            server, client = root / "server", root / "client"
+            for target, binaries, audit in (
+                (server, ("rustx", "workflow-renderer", "rustx-code-mode-worker", "interactive-supervisor"), "rustx"),
+                (client, ("rustx-execution-client", "bash-supervisor", "interactive-supervisor"),
+                 "rustx-execution-client"),
+            ):
+                (target / "release").mkdir(parents=True)
+                (target / "dependency-audit").mkdir()
+                (target / "dependency-audit" / f"{audit}.txt").write_text(audit)
+                for name in binaries:
+                    binary = target / "release" / name
+                    binary.write_text(name)
+                    binary.chmod(0o755)
+            archives, installed = root / "archives", root / "installed"
+            archives.mkdir()
+            installed.mkdir()
+            for product in package.PRODUCTS:
+                with self.subTest(product=product), patch.object(package, "install_ui"):
+                    package.package(product, archives, server, client, "test", "0.0.0", "linux-x86_64", 0)
+                    manifest = extract(archives / f"{product}-0.0.0-linux-x86_64.tar.gz", installed)
+                    name = "bin/rustx-code-mode-worker"
+                    worker = installed / product / name
+                    self.assertEqual(manifest["files"]["bin/interactive-supervisor"]["mode"], "0o755")
+                    if product == "rustx-client":
+                        self.assertNotIn(name, manifest["files"])
+                        self.assertFalse(worker.exists())
+                    else:
+                        self.assertEqual(manifest["files"][name]["mode"], "0o755")
+                        self.assertEqual(worker.read_text(), worker.name)
+                        self.assertTrue(os.access(worker, os.X_OK))
 
     def test_shared_pnpm_parent_copies_a_dependency_link_once(self):
         with tempfile.TemporaryDirectory() as directory:

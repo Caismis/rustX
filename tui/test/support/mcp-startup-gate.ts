@@ -94,7 +94,7 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     const script = fileURLToPath(new URL('./gated-mcp.py', import.meta.url));
     writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\nbuiltin = []\n[agent.tools.sources]\nstartup = ["startup_echo"]\n');
+    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
   } catch (error) {
     await close(error);
     throw error;

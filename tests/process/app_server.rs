@@ -32,6 +32,8 @@ mod app_server_conformance;
 mod case_insensitive_volume;
 #[path = "../support/app_server_driver.rs"]
 mod driver;
+#[cfg(feature = "mcp-fixture")]
+mod installed_code_mode;
 #[path = "../support/workspace_http.rs"]
 mod workspace_http;
 
@@ -196,7 +198,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":88,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":89,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -272,8 +274,7 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
             )
             .unwrap();
         }
-        // A binary with no sibling helpers: the bare Server executable in
-        // its own directory (hard link on the source's own filesystem).
+        // Stage the standalone Server layout without an Execution Client.
         let (bin_dir, rustx) = isolated_server_bin();
         let bin = bin_dir.path().to_path_buf();
         // A stale handoff left behind under HOME must never be consumed: the
@@ -570,7 +571,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             "approval_mode".into(), toml::Value::String("full_access".into())
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("overflow = ['echo']").unwrap()
+            "sources".into(), toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
         authored["agent"].as_table_mut().unwrap().insert(
             "skills".into(), toml::Value::String("all".into())
@@ -832,7 +833,7 @@ exec '{}' --offline "$@"
             toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".into(),
-            toml::from_str("'python:diagnostic' = ['ping']").unwrap(),
+            toml::from_str("'python:diagnostic' = { exposure = 'direct', selection = ['ping'] }").unwrap(),
         );
         std::fs::write(&config, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let source = workspace.join(".agents/tools/diagnostic");
@@ -965,7 +966,7 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert("approval_mode".into(), "full_access".into());
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("'python:echo' = ['echo']").unwrap()
+            "sources".into(), toml::from_str("'python:echo' = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
         std::fs::write(settings, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let launcher = bin.path().join("rustx-execution-client");
@@ -1177,7 +1178,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".to_owned(),
-            toml::from_str("overflow = ['echo']").unwrap(),
+            toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap(),
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         std::fs::create_dir_all(home.join("rustx/.agents")).unwrap();
@@ -1370,6 +1371,8 @@ async fn http_mcp_output(case: HttpMcpOutput) {
     .await;
 }
 
+const CODE_MODE_WORKER: &str = "rustx-code-mode-worker";
+
 fn installed_products() -> Option<PathBuf> {
     std::env::var_os("RUSTX_INSTALLED_PRODUCTS").map(PathBuf::from)
 }
@@ -1436,7 +1439,12 @@ pub(super) fn assert_standalone_product_files(bin: &std::path::Path) {
         .collect();
     files.sort_unstable();
     let expected: &[&str] = if installed_products().is_some() {
-        &["rustx-server", "workflow-renderer"]
+        &[
+            "interactive-supervisor",
+            CODE_MODE_WORKER,
+            "rustx-server",
+            "workflow-renderer",
+        ]
     } else {
         &["rustx"]
     };
@@ -1446,8 +1454,14 @@ pub(super) fn assert_standalone_product_files(bin: &std::path::Path) {
 pub(super) fn isolated_server_bin() -> (tempfile::TempDir, PathBuf) {
     let bin = staged_bin_dir();
     if let Some(artifact) = installed_binary("rustx-server", "rustx-server") {
-        let renderer = installed_binary("rustx-server", "workflow-renderer").unwrap();
-        stage_binary(bin.path(), "workflow-renderer", &renderer);
+        for name in [
+            "workflow-renderer",
+            "interactive-supervisor",
+            CODE_MODE_WORKER,
+        ] {
+            let companion = installed_binary("rustx-server", name).unwrap();
+            stage_binary(bin.path(), name, &companion);
+        }
         let server = stage_binary(bin.path(), "rustx-server", &artifact);
         return (bin, server);
     }
@@ -1467,6 +1481,7 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
             "bash-supervisor",
             "interactive-supervisor",
             "workflow-renderer",
+            CODE_MODE_WORKER,
         ] {
             stage_binary(
                 bin.path(),
@@ -3559,7 +3574,7 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         let MethodResult::SessionTransition { .. } = result(&client, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
             input_references: None,
-            submission: None,
+            submission: false,
             dynamic_tools: Vec::new(),
         }).await else { panic!("installed stdio created its local Session") };
         let pending = fixture.root.path().join("runtime/execution-pending");
@@ -3620,7 +3635,7 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
                     workspace.clone(),
                 )),
                 input_references: None,
-                submission: None,
+                submission: false,
                 dynamic_tools: Vec::new(),
             },
         )
@@ -3765,7 +3780,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert!(settings["Ok"]["workspace_mcp"]["authored"].get(marker).is_some(), "{settings}");
             let MethodResult::SessionTransition { session, .. } = result(&client, Method::SessionCreate {
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-                input_references: None, submission: None, dynamic_tools: Vec::new(),
+                input_references: None, submission: false, dynamic_tools: Vec::new(),
             }).await else { panic!("create a Session on the registered workspace") };
             let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
                 target: SourceTarget::Workspace { directory: workspace.clone() }, execution_session: Some(session.id.clone()),
@@ -3779,7 +3794,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         }
         let MethodResult::SessionTransition { session: spare, .. } = result(&client, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(a.clone())),
-            input_references: None, submission: None, dynamic_tools: Vec::new(),
+            input_references: None, submission: false, dynamic_tools: Vec::new(),
         }).await else { panic!("another context on the same Client") };
         let MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } } = result(&client,
             Method::SessionDeletePreview { session_id: spare.id.clone() }
@@ -4076,7 +4091,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         std::fs::write(physical.join("client-only/marker"), b"from the Client").unwrap();
         let MethodResult::SessionTransition { session, .. } = result(&app, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-            input_references: None, submission: None, dynamic_tools: Vec::new(),
+            input_references: None, submission: false, dynamic_tools: Vec::new(),
         }).await else { panic!("Session on the Client mount") };
         let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
             session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
@@ -4364,7 +4379,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
                 .iter()
                 .any(|tool| tool.name == "echo")
         );
-        assert_eq!(catalog_reads(), 2);
+        assert_eq!(catalog_reads(), 1, "tool inventory reuses the probe snapshot");
         assert!(!pending());
 
         let workflow_tools = |source, expected_scope| Method::WorkflowToolCatalog {
@@ -4373,6 +4388,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             source,
             cursor: None,
             expected_scope,
+            refresh: false,
         };
         let MethodResult::WorkflowToolCatalog { catalog } =
             result(&client, workflow_tools(None, None)).await
@@ -4385,7 +4401,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             assert_eq!(source.scope, SourceScope::Workspace);
             assert_eq!(source.state, WorkflowToolSourceState::Pending);
         }
-        assert_eq!(catalog_reads(), 2, "source discovery does not connect");
+        assert_eq!(catalog_reads(), 1, "source discovery does not connect");
         assert!(!pending());
 
         let list = |id, name: &str| {
@@ -4396,7 +4412,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             reply = &mut first => panic!("slow source completed before reaching its peer: {reply:?}"),
             entered = first_request.wait_for(|started| *started) => { entered.unwrap(); }
         }
-        assert_eq!(catalog_reads(), 2, "source discovery started no additional MCP calls");
+        assert_eq!(catalog_reads(), 1, "source discovery started no additional MCP calls");
         allow.send_replace(true);
         let first = first.await;
         let second = list(102, "inventory").await;
@@ -4413,7 +4429,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             assert_eq!(source.scope, SourceScope::Workspace);
             assert!(source.tools.iter().any(|tool| tool.name == "echo"));
         }
-        assert_eq!(catalog_reads(), 4);
+        assert_eq!(catalog_reads(), 2, "only the uncached source connects");
         assert!(!pending());
 
         client.close().await;
@@ -4437,12 +4453,15 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
     bounded(async {
         let f = Fixture::new().await;
         let (mut child, url, _stderr) = f.ws().await;
-        let old_offer = format!("rustx.app-server.v53, rustx-token.{}", driver::TOKEN);
+        let old_offer = format!(
+            "rustx.app-server.v88, {}",
+            driver::credential_offer(driver::TOKEN)
+        );
         for offer in [
             None,
-            Some("rustx.app-server.v88"),
+            Some("rustx.app-server.v89"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v88, rustx-token.wrong"),
+            Some("rustx.app-server.v89, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -4474,14 +4493,39 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
             )))
             .await
             .unwrap();
-        assert_eq!(json_response(&mut socket).await["id"], 1);
-        // The next two responses prove distinct messages and no duplicate fragment dispatch.
+        let initialized = json_response(&mut socket).await;
+        assert_eq!(initialized["id"], 1);
+        assert_eq!(
+            initialized["result"]["protocol_version"],
+            rustx::app_server::protocol::APP_SERVER_PROTOCOL_VERSION
+        );
+        // The next responses prove distinct messages and no duplicate fragment dispatch.
         for (record, code) in [
             ("{", -32700),
             (r#"{"jsonrpc":"2.0","id":2,"method":"bogus"}"#, -32601),
             (
                 r#"{"jsonrpc":"2.0","id":3,"method":"thread/start","params":{}}"#,
                 -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"session/unload","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":5,"method":"session/projectionDetail","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"mcp/draftPrepare","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":7,"method":"mcp/draftCancel","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":8,"method":"workflow/toolCatalog","params":{}}"#,
+                -32601,
             ),
             ("[]", -32600),
         ] {
@@ -5037,7 +5081,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v88".parse().unwrap(),
+                            "rustx.app-server.v89".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5331,7 +5375,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: Vec::new(),
-                    submission: None,
+                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.root.path().join(cwd),
                     )),
@@ -5683,7 +5727,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
             // Exercise independent Sessions on one machine Client.
-            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
+            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
             let session = user.sessions[0].clone();
@@ -5707,7 +5751,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         for (index, count) in [(0, 1), (1, 2)] {
             let mut id = targets[index].session_id.clone();
             for _ in 0..count {
-                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
+                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(users[index].1.root.path().join("b")))
                 }).await else { panic!("private Session") };
                 id = session.id;
@@ -6386,7 +6430,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v88, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v89, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -7802,7 +7846,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
                         workspace.clone(),
                     )),
                     input_references: None,
-                    submission: None,
+                    submission: false,
                     dynamic_tools: Vec::new(),
                 },
             )
@@ -7992,6 +8036,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                     source: None,
                     cursor: None,
                     expected_scope: None,
+                    refresh: false,
                 },
                 Method::McpProbe {
                     target: target.clone(),
@@ -8073,6 +8118,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                 source: Some("decoy".into()),
                 cursor: None,
                 expected_scope: None,
+                refresh: false,
             }])
         {
             let Response::Failure(refused) = rpc(&composed_driver, 72, method).await else {
@@ -8122,7 +8168,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                         workspace.clone()
                     )),
                     input_references: None,
-                    submission: None,
+                    submission: false,
                     dynamic_tools: Vec::new(),
                 }
             )

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { RuntimeClientCompactionView } from '../../protocol/app-server/v88.ts';
+import type { RuntimeClientCompactionView } from '../../protocol/app-server/v89.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';
 import { snapshot } from './support/fixtures.ts';

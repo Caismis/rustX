@@ -1610,7 +1610,7 @@ pub async fn capability_lease_with(
                 .tools
                 .sources
                 .entry(source)
-                .or_insert(rustx::capabilities::selection::SourceToolSelection::All);
+                .or_insert(rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL);
         }
     }
     let dir = tempfile::tempdir().expect("capability temp dir");

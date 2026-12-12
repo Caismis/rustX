@@ -77,10 +77,10 @@ it('seats one collapsed checkpoint at its native transcript anchor and expands o
 it('shows one adoption entry in the transcript and keeps its operation available for explicit expansion', () => {
   const state = stateOf({ messages: [userMessage('u', 'Question'), assistantMessage('a', 'Reply')], context: { ...base, projection_head: head } });
   const boundary = [{ id: 'trace:21', checkpoint: head.checkpoint_id, response: 'a', label: 'Using compacted context' }];
-  const collapsed = renderTranscript(state, prefs(), undefined, [head], boundary);
+  const collapsed = renderTranscript(state, prefs(), undefined, [head], { boundaries: boundary });
   assert.deepEqual(collapsed.filter(block => block.kind === 'compaction'), []);
   assert.equal(collapsed.filter(block => blockText(block).includes('/context input history')).length, 1);
-  const expanded = renderTranscript(state, withToggledCompaction(prefs(), compactionKey(head)), undefined, [head], boundary);
+  const expanded = renderTranscript(state, withToggledCompaction(prefs(), compactionKey(head)), undefined, [head], { boundaries: boundary });
   assert.match(blockText(expanded.find(block => block.kind === 'compaction')!), /保留的事实/);
 });
 

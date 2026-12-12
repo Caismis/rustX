@@ -14,7 +14,10 @@
     "AgentSkillSelection": {
       "anyOf": [
         {
-          "$ref": "#/$defs/AllTools"
+          "enum": [
+            "all"
+          ],
+          "type": "string"
         },
         {
           "items": {
@@ -368,6 +371,31 @@
         }
       ]
     },
+    "SourceExposure": {
+      "enum": [
+        "disabled",
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
+    },
+    "SourcePolicyDocument": {
+      "additionalProperties": false,
+      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceToolSelection"
+        }
+      },
+      "required": [
+        "exposure",
+        "selection"
+      ],
+      "type": "object"
+    },
     "SourceToolSelection": {
       "anyOf": [
         {
@@ -375,12 +403,15 @@
         },
         {
           "items": {
+            "minLength": 1,
             "type": "string"
           },
-          "type": "array"
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         }
       ],
-      "description": "Exactly two trust granularities for one source. This is also the authoring\nboundary: only the literal \"all\" or an exact array is accepted. `All`\ngrants source-wide Tools and negotiated Resources; `Exact` grants only\nthe named ordinary Tools and never source-wide Resources access."
+      "description": "Source-wide authority or a nonempty set of original tool names."
     },
     "TimeStatusConfig": {
       "additionalProperties": false,
@@ -425,7 +456,7 @@
         },
         "sources": {
           "additionalProperties": {
-            "$ref": "#/$defs/SourceToolSelection"
+            "$ref": "#/$defs/SourcePolicyDocument"
           },
           "default": {},
           "type": "object"

@@ -11,11 +11,20 @@ definition -> selection -> finite admitted demand -> credential/source resolutio
            -> connection or preparation -> capability validation -> exact exposure
 ```
 
-Root selects its own source Tools in `agent.tools.sources`. A server key addresses
-MCP; `python:<package>` addresses Managed Python. Each value is `"all"`, an exact
-Tool array, or `[]`. Defining a source or allowlisting a named Agent does not admit
-that Agent's source demand. The child uses its captured complete profile when it is
-actually admitted. Workflow demand follows its native admission semantics.
+Root configures its own source access in `agent.tools.sources`. A server key
+addresses MCP. `python:<package>` addresses Managed Python. Each value is a
+complete policy with `exposure` (`direct`, `code_mode` or `disabled`) and
+`selection` (`"all"` or a nonempty exact Tool array). A disabled policy grants
+no access or preparation demand. Defining a source or allowlisting a Named Agent
+does not admit that Agent's source demand. The Named Agent uses the complete
+profile captured at its admission. Workflow Tool nodes and authorized MCP hooks
+prepare their own exact targets. See [Tool source policies](tool-source-selection.md).
+
+First Send owns the startup wait for required MCP preparation. Direct MCP can
+reuse qualified declarations, and a catalog miss needs live discovery. MCP
+Code Mode binds its catalog on first use. The All Resources helpers can negotiate
+their own source on demand. Managed Python uses the same policy shape and retains
+its package preparation step.
 
 The existing source lifecycle owner performs materialization and settlement. Failed
 required preparation rejects admission or the entire reload candidate. No alternate

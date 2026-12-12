@@ -29,6 +29,12 @@ pub struct CanonicalMcpTool {
     pub name: String,
     /// Remote description, normalized to a string.
     pub description: String,
+    /// Display title supplied by the peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Bounded display metadata supplied by the peer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<super::catalog::McpIcon>,
     /// Canonical JSON schema.
     pub input_schema: serde_json::Value,
     /// The declared schema of the tool's `structuredContent`, when it has one.
@@ -50,6 +56,8 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
             description: tool
                 .description
                 .map_or_else(String::new, std::borrow::Cow::into_owned),
+            title: super::catalog::display_text(tool.title.as_deref()),
+            icons: super::catalog::display_icons(tool.icons.as_deref()),
             input_schema,
             output_schema: tool
                 .output_schema
@@ -213,6 +221,12 @@ impl ToolExecutor for McpToolExecutor {
                 };
                 let (generation, catalog_epoch) = match resolved {
                     Ok(generation) => generation,
+                    Err(McpError::PhysicalSettlement(reason)) => {
+                        if let Some(output) = context.programmatic_output {
+                            output.report_terminality_failure(&reason);
+                        }
+                        return pre_dispatch_failure(&reason, &context, started);
+                    }
                     Err(error) => {
                         let facts = self.connection.recent_diagnostic();
                         return pre_dispatch_failure(
@@ -319,14 +333,10 @@ pub(crate) fn definitions_owned(
         .map(|tool| {
             let executor = Arc::new(McpToolExecutor::new_owned(binding.clone(), tool.clone()));
             let id = ToolId::new(mcp_tool_id(server_id, &tool.name));
-            let exposed = if origin.is_some() {
-                aliases
-                    .and_then(|table| table.get(&(server_id.clone(), tool.name.clone())))
-                    .expect("every admitted plugin MCP tool has an allocated alias")
-                    .clone()
-            } else {
-                tool.name.clone()
-            };
+            let exposed = aliases
+                .and_then(|table| table.get(&(server_id.clone(), tool.name.clone())))
+                .cloned()
+                .unwrap_or_else(|| tool.name.clone());
             let definition = ToolDefinition {
                 id,
                 name: exposed,

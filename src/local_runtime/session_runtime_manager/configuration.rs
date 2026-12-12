@@ -1391,6 +1391,10 @@ impl SessionRuntimeManager {
             }
             let publish_catalog = creation_catalog_change(&mutation);
             let authors_config = file == Path::new("rustx.toml");
+            let mcp_id = match &mutation {
+                SourceMutation::Mcp { id, .. } => Some(id.clone()),
+                _ => None,
+            };
             let candidate = match mutation {
                 SourceMutation::Config {
                     mutation: ConfigMutation::AppServer { .. },
@@ -1489,6 +1493,11 @@ impl SessionRuntimeManager {
             });
             let mut application = owner.applications.lock();
             if write.is_ok() || matches!(write, Err(SettingsError::Committed)) {
+                if let Some(id) = &mcp_id
+                    && candidate.as_deref() != bytes
+                {
+                    owner.configuration.invalidate_mcp_catalog(&target, id);
+                }
                 if authors_config && write.is_ok() {
                     owner.configuration.repair_bound_source(&endpoint);
                 }

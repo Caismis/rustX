@@ -3,7 +3,7 @@ import { useTranslation, useNotice } from '../../locale/react';
 import { useClientSelector, transportSelection, sameValue } from '../../client/selectors';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted EmptyHero and WorkspacePicker; see PROVENANCE.md. */
 import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
-import type { SessionModelConfig } from '../../../../protocol/app-server/v88';
+import type { SessionModelConfig } from '../../../../protocol/app-server/v89';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
@@ -23,7 +23,6 @@ import { AgentComposer } from '../agent/AgentComposer';
 import { firstSubmitPort } from './port';
 import { sessionCatalog, sessionModelBlock, WorkspaceControls, WorkspacePermission } from './WorkspaceControls';
 import { firstSubmissions } from './first-submit';
-import { draftPreparations } from './preparation';
 
 function passivePermissionUpdate(reason: Message) {
   return reason.key === 'workspace:approval.reading' || reason.key === 'workspace:approval.applying' || reason.key === 'workspace:approval.saved';
@@ -79,7 +78,7 @@ export function ConversationComposer({ visible = true, client, host, authority, 
       const blocked = block();
       if (blocked) { if (!passivePermissionUpdate(blocked)) setError(blocked); return false; }
       if (!selected) { setError(message('common:copy.choose-a-host-authorized-registered-workspace-before-submitting')); return false; }
-      return submissions.submit(binding, { preparation: draftPreparations(client)?.seal(binding, selected.id, catalog!.authorityId), workspaceId: selected.id, text, files, attachmentIds, submission, model: requestedModel }, firstSubmitPort(client, host, current, preparePublication), () => intake.clear(), (files, ids) => intake.restoreDraft(files, ids));
+      return submissions.submit(binding, { workspaceId: selected.id, workspaceAuthority: catalog!.authorityId, text, files, attachmentIds, submission, model: requestedModel }, firstSubmitPort(client, host, current, preparePublication), () => intake.clear(), (files, ids) => intake.restoreDraft(files, ids));
     }} {...active} busy={pending || !!active?.busy} disabled={active ? !pending && !connecting && active.disabled : !live || owner !== binding} binding={binding}/>;
   return <div className={heroShellCss.body} data-resident-composer="" role="region" aria-label={active ? tx('common:conversation-composer.conversation-composer') : tx('common:conversation-composer.new-conversation')}>
     {!active && <div className={heroShellCss.headline}><h1 className={heroShellCss.titleGroup}>{tx('common:conversation-composer.what-would-you-like-to-build')}</h1></div>}

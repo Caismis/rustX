@@ -1,4 +1,4 @@
-import type { PluginProvenance } from '../../../../../protocol/app-server/v88';
+import type { PluginProvenance } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import type { PluginFocus } from '../types';

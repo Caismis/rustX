@@ -3,7 +3,7 @@ import { canonicalLocatorKey, checkpointReadCutKey } from '../../../protocol/app
 import { validateObservationCut } from '../../../protocol/app-server/observation.ts';
 import { readTraceSelectedWindow } from '../../../protocol/app-server/trace-field.ts';
 import { validateCanonicalInspectionPage } from '../../../protocol/app-server/trace-inspection.ts';
-import type { CheckpointPage, CheckpointReadCut, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v88.ts';
+import type { CheckpointPage, CheckpointReadCut, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v89.ts';
 import type { SessionReadPort } from './session-readers.ts';
 
 export interface InputSelection {

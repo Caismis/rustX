@@ -622,6 +622,7 @@ fn deferred_foreground_tool(
         }
     };
     ForegroundToolExecution {
+        code_mode: tool.code_mode.clone(),
         occurrence: tool.occurrence.clone(),
         message_id: tool.message_id.clone(),
         block_index: tool.block_index,

@@ -1,4 +1,6 @@
 import { modelToolCall } from '../../../../protocol/app-server/model-tool-call';
+import { CODE_MODE_TOOL_ID, codeModeDomain } from '../../../../protocol/app-server/code-mode';
+import { CodeModeChildren, useCodeModeRun } from '../agent/CodeModeChildren';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { isComposedTraceId, originalTraceId, traceInspectionHead } from '../../client/trace';
 import {traceRequestAccepts,sameTraceStep,traceOccurrenceKey,traceFieldKey} from '../../../../protocol/app-server/trace-identity';
@@ -29,7 +31,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v88';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v89';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -597,9 +599,9 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v88').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v89').CheckpointReadCut;
   inputReader?:import('../../client/trace').TraceFieldReader;
-  detailPage?:import('../../../../protocol/app-server/v88').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v89').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -709,6 +711,12 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const state = item.type === 'ContextRow' || item.type === 'SystemPromptCell' ? 'complete' : stateOf(record);
   const toolDetail = resolved?.tool ?? detail?.tool ?? undefined;
   const program = toolDetail?.source ?? undefined;
+  const programOccurrence = record.tool?.tool_id === CODE_MODE_TOOL_ID ? record.tool.occurrence : undefined;
+  const programDomain = programOccurrence && codeModeDomain(programOccurrence);
+  const [programOpen, setProgramOpen] = useState(false);
+  const programRun = useCodeModeRun({ identity: JSON.stringify([detailReader?.scope, record.id]), revision: detailPage?.read_cut.revision,
+    children: programOpen, read: programDomain && detailPage && detailReader
+      ? (offset, limit, owns) => detailReader.page(detailPage.read_cut, programDomain, offset, owns, limit) : undefined });
   const usage = usageOf(item.type === 'RequestBoundary' ? record : ownRequest);
   const cumulative = (() => {
     if (!completeHistory) return undefined;
@@ -857,6 +865,11 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
               {program
                 ? <ProgramInput source={program.text.text} language={program.language ?? undefined} args={toolDetail?.arguments} onOpen={() => onFacet('input')} />
                 : <OverviewSection label={tx('trajectory:tab.payload')} onOpen={() => onFacet('input')}>{pending ? <DetailPending error={detailError} /> : <ToolPayload value={toolDetail?.arguments} preview />}</OverviewSection>}
+              {programDomain && <details open={programOpen} onToggle={event => setProgramOpen(event.currentTarget.open)}>
+                <summary>{tx('tools:code-mode.title')}{programRun.value && ` · ${tx('tools:code-mode.count', { count: programRun.value.total })}`}</summary>
+                {programOpen && <CodeModeChildren run={programRun}/>}
+                {programRun.value?.control && <p role="alert">{tx('tools:code-mode.control-failed')} · {programRun.value.control}</p>}
+              </details>}
               <OverviewSection label={tx('trajectory:tab.result')} onOpen={() => onFacet('output')}>{toolResult(true)}</OverviewSection>
               <OverviewSection label={tx('trajectory:tab.schema')} onOpen={() => onFacet('schema')}>{schema(true)}</OverviewSection>
             </>

@@ -1,9 +1,9 @@
 # MCP startup optimization
 
 This records the original 2026-10-21 transport investigation. Main subsequently
-added shared source-preparation admission, submission-scoped readiness and selected
-Workspace prewarming. The current implementation keeps transport pooling and bounded
-remote cleanup; [MCP startup policy](configuration.md#runtime-policies) and
+added shared source-preparation admission and submission-scoped readiness. The
+current implementation uses Session-owned startup, transport pooling and bounded
+remote cleanup. [MCP startup policy](configuration.md#runtime-policies) and
 [submission-triggered initialization](app-server-protocol.md#submission-triggered-mcp-initialization)
 describe current startup ownership. Historical measurements below are not current
 startup or Fork latency guarantees.

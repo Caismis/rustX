@@ -1,10 +1,11 @@
+import { readToolCatalog } from '../../protocol/app-server/tool-catalog';
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppServerTransport } from '../../tui/src/app-server/transport.ts';
-import type { SourceTarget, WorkflowFileDocument } from '../../protocol/app-server/v88';
+import type { SourceTarget, WorkflowFileDocument } from '../../protocol/app-server/v89';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { boundedSettings, capabilities as nativeCapabilities } from './fixture';
 import { cfg3Source } from './cfg3-data';
@@ -14,7 +15,8 @@ import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-
 import { workspaceHandler } from '../host/http';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import type { AppServerClient } from '../src/client/app-server';
-import { createWorkflowPort, readToolCatalog, WorkflowOperationError } from '../src/app/workflows/port';
+import { ToolCatalogReads } from '../src/client/tool-catalog';
+import { createWorkflowPort, WorkflowOperationError } from '../src/app/workflows/port';
 import { createConfigurationPort } from '../src/app/settings/machines/port';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceHostError, type ProductHostWorkspaces, type WorkflowHostOperation } from '../shared/workspaces/host';
@@ -32,14 +34,15 @@ const native = vi.hoisted(() => {
       const request = message as ObservedRequest;
       state.requests.push(request);
       const reply = (result: unknown) => queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result }));
-      if (request.method === 'initialize') void (state.gate ?? Promise.resolve()).then(() => reply({ type: 'initialized', authority_id: state.native, protocol_version: 88, capabilities: nativeCapabilities }));
+      if (request.method === 'initialize') void (state.gate ?? Promise.resolve()).then(() => reply({ type: 'initialized', authority_id: state.native, protocol_version: 89, capabilities: nativeCapabilities }));
       else if (request.method === 'configuration/sourceWrite') reply({ type: 'sources_written', revision: 'sha256:created', configuration_revision: null });
       else if (request.method === 'configuration/sourcesRead') reply({ type: 'source_settings', projection: boundedSettings({ ...cfg3Source(), target: request.params.target as SourceTarget }) });
       else if (request.method === 'workflow/read') reply({ type: 'workflow_source', source: { id: 'flow', revision: 'sha256:created' } });
       else if (request.method === 'workflow/modelChoices') { const query = request.params.query as { type: string; model?: string }; reply({ type: 'workflow_model_choices', choices: query.type === 'models' ? { type: 'models', revision: 'catalog-1', models: ['fixture/model'], next_offset: null } : { type: 'profiles', revision: 'catalog-1', model: query.model, profiles: ['low'], next_offset: null } }); }
-      else if (request.method === 'workflow/toolCatalog') void (request.params.source === 'slow' ? state.catalogGate ?? Promise.resolve() : Promise.resolve()).then(() => {
-        const next = request.params.source === 'paged-mcp' && !request.params.cursor ? { offset: 16, digest: 'a'.repeat(64) } : undefined;
-        reply({ type: 'workflow_tool_catalog', catalog: { sources: [], next } });
+      else if (request.method === 'tools/catalog') void (request.params.source === 'slow' ? state.catalogGate ?? Promise.resolve() : Promise.resolve()).then(() => {
+        const next = request.params.source === 'paged-mcp' && !request.params.cursor ? { offset: 16, version: '1', domain: 'a'.repeat(64) } : undefined;
+        const sources = request.params.source ? [{ source_id: request.params.source, kind: 'mcp', scope: request.params.expected_scope ?? 'user', state: 'listed', tools: [] }] : [];
+        reply({ type: 'workflow_tool_catalog', catalog: { sources, next } });
       });
       else if (request.method === 'workflow/list') reply({ type: 'workflow_library', library: { target: request.params.target, directory: '/x', absent_revision: 'missing', files: [], diagnostic: null } });
       return Promise.resolve();
@@ -67,7 +70,7 @@ const operations: WorkflowHostOperation[] = [
   { kind: 'list' },
   { kind: 'enable', id: 'flow', expected_revision: 'missing', enabled: true },
   { kind: 'tool_catalog', source: 'fast' },
-  { kind: 'tool_catalog', source: 'fast', cursor: { offset: 16, digest: 'a'.repeat(64) } },
+  { kind: 'tool_catalog', source: 'fast', cursor: { offset: 16, version: '1', domain: 'a'.repeat(64) } },
   { kind: 'read', id: 'flow' },
   { kind: 'check', id: 'flow', document },
   { kind: 'write', id: 'flow', expected_revision: 'missing', edit: { operation: 'create', description: 'Created' } },
@@ -82,7 +85,7 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     const a = join(root, 'A'), b = join(root, 'B'); mkdirSync(a); mkdirSync(b);
     const metadataFile = join(root, 'registrations.json');
     const base = { endpoint, transportToken: 'transport-token', metadataFile,
-      readSettings: ({ path }: { path: string }): import('../../protocol/app-server/v88').SourceSettings => ({ ...cfg3Source(), target: { kind: 'workspace', directory: path } }) };
+      readSettings: ({ path }: { path: string }): import('../../protocol/app-server/v89').SourceSettings => ({ ...cfg3Source(), target: { kind: 'workspace', directory: path } }) };
     const h1 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: a, displayName: 'Location' }] });
     const h2 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: b, displayName: 'Location' }] });
     return { h1, h2, a, b };
@@ -101,7 +104,7 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     expect(native.state.connects).toBe(0);
     expect(native.state.requests).toHaveLength(0);
 
-    const cursor = { offset: 16, digest: 'a'.repeat(64) };
+    const cursor = { offset: 16, version: '1', domain: 'a'.repeat(64) };
     await h2.workflowWorkspace({ authorityId: current.authorityId, endpoint: current.endpoint }, 'native-a', registration.id, { kind: 'tool_catalog', source: 'fast', cursor });
     expect(dispatched().at(-1)?.params).toEqual({ target: { kind: 'workspace', directory: b }, source: 'fast', cursor });
 
@@ -172,7 +175,7 @@ describe('Workflow operations and native App Server authority', () => {
   /** A browser connected to native A; its snapshot keeps A's identity and
    * authority revision after it loses that connection. */
   const browser = () => ({
-    client: { getSnapshot: () => ({ endpoint, authorityRevision: 1, authorityId: 'native-a' }), request: () => Promise.reject(new Error('not connected')) } as unknown as AppServerClient,
+    client: { toolCatalog: new ToolCatalogReads(), getSnapshot: () => ({ endpoint, authorityRevision: 1, authorityId: 'native-a', connection: 'connected', generation: 1 }), request: () => Promise.reject(new Error('not connected')) } as unknown as AppServerClient,
   });
   // A missing-target create and an unchanged-revision replace would both
   // pass CAS on a replacement server; identity, not revision, refuses them.
@@ -234,14 +237,14 @@ describe('Workflow operations and native App Server authority', () => {
     expect(dispatched()[0]).toMatchObject({ method: 'workflow/modelChoices', params: { target: { kind: 'workspace', directory }, query: { type: 'profiles', model: 'fixture/model', offset: 32 }, expected_revision: 'catalog-1' } });
   });
 
-  it('fences automatic MCP discovery and its continuation to the observed owner', async () => {
+  it('fences requested MCP discovery and its continuation to the observed owner', async () => {
     const { h, registration, authority, directory } = await host();
     const port = createWorkflowPort({ client: browser().client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
     await readToolCatalog(port, 'paged-mcp', 'user');
     const params = { target: { kind: 'workspace', directory }, source: 'paged-mcp', expected_scope: 'user' };
     expect(dispatched().map(request => ({ method: request.method, params: request.params }))).toEqual([
-      { method: 'workflow/toolCatalog', params },
-      { method: 'workflow/toolCatalog', params: { ...params, cursor: { offset: 16, digest: 'a'.repeat(64) } } },
+      { method: 'tools/catalog', params },
+      { method: 'tools/catalog', params: { ...params, cursor: { offset: 16, version: '1', domain: 'a'.repeat(64) } } },
     ]);
   });
 
@@ -251,16 +254,16 @@ describe('Workflow operations and native App Server authority', () => {
     let release!: () => void;
     native.state.catalogGate = new Promise(resolve => { release = resolve; });
     const slow = port.toolCatalog('slow');
-    await vi.waitFor(() => expect(dispatched().some(row => row.method === 'workflow/toolCatalog' && row.params.source === 'slow')).toBe(true));
+    await vi.waitFor(() => expect(dispatched().some(row => row.method === 'tools/catalog' && row.params.source === 'slow')).toBe(true));
     await Promise.all([port.toolCatalog('fast'), port.write('flow', 'missing', { operation: 'create', description: 'x' })]);
-    expect(dispatched().filter(row => row.method === 'workflow/toolCatalog')).toHaveLength(2);
+    expect(dispatched().filter(row => row.method === 'tools/catalog')).toHaveLength(2);
     expect(dispatched().some(row => row.method === 'configuration/sourceWrite')).toBe(true);
     release(); await slow;
   });
 
   it('refuses a port that never observed a native authority instead of adopting the next one', async () => {
     const { h, registration, authority } = await host();
-    const client = { getSnapshot: () => ({ endpoint, authorityRevision: 0, authorityId: undefined }) } as unknown as AppServerClient;
+    const client = { toolCatalog: new ToolCatalogReads(), getSnapshot: () => ({ endpoint, authorityRevision: 0, authorityId: undefined, connection: 'connected', generation: 1 }) } as unknown as AppServerClient;
     const port = createWorkflowPort({ client, host: () => h, hostAuthority: authority.capture(), scope: { kind: 'workspace', workspaceId: registration } });
     await expect(port.write('flow', 'missing', { operation: 'create', description: 'x' })).rejects.toMatchObject({ failure: { kind: 'unavailable', message: 'server_unavailable' } });
     expect(native.state.connects).toBe(0);
@@ -297,9 +300,10 @@ describe('Workflow operations and native App Server authority', () => {
 
 /** An App Server client whose authority and replies the test controls. */
 function fakeClient() {
-  const snapshot = { endpoint, authorityRevision: 1, authorityId: 'native-a' as string | undefined };
+  const snapshot = { endpoint, authorityRevision: 1, authorityId: 'native-a' as string | undefined, connection: 'connected', generation: 1 };
   const pending: { method: string; resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = [];
   const client = {
+    toolCatalog: new ToolCatalogReads(),
     getSnapshot: () => snapshot,
     request: ({ method }: { method: string }) => new Promise((resolve, reject) => { pending.push({ method, resolve, reject }); }),
   } as unknown as AppServerClient;

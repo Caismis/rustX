@@ -211,7 +211,7 @@ async fn exact_only_child_does_not_gain_resources_from_a_capable_peer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn removed_resource_capability_fails_child_before_ready() {
+async fn child_keeps_resource_helpers_when_the_peer_does_not_advertise_resources() {
     if fixture::serve_if_fixture_mode(fixture::FixtureServer::from_env()).await {
         return;
     }
@@ -219,22 +219,27 @@ async fn removed_resource_capability_fails_child_before_ready() {
     let child = resource_spec(
         root.path(),
         fixture_binding(
-            "local_runtime::composition::subagent_child::tests::resources::removed_resource_capability_fails_child_before_ready",
+            "local_runtime::composition::subagent_child::tests::resources::child_keeps_resource_helpers_when_the_peer_does_not_advertise_resources",
             "documents_",
         ),
     );
-    let error = LocalConversationCore::compose_subagent_child(
+    let core = LocalConversationCore::compose_subagent_child(
         &child,
         &resource_dependencies(),
         &ChildPreparation::detached(),
     )
     .await
-    .expect_err("a child cannot start without its frozen resource authority");
-    assert!(matches!(
-        error,
-        crate::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceResourcesUnsupported")
-    ));
+    .unwrap();
+    let snapshot = core.capability().current_snapshot();
+    for name in [
+        "list_mcp_resources",
+        "list_mcp_resource_templates",
+        "read_mcp_resource",
+    ] {
+        assert!(snapshot.tool_registry().names().contains(&name));
+    }
+    core.runtime().activate();
+    core.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

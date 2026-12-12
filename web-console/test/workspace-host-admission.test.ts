@@ -154,7 +154,7 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
       expect(server.loaded.size).toBe(0);
     } else {
       const create = await server.waitFor('thread/start', 1);
-      expect(create.params).toMatchObject({ settings: { cwd: f.root }, submission: { host_authority: f.lists.at(-1) } });
+      expect(create.params).toMatchObject({ settings: { cwd: f.root }, submission: true });
       server.reply(create);
       const session = await creating;
       expect(acknowledged).toHaveBeenCalledTimes(1);

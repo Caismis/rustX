@@ -238,6 +238,7 @@ fn attempt_preparation_invalidates_order_signed_zero_settings_and_position() {
 fn tool() -> ForegroundToolExecution {
     use crate::observation::{content::CanonicalContentLocator, tool::RuntimeClientToolOccurrence};
     ForegroundToolExecution {
+        code_mode: None,
         occurrence: RuntimeClientToolOccurrence {
             locator: CanonicalContentLocator::ByLedgerPosition { position: 1 },
             block_index: ContentBlockIndex::new(0),

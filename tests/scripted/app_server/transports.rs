@@ -86,6 +86,7 @@ pub(super) async fn initialize(client: &impl AppServerConformanceDriver) {
 }
 #[tokio::test]
 async fn legacy_app_server_revision_is_refused_before_normal_admission() {
+    const PREVIOUS_VERSION: u16 = APP_SERVER_PROTOCOL_VERSION - 1;
     bounded(Box::pin(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let (client, server) = connected(&fixture, false).await;
@@ -94,7 +95,7 @@ async fn legacy_app_server_revision_is_refused_before_normal_admission() {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(0),
                 call: Method::Initialize(InitializeParams {
-                    protocol_version: 80,
+                    protocol_version: PREVIOUS_VERSION,
                     client: ClientIdentity {
                         name: "old-host".into(),
                         version: "1".into(),
@@ -109,7 +110,7 @@ async fn legacy_app_server_revision_is_refused_before_normal_admission() {
         assert_eq!(
             failure.error.data,
             Some(ErrorData::UnsupportedVersion {
-                requested: 80,
+                requested: PREVIOUS_VERSION,
                 supported: APP_SERVER_PROTOCOL_VERSION,
             })
         );
@@ -191,18 +192,18 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::Pat
         let (_, package) = frozen.packages().iter().next().unwrap();
         package.as_ref().unwrap().prepare_on_client(&crate::runtime::CancellationSignal::new()).await.unwrap().unwrap();
         let catalog_execution = crate::local_runtime::session_runtime_manager::SourceCatalogExecution::Session(Some(session.clone()));
-        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), catalog_execution, Some("python:demo".into()), None, None).await.unwrap();
+        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), catalog_execution, crate::local_runtime::workflow_tools::ToolCatalogQuery { source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: false }, ()).await.unwrap();
         assert_eq!(catalog.sources[0].tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["hello"]);
         let installed = sandbox.path().join(".local/share/rustx/environments/python-tools/packages");
         assert_eq!(std::fs::read_dir(&installed).unwrap().count(), 1);
         std::fs::write(sandbox.path().join("arm"), b"one uv probe").unwrap();
-        let listings = crate::local_runtime::workflow_tools::listings_for_test();
+        let listings = &fixture.manager.mcp_probes.capacity;
         let _other_listings = listings.acquire_many(3).await.unwrap();
         let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
         super::protocol::initialize(&connection).await;
         let (mut input, reader) = tokio::io::duplex(65_536);
         let serving = tokio::spawn(stdio::serve(connection.clone(), reader, tokio::io::sink(), CancellationToken::new()));
-        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, execution_session: Some(session), source: Some("python:demo".into()), cursor: None, expected_scope: None } };
+        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, execution_session: Some(session), source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: true } };
         input.write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes()).await.unwrap();
         let (mut parked_probe, _) = listener.accept().await.unwrap();
         let mut operations = fixture.host.request_operations();
@@ -328,6 +329,7 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
             source,
             expected_scope,
             cursor: None,
+            refresh: false,
         };
         let refused = |id, call| {
             let connection = &connection;
@@ -515,12 +517,16 @@ async fn workspace_mcp_management_follows_registration_lifetime() {
             assert!(result.page.is_none());
         }
     }
-    assert_eq!(control.catalog_reads(), 2);
+    assert_eq!(
+        control.catalog_reads(),
+        1,
+        "the catalog read reuses the probe's snapshot"
+    );
 
     control.hold_catalog();
     let admitted = request(3, method(selected.clone(), false));
     let remove = async {
-        control.wait_catalog(3).await;
+        control.wait_catalog(2).await;
         fixture
             .manager
             .remove_workspace(registration.id)
@@ -546,7 +552,7 @@ async fn workspace_mcp_management_follows_registration_lifetime() {
         };
         assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
     }
-    assert_eq!(control.catalog_reads(), 3);
+    assert_eq!(control.catalog_reads(), 2);
     assert_eq!(control.accepted_calls(), 0);
     assert!(fixture.manager.mcp_probes.is_settled());
     connection.close();
@@ -941,7 +947,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v88, {}",
+                "rustx.app-server.v89, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1354,7 +1360,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v88, {}",
+                "rustx.app-server.v89, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()

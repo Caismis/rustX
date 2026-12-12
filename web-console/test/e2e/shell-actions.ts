@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v88';
+import type { AttachmentTarget } from '../../../protocol/app-server/v89';
 import type { wireProbe } from './wire-probe';
 
 /** A dirty page's save has settled when its footer button is idle and disabled.

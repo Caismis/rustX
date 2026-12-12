@@ -88,9 +88,16 @@ impl McpConnection {
         if context.cancellation.is_cancelled() {
             return cancelled(context, started);
         }
-        let transport = match self.validate_resources(context).await {
+        let transport = match self.validate_resources(&context.cancellation).await {
             Ok(transport) => transport,
             Err(_) if context.cancellation.is_cancelled() => return cancelled(context, started),
+            Err(error @ super::McpError::Unsupported(_)) => {
+                let mut result = failed_mcp(&error.to_string(), started);
+                result.content.push(ToolResultContent::Json {
+                    value: serde_json::json!({"error": {"code": "unsupported"}}),
+                });
+                return result;
+            }
             Err(error) => return failed_mcp(&error.to_string(), started),
         };
         let runtime = transport.runtime();

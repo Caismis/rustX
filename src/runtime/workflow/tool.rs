@@ -1,13 +1,15 @@
 //! Fixed Tool input and result contracts; native invocation owns execution.
+use super::WorkflowExecutionContext;
 use super::{
     Deserialize, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value, WorkflowNodeInstance,
     WorkflowRun, WorkflowRunError, WorkflowRuntime, bound_workflow_diagnostic, execution,
     expressions, workflow_event_id,
 };
 use crate::capabilities::selection::ExactToolSelector;
-use crate::runtime::subagent::NativeExecutionContext;
-use crate::tools::executor::{PreflightOutcome, ToolExecutionContext};
-use crate::tools::invocation::{ForegroundInvocation, NativeInvocationFact, terminal};
+use crate::tools::invocation::{
+    InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationFact,
+    invoke_fixed_leaf, terminal,
+};
 use crate::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId,
 };
@@ -36,6 +38,10 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
 pub struct WorkflowToolChoice {
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<crate::tools::mcp::catalog::McpIcon>,
     pub input_schema: std::sync::Arc<Value>,
     /// The fixed result a node of this Tool commits.
     pub result: WorkflowToolResult,
@@ -152,6 +158,8 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
             ),
             name: definition.name,
             description: definition.description,
+            title: None,
+            icons: Vec::new(),
             input_schema: definition.input_schema,
         }
     })
@@ -164,11 +172,11 @@ impl WorkflowRuntime {
     /// External Tools keep their own admitted materialization contract.
     /// `retry` numbers this call of the visit; the flag says whether the
     /// call's physical settlement is proven, as only then may it be handled.
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn invoke_tool(
         &self,
         run: &WorkflowRun,
-        context: &NativeExecutionContext,
+        context: &WorkflowExecutionContext,
         node: &WorkflowNodeInstance,
         selector: &ExactToolSelector,
         arguments: Value,
@@ -176,22 +184,11 @@ impl WorkflowRuntime {
         retry: u32,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(ToolExecutionResult, bool), WorkflowRunError> {
-        let services = context.native.as_ref().ok_or_else(|| {
-            WorkflowRunError::InvocationAuthority(
-                "attempt has no native invocation services".into(),
-            )
-        })?;
         let definition = run.tools.get(selector).ok_or_else(|| {
             WorkflowRunError::CapabilityNotAdmitted(
                 "capability was not admitted to this Workflow".into(),
             )
         })?;
-        let registration = context
-            .resources()
-            .capability()
-            .available_tools()
-            .registration(definition)
-            .map_err(WorkflowRunError::IdentityChanged)?;
         let id = ToolInvocationId::Workflow {
             node: Box::new(node.clone()),
             retry,
@@ -200,202 +197,81 @@ impl WorkflowRuntime {
             view.invocation = Some(id.clone());
             view.tool_id = Some(definition.id.clone());
         });
-        let prepared = match registration
-            .prepare_fixed(id.clone(), definition, &arguments)
-            .map_err(WorkflowRunError::IdentityChanged)?
-        {
-            PreflightOutcome::Ready(prepared) => prepared,
-            PreflightOutcome::Rejected { error, .. } | PreflightOutcome::Undeclared { error } => {
-                return Ok((terminal(ToolExecutionStatus::Failed { error }), true));
-            }
-        };
-        let emit = |fact| self.emit_native(run, &id, &definition.id, fact);
-        emit(NativeInvocationFact::Prepared {
-            tool_name: definition.name.clone(),
-            arguments_digest: crate::events::interaction::interaction_arguments_digest(
-                &prepared.invocation.arguments,
-            ),
-        });
-        if let Some(effects) = &run.effects {
-            effects.owner(
-                node,
-                super::scheduled::lifecycle::ScheduledEffectOwner::Tool {
-                    invocation: id.clone(),
-                },
-            )?;
-        }
-        let workspace_root = services.runtime.workspace().root();
-        let mut prepared = prepared;
-        match crate::tools::native::support::bind_invocation_mutation_target(
-            &prepared.origin,
-            &prepared.invocation.tool_name,
-            &prepared.invocation.arguments,
-            services.runtime.workspace(),
-            services.runtime.tool_output(),
-            cancellation,
-        )
-        .await
-        {
-            Ok(bound) => prepared.mutation_target = bound,
-            Err(error) => {
-                return Ok((terminal(ToolExecutionStatus::Failed { error }), true));
-            }
-        }
-        let resource_permission =
-            crate::runtime::permission::effective_invocation_resource_permission(
-                prepared.resource_permissions,
-                &prepared.resource_permission_targets,
-                &prepared.invocation.arguments,
-                services.lifecycle.approval_mode(),
-            );
-        let environment = context
-            .resources()
-            .capability()
-            .effective_environment()
-            .clone();
-        let view = crate::agent::PreToolView {
-            task: services.task.as_deref(),
-            conversation_id: &run.run_id.conversation_id,
-            execution: services.execution.clone(),
-            invocation_id: &id,
-            tool_id: &definition.id,
-            tool_name: &definition.name,
-            origin: &prepared.origin,
-            mode: prepared.invocation.mode,
-            arguments: &prepared.invocation.arguments,
-            audit_arguments: &prepared.invocation.arguments,
-            elevation_reason: prepared.elevation_reason.as_deref(),
-            workspace_root: Some(workspace_root),
-            mutation_target: prepared
-                .mutation_target
-                .as_ref()
-                .map(crate::tools::native::support::BoundMutationTarget::path),
-            resource_permission,
-        };
-        self.read_model.node(node, |view| {
-            view.state = super::read_model::WorkflowState::Waiting {
-                reason: super::read_model::WorkflowWait::Approval,
-            }
-        });
-        let mut settled = true;
-        let result = if let Some(result) =
-            crate::tools::invocation::authorize(&services.lifecycle, &view, cancellation)
-                .await
-                .map_err(|e| WorkflowRunError::InvocationAuthority(e.to_string()))?
-        {
-            // Authorization denied: the ticketed preparation is aborted
-            // explicitly now rather than left to the owner's drop.
-            if let Some(bound) = prepared.mutation_target.take() {
-                bound.abort().await;
-            }
-            result
-        } else {
-            // Batch slots run concurrently; domain owners keep their own
-            // synchronization. The shared lock only participates as a
-            // non-exclusive capacity gate.
-            let acquire = async { services.scheduling.read().await };
+        let waiting = |reason| {
             self.read_model.node(node, |view| {
-                view.state = super::read_model::WorkflowState::Waiting {
-                    reason: super::read_model::WorkflowWait::Capacity,
-                }
+                view.state = super::read_model::WorkflowState::Waiting { reason };
             });
-            let permit = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => None,
-                permit = acquire => Some(permit),
-            };
-            if permit.is_none() || cancellation.is_cancelled() {
-                // Cancelled before the execution-start frontier: abort
-                // the ticketed preparation explicitly.
-                if let Some(bound) = prepared.mutation_target.take() {
-                    bound.abort().await;
-                }
-                terminal(
-                    cancellation
-                        .native_status(crate::tools::types::ToolCancellationPhase::BeforeStart),
-                )
-            } else {
-                // Execution-start frontier, before construction or first poll.
-                emit(NativeInvocationFact::Started);
-                self.read_model.node(node, |view| {
-                    view.state = super::read_model::WorkflowState::Waiting {
-                        reason: if definition.name == "ask_user" {
-                            super::read_model::WorkflowWait::Questionnaire
-                        } else {
-                            super::read_model::WorkflowWait::Tool
-                        },
-                    }
-                });
-                let progress = NativeProgress(std::sync::Mutex::new(Vec::new()));
-                let mut native_context = ToolExecutionContext::new(
-                    &run.run_id.conversation_id,
-                    None,
-                    cancellation.clone(),
-                    services.runtime.workspace(),
-                    &progress,
-                    services.runtime.artifacts(),
-                    services.runtime.tool_output(),
-                    &environment,
-                );
-                native_context.stdout_capture = stdout;
-                native_context.bound_mutation = prepared.mutation_target.clone();
-                native_context.registered_origin = Some(&prepared.origin);
-                let requester = services
-                    .lifecycle
-                    .native_interaction_coordinator()
-                    .map(|owner| {
-                        crate::runtime::interaction::QuestionnaireRequester::for_execution(
-                            owner,
-                            services.execution.clone(),
-                            cancellation.clone(),
-                        )
-                    });
-                let native_context = match requester {
-                    Some(requester) => native_context.with_questionnaire_requester(requester),
-                    None => native_context,
-                };
-                let driver = ForegroundInvocation {
-                    clock: &*services.clock,
-                    policy: services.leaf_policy,
-                    registration: registration.foreground(),
-                    handoff: None,
-                    #[cfg(test)]
-                    deadline_armed: None,
-                    #[cfg(test)]
-                    cancellation_won: None,
-                    #[cfg(test)]
-                    completion_won: None,
-                };
-                let executor = registration.executor.clone();
-                let outcome = driver
-                    .execute(
-                        &*executor,
-                        prepared.invocation,
-                        prepared.progress_capability,
-                        native_context,
-                    )
-                    .await;
-                if outcome.physical_settlement
-                    == Some(crate::tools::deadline::ToolSettlementCertainty::Unconfirmed)
-                {
-                    settled = false;
-                    if let Some(effects) = &run.effects {
-                        effects.unproven(node,"native Tool physical settlement is unconfirmed; inspect its original owner, never replay the Workflow");
-                    }
-                }
-                for progress in progress.0.into_inner().expect("progress buffer") {
-                    emit(NativeInvocationFact::Progress { progress });
-                }
-                for fact in outcome.facts {
-                    emit(NativeInvocationFact::Lifecycle { fact });
-                }
-                outcome.result
-            }
         };
-        emit(NativeInvocationFact::Completed {
-            status: bounded_status(&result.status),
-        });
-        Ok((result, settled))
+        let observe = |event| {
+            use super::read_model::WorkflowWait;
+            match event {
+                LeafInvocationEvent::Fact(fact) => {
+                    let prepared = matches!(fact, NativeInvocationFact::Prepared { .. });
+                    let started = matches!(fact, NativeInvocationFact::Started);
+                    self.emit_native(run, &id, &definition.id, fact);
+                    if prepared && let Some(effects) = &run.effects {
+                        effects
+                            .owner(
+                                node,
+                                super::scheduled::lifecycle::ScheduledEffectOwner::Tool {
+                                    invocation: id.clone(),
+                                },
+                            )
+                            .map_err(|error| {
+                                InvocationControlFailure::Authority(error.to_string())
+                            })?;
+                    }
+                    if started {
+                        waiting(if definition.name == "ask_user" {
+                            WorkflowWait::Questionnaire
+                        } else {
+                            WorkflowWait::Tool
+                        });
+                    }
+                }
+                LeafInvocationEvent::Authorizing => waiting(WorkflowWait::Approval),
+            }
+            Ok(())
+        };
+        let outcome = invoke_fixed_leaf(
+            &context.invocation_scope(cancellation),
+            id.clone(),
+            definition,
+            &arguments,
+            stdout,
+            observe,
+        )
+        .await;
+        match outcome {
+            Ok(settled) => {
+                let confirmed = settled.settlement
+                    == crate::tools::deadline::ToolSettlementCertainty::Confirmed;
+                if !confirmed && let Some(effects) = &run.effects {
+                    effects.unproven(node, "native Tool outcome is unconfirmed; inspect its original owner, never replay the Workflow");
+                }
+                Ok((settled.result, confirmed))
+            }
+            Err(LeafInvocationError::Rejected(error)) => {
+                Ok((terminal(ToolExecutionStatus::Failed { error }), true))
+            }
+            Err(LeafInvocationError::Unavailable(error)) => {
+                Err(WorkflowRunError::IdentityChanged(error))
+            }
+            Err(LeafInvocationError::Control(InvocationControlFailure::Authority(error))) => {
+                Err(WorkflowRunError::InvocationAuthority(error))
+            }
+            Err(LeafInvocationError::Control(InvocationControlFailure::TerminalityUnproven(
+                detail,
+            ))) => {
+                if let Some(effects) = &run.effects {
+                    effects.unproven(node, &detail);
+                }
+                Ok((
+                    terminal(ToolExecutionStatus::OutcomeUnknown { detail }),
+                    false,
+                ))
+            }
+        }
     }
 
     fn emit_native(
@@ -425,18 +301,6 @@ impl WorkflowRuntime {
             timestamp: Utc::now(),
             event,
         });
-    }
-}
-
-struct NativeProgress(std::sync::Mutex<Vec<crate::tools::types::ToolProgress>>);
-impl crate::tools::executor::ProgressReporter for NativeProgress {
-    fn report(&self, progress: crate::tools::types::ToolProgress) {
-        let mut values = self.0.lock().expect("progress buffer");
-        if values.len() < crate::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
-            values.push(progress);
-        } else {
-            *values.last_mut().expect("positive bound") = progress;
-        }
     }
 }
 

@@ -207,14 +207,7 @@ impl SessionRuntimeManager {
         if document.revision != expected {
             return Err(directory::conflict(target, expected, &document.revision));
         }
-        let inherited = if matches!(
-            mutation,
-            ConfigMutation::PluginSkillSelected { .. }
-                | ConfigMutation::PluginToolSelection {
-                    edit: settings::PluginToolSelectionEdit::Tool { .. },
-                    ..
-                }
-        ) {
+        let inherited = if matches!(mutation, ConfigMutation::PluginSkillSelected { .. }) {
             self.configuration
                 .plugin_document(&SourceTarget::User, None)?
                 .layer
@@ -684,8 +677,8 @@ pub(crate) fn is_plugin_config(mutation: &ConfigMutation) -> bool {
         ConfigMutation::PluginPackage { .. }
             | ConfigMutation::PluginMcpPolicy { .. }
             | ConfigMutation::PluginSkillSelected { .. }
-            | ConfigMutation::PluginToolSelection { .. }
-    )
+    ) || matches!(mutation, ConfigMutation::SourceTools { id: crate::capabilities::ToolSourceId::Mcp(id), .. }
+        if id.as_ref().starts_with(crate::tools::mcp::PLUGIN_MCP_NAMESPACE))
 }
 
 pub(crate) fn client_import(

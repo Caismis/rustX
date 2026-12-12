@@ -121,6 +121,15 @@ impl ConversationRuntime {
     /// Installs the reliable parent route on a child conversation's own
     /// coordinator. The route receives only already-authoritative semantic
     /// request/settlement facts and no interaction ownership state.
+    pub(crate) fn install_code_catalog_parent(
+        &self,
+        parent: crate::local_runtime::dispatcher::ChildControlHandle,
+    ) {
+        if let Some(directory) = &self.inner.instance_code_directory {
+            directory.attach_parent(parent);
+        }
+    }
+
     pub(crate) fn install_interaction_route(&self, route: Arc<dyn InteractionRoute>) {
         self.inner.interaction.install_route(route.clone());
         if let Some(registry) = &self.inner.subagents {

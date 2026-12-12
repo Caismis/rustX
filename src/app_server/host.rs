@@ -434,7 +434,6 @@ impl AppServerHost {
                 deadline,
             });
             self.0.manager.close_schedule_admission();
-            self.0.manager.mcp_drafts.close_admission();
             state.lifecycle = ServerLifecycle::Draining;
             self.0.environment_stop.cancel();
         }
@@ -457,7 +456,6 @@ impl AppServerHost {
             for initialization in initializations {
                 initialization.retire();
             }
-            self.manager().mcp_drafts.begin_drain();
             let settled = self.0.execution_drain.clone();
             tokio::spawn(async move {
                 let failures =
@@ -504,7 +502,6 @@ impl AppServerHost {
         failures.extend(execution_failures);
         self.uploads().settle_actors().await;
         failures.extend(self.manager().drain_all_runtimes().await);
-        failures.extend(self.manager().mcp_drafts.settle().await);
         failures.extend(self.manager().mcp_probes.failures());
         if let Err(error) = self.manager().shutdown_workspace_machine().await {
             failures.push(format!("execution machine drain failed: {error}"));
@@ -540,7 +537,6 @@ impl AppServerHost {
                 .as_ref()
                 .is_none_or(|failures| !failures.is_empty())
             || !self.manager().is_empty()
-            || !self.manager().mcp_drafts.is_settled()
             || !self.manager().mcp_probes.is_settled()
             || *self.0.requests.borrow() != 0
             || *self.0.upload_operations.borrow() != 0
@@ -591,7 +587,6 @@ impl AppServerHost {
         }
         ServerDiagnostics {
             lifecycle,
-            mcp_drafts: self.manager().mcp_drafts.diagnostics(),
             policy: self.policy(),
             external_attachments,
             loaded: residency.loaded,
@@ -629,7 +624,6 @@ pub enum ServerLifecycle {
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct ServerDiagnostics {
-    pub mcp_drafts: crate::local_runtime::mcp_drafts::McpDraftDiagnostics,
     pub lifecycle: ServerLifecycle,
     pub policy: AppServerPolicy,
     pub loaded: usize,

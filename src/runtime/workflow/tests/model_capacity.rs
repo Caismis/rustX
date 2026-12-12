@@ -17,7 +17,7 @@ fn setup_in_capacity(
     program: &WorkflowProgram,
     capacity: ConversationCapacity,
 ) -> (
-    NativeExecutionContext,
+    WorkflowExecutionContext,
     AuxiliaryExecutor,
     mpsc::UnboundedReceiver<Entry>,
 ) {

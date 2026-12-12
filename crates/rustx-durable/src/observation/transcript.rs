@@ -420,6 +420,7 @@ pub fn configuration_applied_item(
 }
 fn transcript_tool_view(tool: crate::TranscriptTool) -> ForegroundToolExecution {
     ForegroundToolExecution {
+        code_mode: None,
         committed_result_deferred: false,
         committed_result: tool.result,
         result_source: None,

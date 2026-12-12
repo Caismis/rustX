@@ -470,9 +470,7 @@ impl ResolvedSubagentSpec {
         // deliberate decision about whether it identifies the child.
         let Self {
             generation: _, // Generation provenance is distinct from semantic profile identity.
-            // Selection intent and suppression explain the frozen result;
-            // only the realized executable composition identifies execution.
-            selection: _,
+            selection,
             agent,
             // The one deliberate exclusion, and the whole point of the split:
             // source-definition provenance is not effective-execution
@@ -492,6 +490,7 @@ impl ResolvedSubagentSpec {
         } = self;
         compute_profile_digest(&ProfileFraming {
             agent,
+            selection: &selection.tools,
             execution_deadline: *execution_deadline,
             instructions,
             model,
@@ -741,7 +740,12 @@ impl FrozenAgentComposition {
             definition: definition.clone(),
             skills: resolve_skills(&profile.skills, skills)?,
             extensions: profile.extensions.clone(),
-            materialization: resolve_materialization(&tools, &profile.resource_sources, servers)?,
+            materialization: resolve_materialization(
+                &tools,
+                &profile.resource_sources,
+                &profile.tool_selection,
+                servers,
+            )?,
             resource_sources: profile.resource_sources.clone(),
             tools,
         })
@@ -1101,6 +1105,7 @@ fn resolve_skills(
 fn resolve_materialization(
     tools: &[ResolvedSubagentTool],
     resource_sources: &BTreeSet<crate::capabilities::ToolSourceId>,
+    selection: &[AgentToolSelection],
     configured: &McpServerBindings,
 ) -> Result<ResolvedSubagentMaterialization, SubagentResolutionError> {
     let required = tools
@@ -1110,6 +1115,10 @@ fn resolve_materialization(
             ResolvedSubagentTool::Source { source_id, .. } => Some(source_id),
         })
         .chain(resource_sources)
+        .chain(selection.iter().filter_map(|entry| match entry {
+            AgentToolSelection::CodeMode { source_id, .. } => Some(source_id),
+            _ => None,
+        }))
         .collect::<BTreeSet<_>>();
     let mut sources = BTreeMap::new();
     for source_id in required {
@@ -1176,6 +1185,7 @@ pub(crate) fn resolve_project_instructions(
 /// nothing that is not a field of this struct can be.
 struct ProfileFraming<'a> {
     agent: &'a SubagentName,
+    selection: &'a [AgentToolSelection],
     execution_deadline: Option<SubagentExecutionDeadline>,
     instructions: &'a str,
     model: &'a FrozenModelSpec,
@@ -1343,6 +1353,20 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     );
     for source in framing.resource_sources {
         field(&mut hasher, "resource_source", &source.to_string());
+    }
+    for selection in framing.selection {
+        if let AgentToolSelection::CodeMode {
+            source_id,
+            selection,
+        } = selection
+        {
+            field(&mut hasher, "code_mode.source", &source_id.to_string());
+            field(
+                &mut hasher,
+                "code_mode.selection",
+                &canonical_json(selection),
+            );
+        }
     }
     count(
         &mut hasher,
@@ -1974,7 +1998,8 @@ mod tests {
                 ),
             ),
         ];
-        let plane = resolve_materialization(&tools, &BTreeSet::new(), &configured).expect("plane");
+        let plane =
+            resolve_materialization(&tools, &BTreeSet::new(), &[], &configured).expect("plane");
         assert_eq!(
             plane.sources.keys().collect::<Vec<_>>(),
             vec![&crate::capabilities::ToolSourceId::Mcp(github.clone())],
@@ -1995,7 +2020,8 @@ mod tests {
             &tool("read", ToolOrigin::Builtin),
         )];
         assert_eq!(
-            resolve_materialization(&builtin_only, &BTreeSet::new(), &configured).expect("plane"),
+            resolve_materialization(&builtin_only, &BTreeSet::new(), &[], &configured)
+                .expect("plane"),
             ResolvedSubagentMaterialization::default()
         );
     }

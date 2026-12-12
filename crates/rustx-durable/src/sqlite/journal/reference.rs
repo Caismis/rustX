@@ -122,13 +122,38 @@ pub fn validate_approval_subject_against_canonical(
             // The interaction-request transaction is the exact preparation audit
             // boundary. Native execution events are observations, not authority.
             // The coordinator supplies this immutable subject only after preflight.
-            if super::terminal_sequence(transaction, &native_approval_key(invocation_id))?.is_some()
+            return validate_native_approval_uniqueness(transaction, invocation_id);
+        }
+        rustx_types::tools::types::ToolInvocationId::Programmatic {
+            attempt_id: parent_attempt,
+            parent,
+            ..
+        } => {
+            let invalid_parent = || {
+                ConversationStoreError::InvalidReference(
+                "programmatic approval lacks its canonical parent occurrence in this attempt and turn".into(),
+            )
+            };
+            let owner = &parent.assistant_message_id;
+            if parent_attempt != attempt_id
+                || !load_head(transaction)?.active_message_ids.contains(owner)
             {
-                return Err(ConversationStoreError::InvalidReference(
-                    "native invocation already has a pinned approval subject".into(),
-                ));
+                return Err(invalid_parent());
             }
-            return Ok(());
+            let MessageBlock::Assistant(assistant) = load_message_tx(transaction, owner)? else {
+                return Err(invalid_parent());
+            };
+            let Some(AssistantContentBlock::ToolCall(call)) =
+                assistant.content.get(parent.block_index.get() as usize)
+            else {
+                return Err(invalid_parent());
+            };
+            if canonical_generation_owner(transaction, &call.id, attempt_id, turn_id)?.as_ref()
+                != Some(owner)
+            {
+                return Err(invalid_parent());
+            }
+            return validate_native_approval_uniqueness(transaction, invocation_id);
         }
     };
     // 1. The generation that is asking must be the generation that proposed
@@ -177,6 +202,18 @@ pub fn validate_approval_subject_against_canonical(
         return Err(ConversationStoreError::InvalidReference(format!(
             "interaction {interaction_id} pins arguments digest {arguments_digest} for call {call_id}, but the canonical ToolCall arguments digest to {canonical}"
         )));
+    }
+    Ok(())
+}
+
+fn validate_native_approval_uniqueness(
+    transaction: &Transaction<'_>,
+    invocation_id: &rustx_types::tools::types::ToolInvocationId,
+) -> Result<(), ConversationStoreError> {
+    if super::terminal_sequence(transaction, &native_approval_key(invocation_id))?.is_some() {
+        return Err(ConversationStoreError::InvalidReference(
+            "native invocation already has a pinned approval subject".into(),
+        ));
     }
     Ok(())
 }

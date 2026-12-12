@@ -478,10 +478,9 @@ impl ScheduledExecutor {
         let (trigger, execution_cancel) = cancellation.execution().child_execution();
         let deadline_view = execution_cancel.clone();
         let trigger = Arc::new(trigger);
-        let mut context = preparation
+        let agent = preparation
             .execution_context(self.capability.clone(), id.clone())
-            .with_workflow_models(self.auxiliary_executor.clone())
-            .with_workflow_deadline(self.monotonic_clock.clone(), deadline, trigger.clone());
+            .with_workflow_models(self.auxiliary_executor.clone());
         let reviewer = Arc::new(
             crate::runtime::permission::review::AuxiliaryPermissionReviewer::new(
                 self.auxiliary_executor.clone(),
@@ -491,27 +490,26 @@ impl ScheduledExecutor {
                 execution_cancel.child_signal(),
             ),
         );
-        context.native = Some(Arc::new(
-            crate::tools::invocation::NativeInvocationServices {
-                task: Some(Arc::new(
-                    crate::runtime::permission::PermissionTaskEvidence::ScheduledClaim {
-                        claim: serde_json::to_value(&claim.start)
-                            .expect("native scheduled Claim serialization"),
-                    },
-                )),
-                lifecycle: crate::agent::AttemptLifecycle::inert()
-                    .with_native_interaction(self.interaction.clone())
-                    .with_approval_mode_and_reviewer(approval, reviewer),
-                runtime: self.tool_runtime.clone(),
-                clock: self.monotonic_clock.clone(),
-                leaf_policy: policy.tool_deadline,
-                execution: crate::runtime::interaction::InteractionExecution::Scheduled {
-                    run: claim.start.head.run_id.clone(),
+        let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
+            task: Some(Arc::new(
+                crate::runtime::permission::PermissionTaskEvidence::ScheduledClaim {
+                    claim: serde_json::to_value(&claim.start)
+                        .expect("native scheduled Claim serialization"),
                 },
-                scheduling: Arc::new(tokio::sync::RwLock::new(())),
-                descendants: crate::tools::invocation::NativeChildScope::default(),
+            )),
+            lifecycle: crate::agent::AttemptLifecycle::inert()
+                .with_native_interaction(self.interaction.clone())
+                .with_approval_mode_and_reviewer(approval, reviewer),
+            runtime: self.tool_runtime.clone(),
+            clock: self.monotonic_clock.clone(),
+            leaf_policy: policy.tool_deadline,
+            execution: crate::runtime::interaction::InteractionExecution::Scheduled {
+                run: claim.start.head.run_id.clone(),
             },
-        ));
+            descendants: crate::tools::invocation::NativeChildScope::default(),
+        });
+        let context = crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
+            .with_workflow_deadline(self.monotonic_clock.clone(), deadline, trigger.clone());
         let workflow = WorkflowRuntime::new(
             registry,
             self.store.clone(),

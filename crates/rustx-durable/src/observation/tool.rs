@@ -43,6 +43,8 @@ pub struct JournalFieldRef {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct ForegroundToolExecution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<super::code_mode::CodeModeObservation>,
     pub occurrence: RuntimeClientToolOccurrence,
     /// Exact inline Assistant identity when bounded; `occurrence` remains authoritative.
     pub message_id: Option<MessageId>,
@@ -126,6 +128,7 @@ pub fn foreground(
     let arguments = header.arguments_json.clone().unwrap_or_default();
     let (state, result_source) = tool_state(header, arguments, committed_result.as_ref())?;
     let mut view = ForegroundToolExecution {
+        code_mode: header.code_mode.clone(),
         occurrence: RuntimeClientToolOccurrence {
             locator: page.locator.clone(),
             block_index: association.block_index,
@@ -177,6 +180,11 @@ pub fn foreground(
                 .then(|| binding.content_ref.as_ref().clone())
             })
         });
+    }
+    if let Some(code_mode) = &mut view.code_mode {
+        while super::bounded::bounded_bytes(code_mode, 4096).is_none()
+            && code_mode.children.pop().is_some()
+        {}
     }
     Ok(view)
 }

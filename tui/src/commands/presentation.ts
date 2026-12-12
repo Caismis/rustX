@@ -378,5 +378,7 @@ export function renderSettings(state: PresentationState, configuration?: import(
       "Effective configuration and provenance:", JSON.stringify(configuration, null, 2),
     ] : []),
     "/settings edits User/Workspace sources; /settings repairs shows their automatic repairs. /session settings inspects Session state; saved configuration applies automatically between turns.",
+    "/settings user source-policy root <source> code_mode exact <tool> edits Root policy.",
+    "/settings workspace source-policy agent <name> <source> disabled preserves that Agent's selection. Use inherit to remove a Workspace Root override or remove to delete an authored policy.",
   ].join("\n");
 }

@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v88 envelope and method vocabulary.
+//! Rust authority for the App Server v89 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 88;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 89;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -659,7 +659,8 @@ pub enum Method {
         offset: usize,
         limit: usize,
     },
-    /// Commit Session identity and validated initial settings without composing a runtime.
+    /// Commit Session identity and validated initial settings. With `submission`,
+    /// start the initial loading flight and acknowledge creation before it completes.
     /// An acknowledged identity remains committed when `durability_diagnostic` is present.
     #[serde(rename = "thread/start")]
     SessionCreate {
@@ -668,19 +669,8 @@ pub enum Method {
         settings: SessionPersistentState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_references: Option<crate::local_runtime::session_inputs::SessionInputReferences>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        submission: Option<crate::local_runtime::mcp_drafts::McpDraftTarget>,
-    },
-    /// Start or replace this connection's silent, ephemeral Workspace draft.
-    #[serde(rename = "mcp/draftPrepare")]
-    McpDraftPrepare {
-        target: crate::local_runtime::mcp_drafts::McpDraftTarget,
-        cwd: std::path::PathBuf,
-    },
-    /// Revoke only an exact untransferred draft generation.
-    #[serde(rename = "mcp/draftCancel")]
-    McpDraftCancel {
-        target: crate::local_runtime::mcp_drafts::McpDraftTarget,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        submission: bool,
     },
     #[serde(rename = "session/read")]
     SessionRead { session_id: SessionId },
@@ -1222,10 +1212,9 @@ pub enum Method {
         #[serde(default)]
         expected_revision: Option<String>,
     },
-    /// The MCP servers and Managed Python packages a Workflow of this scope
-    /// can choose Tools from, unlisted; or one `source` connected once,
-    /// listed and closed. Executes no Tool.
-    #[serde(rename = "workflow/toolCatalog")]
+    /// Enumerate sources, read a source snapshot, continue it, or refresh it.
+    /// This request never executes a Tool.
+    #[serde(rename = "tools/catalog")]
     WorkflowToolCatalog {
         target: crate::local_runtime::configuration::settings::SourceTarget,
         /// Exact Session authorized to list executable Client sources.
@@ -1235,6 +1224,8 @@ pub enum Method {
         source: Option<String>,
         #[serde(default)]
         cursor: Option<crate::local_runtime::workflow_tools::WorkflowToolCatalogCursor>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_scope: Option<crate::runtime::resources::SourceScope>,
     },
@@ -1476,8 +1467,6 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
-            | Self::McpDraftPrepare { .. }
-            | Self::McpDraftCancel { .. }
             | Self::SessionCreate { .. }
             | Self::WorkflowScheduledCancel { .. }
             | Self::WorkflowScheduledReconcile { .. }
@@ -1577,6 +1566,8 @@ pub enum ErrorData {
     ContentSourceUnavailable,
     InvalidRange,
     ReadCutExpired,
+    CatalogExpired,
+    CatalogItemTooLarge,
     ObservationCapacityExceeded,
     ObservationInUse,
     ResponseTooLarge,
@@ -1824,7 +1815,6 @@ pub enum MethodResult {
     ScheduleStorageRecovered { generation: u64 },
     WorkspaceChanges { summary: Option<crate::workspace_changes::ChangesSummary> },
     WorkspaceChangeDiff { comparison: Option<crate::workspace_changes::FileComparison> },
-    McpDraftAccepted {},
     AuxiliarySubmitted { receipt: crate::runtime::auxiliary::external::AuxiliarySubmissionReceipt },
     AuxiliaryStatus { status: crate::runtime::auxiliary::external::AuxiliaryStatus },
     AuxiliaryResult { result: Option<crate::runtime::auxiliary::delivery::AuxiliaryResult> },
@@ -2341,6 +2331,8 @@ mod lifecycle_protocol_tests {
             "subagent/transcript",
             "execution/status",
             "execution/steer",
+            "session/unload",
+            "session/projectionDetail",
         ] {
             assert!(
                 serde_json::from_value::<Method>(

@@ -1,6 +1,6 @@
 import clsx from 'clsx';
-import { useEffect, useState } from 'react';
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v88';
+import { useState } from 'react';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../../../locale/react';
 import { IconChevronDownOutline14 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
@@ -49,15 +49,13 @@ function argumentKind(schema: Record<string, unknown>): ArgumentKind {
 export function ToolPanel(props: PanelProps) {
   const tx = useTranslation(), tool = useNode(props, 'tool'), { node } = tool, catalog = useToolCatalog();
   const { selector } = node, source = selector.origin === 'source' ? selector.source_id : undefined;
-  // A source tool's dropdowns need the catalog whenever the origin is source,
-  // including before a source_id is picked.
-  useEffect(() => { if (selector.origin === 'source' && catalog.state.status === 'idle') catalog.load(); }, [selector.origin, catalog]);
+  const listing = catalog.sources.find(entry => entry.source.source_id === source);
   const choice = source === undefined ? props.vocabulary?.builtin_tools.find(item => item.name === selector.name)
-    : catalog.state.status === 'ready' ? catalog.state.sources.find(item => item.source_id === source)?.tools.find(item => item.name === selector.name) : undefined;
+    : listing?.source.tools.find(item => item.name === selector.name);
   const fields = argumentFields(node.arguments);
   return <>
     {selector.origin==='builtin' && selector.name==='bash' && <p className={editorCss.noteCls}>{tx('workflows:data.code-cwd')}</p>}
-    {source !== undefined && catalog.state.status === 'loading' && <p className={editorCss.noteCls} role="status">{tx('workflows:tool.loading')}</p>}
+    {source !== undefined && listing?.loading && <p className={editorCss.noteCls} role="status">{tx('workflows:tool.loading')}</p>}
     <ToolSelection {...props} tool={tool} />
     {choice && fields ? <ToolInputs {...props} tool={tool} choice={choice} fields={fields} />
       : <Section title={tx('workflows:tool.inputs')}><ValueEditor label={tx('workflows:inspector.tool-arguments')} address={tool.at('arguments')} value={node.arguments} edit={props.edit} /></Section>}
@@ -98,18 +96,27 @@ function ToolFailure(props: PanelProps & { tool: ToolNode }) {
 
 function ToolSelection(props: PanelProps & { tool: ToolNode }) {
   const tx = useTranslation(), { node, at, update } = props.tool, catalog = useToolCatalog();
-  const sources = catalog.state.status === 'ready' ? catalog.state.sources : [];
+  const sources = catalog.sources.map(entry => entry.source);
   const selectedSource = node.selector.origin === 'source' ? node.selector.source_id : '';
-  const tools = sources.find(item => item.source_id === selectedSource)?.tools ?? [];
+  const selected = catalog.sources.find(entry => entry.source.source_id === selectedSource);
+  const tools = selected?.source.tools ?? [];
   return <Section title={tx('workflows:panel.tool-config')}>
     <SelectField label={tx('workflows:inspector.tool-origin')} value={node.selector.origin} options={[{ value: 'builtin', label: tx('workflows:inspector.tool-origin-builtin') }, { value: 'source', label: tx('workflows:inspector.tool-origin-source') }]}
       onChange={origin => { if (origin !== node.selector.origin) update(current => ({ ...current, selector: origin === 'builtin' ? { origin, name: current.selector.name } : { origin, source_id: '', name: current.selector.name } }), at('selector')); }} />
     {node.selector.origin === 'source' && (sources.length
       ? <SelectField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id}
         options={[{ value: '', label: tx('workflows:tool.choose') }, ...sources.map(item => ({ value: item.source_id, label: item.source_id }))]}
-        onChange={source_id => update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'))} />
+        onChange={source_id => {
+          update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'));
+          catalog.loadSource(source_id);
+        }} />
       : <TextField label={tx('workflows:inspector.tool-source')} value={node.selector.source_id} invalid={!node.selector.source_id} field={encodeField(at('selector', 'source_id'))}
         onChange={(source_id, session) => update(current => ({ ...current, selector: { origin: 'source', source_id, name: current.selector.name } }), at('selector', 'source_id'), undefined, session)} />)}
+    {node.selector.origin === 'source' && (catalog.status !== 'ready' || selected) &&
+      <button type="button" className={editorCss.chooserRetry} disabled={catalog.status === 'loading' || selected?.loading}
+        onClick={() => void catalog.loadSource(selectedSource, !!selected && selected.source.state !== 'pending')}>
+        {tx(selected?.source.state === 'listed' ? 'resources:refresh' : 'resources:plugins.load-tools')}
+      </button>}
     {node.selector.origin === 'builtin'
       ? <SelectField label={tx('workflows:inspector.tool-name')} value={node.selector.name} options={[{ value: '', label: tx('workflows:tool.choose') }, ...(props.vocabulary?.builtin_tools ?? []).map(item => ({ value: item.name, label: item.name }))]}
         onChange={name => update(current => ({ ...current, selector: { origin: 'builtin', name } }), at('selector', 'name'))} />

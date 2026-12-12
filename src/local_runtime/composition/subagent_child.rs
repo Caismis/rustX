@@ -467,6 +467,18 @@ fn selected_capability_plan(
     use crate::runtime::subagent::ResolvedSubagentTool;
     let mut plan = crate::capabilities::SelectedCapabilityPlan {
         resource_sources: spec.resolved.resource_sources.clone(),
+        code_sources: spec
+            .resolved
+            .selection
+            .tools
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::capabilities::selection::AgentToolSelection::CodeMode {
+                    source_id, ..
+                } => Some(source_id.clone()),
+                _ => None,
+            })
+            .collect(),
         ..Default::default()
     };
     for tool in &spec.resolved.tools {
@@ -876,6 +888,11 @@ impl LocalConversationCore {
                 },
             })?;
 
+            if workflow_terminal.is_none()
+                && let Some(parent) = &preparation.parent_lost
+            {
+                runtime.install_code_catalog_parent(parent.clone());
+            }
             runtime.retain_execution_lease(execution_lease);
             Ok(Self {
                 runtime,

@@ -23,7 +23,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v88';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v89';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -36,7 +36,7 @@ import { TurnDeliveries } from './TurnDeliveries';
 import { TurnChanges } from './TurnChanges';
 import { CreatedTasks } from '../scheduler/CreatedTasks';
 import { descriptorTranscriptPosition, turnDeliveries } from '../../bindings/present';
-import { Tool, ToolDisclosureContext } from './Tool';
+import { Tool, ToolDisclosureContext, type ToolDisclosureChoice } from './Tool';
 import { deferredToolDescriptors } from '../../bindings/deferred-tools';
 import { canonicalLocatorKey, messageSource } from '../../../../protocol/app-server/content-identity';
 import { transcriptPresentation, entryIdentity, turnAnchor, type TranscriptCache } from '../../client/transcript';
@@ -50,7 +50,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v88';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v89';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -286,10 +286,17 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [manualCollapsed, setManualCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [stepsOpen, setStepsOpen] = useState<ReadonlySet<string>>(new Set());
-  const [toolOpen, setToolOpen] = useState<ReadonlySet<string>>(new Set());
-  const toolDisclosure = useMemo(() => ({ scope: toolScope, open: (key: string) => toolOpen.has(key), toggle: (key: string) => setToolOpen(previous => {
-    const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next;
-  }) }), [toolScope, toolOpen]);
+  const [toolChoices, setToolChoices] = useState<ReadonlyMap<string, ToolDisclosureChoice>>(() => new Map());
+  const toolDisclosure = useMemo(() => ({
+    scope: toolScope,
+    choice: (key: string) => toolChoices.get(key),
+    toggle: (key: string) => setToolChoices(previous => {
+      const choice = previous.get(key);
+      return new Map(previous).set(key, choice === 'open' || choice === 'automatic' ? 'closed' : 'open');
+    }),
+    openOnFailure: (key: string) => setToolChoices(previous => previous.has(key)
+      ? previous : new Map(previous).set(key, 'automatic')),
+  }), [toolScope, toolChoices]);
   const toggleSteps = (keys: readonly string[]) => setStepsOpen(previous => {
     const next = new Set(previous), open = keys.some(key => previous.has(key));
     for (const key of keys) { if (open) next.delete(key); else next.add(key); }

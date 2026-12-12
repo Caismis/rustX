@@ -4,8 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { rootBlock } from './workflow-root';
 import { nodePresentation } from '../src/app/workflows/document/geometry';
 import type { WorkflowDocument } from '../src/app/workflows/document/model';
-import type { WorkflowToolSource } from '../../protocol/app-server/v88';
-import type { WorkflowScopePort } from '../src/app/workflows/port';
+import type { WorkflowToolSource } from '../../protocol/app-server/v89';
+import { ToolCatalogReads } from '../src/client/tool-catalog';
 import { NextStep } from '../src/app/workflows/ui/editor/NextStep';
 import { ToolCatalogProvider } from '../src/app/workflows/ui/editor/toolCatalog';
 import { Palette } from '../src/app/workflows/ui/editor/Palette';
@@ -84,27 +84,28 @@ it('lists each MCP server and Python package of the scope as a provider of its T
   const toolCatalog = vi.fn(async (source?: string) => ({ sources: source === undefined
     ? sources.map(item => ({ ...item, state: item.state === 'listed' ? 'pending' as const : item.state, tools: [] }))
     : sources.filter(item => item.source_id === source) }));
-  const port = { scope: { kind: 'workspace', workspaceId: 'workspace' }, toolCatalog } as unknown as WorkflowScopePort;
+  const reads = new ToolCatalogReads();
+  const catalog = reads.scope('workspace', toolCatalog);
   let current: WorkflowDocument = { description: 'Search', block: rootBlock() };
   current.block.edges = [];
   function Harness() {
     const [document, setDocument] = useState(current);
-    return <ToolCatalogProvider port={port}><NextStep document={document} block={[]} tools={[]} onSelect={vi.fn()} edit={apply => setDocument(before => { current = apply(before); return current; })} /></ToolCatalogProvider>;
+    return <ToolCatalogProvider catalog={catalog}><NextStep document={document} block={[]} tools={[]} onSelect={vi.fn()} edit={apply => setDocument(before => { current = apply(before); return current; })} /></ToolCatalogProvider>;
   }
   render(<Harness />);
   fireEvent.click(screen.getByRole('button', { name: /Choose next node/ }));
-  // Listing connects to every source, so it waits for the Tools tab.
+  // The Tools tab reads unlisted registrations. Opening a source lists only that source.
   expect(toolCatalog).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Tools'));
   expect(await screen.findByText('github')).toBeTruthy();
-  await screen.findByText('1');
-  expect(toolCatalog.mock.calls.map(([source]) => source)).toEqual([undefined, 'github']);
+  expect(toolCatalog.mock.calls.map(([source]) => source)).toEqual([undefined]);
   expect(screen.getByText('report-kit')).toBeTruthy();
   expect(screen.getByText('Environment not prepared')).toBeTruthy();
   expect(screen.getByText('Workspace')).toBeTruthy();
   expect(screen.queryByText('search_issues')).toBeNull();
   fireEvent.click(screen.getByText('github'));
-  fireEvent.click(screen.getByText('search_issues'));
+  fireEvent.click(await screen.findByText('search_issues'));
+  expect(toolCatalog.mock.calls.map(([source]) => source)).toEqual([undefined, 'github']);
   const [id, node] = Object.entries(current.block.nodes).find(([, node]) => node.type === 'tool')!;
   expect(node).toEqual({ type: 'tool', selector: { origin: 'source', source_id: 'github', name: 'search_issues' }, arguments: { type: 'object', fields: {} }, result: sources[0].tools[0].result });
   expect(nodePresentation(current, [], id)).toMatchObject({ title: 'search_issues', description: 'Search issues.' });

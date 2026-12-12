@@ -441,7 +441,7 @@ async fn statically_invalid_child_references_fail_admission_closed() {
                 "roles": {"explore": {
                     "description": "d",
 
-                    "tools": {"sources": {"unconfigured": ["anything"]}},
+                    "tools": {"sources": {"unconfigured": {"exposure":"direct","selection":["anything"]}}},
                 }}
             }),
             "source:unconfigured/anything",
@@ -455,7 +455,7 @@ async fn statically_invalid_child_references_fail_admission_closed() {
                     // A managed Python package (Issue #174) crosses as its
                     // synthesized MCP server (`python:<folder>`); one that
                     // does not exist is statically invalid.
-                    "tools": {"sources": {"python:symbols": ["not_a_real_tool"]}},
+                    "tools": {"sources": {"python:symbols": {"exposure":"direct","selection":["not_a_real_tool"]}}},
                 }}
             }),
             "source:python:symbols/not_a_real_tool",
@@ -539,7 +539,7 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     let lab = Lab::new();
     let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
             "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": ["get_issue"]}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}, "agents": ["explore"]}});
+        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1164,7 +1164,7 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
                         // `offline` sorts before `python:ghost` in canonical
                         // selector order, so the unavailable source is
                         // inspected first.
-                        "sources": {"offline": ["get_issue"], "python:ghost": ["duplicate", "duplicate"]},
+                        "sources": {"offline": {"exposure":"direct","selection":["get_issue"]}, "python:ghost": {"exposure":"direct","selection":["duplicate", "duplicate"]}},
                     }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);

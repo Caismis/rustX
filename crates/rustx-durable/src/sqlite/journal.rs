@@ -1816,7 +1816,9 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     {
         let mut keys = vec![(format!("interaction:{interaction_id}"), false)];
         if let InteractionSubject::Approval {
-            invocation_id: id @ rustx_types::tools::types::ToolInvocationId::Workflow { .. },
+            invocation_id:
+                id @ (rustx_types::tools::types::ToolInvocationId::Workflow { .. }
+                | rustx_types::tools::types::ToolInvocationId::Programmatic { .. }),
             ..
         } = subject
         {

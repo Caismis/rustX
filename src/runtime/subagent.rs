@@ -31,6 +31,7 @@ pub(crate) enum SubagentTranscriptError {
 
 pub mod activity;
 pub mod catalog;
+pub(crate) mod catalog_binding;
 pub mod invocation;
 mod registry;
 pub mod resolver;
@@ -204,9 +205,7 @@ pub(crate) use rustx_durable::subagent_facts::*; // durable fact constructors
 #[derive(Clone)]
 pub struct NativeExecutionContext {
     inner: Arc<NativeExecutionContextInner>,
-    pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
     pub(crate) workflow_model: Option<crate::runtime::workflow::model::WorkflowModelCapability>,
-    workflow_deadline: Option<Arc<NativeWorkflowDeadline>>,
     /// Live Agent control registry for resolving durable `agent_id` into the
     /// frozen named-Agent permission target before authorize.
     agent_registry: Option<Arc<SubagentRegistry>>,
@@ -215,11 +214,6 @@ pub struct NativeExecutionContext {
 /// Execution policies captured by the parent Attempt. Child preparation may
 pub use rustx_types::runtime::subagent::InheritedExecutionPolicy;
 
-struct NativeWorkflowDeadline {
-    clock: Arc<dyn crate::runtime::MonotonicClock>,
-    due: u64,
-    trigger: Arc<crate::runtime::cancellation::ExecutionCancellationTrigger>,
-}
 struct NativeExecutionContextInner {
     capability: crate::capabilities::CapabilityCoordinator,
     origin: crate::runtime::workflow::WorkflowRunOrigin,
@@ -319,9 +313,7 @@ impl NativeExecutionContext {
                 approval_mode,
                 policy,
             }),
-            native: None,
             workflow_model: None,
-            workflow_deadline: None,
             agent_registry: None,
         }
     }
@@ -368,39 +360,8 @@ impl NativeExecutionContext {
                 approval_mode,
                 policy,
             }),
-            native: None,
             workflow_model: None,
-            workflow_deadline: None,
             agent_registry: None,
-        }
-    }
-
-    pub(crate) fn with_workflow_deadline(
-        mut self,
-        clock: Arc<dyn crate::runtime::MonotonicClock>,
-        due: u64,
-        trigger: Arc<crate::runtime::cancellation::ExecutionCancellationTrigger>,
-    ) -> Self {
-        self.workflow_deadline = Some(Arc::new(NativeWorkflowDeadline {
-            clock,
-            due,
-            trigger,
-        }));
-        self
-    }
-    pub(crate) fn check_workflow_deadline(
-        &self,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-    ) {
-        if !cancellation.is_cancelled()
-            && let Some(deadline) = &self.workflow_deadline
-            && deadline.clock.now_millis() >= deadline.due
-        {
-            deadline
-                .trigger
-                .cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
-                    crate::tools::deadline::ToolDeadlineKind::Hard,
-                ));
         }
     }
     pub(crate) fn origin(&self) -> &crate::runtime::workflow::WorkflowRunOrigin {
@@ -522,7 +483,7 @@ impl NativeExecutionContext {
         let sources = intent
             .effective_tools(definition)
             .iter()
-            .filter_map(|selector| selector.source().cloned())
+            .filter_map(|selector| selector.preparation_source().cloned())
             .collect();
         let candidate = self
             .inner
@@ -576,9 +537,7 @@ impl NativeExecutionContext {
                 approval_mode: self.inner.approval_mode,
                 policy: self.inner.policy,
             }),
-            native: self.native.clone(),
             workflow_model: self.workflow_model.clone(),
-            workflow_deadline: self.workflow_deadline.clone(),
             agent_registry: self.agent_registry.clone(),
         }
     }

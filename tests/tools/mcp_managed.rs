@@ -738,7 +738,7 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
                                     rustx::capabilities::ToolSourceId::ManagedPython(
                                         package.into(),
                                     ),
-                                    rustx::capabilities::selection::SourceToolSelection::All,
+                                    rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .into(),
@@ -954,7 +954,7 @@ def add(a: int, b: int) -> str:
                                         rustx::capabilities::ToolSourceId::ManagedPython(
                                             package.into(),
                                         ),
-                                        rustx::capabilities::selection::SourceToolSelection::All,
+                                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                     )
                                 })
                                 .into(),
@@ -1293,7 +1293,7 @@ def ping() -> str:
                                     rustx::capabilities::ToolSourceId::ManagedPython(
                                         package.into(),
                                     ),
-                                    rustx::capabilities::selection::SourceToolSelection::All,
+                                    rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .into(),

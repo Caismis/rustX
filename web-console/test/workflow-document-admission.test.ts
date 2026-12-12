@@ -3,11 +3,12 @@ import { expect, it } from 'vitest';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { WorkflowAnalysisSession, type AnalysisInput } from '../src/app/workflows/document/analysis';
 import type { AppServerClient } from '../src/client/app-server';
+import { ToolCatalogReads } from '../src/client/tool-catalog';
 import { withWorkflowDocument, type WorkflowRequest } from '../../protocol/app-server/workflow-documents';
 import type { ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { WorkspaceAuthorityObservation } from '../src/workspaces/authority';
 import { exampleSource } from './workflow-fixtures';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v88';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v89';
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(accept => { resolve = accept; }); return { promise, resolve }; }
 
@@ -37,7 +38,11 @@ it.each((['user', 'workspace'] as const).flatMap(scope => (['save', 'latest quer
       default: throw new Error(`Unexpected request ${operation.method}`);
     }
   }) as WorkflowRequest;
-  const client = { getSnapshot: () => ({ endpoint: 'ws://fixture/', authorityRevision, authorityId: 'native' }), request } as unknown as AppServerClient;
+  const client = {
+    toolCatalog: new ToolCatalogReads(),
+    getSnapshot: () => ({ endpoint: 'ws://fixture/', authorityRevision, authorityId: 'native', connection: 'connected', generation: 1 }),
+    request,
+  } as unknown as AppServerClient;
   const nativeConnection = {};
   const target = { kind: 'workspace' as const, directory: '/fixture' };
   const host = { workflowWorkspace: async (_scope, _native, _id, operation) => {

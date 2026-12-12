@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v89';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { extensionEntries } from '../../resources/shared/inventory';

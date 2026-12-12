@@ -2,7 +2,7 @@ import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage } from '../../../../protocol/app-server/request-input';
 import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { traceAttemptKey, traceCanonicalLocator } from '../../../../protocol/app-server/trace-identity';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v88';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v89';
 import { readRequestField, readTracePage, readTraceValue } from '../../client/trace-content';
 import { isComposedTraceId, originalTraceId, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { useTranslation } from '../../locale/react';

@@ -11,7 +11,7 @@ use super::*;
 const IMPLEMENT_FILE: &str = "greeting.txt";
 
 type ExecutionFixture = crate::session_execution_support::ExecutionFixture;
-type NativeContext = crate::runtime::subagent::NativeExecutionContext;
+type NativeContext = crate::runtime::workflow::WorkflowExecutionContext;
 
 fn empty_object() -> Value {
     schema(json!({}), &[])

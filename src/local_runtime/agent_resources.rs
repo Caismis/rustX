@@ -371,7 +371,7 @@ mod tests {
                 write(
                     &user,
                     name,
-                    "description = 'user'\ninstructions = 'user instructions'\nskills = ['user-only']",
+                    "description = 'user'\ninstructions = 'user instructions'\nskills = ['user-only']\n[tools.sources.docs]\nexposure = 'code_mode'\nselection = ['fetch']",
                 );
             }
             write(
@@ -389,6 +389,7 @@ mod tests {
             );
             let alpha = SubagentName::parse("alpha").unwrap();
             assert_eq!(catalog.get(&alpha).unwrap().skills(), [] as [String; 0]);
+            assert_eq!(catalog.get(&alpha).unwrap().tools(), []);
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"
@@ -399,14 +400,12 @@ mod tests {
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"
             );
-            assert_eq!(
-                load_authorized(Some(&workspace), &user)
-                    .unwrap()
-                    .0
-                    .get(&alpha)
-                    .unwrap()
-                    .instructions(),
-                "user instructions"
+            let (restored, _) = load_authorized(Some(&workspace), &user).unwrap();
+            let restored = restored.get(&alpha).unwrap();
+            assert_eq!(restored.instructions(), "user instructions");
+            assert!(
+                matches!(restored.tools(), [crate::capabilities::selection::AgentToolSelection::CodeMode { source_id, selection }]
+                if source_id.to_string() == "docs" && *selection == crate::capabilities::selection::SourceToolSelection::exact(vec!["fetch".into()]).unwrap())
             );
         }
     }

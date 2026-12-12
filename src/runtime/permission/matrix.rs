@@ -18,6 +18,8 @@ pub enum BuiltinPermissionAction {
 pub enum BuiltinToolKind {
     /// `read`, `read_image`, `glob`, `grep`.
     NativeRead,
+    /// Code Mode computation; each requested external operation is authorized separately.
+    ProgrammaticOrchestration,
     /// `write` / `edit` targeting exactly workspace-root `PLAN.md`.
     PlanFileMutation,
     /// Other `write` / `edit`.
@@ -62,13 +64,22 @@ pub const fn builtin_action_for(
     use BuiltinToolKind::{
         AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, GoalCreate, GoalRead,
         GoalStatusUpdate, Interaction, JobControl, JobObserve, NativeRead, OtherFileMutation,
-        PlanFileMutation, ScheduleMutation, ScheduleRead, Todo,
+        PlanFileMutation, ProgrammaticOrchestration, ScheduleMutation, ScheduleRead, Todo,
     };
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
     match kind {
-        NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
-        | GoalStatusUpdate | ScheduleRead | JobObserve | AgentObserve => Allow,
+        NativeRead
+        | ProgrammaticOrchestration
+        | PlanFileMutation
+        | BashReadonly
+        | Interaction
+        | Todo
+        | GoalRead
+        | GoalStatusUpdate
+        | ScheduleRead
+        | JobObserve
+        | AgentObserve => Allow,
         OtherFileMutation | BashOther | GoalCreate | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
             Plan => Elevate,

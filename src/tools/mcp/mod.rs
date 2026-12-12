@@ -133,9 +133,9 @@
 pub mod fixture;
 
 pub mod catalog;
+pub(crate) mod catalog_store;
 mod connect;
 mod connection;
-pub(crate) mod declaration_cache;
 mod diagnostics;
 mod dispatch;
 pub(crate) mod executor;
@@ -337,13 +337,20 @@ pub struct ManagedPythonSource {
     key: rustx_execution_protocol::process::ProcessOperationKey,
     #[serde(skip)]
     _owner: Option<std::sync::Arc<crate::tools::python::ClientSource>>,
+    #[serde(skip)]
+    catalog_package: Option<(std::path::PathBuf, String)>,
 }
 
 impl ManagedPythonSource {
-    pub(crate) fn retain(source: std::sync::Arc<crate::tools::python::ClientSource>) -> Self {
+    pub(crate) fn retain(
+        source: std::sync::Arc<crate::tools::python::ClientSource>,
+        path: std::path::PathBuf,
+        digest: String,
+    ) -> Self {
         Self {
             key: source.key.clone(),
             _owner: Some(source),
+            catalog_package: Some((path, digest)),
         }
     }
 }
@@ -517,7 +524,7 @@ impl McpServerBinding {
 
     /// Freeze every accepted credential input at the native connection owner,
     /// including bindings constructed without the configuration parser.
-    fn with_connection_redactions(&self, server_id: &McpServerId) -> Self {
+    pub(crate) fn with_connection_redactions(&self, server_id: &McpServerId) -> Self {
         let mut binding = self.clone();
         let mut values = Vec::new();
         match &self.transport {
@@ -648,8 +655,9 @@ impl McpRuntimeBinding {
             .1
             .ok()?
             .tools
-            .into_iter()
+            .iter()
             .find(|tool| tool.name == name)
+            .cloned()
     }
 
     pub(crate) async fn call_hook(

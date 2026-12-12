@@ -2,7 +2,7 @@
  * The App Server protocol as this client sees it.
  *
  * There is no wire transcription here. Every type below is either re-exported
- * from `protocol/app-server/v88.ts` — generated from the authoritative Rust DTOs
+ * from `protocol/app-server/v89.ts` — generated from the authoritative Rust DTOs
  * in `src/app_server/protocol.rs` — or **derived from one of those generated
  * types** with an indexed access. A derivation cannot drift: if the Rust DTO
  * changes shape, regeneration changes the type this file names, and every use
@@ -11,9 +11,9 @@
  * ```text
  * src/app_server/protocol.rs      (Rust authority)
  *        | schemars
- * protocol/app-server/v88.schema.json
+ * protocol/app-server/v89.schema.json
  *        | json-schema-to-typescript
- * protocol/app-server/v88.ts       (generated)
+ * protocol/app-server/v89.ts       (generated)
  *        | re-export + indexed access
  * this file                       (the only names the TUI spells)
  * ```
@@ -56,7 +56,7 @@ import type {
   SessionSummary,
   SessionUserMessageBoundaryObservation,
   Success,
-} from "../../../protocol/app-server/v88.ts";
+} from "../../../protocol/app-server/v89.ts";
 
 export type {
   AttemptIdentitySource,
@@ -145,7 +145,7 @@ export type {
   WorkflowDependencyFailure,
   WorkflowInspection,
   WorkflowState,
-} from "../../../protocol/app-server/v88.ts";
+} from "../../../protocol/app-server/v89.ts";
 
 // ---------------------------------------------------------------------------
 // Envelope helpers
@@ -539,6 +539,8 @@ export function describeRpcError(error: RpcError): string {
     case "content_source_unavailable": return "the retained content source is unavailable";
     case "invalid_range": return "the requested range is outside the retained source";
     case "read_cut_expired": return "the read cut expired; reload authoritative state";
+    case "catalog_expired": return "the tool catalog expired; reopen it to read a fresh listing";
+    case "catalog_item_too_large": return "a tool cannot fit in a catalog page";
     case "observation_capacity_exceeded": return "observation capacity reached";
     case "observation_in_use": return "this Child already has an active observation wait";
     case "response_too_large": return "the response exceeds the encoded record budget";
@@ -581,6 +583,6 @@ export function describeRpcError(error: RpcError): string {
 
 export type { SessionNode as SessionNodeView };
 export type { SessionSnapshot as SessionView };
-export type SessionSummaryView = SessionSummary & { thread_id?:string;thread_status?: import('../../../protocol/app-server/v88.ts').ThreadStatusEntry|null };
+export type SessionSummaryView = SessionSummary & { thread_id?:string;thread_status?: import('../../../protocol/app-server/v89.ts').ThreadStatusEntry|null };
 
 export type { SessionPersistentState as SessionSettings };

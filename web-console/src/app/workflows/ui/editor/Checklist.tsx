@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import { useRef, useState } from 'react';
 import { useTranslation } from '../../../../locale/react';
 import { IconChecklistOutline14, IconCloseOutline16 } from '../../../../presentation/primitives/icons';
-import type { WorkflowDependencyFailure } from '../../../../../../protocol/app-server/v88';
+import type { WorkflowDependencyFailure } from '../../../../../../protocol/app-server/v89';
 import type { ChecklistItem, ChecklistMessage } from '../../document/checklist';
 import { IconArrowLeft, IconWorkflow, KindIcon } from '../icons';
 import { editorCss } from './editorCss';

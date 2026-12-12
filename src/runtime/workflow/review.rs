@@ -44,16 +44,14 @@ pub(super) fn render_content(
 impl WorkflowRuntime {
     pub(super) async fn review(
         &self,
-        context: &crate::runtime::subagent::NativeExecutionContext,
+        context: &super::WorkflowExecutionContext,
         node: &WorkflowNodeInstance,
         shown: String,
         actions: &[WorkflowReviewAction],
         timeout_ms: u64,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(Value, WorkflowPort), WorkflowRunError> {
-        let services = context.native.as_ref().ok_or_else(|| {
-            WorkflowRunError::InvocationAuthority("missing native interaction services".into())
-        })?;
+        let services = &context.native;
         let coordinator = services
             .lifecycle
             .native_interaction_coordinator()

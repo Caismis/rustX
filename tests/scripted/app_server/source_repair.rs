@@ -277,7 +277,7 @@ async fn session_creation_repairs_both_sources_before_resolution() {
         let MethodResult::SessionTransition { .. } = call(
             &creator,
             1,
-            Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
+            Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[0].clone(),
                 )),
@@ -465,7 +465,7 @@ async fn an_unrepairable_workspace_is_announced_and_manual_repair_clears_it() {
                 call: Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: Vec::new(),
-                    submission: None,
+                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.workspaces[1].clone(),
                     )),
@@ -808,7 +808,7 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                     call: Method::SessionCreate {
                         input_references: None,
                         dynamic_tools: Vec::new(),
-                        submission: None,
+                        submission: false,
                         settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                             selected.clone(),
                         )),
@@ -915,7 +915,7 @@ async fn a_valid_selected_workspace_repairs_both_sources_independently() {
             Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: Vec::new(),
-                submission: None,
+                submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[1].clone(),
                 )),
@@ -999,7 +999,7 @@ async fn an_unresolvable_session_workspace_repairs_no_source() {
                 call: Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: Vec::new(),
-                    submission: None,
+                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(missing)),
                 },
             })

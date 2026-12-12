@@ -205,13 +205,14 @@ describe('prepared browser inputs', () => {
     writeFileSync(join(root, 'target/debug/rustx'), 'tampered');
     expect(() => check(root, identity)).toThrow('target/debug/rustx: content differs from the prepared checksum');
   });
-  it('refuses a prepared artifact that omits the native Template renderer', () => {
+  it.each(['workflow-renderer', 'rustx-code-mode-worker'])('refuses a prepared artifact that omits %s', (name) => {
+    const binary = `target/debug/${name}`;
     const missing = staged();
-    rmSync(join(missing.stage, 'target/debug/workflow-renderer'));
-    expect(() => install(missing.stage, directory(), identity)).toThrow('target/debug/workflow-renderer: missing');
+    rmSync(join(missing.stage, binary));
+    expect(() => install(missing.stage, directory(), identity)).toThrow(`${binary}: missing`);
     const incomplete = staged();
-    delete incomplete.manifest.files['target/debug/workflow-renderer'];
-    expect(fileErrors(incomplete.manifest, incomplete.stage)).toEqual(['target/debug/workflow-renderer: not a prepared executable']);
+    delete incomplete.manifest.files[binary];
+    expect(fileErrors(incomplete.manifest, incomplete.stage)).toEqual([`${binary}: not a prepared executable`]);
   });
   it('refuses inputs prepared for another commit', () => {
     const { stage } = staged();

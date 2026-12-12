@@ -4,50 +4,9 @@ use crate::tools::types::{ToolDefinition, ToolOrigin};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Exactly two trust granularities for one source. This is also the authoring
-/// boundary: only the literal "all" or an exact array is accepted. `All`
-/// grants source-wide Tools and negotiated Resources; `Exact` grants only
-/// the named ordinary Tools and never source-wide Resources access.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(from = "SourceSelectionAuthoring", into = "SourceSelectionAuthoring")]
-#[schemars(with = "SourceSelectionAuthoring")]
-pub enum SourceToolSelection {
-    All,
-    Exact(Vec<String>),
-}
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
-enum SourceSelectionAuthoring {
-    All(AllTools),
-    Exact(Vec<String>),
-}
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum AllTools {
-    All,
-}
-impl From<SourceSelectionAuthoring> for SourceToolSelection {
-    fn from(value: SourceSelectionAuthoring) -> Self {
-        match value {
-            SourceSelectionAuthoring::All(_) => Self::All,
-            SourceSelectionAuthoring::Exact(names) => Self::Exact(names),
-        }
-    }
-}
-impl From<SourceToolSelection> for SourceSelectionAuthoring {
-    fn from(value: SourceToolSelection) -> Self {
-        match value {
-            SourceToolSelection::All => Self::All(AllTools::All),
-            SourceToolSelection::Exact(names) => Self::Exact(names),
-        }
-    }
-}
-
-/// One exact executable identity, used by Workflow Tool leaves and allowlists.
-/// Source-wide Agent capability selection cannot be authored in this type.
-pub use rustx_types::capabilities::selection::ExactToolSelector;
+pub use rustx_types::capabilities::selection::{
+    ExactToolSelector, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
 
 /// Agent admission/projection intent, lowered from `ToolSelectionDocument`.
 /// This is never a Workflow Tool leaf or a frozen child executable identity.
@@ -64,6 +23,10 @@ pub enum AgentToolSelection {
     },
     All {
         source_id: ToolSourceId,
+    },
+    CodeMode {
+        source_id: ToolSourceId,
+        selection: SourceToolSelection,
     },
 }
 impl From<&ExactToolSelector> for AgentToolSelection {
@@ -84,13 +47,37 @@ impl AgentToolSelection {
             Self::Builtin { name } => format!("builtin:{name}"),
             Self::Source { source_id, name } => format!("source:{source_id}/{name}"),
             Self::All { source_id } => format!("source:{source_id}"),
+            Self::CodeMode { source_id, .. } => format!("code_mode:{source_id}"),
         }
     }
     #[must_use]
     pub const fn source(&self) -> Option<&ToolSourceId> {
         match self {
             Self::Builtin { .. } => None,
-            Self::Source { source_id, .. } | Self::All { source_id } => Some(source_id),
+            Self::Source { source_id, .. }
+            | Self::All { source_id }
+            | Self::CodeMode { source_id, .. } => Some(source_id),
+        }
+    }
+
+    pub(crate) const fn preparation_source(&self) -> Option<&ToolSourceId> {
+        match self {
+            Self::CodeMode {
+                source_id: ToolSourceId::Mcp(_),
+                ..
+            } => None,
+            _ => self.source(),
+        }
+    }
+
+    pub(crate) const fn resource_source(&self) -> Option<&ToolSourceId> {
+        match self {
+            Self::All { source_id }
+            | Self::CodeMode {
+                source_id,
+                selection: SourceToolSelection::All,
+            } => Some(source_id),
+            _ => None,
         }
     }
 }
@@ -144,7 +131,7 @@ pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
 #[serde(deny_unknown_fields, default)]
 pub struct ToolSelectionDocument {
     pub builtin: Vec<String>,
-    pub sources: BTreeMap<ToolSourceId, SourceToolSelection>,
+    pub sources: BTreeMap<ToolSourceId, SourcePolicyDocument>,
 }
 impl ToolSelectionDocument {
     #[must_use]
@@ -154,16 +141,30 @@ impl ToolSelectionDocument {
             .iter()
             .map(|name| AgentToolSelection::Builtin { name: name.clone() })
             .collect();
-        for (source_id, selection) in &self.sources {
-            match selection {
-                SourceToolSelection::All => result.push(AgentToolSelection::All {
-                    source_id: source_id.clone(),
-                }),
-                SourceToolSelection::Exact(names) => {
-                    result.extend(names.iter().map(|name| AgentToolSelection::Source {
+        for (source_id, policy) in &self.sources {
+            match (policy.exposure, &policy.selection) {
+                (SourceExposure::Disabled, _) => {}
+                (SourceExposure::CodeMode, selection) => {
+                    result.push(AgentToolSelection::CodeMode {
                         source_id: source_id.clone(),
-                        name: name.clone(),
-                    }));
+                        selection: selection.clone(),
+                    });
+                }
+                (SourceExposure::Direct, SourceToolSelection::All) => {
+                    result.push(AgentToolSelection::All {
+                        source_id: source_id.clone(),
+                    });
+                }
+                (SourceExposure::Direct, SourceToolSelection::Exact(names)) => {
+                    result.extend(
+                        names
+                            .as_slice()
+                            .iter()
+                            .map(|name| AgentToolSelection::Source {
+                                source_id: source_id.clone(),
+                                name: name.clone(),
+                            }),
+                    );
                 }
             }
         }
@@ -210,11 +211,6 @@ impl ToolSelectionDocument {
                 return Err(format!(
                     "{name} is provided by the {extension:?} Plugin; configure plugins.{extension}.enabled"
                 ));
-            }
-        }
-        for selection in self.sources.values() {
-            if let SourceToolSelection::Exact(exact) = selection {
-                names(exact)?;
             }
         }
         Ok(())
@@ -346,7 +342,7 @@ pub fn resolve_source<'a>(
         SourceToolSelection::Exact(names) => {
             let mut selected = Vec::new();
             let mut missing_exact = Vec::new();
-            for name in names {
+            for name in names.as_slice() {
                 if let Some(tool) = published.remove(name) {
                     selected.push(tool);
                 } else {
@@ -373,8 +369,14 @@ pub(crate) fn project<'a>(
         let mode = match selector {
             AgentToolSelection::All { .. } => SourceToolSelection::All,
             AgentToolSelection::Source { name, .. } => {
-                SourceToolSelection::Exact(vec![name.clone()])
+                SourceToolSelection::exact(vec![name.clone()]).map_err(|_| {
+                    ToolSelectionError::ExactToolAbsent {
+                        source: source.clone(),
+                        name: name.clone(),
+                    }
+                })?
             }
+            AgentToolSelection::CodeMode { .. } => return Ok(Vec::new()),
             AgentToolSelection::Builtin { .. } => unreachable!("builtin has no source"),
         };
         return match resolve_source(source, &mode, definitions, availability) {
@@ -631,7 +633,7 @@ mod tests {
             assert_eq!(selected.len(), if source == &mcp { 2 } else { 1 });
             let exact = resolve_source(
                 source,
-                &SourceToolSelection::Exact(vec!["a".into()]),
+                &SourceToolSelection::exact(vec!["a".into()]).unwrap(),
                 &tools,
                 &availability,
             );
@@ -656,7 +658,7 @@ mod tests {
         let tools = [source_definition(&source, "a")];
         for mode in [
             SourceToolSelection::All,
-            SourceToolSelection::Exact(vec!["a".into()]),
+            SourceToolSelection::exact(vec!["a".into()]).unwrap(),
         ] {
             for (state, expected) in [
                 (None, SourceResolutionFailure::Undefined),
@@ -685,7 +687,7 @@ mod tests {
         assert_eq!(
             resolve_source(
                 &source,
-                &SourceToolSelection::Exact(vec!["missing".into()]),
+                &SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
                 &tools,
                 &ready
             ),
@@ -704,52 +706,80 @@ mod tests {
         let valid = r#"[tools]
 builtin = ["read", "grep"]
 
-[tools.sources]
-github = "all"
-"python:data-analysis" = ["run_python", "inspect_dataframe"]
+[tools.sources.github]
+exposure = "direct"
+selection = "all"
+
+[tools.sources."python:data-analysis"]
+exposure = "code_mode"
+selection = ["run_python", "inspect_dataframe"]
 "#;
         let parsed: Document = toml::from_str(valid).unwrap();
         parsed.tools.validate_spelling().unwrap();
         assert_eq!(
             parsed.tools.sources[&ToolSourceId::Mcp(McpServerId::new("github"))],
-            SourceToolSelection::All
+            SourcePolicyDocument::DIRECT_ALL
+        );
+        let python = &parsed.tools.sources[&ToolSourceId::ManagedPython("data-analysis".into())];
+        assert_eq!(python.exposure, SourceExposure::CodeMode);
+        assert_eq!(
+            python.selection,
+            SourceToolSelection::exact(vec!["run_python".into(), "inspect_dataframe".into()])
+                .unwrap()
         );
         for bad in [
             "mcp = {}",
             "python = {}",
-            "sources = {github = 'ALL'}",
-            "sources = {github = '*'}",
-            "sources = {'python:' = 'all'}",
+            "sources = {github = 'all'}",
+            "sources = {github = ['a']}",
+            "sources = {github = ['direct', 'all']}",
+            "sources = {github = {selection = 'all'}}",
+            "sources = {github = {exposure = 'direct'}}",
+            "sources = {github = {exposure = 'both', selection = 'all'}}",
+            "sources = {github = {exposure = 'direct', selection = '*'}}",
+            "sources = {github = {exposure = 'direct', selection = 'all', enabled = false}}",
+            "sources = {'python:' = {exposure = 'direct', selection = 'all'}}",
+            "sources = {github = {exposure = 'disabled', selection = ['a','a']}}",
+            "sources = {github = {exposure = 'direct', selection = ['']}}",
         ] {
             assert!(
                 toml::from_str::<ToolSelectionDocument>(bad).is_err(),
                 "{bad}"
             );
         }
-        for bad in [
-            "sources = {github = ['a','a']}",
-            "sources = {github = ['']}",
-            "builtin = ['todo']",
-            "builtin = ['read','read']",
-        ] {
+        let error = toml::from_str::<ToolSelectionDocument>(
+            "sources = {github = {exposure = 'direct', selection = []}}",
+        )
+        .unwrap_err();
+        assert!(
+            error.message().contains("use exposure = \"disabled\""),
+            "{error}"
+        );
+        for bad in ["builtin = ['todo']", "builtin = ['read','read']"] {
             let parsed: ToolSelectionDocument = toml::from_str(bad).unwrap();
             assert!(parsed.validate_spelling().is_err(), "{bad}");
         }
     }
     #[test]
     fn root_and_named_agent_documents_keep_source_all() {
-        let selection = "[tools.sources]\ngithub = 'all'\n";
+        let selection = "[tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n";
         let root: crate::local_runtime::config::CurrentRuntimeConfig = toml::from_str(
-            "[agent.model]\nmodel = 'local/test'\n[agent.tools.sources]\ngithub = 'all'\n",
+            "[agent.model]\nmodel = 'local/test'\n[agent.tools.sources.github]\nexposure = 'direct'\nselection = 'all'\n",
         )
         .unwrap();
-        let named: crate::local_runtime::config::AgentProfileDocument = toml::from_str(&format!(
-            "description = 'Review'\ninstructions = 'Review code'\n{selection}"
-        ))
+        let named: crate::local_runtime::config::NamedAgentProfileDocument = toml::from_str(
+            &format!("description = 'Review'\ninstructions = 'Review code'\n{selection}"),
+        )
         .unwrap();
         let source = ToolSourceId::Mcp(McpServerId::new("github"));
-        assert_eq!(root.agent.tools.sources[&source], SourceToolSelection::All);
-        assert_eq!(named.tools.sources[&source], SourceToolSelection::All);
+        assert_eq!(
+            root.agent.tools.sources[&source],
+            SourcePolicyDocument::DIRECT_ALL
+        );
+        assert_eq!(
+            named.tools.sources[&source],
+            SourcePolicyDocument::DIRECT_ALL
+        );
     }
 
     #[test]
@@ -793,13 +823,15 @@ github = "all"
             builtin: vec!["read".into()],
             sources: entries.into_iter().collect(),
         };
+        let exact =
+            SourcePolicyDocument::direct(SourceToolSelection::exact(vec!["x".into()]).unwrap());
         let one = make(vec![
-            (a.clone(), SourceToolSelection::All),
-            (b.clone(), SourceToolSelection::Exact(vec!["x".into()])),
+            (a.clone(), SourcePolicyDocument::DIRECT_ALL),
+            (b.clone(), exact.clone()),
         ]);
         let two = make(vec![
-            (b.clone(), SourceToolSelection::Exact(vec!["x".into()])),
-            (a.clone(), SourceToolSelection::All),
+            (b.clone(), exact),
+            (a.clone(), SourcePolicyDocument::DIRECT_ALL),
         ]);
         assert_eq!(one.selectors(), two.selectors());
         let tools = [source_definition(&a, "b"), source_definition(&a, "a")];
@@ -824,7 +856,7 @@ github = "all"
             assert_eq!(
                 resolve_source(
                     &source,
-                    &SourceToolSelection::Exact(vec!["b".into(), "a".into()]),
+                    &SourceToolSelection::exact(vec!["b".into(), "a".into()]).unwrap(),
                     &tools,
                     &ready
                 ),
@@ -857,11 +889,12 @@ github = "all"
                 let availability = [(source.clone(), CapabilitySourceState::Ready)].into();
                 for mode in [
                     SourceToolSelection::All,
-                    SourceToolSelection::Exact(vec![name.into()]),
+                    SourceToolSelection::exact(vec![name.into()]).unwrap(),
                 ] {
                     let document = ToolSelectionDocument {
                         builtin: vec![],
-                        sources: [(source.clone(), mode.clone())].into(),
+                        sources: [(source.clone(), SourcePolicyDocument::direct(mode.clone()))]
+                            .into(),
                     };
                     let authored = toml::to_string(&document).unwrap();
                     let parsed: ToolSelectionDocument = toml::from_str(&authored).unwrap();
@@ -891,7 +924,7 @@ github = "all"
                         builtin: crate::local_runtime::config::builtin_root_profile()
                             .tools
                             .builtin,
-                        sources: [(source, SourceToolSelection::All)].into(),
+                        sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
                     },
                     ..crate::local_runtime::config::builtin_root_profile()
                 },
@@ -961,10 +994,10 @@ github = "all"
                     Arc::new(Unused),
                 )])
                 .unwrap();
-                let exact = SourceToolSelection::Exact(vec![canonical.name.clone()]);
+                let exact = SourceToolSelection::exact(vec![canonical.name.clone()]).unwrap();
                 let document = ToolSelectionDocument {
                     builtin: vec![],
-                    sources: [(source.clone(), exact.clone())].into(),
+                    sources: [(source.clone(), SourcePolicyDocument::direct(exact.clone()))].into(),
                 };
                 let parsed: ToolSelectionDocument =
                     toml::from_str(&toml::to_string(&document).unwrap()).unwrap();

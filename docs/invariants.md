@@ -2737,13 +2737,11 @@ ownership commits. Global invocation policies remain global, not profile prose.
   degradation, and it happens before the child answers `Ready` — therefore
   before any durable ownership commit. The child starts with exactly the
   authority it was authorized with or it does not start.
-- **Resource authority is frozen independently of ordinary Tools.** A selected
-  resource-only source contributes its typed identity and exact binding even
-  when it contributes zero ordinary Tools. Child preparation verifies negotiated
-  Resources support on its own required runtime before composing the native
-  helpers. Missing bindings or removed support fail admission and settle all
-  prepared siblings; an `Exact` Tool selection cannot inherit resource access
-  from a parent or another selected source.
+- **The child materializes its frozen Resource grants.** An enabled `All` grant
+  carries its typed source identity and exact execution binding even when it
+  contributes zero ordinary Tools. A missing required binding fails child
+  admission and settles prepared siblings. The child's own frozen selection
+  governs access, with negotiated support checked when it invokes a helper.
 
 ### MCP cross-process identity
 
@@ -3495,20 +3493,22 @@ Discovery does not hash or watch package payloads.
   concurrently; ToolResults commit in original call order; domain owners keep
   their own barriers. All origins use the canonical Agent Loop, progress,
   cancellation, and background paths.
-- **MCP Resources have a negotiated zero-or-three Tool contract.** Only a ready
-  source with negotiated Resources support and the profile's `All` selection
-  enters that profile's resource authority. `Exact` selection, configured or
-  pending source hints, and Workflow-only demand grant none. One or more eligible
-  sources compose exactly one group of `list_mcp_resources`,
-  `list_mcp_resource_templates`, and `read_mcp_resource`; zero compose none.
-  A resource-only peer is valid without an ordinary Tools catalog. Helper names
-  are reserved native identities and cannot be supplied by a remote catalog.
-- **Resource facts and authority publish atomically with the capability
-  snapshot.** Negotiated support and exact runtime bindings follow the existing
-  catalog epoch, candidate validation, last-good and adoption boundaries. A
-  changed authorized source set is a real capability change even when helper
-  names and schemas remain identical. Resource-only authorized sources retain
-  manifest provenance; attempts keep their captured authority and runtimes.
+- **MCP Resources have a zero-or-three Tool contract.** An enabled `All`
+  selection in the frozen Agent Profile grants Resources for that source when
+  it has an admitted execution binding, including a lazy Code Mode binding.
+  One or more grants compose exactly one group of `list_mcp_resources`,
+  `list_mcp_resource_templates`, and `read_mcp_resource`. Zero grants compose
+  none. `Exact`, disabled selection, configuration hints, and Workflow-only or
+  hook-only demand confer no Resource authority. Resource-only peers can serve
+  these helpers without an ordinary Tools catalog. Helper names are reserved
+  native identities.
+- **Resource grants and bindings publish with the capability snapshot.** A
+  changed authorized source set is a capability change even when the helper
+  names and schemas stay the same. Resource-only grants contribute source
+  provenance to the manifest. Attempts retain their captured grants and runtime
+  bindings. Each Resource request checks support on its own transport before
+  dispatch. A transport without negotiated Resources yields `unsupported` for
+  that source. Negotiation leaves the frozen grant and helper set intact.
 - **Resource discovery never injects content into Context.** Capability
   preparation does not fetch resource lists or bodies. Only an explicit helper
   call reads resource data, through the ordinary Tool execution, cancellation,
@@ -3557,38 +3557,22 @@ Discovery does not hash or watch package payloads.
   a subscription, or a published tool. There is no user-facing knob for
   selecting a revision: protocol compatibility is not session product
   configuration.
-- **rustX's committed capability snapshot is the only semantic cache of MCP
-  tool availability.** Ordinary discovery follows `remote peer -> fresh protocol
-  response -> adapter translation -> prepared candidate -> invalidation-epoch
-  validation -> capability commit -> canonical tool snapshot`. The MCP SDK is
-  transport and protocol machinery inside that chain, never a second
-  capability store: rmcp 3.x caches list results per peer whenever a server
-  supplies a positive SEP-2549 `ttlMs`, and by default serves an expired
-  entry when a re-fetch fails, and either behavior would decide what a
-  `tools/list` refresh returns. rustX therefore disables the SDK response
-  cache outright — not merely its stale-on-error mode — at the single
-  connection-construction seam every generation is born from
-  (`start_client_service`), on the running peer before any semantic request
-  crosses it. Every connection generation inherits the policy by
-  construction, replacement generations from bounded reconnection included;
-  there is no rustX configuration switch, feature flag, or compatibility mode
-  that re-enables it, and no `tools/list` call site clears or reconfigures an
-  SDK response cache. A positive `ttlMs` therefore never suppresses the next
-  refresh's request, and a failed refresh is always observed as the failure
-  it is — which is precisely the fact the capability plane needs to retain
-  the exact old configuration generation, including source bindings, policies
-  and successfully validated empty catalogs.
-- **Initial MCP declarations require live readiness.** Only the finite selected
-  Root/enabled-Workflow source-demand closure starts preparation, with the shared
-  four-source concurrency bound. Every successful source has negotiated the
-  protocol, discovered every tool page, passed canonical registration validation
-  and retained a stable invalidation epoch. A fresh Conversation owns its own
-  connections. There is no process-wide catalog-hint cache, speculative tool
-  advertisement, or cached Connecting state. A valid empty catalog is successful.
-  Pending discovery is never evidence that an exact selected name is absent;
-  live-confirmed absence and duplicate identities retain ordinary validation.
-  Optional Root terminal failures preserve healthy siblings and native tools;
-  affected Workflows are disabled with diagnostics; frozen child contracts remain strict.
+- **MCP discovery publishes immutable directory snapshots.** Only a complete
+  observation can be published to the process-wide catalog store. An explicit
+  refresh revokes the old shared snapshot when the refresh starts. Already
+  bound execution scopes keep their frozen declarations and validate each
+  business invocation against the current Session transport. rustX disables
+  the SDK response cache in `start_client_service` for every connection
+  generation, so a remote `ttlMs` does not suppress an explicit refresh.
+- **Direct admission requires complete declarations.** A qualified catalog
+  hit supplies declarations without opening a Session connection. A miss
+  requires complete discovery. Discovery failure or timeout rejects Direct All
+  and Exact before the first model request. Direct Exact also requires every
+  selected name from the configured source. A failed refresh leaves the active
+  generation authoritative. Named Agents enforce the same declaration requirement
+  at child admission. Code Mode Exact checks every selected name when the source
+  first binds. Workflow Tool nodes and MCP hooks retain their own live preparation
+  requirements.
 - **One initial batch has one submission-triggered budget.** Mere preparation,
   Session creation and client attachment do not start an owner-level elapsed-time timer.
   Native captures the first submission intent's monotonic receipt before any
@@ -3648,9 +3632,11 @@ Discovery does not hash or watch package payloads.
   release removes a weak index bounded by existing request owners. There is no
   independent draft/Session lease or physical resource in that bridge. An
   unpolled or dropped RPC waiter cannot postpone the accepted clock or abandon
-  its native registration job.
-- **Timeout is terminal initialization intent, not physical settlement.** An
-  expired or cancelled initializer cannot publish Ready later. It drives owned
+  its native registration job. A receipt tied to a retained initialization
+  failure acknowledges the accepted intent even if metadata resolution finishes
+  after refusal.
+- **Source preparation expires before physical settlement.** An expired or
+  cancelled source cannot publish Ready later. The preparation owner drives its
   stdio processes and HTTP requests through existing retirement/settlement, keeps
   occupied preparation permits and resource counts until settlement is proved,
   and retains honest diagnostics when that proof fails. Dropping a waiter never
@@ -7886,9 +7872,9 @@ Discovery, identity, selection, finite demand, credential resolution,
 materialization and exact model exposure are distinct stages. Unselected sources
 perform no connection or preparation. Invalid unused resources yield bounded
 ordered diagnostics. A selected invalid resource definition fails its typed
-admission; lower resources never restore it. Initial credential or connection
-failure of an optional Root MCP source reports Unavailable while the core runtime
-starts. Required Workflow and child source contracts remain strict.
+admission. Credential, connection, or catalog failure for a Direct selection
+rejects the candidate before model dispatch. Optional source failures remain
+per-source availability facts consumed by their admission owners.
 See [configuration](configuration.md).
 
 
@@ -7908,9 +7894,10 @@ never the internal frozen workset. See [Session deletion lifecycle](session-dele
 
 ### Agent and source identity domains
 
-MCP and Managed Python selections use typed `ToolSourceId` and all/exact/empty
-semantics per source. Whole resources shadow by identity. Root Tool policy is not
-child authority; independent named profiles freeze at child admission.
+MCP and Managed Python policies use typed `ToolSourceId`, explicit exposure and
+All or nonempty Exact selection. Whole policies and whole resources shadow by
+identity. Independent Named Agent profiles and bindings freeze at instance
+admission, and first-bound Code Mode catalogs persist across activations.
 
 
 ## Native Trace semantic cut and history continuity (#306)
@@ -8342,73 +8329,37 @@ confirmed `CallStarted`, without waiting for inference or retirement.
   The outer Workflow Tool publishes its ordinary single canonical ToolResult.
 
 
-## Selected-Workspace draft MCP ownership (Issue #504)
+## First-Send creation and MCP ownership
 
-- Before the first Send, one native connection owns at most one transferable
-  unsent draft. Selection starts only its effective configured Root/enabled-Workflow
-  MCP demand. No Session/catalog row, canonical input, upload receipt, provider
-  request, Agent execution, or Python build is created.
-- A scope supervisor coalesces replacement intent. Superseded pending and ready
-  resources are cancelled and physically settled before unsent replacement work
-  starts. Global source reservations include live ready and retiring generations;
-  unknown settlement retains capacity and truthful failure evidence.
-- Preparation has no owner elapsed-time deadline while the draft remains owned.
-  Synchronous native receipt of actual `thread/start.submission` captures the
-  original monotonic Send timestamp, before any configuration, capacity or
-  MCP-dependent wait. One effective positive `mcp_startup_policy.wait_timeout_ms`
-  (default 15000, CFG3 whole-object precedence) covers the complete initial batch.
-  Handoff, fallback, waiters and reconnection cannot restart or extend it.
-- Sealing a submission reservation, committing durable creation, validating and
-  transferring resources, attaching, committing a capability candidate and
-  accepting input are distinct boundaries. Unknown creation or first-message
-  outcomes are never replayed. Creation acknowledgements survive later failures.
-- Submitted loading ownership and creation capacity conversion register under the
-  catalog publication lock before list/attach visibility. Creation never overwrites
-  another runtime owner or deletion fence. Terminal initialization failure remains
-  a retained result until explicit recovery; automatic attach cannot retry it with
-  an unarmed or renewed clock. Proven WriterAbsent failure receipts consume no
-  physical residency slot or per-Session node claim. They are held separately from
-  the Loading/Loaded/Unloading registry, keyed by exact Conversation. A cold branch
-  may load its selected node; default retry resolves the current catalog node
-  rather than a previous failed node's claim. An explicit selector recovers that
-  exact node without publishing catalog focus. Every failed-to-Loading recovery reserves capacity under
-  the same registry lock; loading, loaded and unproven retirement owners stay counted.
-  A WriterAbsent failure receipt permits cold committed history and trace-detail
-  reads without clearing its error, loading a runtime or replaying input. Loading,
-  unloading and invalid live read cuts retain their existing fences.
-- Actual admitted Workspace identity and selected effective bindings, including
-  captured credentials, are compared after capacity queueing and after readiness
-  waiting, immediately before transfer. Model-only changes that
-  preserve those inputs reuse the physical work. Mismatches settle and use normal
-  initialization under the original clock without importing pending authoring.
-- Cancellation, scope close and one-shot validated transfer serialize under the
-  same scope mutex. Cancel wins: resources cannot be consumed. Transfer wins:
-  stale draft cancellation or disposal cannot reach Conversation-owned resources.
-  A still-pending discovery keeps its already-armed deadline after transfer.
-- Transfer carries physical connection/discovery ownership, invalidation epochs,
-  lifecycle counts and retirement obligations. It grants no execution authority.
-  Existing complete candidate validation and commit retain their exact meaning;
-  optional Root outcomes are isolated, affected Workflows are disabled with diagnostics,
-  and frozen child contracts remain strict.
-- Dropping an RPC waiter is not settlement. Native creation/loading jobs and
-  physical preparation tasks retain their owners. Source reservation release
-  requires either a validated ownership transfer or proven physical settlement.
-  App Server drain joins ephemeral preparation and resident runtime settlement.
-  Repeated close or Drop after settlement cannot restart supervision or invalidate
-  the server's proven drain completion.
-- Web application-lifetime intent follows XState draft navigation and fresh
-  Product Host authorization. Component remounts do not supervise resources.
-  The exact first-submission Session/binding remains owned through creation ACK,
-  Settings and same-Session selection while validated transfer is pending.
-  Workspace changes retain text, ordered File objects and valid model intent;
-  unresolved first-submission ownership cannot silently retarget them. Definite
-  rejection or explicit discard without a known Session releases the seal for a
-  new native generation. Discard for a known Session only retires its preparation.
-  If Settings retired route publication before creation ACK, admitted input permits
-  a later New Conversation. The next draft after admission or known-Session discard
-  always gets a fresh binding through both draft and Workspace-picker entry points.
-  Background
-  preparation introduces no visible label, banner, spinner, notice or timer.
+- Workspace selection and passive catalog browsing read configuration. Explicit
+  discovery and connection probes use management observation. Automatic MCP
+  discovery starts under the admitted Session, with resources owned by its
+  Conversation coordinator.
+- Synchronous `thread/start` admission with `submission: true` captures the
+  original monotonic Send receipt before configuration, capacity or runtime
+  loading. One positive `mcp_startup_policy.wait_timeout_ms` (default 15,000 ms,
+  CFG3 whole-object precedence) covers initial preparation. Later waiters and
+  reconnects share that deadline.
+- Creation capacity converts into one Loading owner under the catalog publication
+  lock before list/attach visibility. Durable creation acknowledgement, candidate
+  commit, attachment and input acceptance are separate boundaries. An ACK
+  remains authoritative through later failures. Unknown creation and input
+  outcomes remain sealed across reconnect.
+- Terminal initialization failure stays observable until explicit recovery.
+  A proven WriterAbsent result releases physical residency and the Session's
+  node claim. A cold branch can load its selected node. Default retry resolves
+  the current catalog node, and an explicit retry targets the supplied node
+  without changing catalog focus. Recovery reserves capacity under the registry
+  lock. Committed history and trace detail remain readable while the failure is
+  retained, subject to the existing fences on Loading, Unloading and live cuts.
+- Dropping a reply waiter leaves native creation and loading under their owners.
+  Cancellation or expiry fences candidate publication. Physical preparation
+  holds its admission through settlement, and App Server drain joins residency.
+- Web authorizes the exact Workspace through Product Host before dispatch. The
+  first-submission owner retains the submitted Session, text, files and model
+  intent through ACK, navigation and attachment. A subsequent editable draft
+  receives a fresh binding after admission or when the user discards retained
+  input for a known Session.
 
 
 ## Workflow file and authoring invariants (Issue #510)

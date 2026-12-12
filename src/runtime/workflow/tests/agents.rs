@@ -395,6 +395,7 @@ fn agent_entry_resource_permissions_inherit_named_profile_when_node_omits() {
     assert_eq!(compiled.resource_permissions, None);
     let context = context.with_test_workflow(&program);
     let admitted = context
+        .agent
         .resources()
         .workflows()
         .executable(program.id())

@@ -2843,7 +2843,7 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     let mut activation = rustx::capabilities::AgentActivation::default();
     activation.profile.tools.sources.insert(
         source,
-        rustx::capabilities::selection::SourceToolSelection::All,
+        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
     );
     let env = tempfile::tempdir().unwrap();
     let coordinator = rustx::capabilities::CapabilityCoordinator::new(

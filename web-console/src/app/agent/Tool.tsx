@@ -1,6 +1,6 @@
 import { useToolInspection } from './tool-inspection';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v88';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v89';
 import { useToolInput } from './tool-source';
 import { readImageName, toolCard } from '../../bindings/tools';
 import { askUserRecord, askUserRow } from '../../bindings/ask-user';
@@ -16,17 +16,37 @@ import { FileLinks } from '../../presentation/markdown/FileLinks';
 import { ToolArtifacts } from '../components/Artifact';
 import { DomainActivity, domainActivity } from './DomainActivity';
 import { GoalActivity, goalActivityLabel } from './GoalActivity';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type ContextType } from 'react';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
+import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
+import { CodeModeTool } from './CodeModeTool';
+export type ToolDisclosureChoice = 'open' | 'closed' | 'automatic';
+
 /** One conversation presentation owns disclosure across process-group reparenting. */
-export const ToolDisclosureContext = createContext<{ scope: string; open: (key: string) => boolean; toggle: (key: string) => void } | undefined>(undefined);
+export const ToolDisclosureContext = createContext<{
+  scope: string;
+  choice: (key: string) => ToolDisclosureChoice | undefined;
+  toggle: (key: string) => void;
+  openOnFailure: (key: string) => void;
+} | undefined>(undefined);
 export function Tool({ tool: original, messageId }: { tool: ForegroundToolExecution; messageId?: string }) {
-  const panels = useQuestionPanels(), agent = useContext(AgentConversationContext);
   const disclosure = useContext(ToolDisclosureContext), locator = original.occurrence.locator;
   const message = messageId ?? original.message_id ?? (locator.type === 'by_message_id' ? locator.message_id : undefined);
   const key = JSON.stringify([disclosure?.scope, message === undefined ? ['locator', canonicalLocatorKey(locator)] : ['message', message], original.block_index]);
-  const open = disclosure?.open(key) ?? false;
-  const input = useToolInput(original, open), tool = input.tool;
+  const choice = disclosure?.choice(key);
+  if (original.tool_id === CODE_MODE_TOOL_ID) return <CodeModeTool tool={original}
+    disclosure={disclosure && { choice, toggle: () => disclosure.toggle(key), openOnFailure: () => disclosure.openOnFailure(key) }}/>;
+  return <OtherTool original={original} open={choice === 'open'} disclosure={disclosure} disclosureKey={key}/>;
+}
+
+function OtherTool({ original, open, disclosure, disclosureKey: key }: {
+  original: ForegroundToolExecution;
+  open: boolean;
+  disclosure: ContextType<typeof ToolDisclosureContext>;
+  disclosureKey: string;
+}) {
+  const panels = useQuestionPanels(), agent = useContext(AgentConversationContext);
+  const input = useToolInput(original, { initiallyExpanded: open }), tool = input.tool;
   const tx = useTranslation(), inspect = useToolInspection(tool), openFile = useContext(FileLinks);
   if (domainActivity(tool)) return <DomainActivity tool={tool}/>;
   const question = tool.tool_id === 'tool-ask-user' ? askUserRow(tool) : undefined;

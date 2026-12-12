@@ -115,9 +115,7 @@ impl Family<'_> {
             | Method::ServerInfo { .. }
             | Method::ServerDiagnostics { .. }
             | Method::AgentObserveCancel { .. }
-            | Method::DeliveryCancel { .. }
-            | Method::McpDraftPrepare { .. }
-            | Method::McpDraftCancel { .. } => Family::Connection,
+            | Method::DeliveryCancel { .. } => Family::Connection,
             Method::AuxiliaryClassify { .. }
             | Method::AuxiliaryBtw { .. }
             | Method::AuxiliaryStatus { .. }

@@ -15,6 +15,7 @@
 
 pub mod artifacts;
 pub mod background;
+pub(crate) mod code_mode;
 pub use rustx_types::tools::deadline;
 pub mod environment;
 #[cfg(test)]

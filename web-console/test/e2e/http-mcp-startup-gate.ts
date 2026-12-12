@@ -40,7 +40,7 @@ export async function startHttpMcpPeer(
   let calls = 0, probes = 0, completedLists = 0;
   const sessions = new Map<string, Session>();
   const events: { kind: string; at: number }[] = [];
-  let current: (() => void) | undefined;
+  let current: ((outcome?: { error: string }) => void) | undefined;
   let entered!: () => void, failed!: (error: unknown) => void;
   const reached = new Promise<void>((resolve, reject) => { entered = resolve; failed = reject; });
   void reached.catch(() => {});
@@ -114,8 +114,14 @@ export async function startHttpMcpPeer(
         if (!response.writableEnded) observed('A');
         if (session.deleted && session.held.size === 0) session.complete();
       });
-      current = () => {
+      current = outcome => {
         if (response.destroyed || response.writableEnded) throw new Error('MCP discovery POST is closed');
+        if (outcome) {
+          response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: message.id, error: { code: -32603, message: outcome.error },
+          }));
+          return;
+        }
         reply({ tools: [{ name: toolName, description: 'Echo from the prepared source',
           inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] } }] });
         completedLists++;
@@ -123,6 +129,7 @@ export async function startHttpMcpPeer(
       };
       entered();
     } else if (message.method === 'tools/call') {
+      observed('C');
       reply({ content: [{ type: 'text', text: 'prepared echo' }] });
     } else if (message.method === 'ping') {
       reply({});
@@ -175,22 +182,22 @@ export async function startHttpMcpPeer(
         throw new Error(`HTTP MCP session did not settle: ${events.map(event => event.kind).join(', ')}`, { cause: error });
       }
     },
-    release() {
+    release(outcome?: { error: string }) {
       const release = current;
       if (!release) throw new Error('MCP discovery has not entered');
       current = undefined;
-      release();
+      release(outcome);
     },
   };
 }
 
-/** Workspace drafts have no Session Client. Their live peer is Server-side HTTP. */
+/** A Workspace-authored HTTP source with a gate on catalog discovery. */
 export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal, toolName = 'startup_echo') {
   const peer = await startHttpMcpPeer(signal, undefined, toolName);
   try {
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nbuiltin = []\n[agent.tools.sources]\nstartup = [${JSON.stringify(toolName)}]\n`);
+    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = [${JSON.stringify(toolName)}]\n`);
     return peer;
   } catch (error) {
     await peer.close(error);

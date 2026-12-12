@@ -381,6 +381,7 @@ pub(crate) async fn catalog_credentials() {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     };
+    use serde_json::json;
     use std::fmt::Write as _;
     let service = StreamableHttpService::<
         fixture::credential_echo::CredentialEcho,
@@ -452,7 +453,7 @@ pub(crate) async fn catalog_credentials() {
                     transport
                 } else {
                     let args = fixture::fixture_spawn_args(
-                        "boundary_suites::app_server_environment::mcp_catalog_redacts_literal_and_reference_http_and_stdio_credentials",
+                        "boundary_suites::app_server_environment::mcp_catalog_preserves_tool_contracts_and_redacts_resource_credentials",
                     );
                     let env = if reference {
                         format!(
@@ -523,29 +524,69 @@ pub(crate) async fn catalog_credentials() {
                     let page = result.page.expect("real peer catalog");
                     assert_eq!(page.kind, kind, "native catalog kind is not peer text");
                     assert!(page.capabilities.tools && page.capabilities.resources);
-                    let projected = serde_json::to_string(&page).unwrap();
-                    assert!(
-                        !projected.contains(secret),
-                        "credential escaped http={http}, reference={reference}, kind={kind:?}"
-                    );
-                    assert!(
-                        projected.contains("<redacted>"),
-                        "peer must actually echo the received credential"
-                    );
-                    if kind == CatalogKind::Tools && *option != Some("e") {
-                        let properties = page.tools[0].input_schema.get("properties").unwrap();
-                        assert!(
-                            properties.get("<redacted>").is_some(),
-                            "nested schema keys must be redacted"
+                    if kind == CatalogKind::Tools {
+                        let name = format!("credential-echo-{secret}");
+                        let description = format!("echo {authorization}; bearer {secret}");
+                        let input = json!({
+                            "type": "object",
+                            "properties": {
+                                (authorization.clone()): {"type": "string", "const": authorization},
+                                (format!("bearer-{secret}")): {"type": "string", "const": secret}
+                            }
+                        });
+                        let output = json!({
+                            "type": "object",
+                            "description": format!("echo {authorization}"),
+                            "properties": {"token": {"type": "string", "const": secret}},
+                            "required": ["token"],
+                            "additionalProperties": false
+                        });
+                        assert_eq!(page.tools.len(), 1);
+                        let tool = &page.tools[0];
+                        assert_eq!(tool.name, name);
+                        assert_eq!(tool.description, description);
+                        assert_eq!(tool.input_schema, input);
+                        assert_eq!(tool.output_schema.as_ref(), Some(&output));
+
+                        let response = call(
+                            &connection,
+                            2,
+                            Method::WorkflowToolCatalog {
+                                execution_session: (!http).then(|| fixture.sessions[0].id.clone()),
+                                target: SourceTarget::User,
+                                source: Some("echo".into()),
+                                cursor: None,
+                                refresh: false,
+                                expected_scope: None,
+                            },
+                        )
+                        .await;
+                        let MethodResult::WorkflowToolCatalog { catalog } = response else {
+                            panic!("shared catalog response")
+                        };
+                        let source = &catalog.sources[0];
+                        assert_eq!(
+                            source.state,
+                            crate::local_runtime::workflow_tools::WorkflowToolSourceState::Listed,
                         );
-                        for index in 0..2 {
-                            assert!(
-                                properties["<redacted>"]["properties"]["nested"]["enum"][index]
-                                    .as_str()
-                                    .unwrap()
-                                    .contains("<redacted>")
-                            );
-                        }
+                        assert_eq!(source.tools.len(), 1);
+                        let choice = &source.tools[0];
+                        assert_eq!(choice.name, name);
+                        assert_eq!(choice.description, description);
+                        assert_eq!(*choice.input_schema, input);
+                        assert_eq!(
+                            choice.result,
+                            crate::runtime::workflow::tool::WorkflowToolResult::Json {
+                                schema: output
+                            },
+                        );
+                    } else {
+                        let projected = serde_json::to_string(&page).unwrap();
+                        assert!(
+                            !projected.contains(secret),
+                            "credential escaped http={http}, reference={reference}, kind={kind:?}"
+                        );
+                        assert!(projected.contains("<redacted>"));
                     }
                 }
                 assert_eq!(fixture.manager.diagnostics().loaded, 0);

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, PlusIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
-import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v88';
+import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

@@ -5,7 +5,7 @@ import { GeneralPage } from '../src/app/settings/general/GeneralPage';
 import { renderEditor, chooseOption } from './settings-harness';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { snapshot } from './fixture';
-import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v88';
+import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v89';
 
 afterEach(() => { cleanup(); conversationPreferences().update({fontSize:14, transcriptMode:'detailed', collapseTiming:'completion', foldedReplies:'all', performanceUsage:'detailed', codingView:true}); });
 it('validates stored preferences and applies settings even when browser storage fails', () => {

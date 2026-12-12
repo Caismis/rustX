@@ -40,6 +40,10 @@ pub fn classify_tool_kind(
         ToolOrigin::Builtin => {}
     }
 
+    if crate::tools::code_mode::is_wrapper_id(tool_id) && tool_name == crate::tools::code_mode::NAME
+    {
+        return (BuiltinToolKind::ProgrammaticOrchestration, None);
+    }
     match tool_name {
         "read" | "read_image" | "glob" | "grep" => (BuiltinToolKind::NativeRead, None),
         "write" | "edit" => {

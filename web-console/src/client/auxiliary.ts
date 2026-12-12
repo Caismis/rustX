@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { randomUuid } from '../../../protocol/app-server/random';
-import type { AttachmentTarget, AuxiliarySegment, AuxiliarySubmissionReceipt, AuxiliaryResult } from '../../../protocol/app-server/v88';
+import type { AttachmentTarget, AuxiliarySegment, AuxiliarySubmissionReceipt, AuxiliaryResult } from '../../../protocol/app-server/v89';
 import type { AppServerClient } from './app-server';
 import { isOutcomeUncertain, RpcFailure } from './errors';
 function diagnostic(error: unknown): string {

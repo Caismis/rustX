@@ -28,7 +28,7 @@ pub fn interaction_request_header(
                 rustx_types::tools::types::ToolInvocationId::Workflow { node, .. } => {
                     Some(node.as_ref())
                 }
-                rustx_types::tools::types::ToolInvocationId::Agent { .. } => None,
+                _ => None,
             },
             vec![
                 "request".into(),
@@ -43,7 +43,7 @@ pub fn interaction_request_header(
                 rustx_types::tools::types::ToolInvocationId::Workflow { node, .. } => {
                     Some(node.as_ref())
                 }
-                rustx_types::tools::types::ToolInvocationId::Agent { .. } => None,
+                _ => None,
             },
             vec![
                 "request".into(),

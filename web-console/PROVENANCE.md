@@ -5406,7 +5406,10 @@ prewarming and one-shot handoff belong separately to Issue #504.
 
 ## Silent selected-Workspace MCP preparation (Issue #504)
 
-`src/app/new-conversation/preparation.ts` is original rustX application ownership
+This section records the original implementation. Current first-Send ownership
+is defined in the App Server protocol. [Submitted Session creation](../docs/app-server-protocol.md#submitted-session-creation)
+
+`src/app/new-conversation/preparation.ts` was original rustX application ownership
 code. It follows the existing XState navigation and application-lifetime
 first-submission patterns. The selected draft starts native MCP work through fresh
 Product Host authorization; React mount/unmount does not own native resources.

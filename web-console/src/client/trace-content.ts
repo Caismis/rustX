@@ -1,5 +1,5 @@
 import { modelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v88';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v89';
 import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
@@ -153,8 +153,10 @@ export async function readRequestField(reader: TraceFieldReader, cut: Checkpoint
 }
 /** These native contracts match runtime_client/trace/tool.rs, never a name or file extension. */
 export function traceProgram(toolId: string | null | undefined, args: unknown): TraceToolSource | undefined {
-  const field = toolId === 'tool-bash' ? 'command' : toolId === 'tool-write' ? 'content' : undefined;
+  const field = toolId === 'tool-bash' ? 'command' : toolId === 'tool-write' ? 'content' : toolId === 'tool-code_mode' ? 'code' : undefined;
   if (!field) return;
-  const body = modelToolCall(args)?.arguments[field];
-  return typeof body === 'string' ? { field, text: text(body), language: toolId === 'tool-bash' ? 'shell' : undefined } : undefined;
+  const body = toolId === 'tool-code_mode' && typeof args === 'object' && args !== null && 'code' in args
+    ? args.code : modelToolCall(args)?.arguments[field];
+  const language = toolId === 'tool-bash' ? 'shell' : toolId === 'tool-code_mode' ? 'javascript' : undefined;
+  return typeof body === 'string' ? { field, text: text(body), language } : undefined;
 }

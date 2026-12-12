@@ -267,7 +267,7 @@ fn workflow_test_plane_with_store(
 #[cfg(unix)]
 fn workflow_test_context(
     plane: &WorkflowTestPlane,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     workflow_test_context_for_generation(
         plane,
         1,
@@ -286,7 +286,7 @@ fn workflow_test_context_for_generation(
     workflow_catalog: WorkflowCatalog,
     approval_mode: ApprovalMode,
     reviewer_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     let model_catalog = ModelCatalog::from_toml_slice(WORKFLOW_TEST_MODELS.as_bytes())
         .expect("workflow test model catalog");
     let models = ModelBindingRegistry::new(
@@ -338,35 +338,32 @@ fn workflow_test_context_for_generation(
         .with_subagent_catalog(catalog)
         .with_workflow_catalog(workflow_catalog),
     );
-    let mut context = crate::runtime::subagent::NativeExecutionContext::test_context(
+    let agent = crate::runtime::subagent::NativeExecutionContext::test_context(
         crate::runtime::identity::AttemptId::new("workflow-test-attempt"),
         resources,
         SessionModelConfig::of(model),
         models,
         approval_mode,
     );
-    let attempt_id = context.attempt_id().expect("workflow test attempt").clone();
-    context.native = Some(std::sync::Arc::new(
-        crate::tools::invocation::NativeInvocationServices {
-            task: None,
-            lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(approval_mode),
-            runtime: crate::tools::runtime::ConversationToolRuntime::new(
-                plane.conversation_id.clone(),
-                plane.dir.path().join("workspace"),
-                plane.dir.path().join("artifacts"),
-            )
-            .expect("workflow test tool runtime"),
-            clock: std::sync::Arc::new(crate::runtime::ManualMonotonicClock::new()),
-            leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
-                attempt_id,
-                turn: 1,
-            },
-            scheduling: std::sync::Arc::new(tokio::sync::RwLock::new(())),
-            descendants: crate::tools::invocation::NativeChildScope::default(),
+    let attempt_id = agent.attempt_id().expect("workflow test attempt").clone();
+    let services = std::sync::Arc::new(crate::tools::invocation::NativeInvocationServices {
+        task: None,
+        lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(approval_mode),
+        runtime: crate::tools::runtime::ConversationToolRuntime::new(
+            plane.conversation_id.clone(),
+            plane.dir.path().join("workspace"),
+            plane.dir.path().join("artifacts"),
+        )
+        .expect("workflow test tool runtime"),
+        clock: std::sync::Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            attempt_id,
+            turn: 1,
         },
-    ));
-    context
+        descendants: crate::tools::invocation::NativeChildScope::default(),
+    });
+    crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
 #[cfg(unix)]
@@ -1042,9 +1039,10 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
         ApprovalMode::FullAccess,
         None,
     );
-    assert_eq!(old_context.resources().revision().get(), 1);
+    assert_eq!(old_context.agent.resources().revision().get(), 1);
     assert_eq!(
         old_context
+            .agent
             .resources()
             .workflows()
             .get(old_program.id())
@@ -1053,7 +1051,7 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
         "old generation"
     );
 
-    let old_policy = old_context.execution_policy();
+    let old_policy = old_context.agent.execution_policy();
     let mut future = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
         b"[agent.model]\nmodel = \"local/model\"\n",
     )
@@ -1108,9 +1106,10 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
         None,
     )
     .with_test_policy(new_policy);
-    assert_eq!(new_context.resources().revision().get(), 2);
+    assert_eq!(new_context.agent.resources().revision().get(), 2);
     assert_eq!(
         new_context
+            .agent
             .resources()
             .workflows()
             .get(new_program.id())

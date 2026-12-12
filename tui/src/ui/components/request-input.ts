@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { matchesKey, SelectList, type Focusable } from '@earendil-works/pi-tui';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity.ts';
 import { requestInputMessage } from '../../../../protocol/app-server/request-input.ts';
-import type { CheckpointPageItem, TraceRequestMessage } from '../../../../protocol/app-server/v88.ts';
+import type { CheckpointPageItem, TraceRequestMessage } from '../../../../protocol/app-server/v89.ts';
 import type { FrozenInputReader, InputSelection } from '../../app-server/request-input.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
 import { compactDiagnostic } from '../../diagnostic-text.ts';

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { PluginInventoryPage, PluginRef, SessionPluginOverride } from '../../protocol/app-server/v88';
+import type { PluginInventoryPage, PluginRef, SessionPluginOverride } from '../../protocol/app-server/v89';
 import { SessionPlugins } from '../src/app/resources/plugins/SessionPlugins';
 import { cfg3Client, cfg3Session } from './cfg3-fixture';
 

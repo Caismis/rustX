@@ -1,7 +1,7 @@
 //! Live catalog validation belongs to one stable, conversation-owned connection.
 
 use super::{McpConnection, McpConnectionGeneration};
-use crate::tools::mcp::declaration_cache;
+use crate::tools::mcp::catalog_store::{CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpError};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ pub(super) struct ConnectionCatalog {
 struct CatalogOutcome {
     generation: u64,
     epoch: u64,
-    tools: Result<McpDiscoveryOutcome, String>,
+    tools: Result<Arc<McpDiscoveryOutcome>, String>,
 }
 
 /// One full catalog and the exact transport authority that produced it.
@@ -31,7 +31,7 @@ struct CatalogOutcome {
 pub(super) struct DiscoveredCatalog {
     transport: Arc<McpConnectionGeneration>,
     epoch: u64,
-    tools: McpDiscoveryOutcome,
+    tools: Arc<McpDiscoveryOutcome>,
 }
 
 impl McpConnection {
@@ -41,7 +41,9 @@ impl McpConnection {
             .map_or(0, |authority| authority.invalidation.epoch(&self.server_id))
     }
     /// A completed live observation, fenced by the current invalidation epoch.
-    pub(crate) fn catalog_snapshot(&self) -> Option<(u64, Result<McpDiscoveryOutcome, String>)> {
+    pub(crate) fn catalog_snapshot(
+        &self,
+    ) -> Option<(u64, Result<Arc<McpDiscoveryOutcome>, String>)> {
         let completed = self.catalog.completed.lock().expect("MCP catalog lock");
         let outcome = completed.as_ref()?;
         let current_epoch = self.catalog_epoch();
@@ -63,7 +65,16 @@ impl McpConnection {
     pub(crate) async fn discover_catalog(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
         self.discover_catalog_owned(None)
             .await
-            .map(|catalog| catalog.tools.tools)
+            .map(|catalog| catalog.tools.tools.clone())
+    }
+
+    pub(crate) async fn discover_programmatic(
+        &self,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
+        self.discover_owned(Some(cancellation), true)
+            .await
+            .map(|catalog| catalog.tools)
     }
 
     /// Initial preparation already owns an acquired transport. Discovery may
@@ -72,7 +83,7 @@ impl McpConnection {
     pub(crate) async fn discover_acquired_catalog(
         &self,
         transport: Arc<McpConnectionGeneration>,
-    ) -> Result<McpDiscoveryOutcome, McpError> {
+    ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
         #[cfg(test)]
         {
             let pause = self.catalog.acquired_discovery_pause.lock().unwrap().take();
@@ -81,7 +92,7 @@ impl McpConnection {
             }
         }
         let _discovery = self.catalog.discovery.lock().await;
-        self.discover_transport_catalog(transport, None)
+        self.discover_transport_catalog(transport, None, false)
             .await
             .map(|catalog| catalog.tools)
     }
@@ -105,6 +116,14 @@ impl McpConnection {
     pub(super) async fn discover_catalog_owned(
         &self,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+    ) -> Result<DiscoveredCatalog, McpError> {
+        self.discover_owned(context, false).await
+    }
+
+    async fn discover_owned(
+        &self,
+        context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+        retry_incomplete: bool,
     ) -> Result<DiscoveredCatalog, McpError> {
         let _discovery = match context {
             Some(context) => tokio::select! {
@@ -133,7 +152,8 @@ impl McpConnection {
                 return Err(error);
             }
         };
-        self.discover_transport_catalog(transport, context).await
+        self.discover_transport_catalog(transport, context, retry_incomplete)
+            .await
     }
 
     /// Called with the connection's discovery guard held. This phase cannot
@@ -143,6 +163,7 @@ impl McpConnection {
         &self,
         transport: Arc<McpConnectionGeneration>,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+        retry_incomplete: bool,
     ) -> Result<DiscoveredCatalog, McpError> {
         if let Some(reason) = transport.runtime().reject_unusable_transport().await {
             return Err(McpError::Discovery(format!(
@@ -157,7 +178,9 @@ impl McpConnection {
             .expect("MCP catalog lock")
             .as_ref()
             .filter(|outcome| {
-                outcome.generation == transport.generation() && outcome.epoch == epoch
+                outcome.generation == transport.generation()
+                    && outcome.epoch == epoch
+                    && (!retry_incomplete || outcome.tools.is_ok())
             })
             .map(|outcome| outcome.tools.clone())
         {
@@ -169,14 +192,13 @@ impl McpConnection {
                 })
                 .map_err(McpError::Discovery);
         }
-        let observation = self
-            .declaration_key
-            .get()
-            .map(|key| (*key, declaration_cache::begin(*key)));
+        let observation = context
+            .and(self.catalog_publication.get())
+            .and_then(CatalogPublication::begin);
         let result = self.fetch_catalog(&transport, context).await;
         let unavailable = transport.runtime().reject_unusable_transport().await;
         let result = result.and_then(|tools| {
-            Self::validate_catalog(&tools.tools, self.plugin_origin())?;
+            Self::validate_catalog(&tools.tools)?;
             if let Some(reason) = unavailable {
                 return Err(McpError::Discovery(format!(
                     "MCP transport became unavailable during catalog discovery: {reason}"
@@ -188,21 +210,12 @@ impl McpConnection {
                     "MCP tool catalog changed during discovery".into(),
                 ));
             }
-            Ok(tools)
+            Ok(Arc::new(tools))
         });
-        // Only the newest validation may publish, and a notification clears
-        // its in-flight stamp as well as any previously cached declaration.
-        if let Some((key, stamp)) = observation
-            && !context.is_some_and(|context| context.cancellation().is_cancelled())
-        {
-            declaration_cache::complete(
-                key,
-                stamp,
-                result
-                    .as_ref()
-                    .ok()
-                    .map(|catalog| (catalog, &transport.runtime().credentials)),
-            );
+        if let (Some(ticket), Ok(catalog)) = (observation, &result) {
+            ticket.publish(McpCatalogSnapshot::new(catalog.clone()), || {
+                context.is_some_and(|context| context.cancellation().is_cancelled())
+            });
         }
         // One invocation's cancellation is not a terminal directory outcome
         // for other callers. Server outcomes remain authoritative for this
@@ -247,23 +260,13 @@ impl McpConnection {
         }?;
         Ok(McpDiscoveryOutcome {
             capabilities: transport.runtime().negotiated_capabilities(),
+            server: transport.runtime().server_display.clone(),
             tools,
         })
     }
 
-    /// Whether this connection serves a plugin-generated registration.
-    ///
-    /// A plugin server is validated against the raw names the peer publishes;
-    /// the model-facing reserved-name rule applies to the exposed alias, which
-    /// is allocated separately and never to the raw routing name.
-    fn plugin_origin(&self) -> bool {
-        self.reconnect
-            .as_ref()
-            .is_some_and(|authority| authority.binding.plugin.is_some())
-    }
-
-    fn validate_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> Result<(), McpError> {
-        if !valid_catalog(tools, plugin) {
+    fn validate_catalog(tools: &[CanonicalMcpTool]) -> Result<(), McpError> {
+        if !valid_catalog(tools) {
             return Err(McpError::Discovery(
                 "invalid or duplicate MCP catalog declarations".into(),
             ));
@@ -271,22 +274,21 @@ impl McpConnection {
         Ok(())
     }
 
-    /// Reuses the one complete catalog observation to validate Resource
-    /// support. A replacement's capabilities become visible through the
-    /// existing candidate/adoption boundary, including capability removal.
+    /// Checks the capability negotiated by the live transport. A Resource
+    /// request does not need the peer's ordinary tool catalog.
     pub(in crate::tools::mcp) async fn validate_resources(
         &self,
-        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
+        cancellation: &crate::runtime::ExecutionCancellation,
     ) -> Result<Arc<McpConnectionGeneration>, McpError> {
-        let catalog = self.discover_catalog_owned(Some(context)).await?;
-        if !catalog.tools.capabilities.resources {
+        let transport = self.acquire_owned(Some(cancellation)).await?;
+        if !transport.runtime().negotiated_capabilities().resources {
             return Err(McpError::Unsupported(format!(
                 "server '{}' did not advertise resources on connection generation {}",
                 self.server_id,
-                catalog.transport.generation()
+                transport.generation()
             )));
         }
-        Ok(catalog.transport)
+        Ok(transport)
     }
 
     /// Verifies the exact frozen declaration against the current live
@@ -316,7 +318,14 @@ impl McpConnection {
             )));
         }
         let validated = transport.runtime().change_epoch() == epoch
-            && tools.tools.iter().any(|tool| tool == expected);
+            && tools
+                .tools
+                .binary_search_by(|tool| tool.name.cmp(&expected.name))
+                .is_ok_and(|index| {
+                    let tool = &tools.tools[index];
+                    tool.input_schema == expected.input_schema
+                        && tool.output_schema == expected.output_schema
+                });
         if !validated {
             // The newly discovered catalog remains valid for native publication.
             // A mismatch revokes this frozen invocation, not the live observation.
@@ -336,12 +345,11 @@ impl McpConnection {
     }
 }
 
-fn valid_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> bool {
+pub(crate) fn valid_catalog(tools: &[CanonicalMcpTool]) -> bool {
     let mut names = std::collections::BTreeSet::new();
     tools.iter().all(|tool| {
         names.insert(&tool.name)
             && !tool.name.is_empty()
-            && (plugin || crate::tools::executor::validate_model_facing_name(&tool.name).is_ok())
             && crate::tools::schema::validate_canonical_schema(&tool.input_schema).is_ok()
     })
 }

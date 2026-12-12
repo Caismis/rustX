@@ -41,7 +41,6 @@ impl RequestLane {
             | Method::AgentInterrupt { .. }
             | Method::JobCancel { .. }
             | Method::SessionDetach { .. }
-            | Method::McpDraftCancel { .. }
             | Method::SessionSubmissionIntent { .. }
             | Method::SessionRetryInitialization { .. } => Self::Control,
             _ => Self::Ordinary,

@@ -127,6 +127,10 @@ async fn run_with_control(
         registered_origin: None,
         todos: None,
         subagent: None,
+        native: None,
+        canonical_occurrence: None,
+        code_mode: None,
+        programmatic_output: None,
         bound_mutation: None,
     };
     let invocation = match timeout_seconds {

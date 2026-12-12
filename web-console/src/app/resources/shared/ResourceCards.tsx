@@ -13,9 +13,9 @@ export function ResourceGroup({ label, count, view, empty, children }: {
   </section>;
 }
 
-export function ResourceCard({ name, subtitle, label, icon, description, diagnostic, onOpen, availability, actions, menu }: {
+export function ResourceCard({ name, subtitle, label, icon, description, diagnostic, onOpen, availability, details, actions, menu }: {
   name: string; subtitle?: string; label?: string; icon: ReactNode; description: string; diagnostic?: string;
-  onOpen?: () => void; availability?: ReactNode; actions?: ReactNode; menu?: ReactNode;
+  onOpen?: () => void; availability?: ReactNode; details?: ReactNode; actions?: ReactNode; menu?: ReactNode;
 }) {
   const heading = <>
     <span className={catalogCss.fileTile}>{icon}</span>
@@ -35,6 +35,7 @@ export function ResourceCard({ name, subtitle, label, icon, description, diagnos
       </div>}
     </div>
     {(diagnostic || description) && <p className={clsx(resourceCatalogCss.descriptionCls, diagnostic && catalogCss.invalid)}>{diagnostic ?? description}</p>}
+    {details && <div className="min-w-0 [.rc-list_&]:col-span-full">{details}</div>}
     {actions && <div className={resourceCatalogCss.cardActions}>{actions}</div>}
   </li>;
 }

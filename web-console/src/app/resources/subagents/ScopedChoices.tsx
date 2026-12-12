@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
-import type { SourceScope } from '../../../../../protocol/app-server/v88';
+import type { McpIcon, SourceScope } from '../../../../../protocol/app-server/v89';
+import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -20,7 +21,7 @@ export function ScopedChoices({ owner, children }: { owner: SourceScope; childre
   </section>;
 }
 
-type ResourceOption = { name: string; description?: string };
+type ResourceOption = { name: string; description?: string; icons?: McpIcon[] };
 
 function ToolChoiceRow({ option, checked, onChange }: {
   option: ResourceOption; checked: boolean; onChange: (checked: boolean) => void;
@@ -32,6 +33,7 @@ function ToolChoiceRow({ option, checked, onChange }: {
   return <div className={subagentsCss.toolChoiceRow} data-expanded={expanded || undefined}>
     <label className={subagentsCss.toolChoiceLabel}>
       <Checkbox checked={checked} aria-label={name} onCheckedChange={onChange} />
+      <CatalogIcon icons={option.icons} size={14} />
       <span className={subagentsCss.toolChoiceText}>
         <span className={subagentsCss.toolChoiceName}>{name}</span>
         {description && <span id={descriptionId} className={subagentsCss.toolChoiceDescription}>{description}</span>}

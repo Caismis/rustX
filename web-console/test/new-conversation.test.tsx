@@ -8,7 +8,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
-import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v88';
+import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v89';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
 import { modelPreferences, NewSessionModelPreference } from '../src/app/model-preference';
@@ -63,7 +63,7 @@ it('first Send carries native submission intent in create, before any attachment
   expect(methods()).not.toContain('thread/start');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const create = await server.waitFor('thread/start', 1);
-  expect(create.params).toMatchObject({ settings: { cwd: '/workspace' }, submission: { host_authority: 'fixture-host', generation: 1 } });
+  expect(create.params).toMatchObject({ settings: { cwd: '/workspace' }, submission: true });
   await server.waitFor('thread/resume', 1);
   expect(methods().filter(method => ['thread/start', 'session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(method))).toEqual(['thread/start', 'thread/resume']);
 });
@@ -208,7 +208,7 @@ it('a model choice is draft Session intent: nothing is written, created or start
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const request = await server.waitFor('thread/start', 1);
-  expect(request.params).toMatchObject({ submission: { host_authority: 'fixture-host' }, settings: { cwd: '/workspace', model: { model: 'fixture/native', profile: 'low' } } });
+  expect(request.params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'fixture/native', profile: 'low' } } });
   await server.waitFor('thread/resume', 1);
   expect(methods()).not.toContain('session/setModel');
   expect(methods()).not.toContain('inbound/queue');
@@ -270,7 +270,7 @@ it('a transport drop keeps the draft mounted with no Product Host traffic, and t
   expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Preserved draft');
   server.held.add('thread/start');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: { host_authority: 'fixture-host' }, settings: { cwd: '/workspace' } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace' } });
 });
 
 it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('existing conversation accepts a prompt during connection: %s', async outcome => {
@@ -333,7 +333,7 @@ it('a draft Session pins or follows the native default Profile exactly as chosen
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: { host_authority: 'fixture-host' }, settings: { cwd: '/workspace', model: { model: 'fixture/native', requestParams: { top_k: 1 } } } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'fixture/native', requestParams: { top_k: 1 } } } });
   expect(methods()).not.toContain('session/setModel');
 });
 it('choosing the named default effort follows native defaults at Session creation', async () => {
@@ -344,7 +344,7 @@ it('choosing the named default effort follows native defaults at Session creatio
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: { host_authority: 'fixture-host' }, settings: { cwd: '/workspace' } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace' } });
 });
 it('the persisted new-Session preference keeps a pinned Profile and an absent one distinct across reloads', () => {
   const stored = new Map<string, string>();
@@ -394,7 +394,7 @@ it('a persisted Profile the catalog stops declaring blocks Send until it is clea
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(send()));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: { host_authority: 'fixture-host' }, settings: { cwd: '/workspace', model: { model: 'example/chat' } } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'example/chat' } } });
   expect(methods().filter(method => method === 'thread/start' || method === 'session/setModel')).toEqual(['thread/start']);
   // The committed creation persists the recovered intent: no Profile at all.
   expect(JSON.parse(stored.get('rustx-new-session-model-v1')!)).toEqual({ [endpoint]: { model: 'example/chat' } });

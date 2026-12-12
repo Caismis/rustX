@@ -25,7 +25,7 @@
 //! needs.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -38,7 +38,8 @@ use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::schema::{
-    SchemaError, compile_tool_contract, resolve_invocation_metadata, validate_with,
+    SchemaError, compile_business_validator, compile_model_definition, resolve_invocation_metadata,
+    validate_with,
 };
 use crate::tools::todo::TodoWriter;
 use crate::tools::types::{
@@ -167,6 +168,10 @@ pub struct ToolExecutionContext<'a> {
     ///
     /// [`AgentExecution`]: crate::agent::AgentExecution
     pub(crate) subagent: Option<crate::runtime::subagent::NativeExecutionContext>,
+    pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
+    pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
+    pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
+    pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
     /// Bound Write/Edit mutation target authorized for this invocation.
     /// Absent for non-mutation tools; Write/Edit fail closed when missing.
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
@@ -203,6 +208,10 @@ impl<'a> ToolExecutionContext<'a> {
             goal: self.goal.clone(),
             schedule: self.schedule.clone(),
             subagent: self.subagent.clone(),
+            native: self.native.clone(),
+            canonical_occurrence: self.canonical_occurrence,
+            code_mode: self.code_mode,
+            programmatic_output: self.programmatic_output,
             bound_mutation: self.bound_mutation.clone(),
         }
     }
@@ -243,6 +252,10 @@ impl<'a> ToolExecutionContext<'a> {
             goal: None,
             schedule: None,
             subagent: None,
+            native: None,
+            canonical_occurrence: None,
+            code_mode: None,
+            programmatic_output: None,
             #[cfg(test)]
             workspace_changes: None,
             bound_mutation: None,
@@ -823,10 +836,29 @@ impl Clone for ToolRegistry {
     }
 }
 
-struct CompiledToolContract {
+struct BusinessToolContract {
+    schema: Arc<serde_json::Value>,
+    validator: OnceLock<Result<jsonschema::Validator, SchemaError>>,
+}
+
+impl BusinessToolContract {
+    fn new(definition: &ToolDefinition) -> Arc<Self> {
+        Arc::new(Self {
+            schema: definition.input_schema.clone(),
+            validator: OnceLock::new(),
+        })
+    }
+
+    fn validator(&self) -> Result<&jsonschema::Validator, &SchemaError> {
+        self.validator
+            .get_or_init(|| compile_business_validator(&self.schema))
+            .as_ref()
+    }
+}
+
+struct ModelToolContract {
     definition: ToolDefinition,
     model: ModelToolDefinition,
-    validator: jsonschema::Validator,
 }
 
 /// One registered definition, executor, and business-argument normalizer.
@@ -840,7 +872,8 @@ pub(crate) type BusinessArgumentNormalizer =
 /// derives the immutable active registry.
 #[derive(Clone)]
 pub(crate) struct ToolRegistration {
-    contract: Option<Arc<CompiledToolContract>>,
+    business: Arc<BusinessToolContract>,
+    model: Option<Arc<ModelToolContract>>,
     foreground: crate::tools::deadline::ForegroundPolicy,
     pub(crate) definition: ToolDefinition,
     pub(crate) executor: Arc<dyn ToolExecutor>,
@@ -890,7 +923,8 @@ impl ToolRegistration {
         >,
     ) -> Self {
         Self {
-            contract: None,
+            business: BusinessToolContract::new(&definition),
+            model: None,
             foreground,
             definition,
             executor,
@@ -900,28 +934,10 @@ impl ToolRegistration {
         }
     }
 
-    /// Selection may replace the schema owner before publication. Recompile
-    /// only when that owner changed; an unchanged Arc keeps the captured contract.
-    pub(crate) fn bind_schema(&mut self) {
-        if self
-            .contract
-            .as_ref()
-            .is_some_and(|contract| contract.definition == self.definition)
-        {
-            return;
+    fn bind_business_schema(&mut self) {
+        if self.business.schema != self.definition.input_schema {
+            self.business = BusinessToolContract::new(&self.definition);
         }
-        let Ok((model, validator)) = compile_tool_contract(
-            &self.definition,
-            crate::runtime::permission::supports_elevation(&self.definition),
-        ) else {
-            self.contract = None;
-            return;
-        };
-        self.contract = Some(Arc::new(CompiledToolContract {
-            definition: self.definition.clone(),
-            model,
-            validator,
-        }));
     }
 
     pub(crate) fn foreground(&self) -> crate::tools::deadline::ForegroundPolicy {
@@ -960,6 +976,7 @@ impl ToolRegistration {
     ) -> Result<PreflightOutcome, String> {
         let entry = self;
         if entry.definition != *expected
+            || entry.business.schema != expected.input_schema
             || entry.foreground != crate::tools::deadline::ForegroundPolicy::Leaf
         {
             return Err("frozen capability identity changed".into());
@@ -981,15 +998,14 @@ impl ToolRegistration {
     /// Creates a registration for a discovered non-native Tool whose
     /// arguments use the canonical schema unchanged.
     pub(crate) fn plain(definition: ToolDefinition, executor: Arc<dyn ToolExecutor>) -> Self {
-        Self {
-            contract: None,
-            foreground: crate::tools::deadline::ForegroundPolicy::Leaf,
+        Self::from_parts(
             definition,
             executor,
-            normalizer: identity_arguments,
-            resource_permissions: None,
-            resource_permission_targets: BTreeMap::new(),
-        }
+            identity_arguments,
+            crate::tools::deadline::ForegroundPolicy::Leaf,
+            None,
+            BTreeMap::new(),
+        )
     }
 }
 
@@ -1017,24 +1033,7 @@ impl ToolRegistry {
         &mut self,
         registration: ToolRegistration,
     ) -> Result<(), ToolRegistryError> {
-        let ToolRegistration {
-            foreground,
-            definition,
-            executor,
-            normalizer,
-            resource_permissions,
-            resource_permission_targets,
-            contract,
-        } = registration;
-        self.insert_registration(
-            definition,
-            executor,
-            normalizer,
-            foreground,
-            resource_permissions,
-            resource_permission_targets,
-            contract,
-        )
+        self.insert_registration(registration)
     }
 
     /// Creates an empty registry.
@@ -1099,31 +1098,24 @@ impl ToolRegistry {
         normalizer: BusinessArgumentNormalizer,
         foreground: crate::tools::deadline::ForegroundPolicy,
     ) -> Result<(), ToolRegistryError> {
-        self.insert_registration(
+        self.insert_registration(ToolRegistration::from_parts(
             definition,
             executor,
             normalizer,
             foreground,
             None,
             BTreeMap::new(),
-            None,
-        )
+        ))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     fn insert_registration(
         &mut self,
-        definition: ToolDefinition,
-        executor: Arc<dyn ToolExecutor>,
-        normalizer: BusinessArgumentNormalizer,
-        foreground: crate::tools::deadline::ForegroundPolicy,
-        resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-        resource_permission_targets: BTreeMap<
-            String,
-            crate::runtime::permission::ResourcePermissionSet,
-        >,
-        cached: Option<Arc<CompiledToolContract>>,
+        mut registration: ToolRegistration,
     ) -> Result<(), ToolRegistryError> {
+        registration.bind_business_schema();
+        let definition = &registration.definition;
+        let foreground = registration.foreground;
         #[cfg(test)]
         crate::local_runtime::static_effects::observe(
             crate::local_runtime::static_effects::Effect::AuthorityMutation,
@@ -1152,24 +1144,40 @@ impl ToolRegistry {
         if self.by_name.contains_key(&definition.name) {
             return Err(ToolRegistryError::DuplicateName(definition.name.clone()));
         }
-        let contract =
-            if let Some(contract) = cached.filter(|contract| contract.definition == definition) {
-                contract
-            } else {
-                let (model, validator) = compile_tool_contract(
-                    &definition,
-                    crate::runtime::permission::supports_elevation(&definition),
-                )
-                .map_err(|reason| ToolRegistryError::ModelSchema {
+        let schema_error = |reason| ToolRegistryError::ModelSchema {
+            name: definition.name.clone(),
+            reason,
+        };
+        let contract = if let Some(contract) = registration
+            .model
+            .take()
+            .filter(|contract| contract.definition == *definition)
+        {
+            contract
+        } else {
+            let model = if crate::tools::code_mode::is_wrapper(definition) {
+                ModelToolDefinition {
+                    id: definition.id.clone(),
                     name: definition.name.clone(),
-                    reason,
-                })?;
-                Arc::new(CompiledToolContract {
-                    definition: definition.clone(),
-                    model,
-                    validator,
-                })
+                    description: definition.description.clone(),
+                    input_schema: definition.input_schema.clone(),
+                }
+            } else {
+                compile_model_definition(
+                    definition,
+                    crate::runtime::permission::supports_elevation(definition),
+                )
+                .map_err(schema_error)?
             };
+            Arc::new(ModelToolContract {
+                definition: definition.clone(),
+                model,
+            })
+        };
+        registration
+            .business
+            .validator()
+            .map_err(|reason| schema_error(reason.clone()))?;
         if crate::tools::native::is_domain_control(&definition.name)
             && definition.execution_policy
                 != crate::tools::types::ToolExecutionPolicy::ForegroundOnly
@@ -1200,15 +1208,8 @@ impl ToolRegistry {
         self.by_name
             .insert(definition.name.clone(), self.entries.len());
         let model = contract.model.clone();
-        self.entries.push(ToolRegistration {
-            contract: Some(contract),
-            foreground,
-            definition,
-            executor,
-            normalizer,
-            resource_permissions,
-            resource_permission_targets,
-        });
+        registration.model = Some(contract);
+        self.entries.push(registration);
         Arc::make_mut(&mut self.model_definitions).push(model);
         Ok(())
     }
@@ -1382,6 +1383,17 @@ impl ToolRegistry {
                 ),
             });
         }
+        if crate::tools::code_mode::is_wrapper(&entry.definition) {
+            return Ok(Self::prepare_arguments(
+                entry,
+                crate::tools::types::ToolInvocationId::Agent {
+                    call_id: call.id.clone(),
+                },
+                crate::tools::types::ToolInvocationMode::Foreground,
+                None,
+                &call.arguments,
+            ));
+        }
         let (mode, elevation_reason, stripped) = match resolve_invocation_metadata(
             &entry.definition,
             &call.arguments,
@@ -1424,27 +1436,34 @@ impl ToolRegistry {
                 };
             }
         };
-        let Some(contract) = entry
-            .contract
-            .as_ref()
-            .filter(|contract| contract.definition == entry.definition)
-        else {
-            return PreflightOutcome::Rejected {
-                tool_id: entry.definition.id.clone(),
-                origin: entry.definition.origin.clone(),
-                error: "tool contract was not captured for this definition".into(),
-            };
+        let validator = match entry.business.validator() {
+            Ok(validator) => validator,
+            Err(error) => {
+                return PreflightOutcome::Rejected {
+                    tool_id: entry.definition.id.clone(),
+                    origin: entry.definition.origin.clone(),
+                    error: error.to_string(),
+                };
+            }
         };
-        if let Err(error) = validate_with(
-            &contract.validator,
-            &entry.definition.input_schema,
-            &normalized,
-            elevation_reason.as_deref(),
-        ) {
+        let invalid = if crate::tools::code_mode::is_wrapper(&entry.definition) {
+            (!validator.is_valid(&normalized))
+                .then(|| "code_mode requires an object with one string field, code".to_owned())
+        } else {
+            validate_with(
+                validator,
+                &entry.definition.input_schema,
+                &normalized,
+                elevation_reason.as_deref(),
+            )
+            .err()
+            .map(|error| error.to_string())
+        };
+        if let Some(error) = invalid {
             return PreflightOutcome::Rejected {
                 tool_id: entry.definition.id.clone(),
                 origin: entry.definition.origin.clone(),
-                error: error.to_string(),
+                error,
             };
         }
         PreflightOutcome::Ready(PreparedInvocation {
@@ -1629,6 +1648,28 @@ mod tests {
         definition: ToolDefinition,
     ) -> Result<(), ToolRegistryError> {
         registry.register(definition, std::sync::Arc::new(StubExecutor::success()))
+    }
+
+    #[test]
+    fn code_mode_has_one_flat_schema_and_rejects_the_native_envelope() {
+        let mut registry = ToolRegistry::new();
+        let registration = crate::tools::code_mode::registration();
+        let id = registration.definition.id.clone();
+        registry.register_registration(registration).unwrap();
+        let models = registry.model_definitions();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].input_schema["required"], json!(["code"]));
+        let code = json!({"code":"return 42"});
+        let mut requested = call(id.as_str(), crate::tools::code_mode::NAME, code.clone());
+        assert!(matches!(
+            registry.preflight(&requested),
+            Ok(PreflightOutcome::Rejected { .. })
+        ));
+        requested.arguments = code.clone();
+        let PreflightOutcome::Ready(prepared) = registry.preflight(&requested).unwrap() else {
+            panic!("flat Code Mode call was not admitted");
+        };
+        assert_eq!(prepared.invocation.arguments, code);
     }
 
     /// Duplicate tool ids are rejected.
@@ -2187,6 +2228,10 @@ mod tests {
             todos: None,
             registered_origin: None,
             subagent: None,
+            native: None,
+            canonical_occurrence: None,
+            code_mode: None,
+            programmatic_output: None,
             bound_mutation: None,
             workspace_changes: None,
         };

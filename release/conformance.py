@@ -29,9 +29,10 @@ from installed_provider import installed_provider
 ROOT = Path(__file__).resolve().parent.parent
 
 BINARIES = {
-    "rustx-server": {"rustx-server", "workflow-renderer"},
+    "rustx-server": {"rustx-server", "workflow-renderer", "rustx-code-mode-worker", "interactive-supervisor"},
     "rustx-client": {"rustx-client", "bash-supervisor", "interactive-supervisor"},
-    "rustx": {"rustx", "rustx-execution-client", "workflow-renderer", "bash-supervisor", "interactive-supervisor"},
+    "rustx": {"rustx", "rustx-execution-client", "workflow-renderer", "bash-supervisor", "interactive-supervisor",
+              "rustx-code-mode-worker"},
 }
 PYTHON_GUARD = {"python", "python3"}
 PROCESS_CASES = (
@@ -41,6 +42,7 @@ PROCESS_CASES = (
     "app_server_websocket_drain_supervises_active_root_and_cold_resume",
     "app_server_commits_a_model_turn_and_reads_cold_history_without_a_client",
     "app_server_archive_stdio_download_works_without_web_or_runtime_attachment",
+    "installed_code_mode::uses_the_installed_server_companions_and_reports_a_missing_worker",
     "http_mcp_reports_overflow_without_client_storage",
     "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage",
     "http_mcp_imports_complete_output_through_the_bound_client",
@@ -76,6 +78,7 @@ CLIENT_CASES = (
     "either_one_way_control_failure_recovers_the_same_authenticated_instance",
 )
 LINUX_CASES = (
+    "installed_code_mode::cancellation_reaps_the_installed_worker_before_turn_settlement",
     "local_client_setup_failure_settles_before_retrying_the_same_session",
     "local_restart_requires_namespace_settlement_after_server_sigkill",
     "client_sigkill_recovers_the_machine_on_next_session_admission",
@@ -128,6 +131,10 @@ def extract(archive: Path, products: Path) -> dict:
     helpers = {"python-guard"} if product != "rustx-server" else set()
     require({path.name for path in (directory / "bin").iterdir()} == BINARIES[product] | helpers,
             f"Unexpected bin entries for {product}")
+    for name in sorted(BINARIES[product]):
+        binary = directory / "bin" / name
+        require(binary.is_file() and not binary.is_symlink() and os.access(binary, os.X_OK),
+                f"Invalid executable for {product}: {binary}")
     if helpers:
         guard = directory / "bin/python-guard"
         require(guard.is_dir() and not guard.is_symlink()

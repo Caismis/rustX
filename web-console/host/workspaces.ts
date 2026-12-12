@@ -327,7 +327,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v88.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v89.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -747,24 +747,24 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
             if (source?.kind === 'client' && (!execution_session || source.workspace !== cwd || source.execution_session !== execution_session)) {
               throw new WorkspaceHostError('Import source is outside the admitted Workspace', 'workspace_unavailable');
             }
-          } else if (mutation?.kind !== 'config' || !['plugin_package', 'plugin_skill_selected', 'plugin_tool_selection', 'plugin_mcp_policy'].includes(mutation.mutation?.unit)) {
-            throw new WorkspaceHostError('Expected a Plugin mutation');
+          } else {
+            const config = mutation?.kind === 'config' ? mutation.mutation : undefined;
+            const pluginPolicy = config?.unit === 'source_tools' && typeof config.id === 'string' && config.id.startsWith('plugin:');
+            if (!config || (!pluginPolicy && !['plugin_package', 'plugin_skill_selected', 'plugin_mcp_policy'].includes(config.unit))) {
+              throw new WorkspaceHostError('Expected a Plugin mutation');
+            }
           }
           const { revision, diagnostics } = await client.call('configuration/sourceWrite', { target, execution_session, expected_revision, mutation }, 'sources_written');
           return { kind: 'plugin_write', revision, diagnostics };
         }
-        case 'plugin_mcp_catalog': {
-          const { result } = await client.call('mcp/catalog', { ...plugin.query, target, execution_session }, 'mcp_probe');
-          if (!await current()) throw new WorkspaceHostError('Workspace authority changed', 'workspace_unavailable');
-          return { kind: 'plugin_mcp_catalog', result };
-        }
+
       }
       throw new WorkspaceHostError('Unknown Plugin operation');
     }, plugin.native);
   }
 
   async configureWorkspace(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult> {
-    const readSource = () => this.requestWorkspace<import('../../protocol/app-server/v88.ts').SourceSettings>({
+    const readSource = () => this.requestWorkspace<import('../../protocol/app-server/v89.ts').SourceSettings>({
       operation: 'read-settings', workspace_id: id,
     });
     if (operation.kind === 'read' || operation.kind === 'write') return this.lane(id, async () => {
@@ -876,7 +876,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         }
         case 'tool_catalog': {
           const execution_session = operation.execution_session?.cwd === cwd ? operation.execution_session.id : undefined;
-          const { catalog } = await client.call('workflow/toolCatalog', { target, source: operation.source, cursor: operation.cursor, expected_scope: operation.expected_scope, execution_session }, 'workflow_tool_catalog');
+          const { source, cursor, expected_scope, refresh } = operation;
+          const { catalog } = await client.call('tools/catalog', { target, source, cursor, expected_scope, refresh, execution_session }, 'workflow_tool_catalog');
           await unchanged();
           return { kind: 'tool_catalog', catalog };
         }
@@ -894,7 +895,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         case 'write': {
           // The native write is the linearization point; its reread is a
           // separate fact that can fail without undoing the commit.
-          const commit = (edit: import('../../protocol/app-server/v88.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v89.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {
@@ -939,9 +940,10 @@ function validateWorkflowOperation(operation: WorkflowHostOperation) {
     if (cursor == null) return true;
     if (!object(cursor)) return false;
     const row = cursor as Record<string, unknown>;
-    return typeof row.digest === 'string' && /^[a-f0-9]{64}$/.test(row.digest)
+    return typeof row.version === 'string' && /^[0-9]{1,20}$/.test(row.version)
+      && typeof row.domain === 'string' && /^[a-f0-9]{64}$/.test(row.domain)
       && Number.isInteger(row.offset) && Number(row.offset) >= 0 && Number(row.offset) <= 4294967295
-      && Object.keys(row).every(key => ['offset', 'digest'].includes(key));
+      && Object.keys(row).every(key => ['offset', 'version', 'domain'].includes(key));
   };
   const catalogSession = (session: unknown) => {
     if (session === undefined) return true;
@@ -955,9 +957,12 @@ function validateWorkflowOperation(operation: WorkflowHostOperation) {
     value!.kind === 'list' ? fields(['kind'])
       : value!.kind === 'enable' ? fields(['kind', 'id', 'expected_revision', 'enabled']) && id() && typeof value!.expected_revision === 'string' && typeof value!.enabled === 'boolean'
       : value!.kind === 'read' ? fields(['kind', 'id']) && id()
-        : value!.kind === 'tool_catalog' ? fields(['kind', 'source', 'cursor', 'expected_scope', 'expected_directory', 'execution_session'])
+        : value!.kind === 'tool_catalog' ? fields(['kind', 'source', 'cursor', 'expected_scope', 'refresh', 'expected_directory', 'execution_session'])
           && (value!.source == null || typeof value!.source === 'string' && value!.source.length > 0 && value!.source.length <= 256)
-          && (value!.expected_scope == null || value!.source != null && (value!.expected_scope === 'user' || value!.expected_scope === 'workspace'))
+          && (value!.source != null || value!.cursor == null && value!.expected_scope == null && value!.refresh !== true)
+          && (value!.refresh === undefined || typeof value!.refresh === 'boolean')
+          && (value!.refresh !== true || value!.cursor == null)
+          && (value!.expected_scope == null || value!.expected_scope === 'user' || value!.expected_scope === 'workspace')
           && (value!.expected_directory === undefined || typeof value!.expected_directory === 'string' && value!.expected_directory.length > 0)
           && catalogCursor(value!.cursor) && catalogSession(value!.execution_session)
         : value!.kind === 'model_choices' ? fields(['kind', 'query', 'expected_revision']) && choicesQuery(value!.query) && (value!.expected_revision == null || typeof value!.expected_revision === 'string')

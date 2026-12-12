@@ -33,6 +33,8 @@ pub struct SelectedCapabilityPlan {
     pub source_tools: Vec<SelectedSourceTool>,
     /// Source-wide Resources authority, frozen independently of ordinary Tools.
     pub resource_sources: std::collections::BTreeSet<ToolSourceId>,
+    /// Sources granted exclusively to the Code Mode wrapper.
+    pub code_sources: std::collections::BTreeSet<ToolSourceId>,
 }
 
 impl SelectedCapabilityPlan {
@@ -51,7 +53,9 @@ impl SelectedCapabilityPlan {
     /// Whether this plan needs any externally sourced execution plane.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.source_tools.is_empty() && self.resource_sources.is_empty()
+        self.source_tools.is_empty()
+            && self.resource_sources.is_empty()
+            && self.code_sources.is_empty()
     }
 }
 
@@ -61,11 +65,6 @@ impl SelectedCapabilityPlan {
 /// answers `Ready` and therefore long before any durable ownership commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedMaterializationError {
-    /// The connected source no longer advertises the frozen Resources capability.
-    SourceResourcesUnsupported {
-        /// The source whose Resources authority the parent froze.
-        source_id: ToolSourceId,
-    },
     /// The server no longer publishes a tool of that name.
     SourceToolMissing {
         /// The server that was connected.
@@ -90,11 +89,6 @@ pub enum SelectedMaterializationError {
 impl core::fmt::Display for SelectedMaterializationError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::SourceResourcesUnsupported { source_id } => write!(
-                formatter,
-                "ToolSource {source_id} no longer advertises the frozen Resources capability; \
-                 the child refuses to start weaker than it was authorized"
-            ),
             Self::SourceToolMissing { source_id, name } => write!(
                 formatter,
                 "ToolSource {source_id} no longer publishes the frozen tool {name:?}; the \

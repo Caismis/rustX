@@ -424,7 +424,7 @@ impl WorkflowRuntime {
         &'a self,
         run: &'a WorkflowRun,
         block: &'a WorkflowBlockProgram,
-        context: &'a crate::runtime::subagent::NativeExecutionContext,
+        context: &'a super::WorkflowExecutionContext,
         mut input: Value,
         invocations: Vec<u32>,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
@@ -482,7 +482,7 @@ impl WorkflowRuntime {
         &'a self,
         run: &'a WorkflowRun,
         block: &'a WorkflowBlockProgram,
-        context: &'a crate::runtime::subagent::NativeExecutionContext,
+        context: &'a super::WorkflowExecutionContext,
         input: &'a Value,
         values: imbl::OrdMap<String, Value>,
         invocations: Vec<u32>,
@@ -548,7 +548,7 @@ impl WorkflowRuntime {
         run: &'a WorkflowRun,
         block: &'a WorkflowBlockProgram,
         instance: &WorkflowBlockInstance,
-        context: &'a crate::runtime::subagent::NativeExecutionContext,
+        context: &'a super::WorkflowExecutionContext,
         input: &'a Value,
         mut values: imbl::OrdMap<String, Value>,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
@@ -801,7 +801,7 @@ impl WorkflowRuntime {
         run: &'a WorkflowRun,
         block: &'a WorkflowBlockProgram,
         instance: &WorkflowBlockInstance,
-        context: &'a crate::runtime::subagent::NativeExecutionContext,
+        context: &'a super::WorkflowExecutionContext,
         input: &'a Value,
         mut values: imbl::OrdMap<String, Value>,
         failed_outputs: &imbl::OrdSet<String>,
@@ -855,13 +855,9 @@ impl WorkflowRuntime {
                 node,
                 WorkflowNodeProgram::Agent(_)
                     | WorkflowNodeProgram::Model(_)
-                    | WorkflowNodeProgram::Tool { .. }
                     | WorkflowNodeProgram::Review { .. }
             ) {
-                context
-                    .native
-                    .as_ref()
-                    .map(|services| services.descendants.enter())
+                Some(context.native.descendants.enter())
             } else {
                 None
             };
@@ -1154,7 +1150,7 @@ impl WorkflowRuntime {
                     }
                     reservation.retain(&value)?;
                     #[cfg(test)]
-                    if let Some(capability) = &context.workflow_model {
+                    if let Some(capability) = &context.agent.workflow_model {
                         capability.frontier(super::model::ModelFrontier::BeforeCommit).await;
                     }
                     // Share the ancestor cancellation gate with the sole

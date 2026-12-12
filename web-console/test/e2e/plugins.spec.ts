@@ -102,8 +102,11 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Enabled', { exact: true })).toBeVisible();
     await expect(plugins.getByText('Component errors', { exact: true })).toBeVisible();
     await expect(plugins.getByText('MCP not prepared', { exact: true })).toBeVisible();
-    await button(plugins, 'Select all tools').click();
-    await expect(plugins.getByText('All tools selected', { exact: true })).toBeVisible();
+    const exposure = 'Root Agent exposure for plugin:cad:drawing';
+    await choose(plugins, exposure, 'Code Mode');
+    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'code_mode');
+    await choose(plugins, exposure, 'Direct');
+    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
     expect(mcp.calls).toBe(0);
     await button(plugins, 'Check version').click();
     await expect(plugins.getByText('The declared version is unchanged.')).toBeVisible();

@@ -40,6 +40,7 @@ use super::runtime::McpServerRuntime;
 pub(super) struct ToolListChangedSink {
     server_id: McpServerId,
     invalidation: Arc<McpInvalidationState>,
+    catalog_publication: Option<super::catalog_store::CatalogPublication>,
     change_notify: Arc<tokio::sync::Notify>,
     closed: Arc<AtomicBool>,
     call_gate: Arc<tokio::sync::RwLock<()>>,
@@ -80,6 +81,9 @@ impl AdmittedNotification<'_> {
     pub(super) fn invalidate(self) {
         let mut guard = self.sink.invalidation.lock();
         guard.advance(&self.sink.server_id);
+        if let Some(publication) = &self.sink.catalog_publication {
+            publication.invalidate();
+        }
         drop(guard);
         self.sink.change_notify.notify_waiters();
     }
@@ -116,7 +120,6 @@ pub struct McpInvalidationState {
 #[derive(Default)]
 struct InvalidationEntries {
     epochs: BTreeMap<McpServerId, u64>,
-    declaration_domains: BTreeMap<McpServerId, super::declaration_cache::DeclarationDomain>,
 }
 
 impl McpInvalidationState {
@@ -187,25 +190,12 @@ impl McpInvalidationGuard<'_> {
         self.guard.epochs.get(server_id).copied().unwrap_or(0)
     }
 
-    pub(super) fn set_declaration_domain(
-        &mut self,
-        server: &McpServerId,
-        domain: super::declaration_cache::DeclarationDomain,
-    ) {
-        self.guard
-            .declaration_domains
-            .insert(server.clone(), domain);
-    }
-
     /// Advances one server's invalidation epoch — the exact mutation the
     /// `tools/list_changed` notification performs.
     #[doc(hidden)]
     pub fn advance(&mut self, server_id: &McpServerId) {
         let current = self.epoch(server_id);
         self.guard.epochs.insert(server_id.clone(), current + 1);
-        if let Some(domain) = self.guard.declaration_domains.get(server_id) {
-            super::declaration_cache::invalidate(*domain);
-        }
     }
 }
 
@@ -216,6 +206,7 @@ impl McpServerRuntime {
         ToolListChangedSink {
             server_id: self.server_id.clone(),
             invalidation: self.invalidation.clone(),
+            catalog_publication: self.catalog_publication.clone(),
             change_notify: self.change_notify.clone(),
             closed: self.closed.clone(),
             call_gate: self.call_gate.clone(),
@@ -268,6 +259,7 @@ mod tests {
             ToolListChangedSink {
                 server_id: McpServerId::new("fixture"),
                 invalidation: Arc::clone(state),
+                catalog_publication: None,
                 change_notify: Arc::new(tokio::sync::Notify::new()),
                 closed: Arc::clone(&closed),
                 call_gate: Arc::new(tokio::sync::RwLock::new(())),

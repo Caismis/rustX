@@ -60,7 +60,7 @@ test('a catalog larger than one Workflow page resolves a tool on the final page'
   try {
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const url = await fixture.serveMcpCatalog(pagedCatalog);
-    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.large]\nurl = "${url}"\n`);
+    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.large]\ntype = "http"\nurl = "${url}"\n`);
     const file = join(directory, 'large_catalog.yaml');
     writeFileSync(file, JSON.stringify({ description: 'Large catalog', block: { input: { type: 'object', properties: {}, additionalProperties: false },
       nodes: { start: { type: 'start' }, last: { type: 'tool', selector: { origin: 'source', source_id: 'large', name: 'tool_127' }, arguments: { type: 'object', fields: {} }, result: { type: 'text' } }, done: { type: 'return', outputs: [] } },
@@ -69,7 +69,8 @@ test('a catalog larger than one Workflow page resolves a tool on the final page'
     const tool = page.getByRole('region', { name: 'Workflow canvas' }).getByLabel('Tool node last', { exact: true });
     await tool.focus(); await tool.press('Enter');
     const panel = page.getByRole('complementary', { name: 'Inspector' });
-    await expect(panel.getByRole('region', { name: 'Input variables', exact: true })).toBeVisible();
+    await expect(panel.getByText('Arguments', { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Load tool catalog', exact: true }).click();
     const last = panel.getByRole('textbox', { name: 'field_63', exact: true });
     await last.fill('Final page'); await last.press('ControlOrMeta+s');
     await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.last.arguments.fields.field_63).toEqual({ type: 'literal', value: 'Final page' });
@@ -156,14 +157,16 @@ for (const kind of ['required', 'optional']) test(`catalog ${kind} enum saves an
   try {
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const url = await fixture.serveMcpCatalog(emptyEnumCatalog);
-    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.enums]\nurl = "${url}"\n`);
+    writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.enums]\ntype = "http"\nurl = "${url}"\n`);
     const file = join(directory, 'empty_enum.yaml');
     writeFileSync(file, JSON.stringify({ description: 'Empty enum business value', block: { input: { type: 'object', properties: {}, additionalProperties: false },
       nodes: { start: { type: 'start' }, call: { type: 'tool', selector: { origin: 'source', source_id: 'enums', name: `empty_${kind}` }, arguments: { type: 'object', fields: { mode: { type: 'literal', value: 'explicit' } } }, result: { type: 'text' } }, done: { type: 'return', outputs: [] } }, edges: [{ from: 'start', to: 'call' }, { from: 'call', to: 'done' }] } }));
     await editor(page, fixture, 'empty_enum');
     const tool = page.getByRole('region', { name: 'Workflow canvas' }).getByLabel('Tool node call', { exact: true });
     await tool.focus(); await tool.press('Enter');
-    const mode = page.getByRole('complementary', { name: 'Inspector' }).getByRole('combobox', { name: 'mode', exact: true });
+    const panel = page.getByRole('complementary', { name: 'Inspector' });
+    await panel.getByRole('button', { name: 'Load tool catalog', exact: true }).click();
+    const mode = panel.getByRole('combobox', { name: 'mode', exact: true });
     await selectCossOption(mode, '0');
     await page.getByRole('button', { name: 'Undo', exact: true }).click(); await expect(mode).toHaveAttribute('data-value', '1');
     await page.getByRole('button', { name: 'Redo', exact: true }).click(); await expect(mode).toHaveAttribute('data-value', '0');

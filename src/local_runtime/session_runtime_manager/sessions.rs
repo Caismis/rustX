@@ -183,12 +183,12 @@ impl SessionRuntimeManager {
         &self,
         settings: super::super::session::SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        claim: super::super::mcp_drafts::DraftClaim,
+        receipt: super::super::composition::SubmissionIntent,
     ) -> Result<
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, Some(claim))
+        self.create_session_inner(settings, dynamic_tools, Some(receipt))
             .await
     }
     #[cfg(test)]
@@ -205,31 +205,37 @@ impl SessionRuntimeManager {
         &self,
         mut settings: super::super::session::SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        claim: Option<super::super::mcp_drafts::DraftClaim>,
+        receipt: Option<super::super::composition::SubmissionIntent>,
     ) -> Result<
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
+        use super::super::session::SessionError;
         crate::tools::host::validate_definitions(&dynamic_tools)
-            .map_err(|detail| super::super::session::SessionError::Catalog { detail })?;
-        let mut reservation = claim
-            .as_ref()
-            .map(|_| CreationReservation::reserve(&self.registry))
+            .map_err(|detail| SessionError::Catalog { detail })?;
+        let mut loading = receipt
+            .map(|receipt| {
+                let reservation = CreationReservation::reserve(&self.registry)?;
+                let flight = super::Flight::new();
+                flight
+                    .startup
+                    .record(receipt)
+                    .map_err(|detail| SessionError::Catalog { detail })?;
+                Ok::<_, SessionError>((reservation, flight))
+            })
             .transpose()?;
         let input = settings.input();
         let (local, capture) = self.prepare_local_session(&input).await?;
         settings.model = capture.input.model.clone();
+        let mut start = false;
         let creation = async {
-            if let Some(claim) = &claim {
-                claim
+            if let Some((_, flight)) = &loading {
+                flight
                     .startup
                     .bind_policy(capture.config.mcp_startup_policy)
-                    .map_err(|detail| super::super::session::SessionError::Catalog { detail })?;
+                    .map_err(|detail| SessionError::Catalog { detail })?;
             }
-            let flight = claim.map(|claim| super::Flight::with_startup(claim.into_startup()));
-            let mut start = false;
-            let result = self
-                .sessions
+            self.sessions
                 .create_session_for(
                     settings,
                     dynamic_tools,
@@ -238,16 +244,15 @@ impl SessionRuntimeManager {
                     Some(local.hook_scope()),
                     || local.admit(),
                     |result| {
-                        if let (Some(flight), Some(reservation)) = (&flight, &mut reservation) {
+                        if let Some((reservation, flight)) = &mut loading {
                             start = reservation.publish(result, flight);
                         }
                     },
                 )
-                .await?;
-            Ok((result, flight, start))
+                .await
         }
         .await;
-        let (result, flight, start) = match creation {
+        let result = match creation {
             Ok(created) => created,
             Err(error) => {
                 self.discard_local_session(local).await;
@@ -261,7 +266,7 @@ impl SessionRuntimeManager {
                 result.session.active_conversation_id.clone(),
                 result.session.id.clone(),
                 result.session.active_node.clone(),
-                flight.expect("submitted creation"),
+                loading.expect("submitted creation").1,
             );
         }
         #[cfg(test)]

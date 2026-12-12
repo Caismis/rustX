@@ -1,6 +1,6 @@
 import { parseAbsolute } from '@internationalized/date';
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../../../protocol/app-server/v88';
+import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../../../protocol/app-server/v89';
 import type { AppServerClient } from '../../client/app-server';
 import type { OperationAdmission } from '../../client/contracts';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';

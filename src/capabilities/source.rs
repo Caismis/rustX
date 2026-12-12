@@ -59,7 +59,7 @@ mod tests {
                     builtin: vec![],
                     sources: [(
                         source.clone(),
-                        crate::capabilities::selection::SourceToolSelection::All,
+                        crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                 };

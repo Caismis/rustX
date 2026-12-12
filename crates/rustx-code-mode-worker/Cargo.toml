@@ -1,0 +1,19 @@
+[package]
+name = "rustx-code-mode-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+description = "One-shot native QuickJS companion for rustX Code Mode."
+publish = false
+
+[dependencies]
+rquickjs = "0.15.0"
+rustx-code-mode-protocol = { path = "../rustx-code-mode-protocol" }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "process", "io-util"] }
+
+[lints]
+workspace = true

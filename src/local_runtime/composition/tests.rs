@@ -170,7 +170,7 @@ compat = { chat_reasoning_replay = "omit" }
 
                     "tools": {"builtin": ["read"]},
                 },
-            }}, "agent": {"model": {"model": "scripted/scripted"}, "tools": {"builtin": ["read"], "sources": {SERVER_NAME: [TOOL_NAME]}}, "agents": [TEST_AGENT]}});
+            }}, "agent": {"model": {"model": "scripted/scripted"}, "tools": {"builtin": ["read"], "sources": {SERVER_NAME: {"exposure":"direct","selection":[TOOL_NAME]}}}, "agents": [TEST_AGENT]}});
     if let Some(endpoint) = mcp_endpoint {
         config_document["mcp_servers"][SERVER_NAME] = serde_json::json!({"url": endpoint});
     }
@@ -631,7 +631,7 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         &root.path().join("rustx.toml"),
         &toml::to_string_pretty(&serde_json::json!({
             "agent":{"model":{"model":"scripted/scripted"},
-                "tools":{"builtin":["read"],"sources":{SERVER_NAME:[TOOL_NAME]}}},
+                "tools":{"builtin":["read"],"sources":{SERVER_NAME:{"exposure":"direct","selection":[TOOL_NAME]}}}},
             "providers":{"scripted":{"protocol":"openai_chat_completions","base_url":provider.url("/v1"),"api_key":"fixture"}},
             "models":{"scripted/scripted":{"provider":"scripted","id":"scripted",
                 "context_window":1_000_000,

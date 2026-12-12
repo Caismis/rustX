@@ -3,12 +3,13 @@ import { useTranslation } from '../../../locale/react';
 import { useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode,
-  RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SourceToolSelection,
-} from '../../../../../protocol/app-server/v88';
+  RuntimeLayer, SourceMutation, SourceScope, SourceSettings,
+} from '../../../../../protocol/app-server/v89';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { UnitForm } from '../forms/bridge';
-import { Selection, TextField, nativeTools } from '../forms/controls';
+import { TextField, nativeTools } from '../forms/controls';
+import { AvailabilityDetail } from '../../resources/shared/AvailabilityDetail';
 import { Choice } from '../primitives/aria';
 import { reachableIdentities, sourceView } from '../projection';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
@@ -99,16 +100,7 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
 
         <SettingsGroup title={tx('settings:tools-page.tool-sources')}>
           {sources.map(id => (
-            <UnitForm<SourceToolSelection> immediate
-              key={id}
-              title={tx('settings:extension-detail.source-value', { p0: id })}
-              authored={agent?.tools?.sources?.[id] ?? undefined}
-              blank={[]}
-              revision={revision}
-              mutation={authored => ({ kind: 'config', mutation: { unit: 'source_tools', id, authored } })}
-            >
-              {(value, change) => <Selection label={id} value={value} change={change} />}
-            </UnitForm>
+            <AvailabilityDetail key={id} source={source} scope={scope} revision={revision} family="managed_python" name={id.slice('python:'.length)} />
           ))}
           <div className="flex flex-wrap items-end gap-2.5 py-2">
             <div className="flex-1 min-w-[200px]">

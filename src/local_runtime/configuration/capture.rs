@@ -910,30 +910,24 @@ impl UserConfigManager {
         );
         // Authored plugin selections survive disable, removal, and replacement.
         // Only demand their registrations in the runtime when this cut supplies them.
-        config.agent.tools.sources.retain(|source, _| {
+        config.agent.tools.sources.retain(|source, policy| {
             let crate::capabilities::ToolSourceId::Mcp(id) = source else {
                 return true;
             };
-            !crate::tools::mcp::names::is_plugin_registration(id)
+            !policy.is_enabled()
+                || !crate::tools::mcp::names::is_plugin_registration(id)
                 || plugin_mcp_servers.contains_key(id)
                 || config.mcp_servers.contains_key(id)
                 || mcp.definitions.contains_key(id)
         });
-        for (source, selection) in &config.agent.tools.sources {
-            if let crate::capabilities::ToolSourceId::Mcp(id) = source {
-                let demanded = match selection {
-                    crate::capabilities::selection::SourceToolSelection::All => true,
-                    crate::capabilities::selection::SourceToolSelection::Exact(names) => {
-                        !names.is_empty()
-                    }
-                };
-                if demanded
-                    && !plugin_mcp_servers.contains_key(id)
-                    && !mcp.definitions.contains_key(id)
-                    && let Some(error) = mcp.invalid_scopes.last()
-                {
-                    return Err(LaunchFailure::resource(error.clone()));
-                }
+        for (source, policy) in &config.agent.tools.sources {
+            if let crate::capabilities::ToolSourceId::Mcp(id) = source
+                && policy.is_enabled()
+                && !plugin_mcp_servers.contains_key(id)
+                && !mcp.definitions.contains_key(id)
+                && let Some(error) = mcp.invalid_scopes.last()
+            {
+                return Err(LaunchFailure::resource(error.clone()));
             }
         }
         revisions.extend(mcp.revisions);
@@ -964,12 +958,9 @@ impl UserConfigManager {
                         .tools
                         .sources
                         .get(&crate::capabilities::ToolSourceId::Mcp(id.clone()))
-                        .is_some_and(|selection| match selection {
-                            crate::capabilities::selection::SourceToolSelection::All => true,
-                            crate::capabilities::selection::SourceToolSelection::Exact(names) => {
-                                !names.is_empty()
-                            }
-                        })
+                        .is_some_and(
+                            crate::capabilities::selection::SourcePolicyDocument::is_enabled,
+                        )
                     {
                         return Err(LaunchFailure::resource(error));
                     }

@@ -12,7 +12,10 @@ use super::plugin_resources::{
 use super::session::SessionPersistentState;
 use super::session_inputs::SessionPluginOverride;
 use super::session_runtime_manager::LocalExecutionEndpoint;
-use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourceToolSelection};
+use crate::capabilities::{
+    CapabilitySourceState, ToolSourceId,
+    selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection},
+};
 use crate::plugins::{
     PluginBindingKey, PluginBoundary, PluginDescriptor, PluginDiagnostic, PluginMcpTransport,
     PluginProvenance, PluginRef,
@@ -215,6 +218,7 @@ pub enum PluginApplicationState {
 #[serde(rename_all = "snake_case")]
 pub enum PluginSelectionMode {
     Absent,
+    Disabled,
     All,
     Exact,
 }
@@ -233,7 +237,7 @@ pub enum PluginComponent {
         raw_server: String,
         transport: PluginTransport,
         runs_on: PluginMachine,
-        selection: Option<SourceToolSelection>,
+        selection: Option<SourcePolicyDocument>,
         selection_mode: Option<PluginSelectionMode>,
         preparation: PluginPreparation,
         preparation_diagnostic: Option<String>,
@@ -1059,8 +1063,18 @@ impl PluginInventory {
                     .and_then(|tools| tools.sources.as_ref()?.get(&source));
                 let selection_mode = self.selection_observed().then_some(match selection {
                     None => PluginSelectionMode::Absent,
-                    Some(SourceToolSelection::All) => PluginSelectionMode::All,
-                    Some(SourceToolSelection::Exact(_)) => PluginSelectionMode::Exact,
+                    Some(SourcePolicyDocument {
+                        exposure: SourceExposure::Disabled,
+                        ..
+                    }) => PluginSelectionMode::Disabled,
+                    Some(SourcePolicyDocument {
+                        selection: SourceToolSelection::All,
+                        ..
+                    }) => PluginSelectionMode::All,
+                    Some(SourcePolicyDocument {
+                        selection: SourceToolSelection::Exact(_),
+                        ..
+                    }) => PluginSelectionMode::Exact,
                 });
                 std::iter::once(PluginComponent::Mcp {
                     id,

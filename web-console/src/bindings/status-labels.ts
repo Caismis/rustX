@@ -1,4 +1,4 @@
-import type { RuntimeClientJob, TraceState } from '../../../protocol/app-server/v88';
+import type { RuntimeClientJob, TraceState } from '../../../protocol/app-server/v89';
 import type { Translate, TranslationKey } from '../locale/translation';
 
 // Native states remain the keys. These exhaustive maps own only product labels.

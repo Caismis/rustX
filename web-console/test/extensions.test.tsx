@@ -8,7 +8,7 @@ import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail
 import {McpPermissionDetail} from '../src/app/resources/shared/McpPermissionDetail';
 import {chooseOption,renderEditor} from './settings-harness';
 import {cfg3Source} from './cfg3-data';
-import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v88';
+import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v89';
 afterEach(cleanup);
 const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
@@ -27,7 +27,7 @@ it('MCP authoring is independent of root permissions and keeps its pinned source
  const fresh=structuredClone(source);fresh.workspace_mcp!.revision='external';rerender(mcpDetail(fresh,'workspace','search'));
  expect(screen.getByLabelText('Command')).toHaveProperty('value','edited-server');
  expect(writes.mock.calls.every(([mutation])=>mutation.kind==='mcp')).toBe(true);
- expect(screen.getByRole('form',{name:'Tools: search'})).toBeTruthy();
+ expect(screen.getByRole('combobox',{name:'Root Agent exposure for search'})).toBeTruthy();
 });
 it('an open MCP removal confirmation cannot submit after its draft becomes stale', async () => {
  const source = cfg3Source();
@@ -149,27 +149,17 @@ it('authored Workspace MCP tool and permission cards do not show inherited crede
  </>, { source, context: source });
  expect(screen.queryByText(/Re-enter these credentials/)).toBeNull();
 });
-it('AvailabilityDetail keeps the exact picker open when unchecking the last tool and resets when the page draft is discarded', async () => {
- const source = cfg3Source();
- source.user.authored = { agent: { tools: { sources: { notes: ['read_note'] } } } };
- const tools = [toolChoice('read_note', 'Read note'), toolChoice('search_notes', 'Search notes')];
- await renderEditor(<AvailabilityDetail source={source} scope="user" revision="user-1" family="mcp" name="notes" tools={tools} />, {
-  source, context: source,
- });
- fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
- expect(screen.getByRole('checkbox', { name: 'search_notes' })).toBeTruthy();
- // Availability autosaves on its own unit, so the page footer owns the one
- // discard gesture that abandons its draft and resets editor-local state.
- fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
- expect(screen.getByRole('checkbox', { name: 'read_note' }).getAttribute('aria-checked')).toBe('true');
-
- cleanup();
- const empty = cfg3Source();
- await renderEditor(<AvailabilityDetail source={empty} scope="user" revision="user-1" family="mcp" name="notes" tools={tools} />, {
-  source: empty, context: empty,
- });
- await chooseOption('Selection', 'Selected tools');
- fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
- fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
- expect(screen.queryByRole('checkbox', { name: 'read_note' })).toBeNull();
+it('does not submit an empty exact MCP draft', async () => {
+  const source = cfg3Source();
+  const tools = [toolChoice('read_note', 'Read note'), toolChoice('search_notes', 'Search notes')];
+  const { writes } = await renderEditor(<AvailabilityDetail source={source} scope="user" revision="user-1" family="mcp" name="notes" tools={tools} />, {
+    source, context: source,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Tool selection for notes' }));
+  await chooseOption('Selection', 'Selected tools');
+  expect(screen.getByRole('checkbox', { name: 'read_note' }).getAttribute('aria-checked')).toBe('false');
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
+  await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id: 'notes',
+    authored: { exposure: 'disabled', selection: ['read_note'] } } }, 'user-1'));
 });

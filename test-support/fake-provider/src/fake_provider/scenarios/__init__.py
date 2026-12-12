@@ -79,15 +79,15 @@ def _map_steps(
 def _compile_calls(scenario: Scenario | AdaptiveScenario) -> Scenario | AdaptiveScenario:
     """Compile the scenario business-call DSL into the runtime envelope.
 
-    Codec/Raw framing fixtures keep their literal bytes. The workflow_output
-    terminal protocol has its own contract and is not an ordinary tool.
+    Codec/Raw framing fixtures keep their literal bytes. Workflow output and
+    Code Mode have their own flat contracts.
     """
     def compile_step(step: Step) -> Step:
         if not isinstance(step.respond, Stream):
             return step
         chunks = []
         for chunk in step.respond.script:
-            if isinstance(chunk, ToolCall) and chunk.name != "workflow_output":
+            if isinstance(chunk, ToolCall) and chunk.name not in {"workflow_output", "code_mode"}:
                 try:
                     business = json.loads(chunk.arguments)
                 except json.JSONDecodeError:

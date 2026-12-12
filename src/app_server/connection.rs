@@ -13,10 +13,10 @@ mod environment;
 mod family;
 pub(super) use environment::error as environment_error;
 mod history;
-mod mcp_drafts;
 mod notifications;
 mod runtime;
 mod schedule;
+mod submission;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -193,7 +193,6 @@ pub struct AppServerConnection {
     /// This connection's in-flight delivery requests, by exact request id.
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
-    mcp_draft: crate::local_runtime::mcp_drafts::McpDraftScope,
     workflow_documents: Arc<super::workflow_documents::WorkflowDocuments>,
     pub(super) service_events: Arc<super::service_events::Events>,
     commands: Arc<super::command::Commands>,
@@ -365,7 +364,6 @@ impl AppServerConnection {
             schedule_changes,
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
-            mcp_draft: host.manager().mcp_draft_scope(),
             workflow_documents: Arc::new(
                 super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),
             ),
@@ -525,7 +523,6 @@ impl AppServerConnection {
             route.capacity.release();
         }
         self.close_environment();
-        self.mcp_draft.close();
         self.workflow_documents.clear();
         self.associations.close();
         self.changed.notify_one();
@@ -833,10 +830,7 @@ impl AppServerConnection {
         if let Some(prepared) = self.prepare_initialization_retry(&request, &association) {
             return prepared;
         }
-        if let Some(prepared) = self.prepare_mcp_draft(&request, &association) {
-            return prepared;
-        }
-        if let Some(prepared) = self.prepare_draft_submission(&request, &association) {
+        if let Some(prepared) = self.prepare_submitted_creation(&request, &association) {
             return prepared;
         }
         let connection = self.clone();
@@ -1170,16 +1164,6 @@ impl AppServerConnection {
         self.observe_repair_source(&method).await;
         match family {
             Family::Connection => match method {
-                Method::McpDraftPrepare { target, cwd } => {
-                    self.mcp_draft
-                        .select(target, cwd)
-                        .map_err(|_| domain(ErrorData::InvalidParams))?;
-                    Ok(MethodResult::McpDraftAccepted {})
-                }
-                Method::McpDraftCancel { target } => {
-                    self.mcp_draft.cancel(&target);
-                    Ok(MethodResult::McpDraftAccepted {})
-                }
                 Method::ServerInfo {} => Ok(MethodResult::ServerInfo {
                     capabilities: self.capabilities(),
                 }),

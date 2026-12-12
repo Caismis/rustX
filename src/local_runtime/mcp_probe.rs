@@ -9,6 +9,8 @@ use super::{
         SessionExecutionScope, SessionRuntimeManager, SourceCatalogExecution,
     },
 };
+use crate::tools::mcp::catalog::{CatalogKind, CatalogPage, tools_inventory};
+use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::{
     runtime::{CancellationSignal, identity::McpServerId},
     tools::{
@@ -16,7 +18,7 @@ use crate::{
         workspace::Workspace,
     },
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future::Future, sync::Arc};
 
 const PROBE_CAPACITY: usize = 4;
 
@@ -24,7 +26,7 @@ const PROBE_CAPACITY: usize = 4;
 /// evidence belongs to the instance, including when no RPC waiter survives.
 #[derive(Debug)]
 pub(crate) struct McpProbeRegistry {
-    capacity: Arc<tokio::sync::Semaphore>,
+    pub(crate) capacity: Arc<tokio::sync::Semaphore>,
     unsettled: std::sync::Mutex<Vec<UnsettledProbe>>,
 }
 impl Default for McpProbeRegistry {
@@ -60,12 +62,213 @@ impl McpProbeRegistry {
     }
 }
 
+pub(super) struct ToolCatalogRead<'a> {
+    pub id: &'a McpServerId,
+    pub binding: &'a crate::tools::mcp::McpServerBinding,
+    pub workspace: &'a Workspace,
+    pub key: Option<CatalogKey>,
+    pub refresh: bool,
+    pub cancellation: &'a CancellationSignal,
+    pub deadline: tokio::time::Instant,
+    #[cfg(test)]
+    pub close: Option<Arc<crate::tools::mcp::test_sync::CloseProbe>>,
+}
+
+impl McpProbeRegistry {
+    /// Called by a native request owner that stays alive through Client cleanup.
+    pub(super) async fn tool_catalog<P, V>(
+        &self,
+        read: ToolCatalogRead<'_>,
+        prepare: P,
+        verify: impl FnOnce() -> V,
+    ) -> Result<Result<Arc<McpCatalogSnapshot>, McpProbeOutcome>, SettingsError>
+    where
+        P: Future<Output = Result<(), McpProbeOutcome>>,
+        V: Future<Output = Result<(), SettingsError>>,
+    {
+        use McpProbeOutcome as O;
+        let cancellation = read.cancellation;
+        let deadline = read.deadline;
+        let cancelled = async {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => O::Cancelled,
+                () = tokio::time::sleep_until(deadline) => O::TimedOut,
+            }
+        };
+        let mut cancelled = std::pin::pin!(cancelled);
+        let stop = || {
+            if cancellation.is_cancelled() {
+                Some(O::Cancelled)
+            } else if tokio::time::Instant::now() >= deadline {
+                Some(O::TimedOut)
+            } else {
+                None
+            }
+        };
+        if let Some(outcome) = stop() {
+            return Ok(Err(outcome));
+        }
+        let publication = read.key.and_then(if read.refresh {
+            CatalogPublication::capture_refresh
+        } else {
+            CatalogPublication::capture
+        });
+        let mut acquisition = None;
+        let mut cached = read.key.and_then(catalog_store::get);
+        if let Some(key) = read.key.filter(|_| cached.is_none()) {
+            acquisition = Some(tokio::select! {
+                biased;
+                outcome = &mut cancelled => return Ok(Err(outcome)),
+                guard = catalog_store::acquire(key) => guard.map_err(|_| SettingsError::ExecutionUnavailable)?,
+            });
+            cached = catalog_store::get(key);
+        }
+        let _acquisition = acquisition;
+        if let Some(snapshot) = cached {
+            verify().await?;
+            return Ok(stop().map_or(Ok(snapshot), Err));
+        }
+        let permit = tokio::select! {
+            biased;
+            outcome = &mut cancelled => return Ok(Err(outcome)),
+            permit = self.capacity.clone().acquire_owned() => permit.expect("MCP probe capacity never closes"),
+        };
+        if let Some(outcome) = stop() {
+            return Ok(Err(outcome));
+        }
+        let ticket = publication.as_ref().and_then(CatalogPublication::begin);
+        if let Err(outcome) = prepare.await {
+            return Ok(Err(outcome));
+        }
+        let outcome = self
+            .discover_tool_catalog(read, publication, permit, cancelled, stop)
+            .await;
+        let snapshot = match outcome {
+            Err(failure @ (O::SettlementFailed | O::Cancelled | O::TimedOut)) => {
+                return Ok(Err(failure));
+            }
+            outcome => {
+                verify().await?;
+                match outcome {
+                    Ok(snapshot) => snapshot,
+                    Err(failure) => return Ok(Err(failure)),
+                }
+            }
+        };
+        if let Some(outcome) = stop() {
+            return Ok(Err(outcome));
+        }
+        if let Some(ticket) = ticket {
+            ticket.publish(snapshot.clone(), || stop().is_some());
+        }
+        Ok(Ok(snapshot))
+    }
+
+    async fn discover_tool_catalog(
+        &self,
+        read: ToolCatalogRead<'_>,
+        publication: Option<CatalogPublication>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        cancelled: impl Future<Output = McpProbeOutcome>,
+        stop: impl FnOnce() -> Option<McpProbeOutcome>,
+    ) -> Result<Arc<McpCatalogSnapshot>, McpProbeOutcome> {
+        use McpProbeOutcome as O;
+        let connected = connect_probe(
+            read.id,
+            read.binding,
+            read.workspace,
+            read.cancellation,
+            read.deadline,
+            publication,
+        )
+        .await;
+        let (outcome, runtime) = match connected {
+            Ok(runtime) => {
+                #[cfg(test)]
+                if let Some(close) = read.close {
+                    runtime.install_close_probe(close);
+                }
+                let epoch = runtime.change_epoch();
+                let discovered = tokio::select! {
+                    biased;
+                    outcome = cancelled => Err(outcome),
+                    result = runtime.discover_metadata() => result.map_err(|_| O::ListFailed),
+                };
+                if runtime.close().await.is_err() {
+                    (Err(O::SettlementFailed), Some(runtime))
+                } else if let Some(outcome) = stop() {
+                    (Err(outcome), None)
+                } else if epoch != runtime.change_epoch() {
+                    (Err(O::ListFailed), None)
+                } else {
+                    (
+                        discovered.map(|discovery| McpCatalogSnapshot::new(Arc::new(discovery))),
+                        None,
+                    )
+                }
+            }
+            Err(outcome) => (Err(outcome), None),
+        };
+        if matches!(outcome, Err(O::SettlementFailed)) {
+            self.unsettled
+                .lock()
+                .expect("MCP probe settlement")
+                .push(UnsettledProbe {
+                    id: read.id.as_str().chars().take(128).collect(),
+                    _runtime: runtime,
+                    _permit: permit,
+                });
+        } else {
+            drop(permit);
+        }
+        outcome
+    }
+
+    async fn probe_inventory<V>(
+        &self,
+        id: &McpServerId,
+        query: impl Future<
+            Output = (
+                McpProbeOutcome,
+                Option<CatalogPage>,
+                Option<Arc<McpServerRuntime>>,
+            ),
+        >,
+        verify: impl FnOnce() -> V,
+    ) -> Result<(McpProbeOutcome, Option<CatalogPage>), SettingsError>
+    where
+        V: Future<Output = Result<(), SettingsError>>,
+    {
+        let permit = self
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SettingsError::Invalid)?;
+        let (outcome, page, unsettled) = query.await;
+        if outcome == McpProbeOutcome::SettlementFailed {
+            self.unsettled
+                .lock()
+                .expect("MCP probe settlement")
+                .push(UnsettledProbe {
+                    id: id.as_str().chars().take(128).collect(),
+                    _runtime: unsettled,
+                    _permit: permit,
+                });
+            return Ok((outcome, None));
+        }
+        verify().await?;
+        Ok((outcome, page))
+    }
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum McpProbeOutcome {
     Reachable,
+    PreparationFailed,
     ConnectionFailed,
     ListFailed,
     TimedOut,
@@ -81,7 +284,7 @@ pub struct McpProbeResult {
     pub page: Option<crate::tools::mcp::catalog::CatalogPage>,
 }
 
-struct CancelOnDrop(CancellationSignal);
+pub(super) struct CancelOnDrop(pub(super) CancellationSignal);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
@@ -156,12 +359,6 @@ async fn probe_query(
     request_owner: impl Send + 'static,
     registry: Arc<McpProbeRegistry>,
 ) -> Result<McpProbeResult, SettingsError> {
-    // Reject excess work rather than retaining an unbounded native queue.
-    let permit = registry
-        .capacity
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| SettingsError::Invalid)?;
     let cancellation = owner.resource_io.child();
     let _cancel = CancelOnDrop(cancellation.clone());
     #[cfg(test)]
@@ -171,13 +368,12 @@ async fn probe_query(
         .remove(&owner.sources.config_path);
     tokio::spawn(async move {
         let _request_owner = request_owner;
-        // Return successful native capacity before publishing host request zero.
-        let probe_permit = permit;
+        let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
         let capture_owner = owner.clone();
         let capture_target = target.clone();
         let capture_id = id.clone();
         let capture_revision = revision.clone();
-        let (binding, workspace, resolve_scope) = tokio::task::spawn_blocking(move || {
+        let (mut binding, workspace, resolve_scope) = tokio::task::spawn_blocking(move || {
             let execution = resolve_scope(&capture_target)?;
             let (binding, workspace) = capture(
                 &capture_owner,
@@ -190,46 +386,61 @@ async fn probe_query(
         })
         .await
         .map_err(|error| SettingsError::Io(std::io::Error::other(error)))??;
-        let (outcome, page, unsettled) = run_query(
-            &id,
-            &binding,
-            &workspace,
-            cancellation,
-            query,
-            #[cfg(test)]
-            close,
-        )
-        .await;
-        if outcome == McpProbeOutcome::SettlementFailed {
-            registry
-                .unsettled
-                .lock()
-                .expect("MCP probe settlement")
-                .push(UnsettledProbe {
-                    id: id.as_str().chars().take(128).collect(),
-                    _runtime: unsettled,
-                    _permit: probe_permit,
-                });
-            return Ok(McpProbeResult {
-                id,
-                revision,
-                outcome,
-                page: None,
-            });
-        }
-        // A changed definition cannot receive a successful result for old bytes.
         let check_id = id.clone();
         let check_revision = revision.clone();
         let scope = workspace.execution_scope().cloned();
-        tokio::task::spawn_blocking(move || {
-            if target.workspace().is_some() && scope.is_none() && resolve_scope(&target)?.is_some()
-            {
-                return Err(SettingsError::ExecutionUnavailable);
+        let isolation = owner.runtime_root().to_path_buf();
+        let verify = move || async move {
+            tokio::task::spawn_blocking(move || {
+                if target.workspace().is_some()
+                    && scope.is_none()
+                    && resolve_scope(&target)?.is_some()
+                {
+                    return Err(SettingsError::ExecutionUnavailable);
+                }
+                capture(&owner, &target, &check_id, &check_revision, scope.as_ref()).map(|_| ())
+            })
+            .await
+            .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
+        };
+        let (outcome, page) = if matches!(query, None | Some(CatalogKind::Tools)) {
+            if let Some(scope) = workspace.execution_scope() {
+                crate::tools::mcp::hydrate_client_credentials_with_scope_until(
+                    &id,
+                    &mut binding,
+                    scope,
+                    deadline.into_std(),
+                    &cancellation,
+                )
+                .await;
             }
-            capture(&owner, &target, &check_id, &check_revision, scope.as_ref())
-        })
-        .await
-        .map_err(|error| SettingsError::Io(std::io::Error::other(error)))??;
+            let read = ToolCatalogRead {
+                id: &id,
+                binding: &binding,
+                workspace: &workspace,
+                key: CatalogKey::for_source(&isolation, &id, &binding, &workspace),
+                refresh: query.is_none(),
+                cancellation: &cancellation,
+                deadline,
+                #[cfg(test)]
+                close,
+            };
+            let snapshot = registry
+                .tool_catalog(read, std::future::ready(Ok(())), verify)
+                .await?;
+            tool_inventory_result(snapshot, query.is_some())
+        } else {
+            let inventory = run_query(
+                &id,
+                &binding,
+                &workspace,
+                cancellation,
+                query,
+                #[cfg(test)]
+                close,
+            );
+            registry.probe_inventory(&id, inventory, verify).await?
+        };
         Ok(McpProbeResult {
             id,
             revision,
@@ -239,6 +450,21 @@ async fn probe_query(
     })
     .await
     .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?
+}
+
+fn tool_inventory_result(
+    snapshot: Result<Arc<McpCatalogSnapshot>, McpProbeOutcome>,
+    include_tools: bool,
+) -> (McpProbeOutcome, Option<CatalogPage>) {
+    use McpProbeOutcome as O;
+    match snapshot {
+        Ok(snapshot) if include_tools => match tools_inventory((*snapshot.discovery).clone()) {
+            Ok(page) => (O::Reachable, Some(page)),
+            Err(_) => (O::ListFailed, None),
+        },
+        Ok(_) => (O::Reachable, None),
+        Err(failed) => (failed, None),
+    }
 }
 
 fn capture(
@@ -340,7 +566,7 @@ fn capture(
     Ok((binding, workspace))
 }
 
-fn capture_plugin(
+pub(super) fn capture_plugin(
     owner: &UserConfigManager,
     target: &SourceTarget,
     id: &McpServerId,
@@ -447,24 +673,8 @@ async fn run_query(
 ) {
     use McpProbeOutcome as O;
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    let connect = McpServerRuntime::connect_owned(OwnedConnect::new(
-        id,
-        binding,
-        workspace,
-        Arc::new(McpInvalidationState::new()),
-        cancellation.clone(),
-    ));
-    let (state, connected) = Box::pin(await_owned(
-        connect,
-        &cancellation,
-        tokio::time::sleep_until(deadline),
-    ))
-    .await;
-    let mut outcome = match state {
-        ProbeState::TimedOut => O::TimedOut,
-        ProbeState::Cancelled => O::Cancelled,
-        _ => O::ConnectionFailed,
-    };
+    let connected = connect_probe(id, binding, workspace, &cancellation, deadline, None).await;
+    let mut outcome = O::ConnectionFailed;
     let mut page = None;
     let mut unsettled = None;
     match connected {
@@ -479,10 +689,42 @@ async fn run_query(
                 unsettled = Some(runtime);
             }
         }
-        Err(crate::tools::mcp::McpError::PhysicalSettlement(_)) => outcome = O::SettlementFailed,
-        Err(_) => {}
+        Err(failed) => outcome = failed,
     }
     (outcome, page, unsettled)
+}
+
+async fn connect_probe(
+    id: &McpServerId,
+    binding: &crate::tools::mcp::McpServerBinding,
+    workspace: &Workspace,
+    cancellation: &CancellationSignal,
+    deadline: tokio::time::Instant,
+    publication: Option<CatalogPublication>,
+) -> Result<Arc<McpServerRuntime>, McpProbeOutcome> {
+    use McpProbeOutcome as O;
+    let connect = McpServerRuntime::connect_owned(
+        OwnedConnect::new(
+            id,
+            binding,
+            workspace,
+            Arc::new(McpInvalidationState::new()),
+            cancellation.clone(),
+        )
+        .with_catalog_publication(publication),
+    );
+    let (state, connected) = Box::pin(await_owned(
+        connect,
+        cancellation,
+        tokio::time::sleep_until(deadline),
+    ))
+    .await;
+    connected.map_err(|error| match (error, state) {
+        (crate::tools::mcp::McpError::PhysicalSettlement(_), _) => O::SettlementFailed,
+        (_, ProbeState::TimedOut) => O::TimedOut,
+        (_, ProbeState::Cancelled) => O::Cancelled,
+        _ => O::ConnectionFailed,
+    })
 }
 
 #[cfg(test)]
@@ -550,6 +792,286 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("mcp.toml"), text).unwrap();
         super::super::settings::revision(Some(text.as_bytes()))
+    }
+
+    #[tokio::test]
+    async fn catalog_misses_share_acquisition_and_hits_bypass_physical_capacity() {
+        use crate::tools::mcp::test_sync::CloseProbe;
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("one-acquisition");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let owner_cancel = CancellationSignal::new();
+        let waiter_cancel = CancellationSignal::new();
+        let refresh_cancel = CancellationSignal::new();
+        let read = |cancellation, close, refresh| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh,
+            cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close,
+        };
+        let close = Arc::new(CloseProbe::parking());
+        let first = registry.tool_catalog(
+            read(&owner_cancel, Some(close.clone()), false),
+            ready(Ok(())),
+            || ready(Ok(())),
+        );
+        tokio::pin!(first);
+        tokio::select! {
+            () = close.wait_entered() => {}
+            _ = &mut first => panic!("the snapshot cannot publish before physical close"),
+        }
+        assert!(catalog_store::get(key).is_none());
+        let read_cached = |cancellation, refresh| {
+            registry.tool_catalog(
+                read(cancellation, None, refresh),
+                async { panic!("this request should never begin physical work") },
+                || ready(Ok(())),
+            )
+        };
+        let cancelled = read_cached(&waiter_cancel, false);
+        let waiting = read_cached(&owner_cancel, false);
+        tokio::pin!(cancelled, waiting);
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        waiter_cancel.cancel();
+        assert!(matches!(
+            cancelled.await.unwrap(),
+            Err(McpProbeOutcome::Cancelled)
+        ));
+        close.release();
+        let snapshot = first.await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&snapshot, &waiting.await.unwrap().unwrap()));
+
+        let _physical_capacity = registry
+            .capacity
+            .clone()
+            .try_acquire_many_owned(u32::try_from(PROBE_CAPACITY).unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &read_cached(&owner_cancel, false).await.unwrap().unwrap()
+        ));
+        let refresh = read_cached(&refresh_cancel, true);
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        refresh_cancel.cancel();
+        assert!(matches!(
+            refresh.await.unwrap(),
+            Err(McpProbeOutcome::Cancelled)
+        ));
+        assert!(catalog_store::get(key).is_none());
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_refresh_revokes_before_wait_and_cancel_keeps_the_catalog_revoked() {
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("queued-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |refresh| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close: None,
+        };
+        let old = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        let gate = catalog_store::acquire(key).await.unwrap();
+        let late = CatalogPublication::capture(key).unwrap().begin().unwrap();
+        let refresh = registry.tool_catalog(
+            read(true),
+            async { panic!("refresh must queue behind the held gate") },
+            || ready(Ok(())),
+        );
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        assert!(catalog_store::get(key).is_none());
+        late.publish(old, || false);
+        assert!(catalog_store::get(key).is_none());
+        cancellation.cancel();
+        assert!(matches!(
+            refresh.await.unwrap(),
+            Err(McpProbeOutcome::Cancelled)
+        ));
+        assert!(catalog_store::get(key).is_none());
+        drop(gate);
+        assert_eq!(fixture.control.catalog_reads(), 1);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_refreshes_share_only_observations_started_after_revocation() {
+        use crate::tools::mcp::test_sync::CloseProbe;
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("concurrent-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |close| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh: true,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close,
+        };
+        let close = Arc::new(CloseProbe::parking());
+        let first =
+            registry.tool_catalog(read(Some(close.clone())), ready(Ok(())), || ready(Ok(())));
+        tokio::pin!(first);
+        tokio::select! {
+            () = close.wait_entered() => {}
+            _ = &mut first => panic!("first refresh must still own the gate"),
+        }
+        let second = registry.tool_catalog(read(None), ready(Ok(())), || ready(Ok(())));
+        let third = registry.tool_catalog(
+            read(None),
+            async { panic!("queued refreshes can share a newer discovery") },
+            || ready(Ok(())),
+        );
+        tokio::pin!(second, third);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert!(futures_util::poll!(&mut third).is_pending());
+        close.release();
+        let before_revocation = first.await.unwrap().unwrap();
+        assert!(catalog_store::get(key).is_none());
+        let after_revocation = second.await.unwrap().unwrap();
+        assert_ne!(before_revocation.version, after_revocation.version);
+        assert!(Arc::ptr_eq(
+            &after_revocation,
+            &third.await.unwrap().unwrap()
+        ));
+        assert_eq!(fixture.control.catalog_reads(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_revokes_the_cached_catalog() {
+        use std::future::ready;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(directory.path()).unwrap();
+        let registry = McpProbeRegistry::default();
+        let binding = fixture.binding();
+        let id = McpServerId::new("failed-refresh");
+        let key = CatalogKey::for_source(directory.path(), &id, &binding, &workspace).unwrap();
+        let cancellation = CancellationSignal::new();
+        let read = |refresh| ToolCatalogRead {
+            id: &id,
+            binding: &binding,
+            workspace: &workspace,
+            key: Some(key),
+            refresh,
+            cancellation: &cancellation,
+            deadline: tokio::time::Instant::now() + PROBE_TIMEOUT,
+            close: None,
+        };
+        let old = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        let late = CatalogPublication::capture(key).unwrap().begin().unwrap();
+        assert!(matches!(
+            registry
+                .tool_catalog(
+                    read(true),
+                    ready(Err(McpProbeOutcome::PreparationFailed)),
+                    || ready(Ok(()))
+                )
+                .await
+                .unwrap(),
+            Err(McpProbeOutcome::PreparationFailed)
+        ));
+        late.publish(old.clone(), || false);
+        assert!(catalog_store::get(key).is_none());
+        let replacement = registry
+            .tool_catalog(read(false), ready(Ok(())), || ready(Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(old.version, replacement.version);
+        assert_eq!(fixture.control.catalog_reads(), 2);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn committed_mcp_edit_revokes_the_catalog_but_a_conflict_does_not() {
+        use super::super::configuration::settings::SourceMutation;
+
+        let fixture = HttpFixture::start(HttpFixtureControl::default()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let owner = owner(directory.path());
+        let target = SourceTarget::User;
+        let id = McpServerId::new("edit");
+        let revision = write(
+            &owner,
+            &target,
+            &format!("[mcp_servers.edit]\nurl = {:?}\n", fixture.endpoint),
+        );
+        let (binding, workspace) = capture(&owner, &target, &id, &revision, None).unwrap();
+        let key = CatalogKey::for_source(owner.runtime_root(), &id, &binding, &workspace).unwrap();
+        let publication = CatalogPublication::capture(key).unwrap();
+        let result = probe_query(
+            owner.clone(),
+            target.clone(),
+            |_| Ok(None),
+            id.clone(),
+            revision.clone(),
+            Some(crate::tools::mcp::catalog::CatalogKind::Tools),
+            (),
+            Arc::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.outcome, McpProbeOutcome::Reachable);
+        let mutation = || SourceMutation::Mcp {
+            id: id.clone(),
+            authored: None,
+        };
+        assert!(matches!(
+            owner.write_source_settings(&target, "stale", mutation()),
+            Err(SettingsError::Conflict { .. })
+        ));
+        assert!(catalog_store::get(key).is_some());
+        owner
+            .write_source_settings(&target, &revision, mutation())
+            .unwrap();
+        assert!(catalog_store::get(key).is_none());
+        assert!(publication.begin().is_none());
+        fixture.shutdown().await;
     }
 
     #[tokio::test]

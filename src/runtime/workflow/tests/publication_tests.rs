@@ -9,7 +9,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
     let context = workflow_test_context(&plane);
     let id = WorkflowRunId {
         conversation_id: plane.conversation_id.clone(),
-        origin: (context.attempt_id().unwrap().clone()).into(),
+        origin: (context.agent.attempt_id().unwrap().clone()).into(),
         invocation: 1,
     };
     let publication = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -24,7 +24,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
         id: id.clone(),
         workflow_id: program.id().clone(),
         program_digest: program.digest.clone(),
-        resource_revision: context.resources().revision(),
+        resource_revision: context.agent.resources().revision(),
         tool_call_id: Some(call.clone()),
         state: read_model::WorkflowState::Running,
         instances: Vec::new(),

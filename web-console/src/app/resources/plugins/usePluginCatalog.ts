@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v88';
+import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v89';
 import type { AppServerClient } from '../../../client/app-server';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
 import { WorkspaceHostError } from '../../../../shared/workspaces/host';

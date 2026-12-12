@@ -45,6 +45,7 @@ pub(crate) struct OwnedConnect<'a> {
     binding: &'a McpServerBinding,
     workspace: &'a Workspace,
     invalidation: Arc<McpInvalidationState>,
+    catalog_publication: Option<super::catalog_store::CatalogPublication>,
     cancellation: CancellationSignal,
     #[cfg(any(test, feature = "test-support"))]
     fixture_stdio: bool,
@@ -55,6 +56,13 @@ pub(crate) struct OwnedConnect<'a> {
 }
 
 impl<'a> OwnedConnect<'a> {
+    pub(crate) fn with_catalog_publication(
+        mut self,
+        publication: Option<super::catalog_store::CatalogPublication>,
+    ) -> Self {
+        self.catalog_publication = publication;
+        self
+    }
     pub(crate) fn new(
         server_id: &'a McpServerId,
         binding: &'a McpServerBinding,
@@ -67,6 +75,7 @@ impl<'a> OwnedConnect<'a> {
             binding,
             workspace,
             invalidation,
+            catalog_publication: None,
             cancellation,
             #[cfg(any(test, feature = "test-support"))]
             fixture_stdio: cfg!(test),
@@ -252,6 +261,7 @@ impl McpServerRuntime {
             binding,
             workspace,
             invalidation,
+            catalog_publication,
             cancellation,
             #[cfg(any(test, feature = "test-support"))]
             fixture_stdio,
@@ -639,6 +649,12 @@ impl McpServerRuntime {
                 tools: info.capabilities.tools.is_some(),
                 resources: info.capabilities.resources.is_some(),
             },
+            server_display: info
+                .server_info
+                .as_ref()
+                .map_or_else(Default::default, |info| {
+                    super::catalog::McpServerDisplay::from_peer(info, &binding.credentials)
+                }),
             server_tasks: info.capabilities.supports_tasks(),
             peer,
             service: Arc::new(tokio::sync::Mutex::new(Some(service))),
@@ -649,6 +665,7 @@ impl McpServerRuntime {
             call_gate,
             subscription: tokio::sync::Mutex::new(None),
             invalidation,
+            catalog_publication,
             change_notify: Arc::new(tokio::sync::Notify::new()),
             protocol_violation,
             request_ownership,

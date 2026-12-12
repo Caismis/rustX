@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use tokio::io::AsyncWriteExt;
 
 use crate::local_runtime::session_runtime_manager::{
@@ -1373,7 +1374,8 @@ async fn handshake_core(
                     | ChildFrame::InteractionSettled { .. }
                     | ChildFrame::InteractionRemoved { .. }
                     | ChildFrame::InteractionResponseResult(_)
-                    | ChildFrame::InteractionPublicationAdmissionRequested(_),
+                    | ChildFrame::InteractionPublicationAdmissionRequested(_)
+                    | ChildFrame::CatalogRequest(_),
                 )) => {
                     return Err(SpawnError::Handshake {
                         detail: "the child produced an interaction frame before Ready".to_owned(),
@@ -1720,6 +1722,7 @@ async fn drive_child_control(
             .await;
         }
     }
+    let mut control = tokio_util::codec::FramedRead::new(control, super::ipc::child_frame_codec());
     let mut seal_pending = false;
     let mut result: Option<ResultFrame> = None;
     let mut violation: Option<String> = None;
@@ -1732,7 +1735,7 @@ async fn drive_child_control(
             // its result. Do not race that normal completion with a stale grant.
             if !cancellation_delivered
                 && let Err(error) =
-                    write_parent_frame(&mut control, &ParentFrame::SealGranted).await
+                    write_parent_frame(control.get_mut(), &ParentFrame::SealGranted).await
             {
                 violation = Some(error.to_string());
             }
@@ -1750,7 +1753,7 @@ async fn drive_child_control(
                         // driver keeps observing; the escalation deadline
                         // below is the bounded fallback.
                         match write_parent_frame(
-                            &mut control,
+                            control.get_mut(),
                             &ParentFrame::Cancel {
                                 reason: Some(reason),
                             },
@@ -1780,7 +1783,7 @@ async fn drive_child_control(
                             interaction: interaction.clone(),
                             response,
                         };
-                        match write_parent_frame(&mut control, &frame).await {
+                        match write_parent_frame(control.get_mut(), &frame).await {
                             Ok(()) => {
                                 let previous =
                                     response_waiters.insert(response_id, (interaction, result));
@@ -1829,7 +1832,7 @@ async fn drive_child_control(
                             continue;
                         }
                         write_started.store(true, std::sync::atomic::Ordering::Release);
-                        match write_parent_frame(&mut control, &frame).await {
+                        match write_parent_frame(control.get_mut(), &frame).await {
                             Ok(()) => {
                                 if guidance_waiters.insert(guidance_id, outcome).is_some() {
                                     violation = Some(
@@ -1852,7 +1855,12 @@ async fn drive_child_control(
                     None => commands_open = false,
                 }
             }
-            frame = read_child_frame(&mut control) => {
+            frame = control.next() => {
+                let frame = frame.map(|frame| {
+                    let frame = frame.map_err(|error| super::ipc::ProtocolError::Transport { detail: error.to_string() })?;
+                    let (kind, payload) = frame.split_first().ok_or(super::ipc::ProtocolError::OversizedFrame { length: 0 })?;
+                    super::ipc::decode_child_frame(*kind, payload)
+                }).transpose();
                 match frame {
                     // Only physical release evidence and diagnostics remain
                     // admissible after semantic settlement. No new semantic
@@ -1881,7 +1889,7 @@ async fn drive_child_control(
                     }
                     Ok(Some(ChildFrame::SealOpen)) => {
                         if interactions.as_ref().is_some_and(super::registry::SubagentInteractionSink::reopen_admission)
-                            && let Err(error) = write_parent_frame(&mut control, &ParentFrame::AdmissionReopened).await {
+                            && let Err(error) = write_parent_frame(control.get_mut(), &ParentFrame::AdmissionReopened).await {
                             violation = Some(error.to_string());
                         }
                         // Cancellation won: its already-owned FIFO command answers
@@ -1898,7 +1906,7 @@ async fn drive_child_control(
                         // epilogue still releases supervised MCP/process anchors
                         // on this socket. Signal drain but keep reading through
                         // EOF; stopping here would discard their terminal proof.
-                        let _ = control.shutdown().await;
+                        let _ = control.get_mut().shutdown().await;
                         cancel_deadline.get_or_insert(tokio::time::Instant::now() + CANCEL_GRACE);
                     }
                     Ok(Some(ChildFrame::Diagnostic(_))) => {}
@@ -1907,7 +1915,7 @@ async fn drive_child_control(
                     // during the child's semantic work.
                     Ok(Some(ChildFrame::AnchorOffered(offer))) => {
                         if let Err(error) =
-                            answer_anchor_offer(&mut control, &mut retained, &offer).await
+                            answer_anchor_offer(control.get_mut(), &mut retained, &offer).await
                         {
                             violation = Some(format!(
                                 "control channel lost while acknowledging a nested process \
@@ -1917,6 +1925,18 @@ async fn drive_child_control(
                     }
                     Ok(Some(ChildFrame::AnchorReleased(release))) => {
                         retained.release(&release.unit_id, release.pgid);
+                    }
+                    Ok(Some(ChildFrame::CatalogRequest(request))) => {
+                        let reply = match &interactions {
+                            Some(owner) => owner.code_catalog(request),
+                            None => super::catalog_binding::CatalogReply {
+                                request_id: request.request_id,
+                                catalog: Err("Named Agent catalog owner is unavailable".to_owned()),
+                            },
+                        };
+                        if let Err(error) = write_parent_frame(control.get_mut(), &ParentFrame::CatalogReply(reply)).await {
+                            violation = Some(error.to_string());
+                        }
                     }
                     Ok(Some(ChildFrame::InteractionRequested(request))) => {
                         if let Some(sink) = &interactions
@@ -1986,7 +2006,7 @@ async fn drive_child_control(
                         let mut result = request;
                         result.admitted = admitted;
                         if let Err(error) = write_parent_frame(
-                            &mut control,
+                            control.get_mut(),
                             &ParentFrame::InteractionPublicationAdmissionResult(result),
                         )
                         .await
@@ -2019,7 +2039,7 @@ async fn drive_child_control(
                     continue;
                 };
                 if let Err(error) = write_parent_frame(
-                    &mut control,
+                    control.get_mut(),
                     &ParentFrame::InteractionProviderAvailable { available },
                 )
                 .await
@@ -2057,6 +2077,7 @@ async fn drive_child_control(
     // Terminal settlement requires the reaped process, never a frame alone
     // and never a kill signal alone. Closing the write half is the
     // well-behaved child's drain signal after its terminal frame.
+    let mut control = control.into_inner();
     let _ = control.shutdown().await;
     if let Err(error) = reap(&mut child).await {
         return settle_after_driver_loss(

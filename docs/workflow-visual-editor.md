@@ -81,10 +81,9 @@ description, argument schema and result; `ask_user` is left out, as a
 Workflow asks a person through Review), then, as Dify's tool providers, each
 MCP server and Managed Python package a Workflow of this scope can use, with
 a Global or Workspace badge: a Global Workflow sees the User sources, a
-Workspace Workflow also the Workspace's. A provider folds its Tools; one that
-cannot be listed shows why. `workflow/toolCatalog` lists them when the tab
-first opens, connecting to each source once (preparing a package's
-environment first) and closing it. Each tab keeps its own search; hovering a
+Workspace Workflow also the Workspace's. A provider folds its Tools and shows
+any listing failure. The Tools tab reads the shared `tools/catalog` snapshots
+when it first opens. Each tab keeps its own search. Hovering a
 row shows its description in a card beside it. A Tool row adds a Tool node for
 that Tool, titled by its name, described by its first sentence, and with the
 result its Tool declares.

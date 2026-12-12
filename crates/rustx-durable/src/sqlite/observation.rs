@@ -1289,7 +1289,8 @@ pub fn tool_occurrence_receipt(
         | RuntimeEvent::ToolExecutionStarted { tool_call_id, .. }
         | RuntimeEvent::ToolExecutionProgress { tool_call_id, .. }
         | RuntimeEvent::ToolExecutionCompleted { tool_call_id, .. }
-        | RuntimeEvent::ToolExecutionFailed { tool_call_id, .. } => tool_call_id,
+        | RuntimeEvent::ToolExecutionFailed { tool_call_id, .. }
+        | RuntimeEvent::ToolExecutionSettlementControlFailed { tool_call_id, .. } => tool_call_id,
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
             let occurrence: Option<(u64,u32)> = connection.query_row_cached(
                 "SELECT a.message_ordinal,json_extract(r.message_json,'$.occurrence.block_index')
