@@ -3566,10 +3566,13 @@ Discovery does not hash or watch package payloads.
   generation, so a remote `ttlMs` does not suppress an explicit refresh.
 - **Direct admission requires complete declarations.** A qualified catalog
   hit supplies declarations without opening a Session connection. A miss
-  requires complete discovery. Direct Exact rejects a missing selected name
-  before the first model request. Code Mode Exact checks every selected name
-  when the source first binds. Workflow Tool nodes and MCP hooks retain their
-  own live preparation requirements.
+  requires complete discovery. Discovery failure or timeout rejects Direct All
+  and Exact before the first model request. Direct Exact also requires every
+  selected name from the configured source. A failed refresh leaves the active
+  generation authoritative. Named Agents enforce the same declaration requirement
+  at child admission. Code Mode Exact checks every selected name when the source
+  first binds. Workflow Tool nodes and MCP hooks retain their own live preparation
+  requirements.
 - **One initial batch has one submission-triggered budget.** Mere preparation,
   Session creation and client attachment do not start an owner-level elapsed-time timer.
   Native captures the first submission intent's monotonic receipt before any
@@ -3629,9 +3632,11 @@ Discovery does not hash or watch package payloads.
   release removes a weak index bounded by existing request owners. There is no
   independent draft/Session lease or physical resource in that bridge. An
   unpolled or dropped RPC waiter cannot postpone the accepted clock or abandon
-  its native registration job.
-- **Timeout is terminal initialization intent, not physical settlement.** An
-  expired or cancelled initializer cannot publish Ready later. It drives owned
+  its native registration job. A receipt tied to a retained initialization
+  failure acknowledges the accepted intent even if metadata resolution finishes
+  after refusal.
+- **Source preparation expires before physical settlement.** An expired or
+  cancelled source cannot publish Ready later. The preparation owner drives its
   stdio processes and HTTP requests through existing retirement/settlement, keeps
   occupied preparation permits and resource counts until settlement is proved,
   and retains honest diagnostics when that proof fails. Dropping a waiter never
@@ -7867,9 +7872,9 @@ Discovery, identity, selection, finite demand, credential resolution,
 materialization and exact model exposure are distinct stages. Unselected sources
 perform no connection or preparation. Invalid unused resources yield bounded
 ordered diagnostics. A selected invalid resource definition fails its typed
-admission; lower resources never restore it. Initial credential or connection
-failure of an optional Root MCP source reports Unavailable while the core runtime
-starts. Required Workflow and child source contracts remain strict.
+admission. Credential, connection, or catalog failure for a Direct selection
+rejects the candidate before model dispatch. Optional source failures remain
+per-source availability facts consumed by their admission owners.
 See [configuration](configuration.md).
 
 

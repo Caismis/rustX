@@ -845,11 +845,13 @@ signal, not proof of settlement.
 
 Initial MCP preparation uses this same ownership graph. Only the finite native
 Root/enabled-Workflow demand closure starts work, under the shared four-source
-preparation bound. A fresh Conversation owns its physical connections and waits
-for negotiated, complete, canonically validated live catalogs before freezing
-its first executable Attempt. Metadata from another Conversation cannot satisfy
-that gate. Root source failures preserve healthy siblings; affected Workflows are
-disabled with diagnostics. Frozen child contracts remain strict.
+preparation bound. A fresh Conversation owns its physical connections. Root
+Direct All and Exact require complete source-qualified declarations from a
+qualified catalog snapshot or live discovery. Discovery failure, timeout, or
+any missing exact name rejects initialization before the first model request.
+Workflow Tool nodes and MCP hooks keep separate live preparation requirements.
+Affected Workflows are disabled with diagnostics. Named Agents resolve and
+validate their own Direct selections before starting a child.
 
 Preparation without accepted executable intent has no elapsed-time startup deadline.
 Native captures the first submission intent's monotonic receipt before any

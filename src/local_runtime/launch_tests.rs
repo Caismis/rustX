@@ -1732,8 +1732,11 @@ async fn cfg233_provider_binding_uses_launch_snapshot_and_ignores_unused_missing
 }
 
 #[tokio::test]
-async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unused_sources() {
-    for source in ["credential", "connection"] {
+async fn cfg3_direct_root_failures_reject_admission_without_evaluating_unused_sources() {
+    for (source, selection) in [
+        ("credential", json!("all")),
+        ("connection", json!(["echo"])),
+    ] {
         let f = Fixture::new();
         f.mcp(true, json!({
             "credential":{"command":"/does/not/exist","sensitive_env":{"TOKEN":"$REQUIRED_KEY"}},
@@ -1741,33 +1744,18 @@ async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unus
             "unused":{"command":"must-never-spawn","sensitive_env":{"TOKEN":"$IGNORED_KEY"}}
         }));
         f.project(
-            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":"all"}}}}}),
+            json!({"agent":{"tools":{"sources":{source:{"exposure":"direct","selection":selection}}}}}),
         );
-        let product = compose_admitted(&f.resolve()).await.unwrap();
-        let availability = product.capability().availability();
-        let selected = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(source));
-        let CapabilitySourceState::Unavailable { reason } = &availability[&selected] else {
-            panic!("failed optional source must report unavailable: {availability:?}");
+        let error = compose_admitted(&f.resolve()).await.unwrap_err();
+        let LocalRuntimeError::Capability { detail } = error else {
+            panic!("failed Direct selection must reject the candidate: {error:?}");
         };
-        assert_ne!(reason, "");
+        assert!(detail.contains("SourceUnavailable"), "{detail}");
+        assert!(detail.contains(source), "{detail}");
         if source == "credential" {
-            assert!(reason.contains("REQUIRED_KEY"));
+            assert!(detail.contains("REQUIRED_KEY"), "{detail}");
         }
-        assert!(!format!("{availability:?}").contains("IGNORED_KEY"));
-        assert_eq!(
-            availability[&ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("unused"))],
-            CapabilitySourceState::Unprepared
-        );
-        assert!(
-            product
-                .capability()
-                .current_snapshot()
-                .available_tools()
-                .tools()
-                .iter()
-                .all(|tool| tool.definition.origin.source().as_ref() != Some(&selected))
-        );
-        product.shutdown().await.unwrap();
+        assert!(!detail.contains("IGNORED_KEY"), "{detail}");
     }
 }
 
@@ -2031,20 +2019,21 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
     f.mcp(true, json!({"authenticated":{"url":format!("http://{endpoint}/mcp"),"sensitive_headers":{"Authorization":"$AUTH"}}}));
     f.user(json!({ "agent": {"model": {"model":"host/one"}, "tools": {"sources":{"authenticated":{"exposure":"direct","selection":"all"}}}}}));
     let launch = f.resolve();
-    let product = compose_admitted(&launch).await.unwrap();
+    let error = compose_admitted(&launch).await.unwrap_err();
     peer.await.unwrap();
-    let availability = product.capability().availability();
-    assert!(matches!(
-        &availability[&ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("authenticated"))],
-        CapabilitySourceState::Unavailable { reason } if !reason.is_empty()
-    ));
-    assert!(!format!("{availability:?} {product:?} {launch:?}").contains(SENTINEL));
+    let LocalRuntimeError::Capability { detail } = &error else {
+        panic!("failed authentication must reject Direct admission: {error:?}");
+    };
+    assert!(
+        detail.contains("SourceUnavailable") && detail.contains("authenticated"),
+        "{detail}"
+    );
+    assert!(!format!("{error:?} {launch:?}").contains(SENTINEL));
     assert!(
         !serde_json::to_string(launch.config())
             .unwrap()
             .contains(SENTINEL)
     );
-    product.shutdown().await.unwrap();
 }
 
 #[test]

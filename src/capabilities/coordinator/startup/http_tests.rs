@@ -202,6 +202,14 @@ async fn terminal_deadline(phase: HeldPhase) {
     let healthy_id = McpServerId::new("healthy");
     {
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
+        let held_source = ToolSourceId::Mcp(held_id.clone());
+        inputs
+            .agent_activation
+            .profile
+            .tools
+            .sources
+            .remove(&held_source);
+        inputs.source_demand.live_mcp.insert(held_source);
         inputs
             .mcp_servers
             .insert(held_id.clone(), held.binding.clone());
@@ -472,18 +480,14 @@ async fn submission_deadline_bounds_eight_sources_including_unstarted_queue() {
     );
     {
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
+        inputs.agent_activation.profile.tools.sources.clear();
         for (id, fixture) in &fixtures {
             inputs
                 .mcp_servers
                 .insert(id.clone(), fixture.binding.clone());
             let source = ToolSourceId::Mcp(id.clone());
             inputs.source_demand.sources.insert(source.clone());
-            inputs
-                .agent_activation
-                .profile
-                .tools
-                .sources
-                .insert(source, SourcePolicyDocument::DIRECT_ALL);
+            inputs.source_demand.live_mcp.insert(source);
         }
     }
     let deadline = McpStartupDeadline::default();
@@ -679,22 +683,27 @@ async fn repeated_http_catalog_cursor_refuses_declarations_without_more_requests
         .mcp_servers
         .insert(id.clone(), fixture.binding.clone());
     let skills = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
-    let candidate = coordinator
+    let outcome = coordinator
         .prepare_startup_candidate(
             skills,
             McpStartupDeadline::default(),
             &CancellationSignal::new(),
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(CapabilityPreparationError::ToolActivation(reason))
+            if reason.contains(id.as_str()) && reason.contains("repeated a cursor")
+    ));
     assert!(
-        matches!(candidate.availability().get(&ToolSourceId::Mcp(id)),
-        Some(CapabilitySourceState::Unavailable { reason }) if reason.contains("repeated a cursor"))
+        coordinator
+            .current_snapshot()
+            .available_tools()
+            .tools()
+            .is_empty()
     );
-    assert_eq!(candidate.available_tools().tools(), []);
     assert_eq!(fixture.peer.discoveries.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.peer.lists.load(Ordering::SeqCst), 2);
-    candidate.retire_uncommitted().await;
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
 }
 

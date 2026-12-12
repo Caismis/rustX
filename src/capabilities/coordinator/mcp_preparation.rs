@@ -96,12 +96,11 @@ impl McpPreparationOwner {
     /// the epoch-stability check. The physical runtime is not visible in the
     /// coordinator's published state until the complete candidate commits.
     ///
-    /// Each server is one optional capability source: the caller records a
-    /// failure as that server's own unavailable state and continues with
-    /// the remaining servers.
+    /// Each server reports its own outcome. Profile admission decides whether
+    /// a failed source prevents publication of the candidate.
     ///
-    /// The candidate owner's cancellation is observed in addition to the
-    /// coordinator's conversation root, on both optional and required paths.
+    /// The work observes the candidate owner's cancellation as well as the
+    /// coordinator's conversation cancellation.
     pub(super) async fn prepare_mcp_server(
         &self,
         server_id: &McpServerId,

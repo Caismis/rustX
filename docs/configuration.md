@@ -964,15 +964,17 @@ The first executable Attempt waits for the initial preparation batch to settle.
 Direct MCP can admit Tool declarations from a qualified snapshot, with the
 Session connection and live contract checked at use. A catalog miss and live
 Workflow or hook demand require negotiation and complete discovery during
-preparation. Code Mode alone leaves the MCP catalog lazy. A valid empty catalog
-is Ready. Missing credentials, a failed connection or an
-expired startup becomes Unavailable for an optional Root source while healthy
-siblings and native tools remain usable. Required Workflow and frozen child
-contracts remain strict. Unselected sources perform no initialization.
+preparation. Code Mode alone leaves the MCP catalog lazy. Direct All requires a
+complete catalog, which may be empty. Direct Exact also requires every selected
+name from its configured source. Missing credentials, failed discovery, timeout,
+or a missing selected name rejects the candidate before the first model request.
+Named Agents prepare their own Direct selections at invocation and reject an
+incomplete child before it starts. Workflow Tool nodes and MCP hooks apply their
+own admission rules. Unselected sources perform no initialization.
 
-Deadline expiry cancels and retires pending initialization. That same attempt
-cannot later publish success. Resource counts and occupied preparation permits
-remain until physical settlement; timeout alone is not cleanup evidence.
+Deadline expiry cancels and retires pending source preparation. An expired source
+cannot publish Ready from that preparation. Resource counts and occupied permits
+remain until physical settlement.
 Successful supported runtime retry/reconnect/catalog reconciliation under an
 unchanged committed binding publishes automatically at the native idle/admission
 boundary. No Reload or Retry action is needed for normal success. An active Attempt keeps its complete capability snapshot throughout

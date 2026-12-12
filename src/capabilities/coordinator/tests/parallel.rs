@@ -495,6 +495,14 @@ async fn reverse_mcp_completion_keeps_identity_order_and_isolates_optional_failu
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
         inputs.base_tool_registry = Arc::new(base);
         inputs.agent_activation.profile.tools.builtin = vec!["read".into()];
+        let optional = ToolSourceId::Mcp(fixtures[1].id.clone());
+        inputs
+            .agent_activation
+            .profile
+            .tools
+            .sources
+            .remove(&optional);
+        inputs.source_demand.live_mcp.insert(optional);
     }
     let preparing = coordinator.clone();
     let worker = tokio::spawn(async move { preparing.prepare_candidate().await });

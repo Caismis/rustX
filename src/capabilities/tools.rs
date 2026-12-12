@@ -207,39 +207,27 @@ impl AvailableToolCatalog {
 fn validate_root_selection(
     profile: &crate::runtime::agent_profile::ResolvedAgentProfile,
 ) -> Result<(), String> {
-    // Root MCP selection is optional availability, not a frozen child's
-    // exact executable contract. Keep its typed diagnostic and frozen intent
-    // while failed sources contribute no declarations. Undefined
-    // selections, missing exact tools in a complete catalog, and other profile errors
-    // remain fatal. An enabled Workflow that is not admitted is off.
+    use super::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::agent_profile::AgentProfileDiagnostic;
+
+    // Direct selections require a complete catalog. Workflows own their own
+    // admission and an unavailable Workflow stays disabled.
     if let Some(diagnostic) = profile.diagnostics.iter().find(|diagnostic| {
         !matches!(
             diagnostic,
-            crate::runtime::agent_profile::AgentProfileDiagnostic::WorkflowUnavailable { .. }
-                | crate::runtime::agent_profile::AgentProfileDiagnostic::Tool(
-                    super::selection::ToolSelectionError::SourceUnavailable {
-                        source: super::ToolSourceId::Mcp(_),
-                        reason: super::selection::SourceResolutionFailure::Unavailable { .. },
-                        ..
-                    }
-                )
+            AgentProfileDiagnostic::WorkflowUnavailable { .. }
         )
     }) {
-        use super::selection::{SourceResolutionFailure, ToolSelectionError};
-        use crate::runtime::agent_profile::AgentProfileDiagnostic;
-
         let mut failure = format!(
             "selected Agent capability cannot be admitted: {:?}",
             diagnostic.redacted()
         );
         if let AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
-            source: super::ToolSourceId::ManagedPython(_),
             reason: SourceResolutionFailure::Unavailable { reason },
             ..
         }) = diagnostic
         {
-            // Managed source availability already owns the bounded,
-            // credential-redacted diagnostic for this exact package.
+            // Source availability already owns the bounded, credential-redacted reason.
             failure.push_str("; ");
             failure.push_str(reason);
         }

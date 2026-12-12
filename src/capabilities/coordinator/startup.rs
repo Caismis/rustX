@@ -376,10 +376,11 @@ mod tests {
         assert!(futures_util::FutureExt::now_or_never(&mut preparing).is_none());
         deadline.arm(tokio::time::Instant::now() + std::time::Duration::from_secs(15));
         tokio::time::advance(std::time::Duration::from_secs(15)).await;
-        let candidate = preparing.await.unwrap().unwrap();
-        assert!(
-            matches!(candidate.availability().get(&ToolSourceId::Mcp(id)), Some(CapabilitySourceState::Unavailable { reason }) if reason.contains("first-submission wait deadline"))
-        );
+        assert!(matches!(
+            preparing.await.unwrap(),
+            Err(CapabilityPreparationError::ToolActivation(reason))
+                if reason.contains(id.as_str()) && reason.contains(MCP_PREPARATION_TIMEOUT)
+        ));
         assert_eq!(
             coordinator
                 .inner
@@ -394,8 +395,13 @@ mod tests {
                 .available_permits(),
             0
         );
-        assert_eq!(candidate.available_tools().tools(), []);
-        candidate.retire_uncommitted().await;
+        assert!(
+            coordinator
+                .current_snapshot()
+                .available_tools()
+                .tools()
+                .is_empty()
+        );
         drop(held);
         assert_eq!(
             coordinator
@@ -442,14 +448,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_initialization_retires_a_late_process_before_returning_unavailable() {
+    async fn expired_initialization_retires_a_late_process_before_rejecting_admission() {
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
         let (coordinator, id) = fixture(
             &dir,
-            "capabilities::coordinator::startup::tests::expired_initialization_retires_a_late_process_before_returning_unavailable",
+            "capabilities::coordinator::startup::tests::expired_initialization_retires_a_late_process_before_rejecting_admission",
         );
         let pause = Arc::new(ConnectOwnershipPause::default());
         coordinator.install_connect_ownership_pause(pause.clone());
@@ -479,12 +485,13 @@ mod tests {
         );
         tokio::time::resume();
         pause.release();
-        let candidate = preparing.await.unwrap().unwrap();
+        let outcome = preparing.await.unwrap();
         assert!(matches!(
-            candidate.availability().get(&ToolSourceId::Mcp(id)),
-            Some(CapabilitySourceState::Unavailable { .. })
+            outcome,
+            Err(CapabilityPreparationError::ToolActivation(reason))
+                if reason.contains(id.as_str()) && reason.contains(MCP_PREPARATION_TIMEOUT)
         ));
-        assert_eq!(candidate.available_tools().tools(), []);
+        assert!(coordinator.current_snapshot().tool_registry().is_empty());
         assert_eq!(
             coordinator
                 .inner
@@ -501,7 +508,6 @@ mod tests {
                 .borrow(),
             0
         );
-        candidate.retire_uncommitted().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -624,10 +630,10 @@ mod tests {
                 .source_demand
                 .sources
                 .insert(ToolSourceId::Mcp(failed.clone()));
-            inputs.agent_activation.profile.tools.sources.insert(
-                ToolSourceId::Mcp(failed.clone()),
-                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
-            );
+            inputs
+                .source_demand
+                .live_mcp
+                .insert(ToolSourceId::Mcp(failed.clone()));
         }
         let candidate = coordinator
             .prepare_startup_candidate(
@@ -708,8 +714,7 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_secs(15)).await;
         let retry = coordinator
             .prepare_startup_candidate(discovery(), deadline.clone(), &CancellationSignal::new())
-            .await
-            .unwrap();
+            .await;
         assert_eq!(deadline.deadline(), Some(first));
         assert!(!deadline.arm(tokio::time::Instant::now() + std::time::Duration::from_secs(15)));
         assert_eq!(
@@ -720,10 +725,16 @@ mod tests {
             starts
         );
         assert!(matches!(
-            retry.availability().get(&ToolSourceId::Mcp(id)),
-            Some(CapabilitySourceState::Unavailable { .. })
+            retry,
+            Err(CapabilityPreparationError::ToolActivation(reason))
+                if reason.contains(id.as_str()) && reason.contains(MCP_PREPARATION_TIMEOUT)
         ));
-        assert_eq!(retry.available_tools().tools(), []);
-        retry.retire_uncommitted().await;
+        assert!(
+            coordinator
+                .current_snapshot()
+                .available_tools()
+                .tools()
+                .is_empty()
+        );
     }
 }

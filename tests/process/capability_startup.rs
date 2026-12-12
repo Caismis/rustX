@@ -659,12 +659,9 @@ mod mcp {
         .unwrap()
     }
 
-    /// One failed MCP server never suppresses a successful one (Issue #81):
-    /// the bad server is observably unavailable, the good server is ready
-    /// and its tools are committed and callable, and native tools still
-    /// execute.
+    /// A failed Direct source refuses the whole candidate even with a healthy sibling.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn one_mcp_server_failure_never_suppresses_a_successful_one() {
+    async fn failing_direct_source_rejects_the_entire_candidate() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
             return;
         }
@@ -675,7 +672,7 @@ mod mcp {
             .display()
             .to_string();
         let args = fixture::fixture_spawn_args(
-            "capability_startup::mcp::one_mcp_server_failure_never_suppresses_a_successful_one",
+            "capability_startup::mcp::failing_direct_source_rejects_the_entire_candidate",
         );
         let session =
             session_with_two_servers(root.path(), &program, &args, gate.local_addr().unwrap());
@@ -686,43 +683,62 @@ mod mcp {
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
-        let runtime = tokio::time::timeout(LIVENESS, composing)
+        let error = tokio::time::timeout(LIVENESS, composing)
             .await
             .expect("composition settles after discovery")
             .expect("composition task")
-            .expect("one failing MCP server must not terminate composition");
-        let good = rustx::capabilities::ToolSourceId::Mcp(
-            rustx::runtime::identity::McpServerId::new("good"),
-        );
-        let bad = rustx::capabilities::ToolSourceId::Mcp(
-            rustx::runtime::identity::McpServerId::new("bad"),
-        );
+            .expect_err("failed Direct source refuses the candidate");
         assert!(
-            runtime.capability().availability().keys().all(|source| {
-                !matches!(source, rustx::capabilities::ToolSourceId::ManagedPython(_))
-            }),
-            "no packages means no managed Python source is evaluated"
+            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("source:bad"))
         );
+
+        // A corrected selection can start and execute the complete healthy catalog.
+        let mut corrected: toml::Value = session.parse().unwrap();
+        corrected["agent"]["tools"]["sources"]
+            .as_table_mut()
+            .unwrap()
+            .remove("bad");
+        let recovered = tempfile::tempdir().expect("fresh runtime root");
+        session_with_two_servers(
+            recovered.path(),
+            &program,
+            &args,
+            gate.local_addr().unwrap(),
+        );
+        let (_canonical, paths) = startup(&recovered, &toml::to_string(&corrected).unwrap());
+        let mut composing = tokio::spawn(async move {
+            HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
+        });
+        let mut peer = held_startup(&gate, &mut composing).await;
+        release_startup(&mut peer).await;
+        let runtime = tokio::time::timeout(LIVENESS, composing)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let availability = runtime.capability().availability();
-        assert_eq!(
-            availability[&good],
-            rustx::capabilities::CapabilitySourceState::Ready
-        );
-        assert!(
-            matches!(
-                availability[&bad],
-                rustx::capabilities::CapabilitySourceState::Unavailable { .. }
+        for (id, expected) in [
+            ("good", rustx::capabilities::CapabilitySourceState::Ready),
+            (
+                "bad",
+                rustx::capabilities::CapabilitySourceState::Unprepared,
             ),
-            "the selected bad source fails in isolation: {availability:?}"
-        );
-        let prepared = runtime.capability().current_snapshot();
-        let definitions = prepared.tool_registry().definitions();
-        let names: Vec<_> = definitions.iter().map(|tool| tool.name.as_str()).collect();
-        for expected in ["echo", "mutate", "slow", "bash"] {
-            assert!(
-                names.contains(&expected),
-                "committed tools include {expected}: {names:?}"
+        ] {
+            let source = rustx::capabilities::ToolSourceId::Mcp(
+                rustx::runtime::identity::McpServerId::new(id),
             );
+            assert_eq!(availability[&source], expected);
+        }
+        assert!(
+            availability
+                .keys()
+                .all(|source| matches!(source, rustx::capabilities::ToolSourceId::Mcp(_)))
+        );
+        let snapshot = runtime.capability().current_snapshot();
+        let definitions = snapshot.tool_registry().definitions();
+        for name in ["echo", "mutate", "slow", "bash"] {
+            assert!(definitions.iter().any(|tool| tool.name == name));
         }
         let result = execute_committed_tool(
             runtime.capability(),
@@ -734,19 +750,14 @@ mod mcp {
         assert!(
             serde_json::to_string(&result.content)
                 .unwrap()
-                .contains("fixture echo"),
-            "the prepared MCP executor calls the real peer"
+                .contains("fixture echo")
         );
         tokio::time::timeout(LIVENESS, async {
             peer.write_u8(3).await.expect("query discovery count");
-            assert_eq!(
-                peer.read_u64().await.expect("discovery count receipt"),
-                1,
-                "composition and live validation reuse the completed discovery"
-            );
+            assert_eq!(peer.read_u64().await.unwrap(), 1);
         })
         .await
-        .expect("fixture discovery count is observable");
+        .unwrap();
         prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
         runtime.shutdown().await.expect("physical settlement");
     }
@@ -785,11 +796,9 @@ mod mcp {
         );
     }
 
-    /// No shared MCP protocol revision: the server becomes observably
-    /// unavailable with the compatibility diagnostic and the runtime starts
-    /// anyway (Issue #81, negotiation Case C at the composition level).
+    /// A Direct source with no shared protocol revision refuses admission.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn no_shared_mcp_revision_is_unavailable_not_fatal() {
+    async fn no_shared_mcp_revision_rejects_direct_admission() {
         if serve_delayed_startup_fixture(StartupCompletion::Discover).await {
             return;
         }
@@ -800,7 +809,7 @@ mod mcp {
             .display()
             .to_string();
         let args = fixture::fixture_spawn_args(
-            "capability_startup::mcp::no_shared_mcp_revision_is_unavailable_not_fatal",
+            "capability_startup::mcp::no_shared_mcp_revision_rejects_direct_admission",
         );
         crate::launch_fixture::write_mcp(
             &root.path().join("workspace"),
@@ -825,32 +834,19 @@ mod mcp {
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
-        let runtime = tokio::time::timeout(LIVENESS, composing)
+        let error = tokio::time::timeout(LIVENESS, composing)
             .await
             .expect("composition settles after discovery")
             .expect("composition task")
-            .expect("optional MCP negotiation failure permits Root startup");
-        let source = rustx::capabilities::ToolSourceId::Mcp(
-            rustx::runtime::identity::McpServerId::new("alien"),
+            .expect_err("failed Direct source refuses the candidate");
+        assert!(
+            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("source:alien") && detail.len() < 4096)
         );
-        let availability = runtime.capability().availability();
-        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
-            &availability[&source]
-        else {
-            panic!("negotiation failure must be unavailable: {availability:?}");
-        };
-        assert_ne!(reason, "");
-        assert!(reason.len() < 4096, "external diagnostics stay bounded");
-        prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
-        runtime.shutdown().await.expect("physical settlement");
     }
 
-    /// An external MCP peer can emit an arbitrarily large diagnostic
-    /// (Issue #81 follow-up): the fixture fails `tools/list` with a huge
-    /// correlated error message, and the stored availability reason is
-    /// bounded at the capability-owning boundary before it enters the
-    /// authoritative state. Composition completes with the terminal optional
-    /// failure, and native tools remain usable.
+    /// A large external tools/list error is bounded before it is reported
+    /// as a Direct admission failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_oversized_mcp_diagnostic_is_bounded_before_authoritative_state() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
@@ -897,24 +893,15 @@ mod mcp {
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
-        let runtime = tokio::time::timeout(LIVENESS, composing)
+        let error = tokio::time::timeout(LIVENESS, composing)
             .await
             .expect("composition settles after discovery")
             .expect("composition task")
-            .expect("optional MCP catalog failure permits Root startup");
-        let source = rustx::capabilities::ToolSourceId::Mcp(
-            rustx::runtime::identity::McpServerId::new("loud"),
+            .expect_err("failed Direct source refuses the candidate");
+        assert!(
+            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("source:loud") && detail.contains("[truncated]") && detail.len() < 4096)
         );
-        let availability = runtime.capability().availability();
-        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
-            &availability[&source]
-        else {
-            panic!("failed catalog must be unavailable: {availability:?}");
-        };
-        assert_ne!(reason, "");
-        assert!(reason.len() < 4096, "external diagnostics stay bounded");
-        prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
-        runtime.shutdown().await.expect("physical settlement");
     }
 }
 

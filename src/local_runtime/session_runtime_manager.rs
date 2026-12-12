@@ -344,6 +344,13 @@ impl AcceptedSubmission {
             .as_ref()
             .is_some_and(|owner| owner.is_retiring())
     }
+    fn belongs_to(&self, initialization: &Arc<Initialization>) -> bool {
+        self.initialization
+            .lock()
+            .expect("submission initialization")
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(owner, initialization))
+    }
 }
 
 pub(crate) struct SubmissionReceipt {

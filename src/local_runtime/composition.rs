@@ -83,17 +83,11 @@
 //! store, a malformed Skill, a dependency conflict, shared environment
 //! materialization).
 //!
-//! Failures of **optional external capability sources** — each configured
-//! MCP server and each managed Python tool package independently — are
-//! isolated by the capability plane itself (preparation records
-//! them as typed [`CapabilitySourceState::Unavailable`](crate::capabilities::CapabilitySourceState)
-//! state instead of failing the candidate). The runtime therefore starts
-//! with, e.g., native tools ready, one MCP server unavailable and another
-//! ready; the base/native capability set is never
-//! conditional on an optional source, and one optional source's failure
-//! never suppresses another. The Runtime Client projection carries the
-//! typed availability state, so a client observes the reason instead of an
-//! opaque transport EOF.
+//! The capability plane prepares external sources independently and records
+//! typed [`CapabilitySourceState::Unavailable`](crate::capabilities::CapabilitySourceState)
+//! outcomes. Root Direct selections require complete declarations to admit
+//! the candidate. Workflow and hook admission consume the same per-source
+//! outcomes under their own authority.
 //!
 //! The conversation runtime is constructed **inactive** inside the core;
 //! the optional Runtime Client host binds over the inert runtime, and the
@@ -1004,10 +998,8 @@ impl LocalConversationCore {
                 // capability or resource state. The named-subagent catalog, its two
                 // admission domains, the discovered Workflow programs, project
                 // instructions, and the capability candidate are validated as one
-                // coherent generation. Optional-source failures (individual MCP
-                // servers, including managed Python packages) remain typed
-                // availability state inside `prepare_candidate` (Issue #81); base
-                // capability failures remain fatal.
+                // coherent generation. Root Direct failures reject it, and
+                // Workflow and hook admission retain their own source outcomes.
                 let mut retried = false;
                 let (capability_snapshot, resource_data) = loop {
                     workflows = paths.workflows.as_ref().clone();
@@ -1322,12 +1314,8 @@ pub enum LocalRuntimeError {
         /// The failure detail.
         detail: String,
     },
-    /// The base capability plane could not be constructed, prepared, or
-    /// committed.
-    ///
-    /// This never carries an optional-source failure: each configured MCP
-    /// server and each managed Python tool package fail into typed
-    /// availability state instead (Issue #81).
+    /// The capability plane could not be constructed, prepared, or committed.
+    /// This includes a failure to admit the Agent's Direct selections.
     Capability {
         /// The failure detail.
         detail: String,

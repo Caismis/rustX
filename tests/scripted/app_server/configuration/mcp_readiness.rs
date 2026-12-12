@@ -408,6 +408,43 @@ fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     std::fs::write(config, document).unwrap();
 }
 
+fn require_source_in_workflow_only(fixture: &Fixture, source: &str, tool: &str) {
+    let workspace = &fixture.workspaces[0];
+    let workflows = workspace.join(".agents/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    let definition = serde_json::json!({
+        "description": "Inspect a source through a fixed Workflow Tool",
+        "block": {
+            "input": {"type":"object", "additionalProperties":false},
+            "nodes": {
+                "workflow_start": {"type":"start"},
+                "inspect": {"type":"tool", "selector":{"origin":"source", "source_id":source, "name":tool}, "arguments":{"type":"literal", "value":{}}, "result":{"type":"text"}},
+                "done": {"type":"return", "outputs":[]}
+            },
+            "edges": [{"from":"workflow_start", "to":"inspect"}, {"from":"inspect", "to":"done"}]
+        }
+    });
+    std::fs::write(
+        workflows.join("inspect_source.yaml"),
+        definition.to_string(),
+    )
+    .unwrap();
+    let path = workspace.join("rustx.toml");
+    let mut config: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    config["agent"]["tools"]["sources"]
+        .as_table_mut()
+        .unwrap()
+        .remove(source);
+    let agent = config["agent"].as_table_mut().unwrap();
+    agent
+        .entry("workflows")
+        .or_insert_with(|| toml::Value::Array(Vec::new()))
+        .as_array_mut()
+        .unwrap()
+        .push("inspect_source".into());
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+}
+
 fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str) {
     *mcp.control.name.lock().unwrap() = name;
     // These cold peers have no live connection to report a catalog change.
@@ -1209,29 +1246,24 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     tokio::time::resume();
-    bounded(loading).await.unwrap().unwrap();
-    let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-    let unavailable = || {
-        runtime
-            .runtime_resources()
-            .capability_availability()
-            .values()
-            .any(|availability| {
-                matches!(
-                    availability,
-                    crate::capabilities::CapabilitySourceState::Unavailable { .. }
-                )
-            })
-    };
-    assert!(unavailable(), "the first absolute deadline is terminal");
-    let revision = runtime.runtime_resources().revision();
+    let refusal = bounded(loading).await.unwrap().unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("first-submission wait deadline"),
+        "{refusal}"
+    );
+    assert_eq!(fixture.manager.diagnostics().loaded, 0);
     let mut completed = mcp.control.completed.subscribe();
     mcp.control.gate.release();
     bounded(completed.wait_for(|completed| *completed == 1))
         .await
         .unwrap();
-    assert!(unavailable());
-    assert_eq!(runtime.runtime_resources().revision(), revision);
+    assert_eq!(
+        fixture.manager.load(&session.id, None).await.unwrap_err(),
+        refusal
+    );
+    assert_eq!(fixture.manager.diagnostics().loaded, 0);
     assert_eq!(
         fixture.provider.request_bodies(),
         [] as [std::string::String; 0]
@@ -1291,6 +1323,15 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     ));
 
     let catalog = fixture.manager.sessions.catalog.lock().await;
+    let flight = {
+        let registry = fixture.manager.registry.0.lock().unwrap();
+        let super::super::super::Entry::Loading(flight) =
+            &registry.entries[&session.active_conversation_id]
+        else {
+            panic!("the exact-node receipt must join the held preparation");
+        };
+        flight.clone()
+    };
     let first = connection.admitted_request_for_test(Request {
         jsonrpc: JsonRpcVersion::V2,
         id: RequestId::Integer(712),
@@ -1302,15 +1343,7 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(20)).await;
     tokio::task::yield_now().await;
-    {
-        let registry = fixture.manager.registry.0.lock().unwrap();
-        let super::super::super::Entry::Loading(flight) =
-            &registry.entries[&session.active_conversation_id]
-        else {
-            panic!("post-preparation metadata remains blocked by the catalog owner");
-        };
-        assert!(flight.startup.deadline().has_expired());
-    }
+    assert!(flight.startup.deadline().has_expired());
     assert_eq!(
         fixture.provider.request_bodies(),
         [] as [std::string::String; 0]
@@ -1321,25 +1354,22 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     bounded(completed.wait_for(|completed| *completed == 1))
         .await
         .unwrap();
-    // The peer has produced its late result while the receipt's async lookup
-    // is still blocked. Releasing metadata cannot turn that result into Ready.
+    // Initialization must settle while the receipt's metadata lookup is
+    // still blocked. Its already-accepted receipt acknowledges that flight.
+    let refusal = bounded(flight.wait()).await.operation_result().unwrap_err();
     drop(catalog);
     assert!(
         matches!(bounded(first).await.produced(), Response::Success(success)
         if matches!(success.result, MethodResult::SubmissionIntentAccepted {}))
     );
-    bounded(loading).await.unwrap().unwrap();
-    let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
+    assert_eq!(bounded(loading).await.unwrap().unwrap_err(), refusal);
     assert!(
-        runtime
-            .runtime_resources()
-            .capability_availability()
-            .values()
-            .any(|availability| matches!(
-                availability,
-                crate::capabilities::CapabilitySourceState::Unavailable { .. }
-            ))
+        refusal
+            .to_string()
+            .contains("first-submission wait deadline"),
+        "{refusal}"
     );
+    assert_eq!(fixture.manager.diagnostics().loaded, 0);
     assert_eq!(
         fixture.provider.request_bodies(),
         [] as [std::string::String; 0]
@@ -1702,40 +1732,25 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         );
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
         tokio::time::resume();
-        bounded(loading).await.unwrap().unwrap();
-        let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-        bounded(fixture.gates[1].wait_entered()).await;
-        let requests = fixture.provider.request_bodies();
-        assert_eq!(requests.len(), 1);
-        let request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
-        let tools = request["tools"].as_array().unwrap();
-        assert!(tools.iter().any(|tool| tool["function"]["name"] == "read"));
-        assert!(tools.iter().all(|tool| tool["function"]["name"] != TOOL));
+        let refusal = bounded(loading).await.unwrap().unwrap_err();
         assert!(
-            runtime
-                .runtime_resources()
-                .capability_availability()
-                .values()
-                .any(|availability| matches!(
-                    availability,
-                    crate::capabilities::CapabilitySourceState::Unavailable { .. }
-                ))
+            refusal
+                .to_string()
+                .contains("first-submission wait deadline"),
+            "{refusal}"
         );
-        let revision = runtime.runtime_resources().revision();
+        assert_eq!(fixture.manager.diagnostics().loaded, 0);
+        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         let mut completed = late.control.completed.subscribe();
         late.control.gate.release();
         bounded(completed.wait_for(|completed| *completed == 1))
             .await
             .unwrap();
         assert_eq!(
-            runtime.runtime_resources().revision(),
-            revision,
-            "a late discovery cannot revive the expired batch"
+            fixture.manager.load(&session.id, None).await.unwrap_err(),
+            refusal
         );
-        let mut settlement = SettlementReceiptWait::capture(&runtime);
-        fixture.gates[1].release();
-        bounded(settlement.wait()).await;
-        assert_eq!(fixture.provider.request_bodies().len(), 1);
+        assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         fixture.close().await;
         late.close().await;
     };
@@ -2313,6 +2328,7 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
             &fixture,
             &[("recovering", &recovering), ("sibling", &sibling)],
         );
+        require_source_in_workflow_only(&fixture, "recovering", "recovered_echo");
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -2356,7 +2372,8 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
             .capability()
             .tool_registry()
             .definitions();
-        assert!(definitions.iter().any(|tool| tool.name == "recovered_echo"));
+        assert!(definitions.iter().any(|tool| tool.name == "inspect_source"));
+        assert!(definitions.iter().all(|tool| tool.name != "recovered_echo"));
         assert!(definitions.iter().any(|tool| tool.name == "todo"));
         assert!(definitions.iter().any(|tool| tool.name == TOOL));
         assert_eq!(recovering.control.lists.load(Ordering::SeqCst), 3);
@@ -2375,9 +2392,14 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         let request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
         assert_eq!(tool_schema(&requests[0]).as_deref(), Some("integer"));
         let tools = request["tools"].as_array().unwrap();
-        for name in ["recovered_echo", "todo", TOOL] {
+        for name in ["inspect_source", "todo", TOOL] {
             assert!(tools.iter().any(|tool| tool["function"]["name"] == name));
         }
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["function"]["name"] != "recovered_echo")
+        );
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
         settlement.wait().await;
@@ -2425,6 +2447,9 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             f.install_scheduled_workflow("Cold deadline");
         }
         configure(&f, &[("late", &mcp)]);
+        if workflow {
+            require_source_in_workflow_only(&f, "late", TOOL);
+        }
         let config = f.workspaces[0].join("rustx.toml");
         let mut document = std::fs::read_to_string(&config).unwrap();
         document.push_str("\n[mcp_startup_policy]\nwait_timeout_ms = 5000\n");
@@ -2556,10 +2581,10 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             .unwrap()
             .schedule_activation_started
             .subscribe();
-        let activation = tokio::spawn(async move {
-            manager
-                .activate_scheduled_target(&snapshot.binding, &trigger)
-                .await
+        let activation = tokio::spawn({
+            let trigger = trigger.clone();
+            let binding = snapshot.binding.clone();
+            async move { manager.activate_scheduled_target(&binding, &trigger).await }
         });
         bounded(activations.wait_for(|id| id.as_ref() == Some(&session.active_conversation_id)))
             .await
@@ -2596,15 +2621,14 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             let budget = std::time::Duration::from_secs(5);
             assert!(((*earliest + budget)..=(*latest + budget)).contains(&deadline.unwrap()));
         }
-        bounded(activation).await.unwrap().unwrap();
-        if let Some((loading, _, _)) = ordinary_load {
-            bounded(loading).await.unwrap().unwrap();
-        }
+        let activation = bounded(activation).await.unwrap();
+        let ordinary_load = match ordinary_load {
+            Some((loading, _, _)) => Some(bounded(loading).await.unwrap()),
+            None => None,
+        };
         if let Some(deadline) = deadline {
             assert!(tokio::time::Instant::now() >= deadline);
         }
-        let runtime = f.manager.configuration_runtime(&session.id).unwrap();
-        assert_eq!(runtime.capability().pending_mcp_retirements(), 0);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 4);
         if !claimed {
             let mut cancelled = mcp.control.cancelled.subscribe();
@@ -2612,6 +2636,34 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 .await
                 .unwrap();
         }
+        if workflow {
+            activation.unwrap();
+            if let Some(loading) = ordinary_load {
+                loading.unwrap();
+            }
+        } else {
+            let refusal = activation.unwrap_err();
+            assert!(
+                refusal
+                    .to_string()
+                    .contains("first-submission wait deadline"),
+                "{refusal}"
+            );
+            if let Some(loading) = ordinary_load {
+                assert_eq!(loading.unwrap_err(), refusal);
+            }
+            assert_eq!(f.manager.diagnostics().loaded, 0);
+            assert_eq!(f.provider.request_bodies(), [] as [String; 0]);
+            mcp.control.gate.release();
+            bounded(
+                f.manager
+                    .activate_scheduled_target(&snapshot.binding, &trigger),
+            )
+            .await
+            .unwrap();
+        }
+        let runtime = f.manager.configuration_runtime(&session.id).unwrap();
+        assert_eq!(runtime.capability().pending_mcp_retirements(), 0);
         if let Some(start) = start {
             loop {
                 let notification = runtime.settlement_signal();

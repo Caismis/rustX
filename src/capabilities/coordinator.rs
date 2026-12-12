@@ -989,22 +989,14 @@ impl CapabilityCoordinator {
     /// package-manager subprocess; a materialization failure leaves the
     /// active capability unchanged.
     ///
-    /// # Optional-source isolation (Issue #81)
-    ///
-    /// The custom Python tool plane and each configured MCP server are
-    /// **optional** capability sources: one's failure is recorded as its
-    /// typed [`CapabilitySourceState::Unavailable`] state and preparation
-    /// continues with the remaining sources. Only successfully prepared
-    /// capability objects enter the candidate registry, so a failed source
-    /// can never produce a partially initialized executor in the active
-    /// snapshot, never erase the native base, and never suppress a sibling
-    /// source that initialized successfully.
+    /// External sources prepare independently and produce typed availability
+    /// outcomes. Admission rejects the candidate if a Direct selection cannot
+    /// supply its declarations.
     ///
     /// # Errors
     ///
-    /// Returns [`CapabilityPreparationError`] for failures of the *base*
-    /// capability plane itself: Skill discovery, dependency conflicts,
-    /// shared environment materialization, or registry composition.
+    /// Returns [`CapabilityPreparationError`] for discovery, materialization,
+    /// or profile admission failures. The active generation remains authoritative.
     ///
     /// # Panics
     ///
@@ -1211,12 +1203,13 @@ impl CapabilityCoordinator {
             } else {
                 prepare(coordinator, signal.clone()).await
             };
-            let outcome = match outcome {
-                Ok(candidate) if signal.is_cancelled() => {
+            let outcome = if signal.is_cancelled() {
+                if let Ok(candidate) = outcome {
                     candidate.retire_uncommitted().await;
-                    Err(CapabilityPreparationError::ConversationInactive)
                 }
-                outcome => outcome,
+                Err(CapabilityPreparationError::ConversationInactive)
+            } else {
+                outcome
             };
             if let Err(Ok(candidate)) = tx.send(outcome) {
                 candidate.retire_uncommitted().await;
@@ -1291,11 +1284,8 @@ impl CapabilityCoordinator {
         };
         let effective_environment = inputs.base_environment.clone();
         let skills = Arc::new(SkillSnapshot::from_discovery(discovered));
-        // ---- Optional capability sources (Issue #81) ----
-        //
-        // Each optional source is prepared in isolation: its failure is
-        // recorded as its own typed availability state, never as a
-        // preparation error of the whole candidate.
+        // Prepare each source independently. Admission below decides whether
+        // a failure rejects the whole generation or stays local to that source.
         let mut availability = CapabilityAvailability::new();
         // Managed Python preparation remains with PythonToolStore. This lower
         // boundary maps its prepared execution bindings into the existing MCP
@@ -1846,30 +1836,35 @@ impl CapabilityCoordinator {
                 let cancellation = &cancellation;
                 async move {
                     let owner = &self.inner.mcp_owner;
-                    if !crate::tools::mcp::hydrate_client_credentials(
+                    let hydrated = crate::tools::mcp::hydrate_client_credentials(
                         &server_id,
                         &mut binding,
                         &owner.workspace,
                         cancellation,
                     )
-                    .await
-                    {
-                        return (server_id, Err("MCP preparation was cancelled".into()));
-                    }
-                    let key =
-                        CatalogKey::for_source(isolation, &server_id, &binding, &owner.workspace);
-                    let require_live = startup_live_mcp.is_none_or(|required| {
-                        required.contains(&ToolSourceId::Mcp(server_id.clone()))
-                    });
-                    let outcome = owner
-                        .prepare_startup_mcp_server(
+                    .await;
+                    let outcome = if hydrated {
+                        let key = CatalogKey::for_source(
+                            isolation,
                             &server_id,
                             &binding,
-                            cancellation,
-                            key,
-                            require_live,
-                        )
-                        .await;
+                            &owner.workspace,
+                        );
+                        let require_live = startup_live_mcp.is_none_or(|required| {
+                            required.contains(&ToolSourceId::Mcp(server_id.clone()))
+                        });
+                        owner
+                            .prepare_startup_mcp_server(
+                                &server_id,
+                                &binding,
+                                cancellation,
+                                key,
+                                require_live,
+                            )
+                            .await
+                    } else {
+                        Err("MCP preparation was cancelled".into())
+                    };
                     let outcome = match deadline {
                         Some(deadline) => {
                             startup::finish_source_before_deadline(outcome, deadline).await

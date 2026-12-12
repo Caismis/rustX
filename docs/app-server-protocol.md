@@ -904,13 +904,13 @@ reconnection, ownership handoff and phase changes cannot extend it. Later
 ordinary messages within the same initialization do not rearm it. A cold
 Conversation load after unload starts a new physical initialization, whose first
 accepted submission needing preparation owns its wait; it creates no artificial
-full-budget delay per message. The first executable Attempt waits for live
-results: healthy tools are included, optional Root failures/timeouts are reported
-without suppressing healthy siblings/native tools. Affected Workflows are disabled
-with diagnostics; frozen child contracts remain strict. Expiry cancels and retires
-pending initialization; the
-same attempt cannot publish Ready afterward. Physical ownership remains counted
-until settlement, even after the wait has timed out.
+full-budget delay per message. Direct All and Exact require complete declarations,
+and Exact requires every selected name from its source. Failure or expiry for any
+Direct source rejects initialization before a model request. The durable creation
+acknowledgement and any accepted submission intent remain authoritative. Affected
+Workflows are disabled with diagnostics and MCP hooks apply their own admission
+rules. Expiry cancels and retires pending preparation. Physical ownership remains
+counted until settlement.
 
 Unloading a Loading incarnation retires its shared generic `Initialization`
 and joins its owner. A short control mutex orders retirement intent against

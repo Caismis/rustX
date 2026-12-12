@@ -1,10 +1,10 @@
 import { selectCossOption } from './coss-select';
 import { expect, test } from '@playwright/test';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startupToolSchema, startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { mcpHttpStartupGate } from './http-mcp-startup-gate';
+import { mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { chooseWorkspace, connectRemote, connectionAction, newSubagent, openResourceModule } from './shell-actions';
@@ -161,8 +161,10 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
   }
 });
 
-for (const destination of ['existing', 'new'] as const) test(`first Send to ${destination === 'existing' ? 'an existing' : 'a new'} Conversation reaches Native through six cold attachment waits`, async ({ page }) => {
-  const fixture = await startDogfood(destination === 'new' ? 'mcp_startup' : 'mcp_startup_timeout');
+for (const destination of ['existing', 'new'] as const) test(destination === 'existing'
+  ? 'Direct Exact timeout rejects an existing Conversation through six cold attachment waits and recovers on retry'
+  : 'first Send to a new Conversation reaches Native through six cold attachment waits', async ({ page }, testInfo) => {
+  const fixture = await startDogfood('mcp_startup');
   const cancellation = new AbortController();
   page.once('close', () => cancellation.abort(new Error('Browser test retired')));
   const gates: Awaited<ReturnType<typeof mcpHttpStartupGate>>[] = [];
@@ -240,29 +242,62 @@ for (const destination of ['existing', 'new'] as const) test(`first Send to ${de
       expect((await fixture.control('requests')).requests).toEqual([]);
       submissionGate.release();
     }
-    // The existing target instead remains held until its configured deadline.
-    const providerGate = destination === 'new' ? 'startup-request' : 'startup-timeout-request';
-    await fixture.gate(providerGate);
-    const requests = (await fixture.control('requests')).requests;
-    expect(requests).toHaveLength(1);
-    if (destination === 'new') {
-      expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
-      expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
-      expect(submissionGate.counts).toMatchObject({ lists: 1, completedLists: 1 });
-    } else expect(requests[0].body.tools ?? []).toEqual([]);
-    // The existing target's deadline cancels its wait while the other Sessions
-    // still depend on the pending catalog acquisition.
+    const intentMethod = destination === 'new' ? 'thread/start' : 'session/submissionIntent';
+    const acknowledged = () => wire.responses.findIndex(row => row.method === intentMethod && row.result);
+    await expect.poll(acknowledged).toBeGreaterThanOrEqual(0);
+    const intent = acknowledged();
+    if (destination === 'existing') {
+      await expect(wire.attachedTarget(selected.id)).rejects.toThrow(/startup.*first-submission wait deadline/);
+      const refused = wire.requests.find(row => row.method === 'thread/resume' && row.params.threadId === selected.active_conversation_id)!;
+      const responses = wire.responses.filter(row => row.method === 'thread/resume');
+      expect(responses).toHaveLength(1);
+      expect(responses[0]).toMatchObject({ id: refused.id, result: undefined });
+      expect(intent).toBeLessThan(wire.responses.indexOf(responses[0]!));
+      expect(wire.requests.filter(row => row.method === 'inbound/queue')).toEqual([]);
+      const requestsAtRefusal = (await fixture.control('requests')).requests;
+      expect(requestsAtRefusal).toEqual([]);
+      await testInfo.attach('provider-requests-at-timeout', { body: JSON.stringify(requestsAtRefusal), contentType: 'application/json' });
+    }
+    // The submitted target's deadline cancels its wait while the other
+    // Sessions still depend on the pending catalog acquisition.
     expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
     expect(coldGate.events.map(event => event.kind)).toEqual(['D', 'I', 'L']);
-    const resumeResponses = wire.responses.filter(row => row.method === 'thread/resume');
-    expect(resumeResponses).toHaveLength(1);
-    expect(resumeResponses[0]!.result.target).toMatchObject({ session_id: selected.id, conversation_id: selected.active_conversation_id });
-    const intent = wire.responses.findIndex(row => row.method === (destination === 'new' ? 'thread/start' : 'session/submissionIntent'));
-    const attached = wire.responses.findIndex(row => row.method === 'thread/resume');
-    expect(intent).toBeGreaterThanOrEqual(0);
-    expect(intent).toBeLessThan(attached);
-    await fixture.release(providerGate);
-    await expect(page.getByText(destination === 'new' ? 'Ready tools received.' : 'Submission deadline applied.', { exact: true })).toBeVisible();
+    if (destination === 'existing') {
+      coldGate.release();
+      await wire.attachedTarget(sessions[0].id);
+      expect(coldGate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 1 });
+      expect((await fixture.control('requests')).requests).toEqual([]);
+      await page.getByRole('button', { name: 'Open Session', exact: true }).click();
+      await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume'
+        && row.params.threadId === selected.active_conversation_id).length).toBe(2);
+      const recovered = await wire.attachedTarget(selected.id);
+      expect(recovered.conversation_id).toBe(selected.active_conversation_id);
+      expect(wire.requests.filter(row => row.method === 'inbound/queue')).toEqual([]);
+      expect((await fixture.control('requests')).requests).toEqual([]);
+      await page.getByRole('button', { name: 'Discard first-submission draft', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('mcp startup after explicit recovery');
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+    }
+    await fixture.gate('startup-request');
+    const requests = (await fixture.control('requests')).requests;
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['startup_echo']);
+    expect(requests[0].body.tools[0].function.parameters).toEqual(startupToolSchema);
+    expect(submissionGate.counts).toMatchObject({ lists: 1, completedLists: 1 });
+    if (destination === 'existing') {
+      expect(JSON.stringify(requests[0].body)).toContain('mcp startup after explicit recovery');
+      expect(JSON.stringify(requests[0].body)).not.toContain('mcp startup under saturated attachments');
+    }
+    if (destination === 'new') {
+      const resumeResponses = wire.responses.filter(row => row.method === 'thread/resume');
+      expect(resumeResponses).toHaveLength(1);
+      expect(resumeResponses[0]!.result.target).toMatchObject({ session_id: selected.id, conversation_id: selected.active_conversation_id });
+      expect(intent).toBeLessThan(wire.responses.indexOf(resumeResponses[0]!));
+    }
+    expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+    await testInfo.attach('provider-requests-after-admission', { body: JSON.stringify(requests), contentType: 'application/json' });
+    await fixture.release('startup-request');
+    await expect(page.getByText('Ready tools received.', { exact: true })).toBeVisible();
     passed = true;
   } catch (error) {
     console.error(fixture.diagnostics());
@@ -285,13 +320,18 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
   let native: AppServerHost | undefined;
   let passed = false;
   try {
-    const gate = await mcpHttpStartupGate(fixture.workspaceA, cancellation.signal);
+    const gate = await startHttpMcpPeer(cancellation.signal);
     ownedGate = gate;
+    const userAgents = join(fixture.fixtureHome, 'rustx/.agents');
+    mkdirSync(userAgents, { recursive: true });
+    writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
+    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    // The User hook requires a live catalog on both incarnations. This test's
+    // turn makes no Tool calls, so the hook only contributes preparation demand.
+    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_ms = 1\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_ms = 1000\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');
     const activeNative = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     native = activeNative;
-    // Use the existing User process policy and actual native residency signal;
-    // no sleep or browser timer stands in for physical idle eviction.
-    appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_ms = 1\n');
+    // Use the native residency signal to observe physical idle eviction.
     await activeNative.client.call('configuration/reconcile', { target: { kind: 'user' } }, 'configuration_receipt');
     await expect.poll(async () => (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.policy.idle_grace_ms).toBe(1);
     const created = await activeNative.createSession({ cwd: fixture.workspaceA });
@@ -304,24 +344,19 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await startupWait(() => gate.reached, cancellation.signal);
     expect(wire.requests.filter(row => row.method === 'thread/resume')).toHaveLength(1);
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(0);
-    // A successful catalog would survive idle eviction and let the second
-    // attachment prepare from cache. Fail this optional source for the first
-    // attachment so the same endpoint needs cold discovery on reconnect.
-    gate.release({ error: 'Tool catalog unavailable on the first attachment' });
-    await gate.waitForClose(0);
-    // Reconnect is permitted only after the first claim is acknowledged and
-    // observed. Losing an unacknowledged Attach must remain uncertain.
+    gate.release();
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/subscribe').length).toBe(1);
-    const firstTarget = wire.responses.find(row => row.method === 'thread/resume')!.result.target;
+    const firstTarget = await wire.attachedTarget(created.session.id);
     await connectionAction(page, 'Disconnect');
     await expect.poll(async () => {
       const state = (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot;
       return { loaded: state.loaded, loading: state.loading, unloading: state.unloading, attachments: state.external_attachments };
     }).toEqual({ loaded: 0, loading: 0, unloading: 0, attachments: 0 });
-    expect(gate.counts).toMatchObject({ sessions: 1, lists: 1, completedLists: 0 });
+    await gate.waitForClose(0);
+    expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1, completedLists: 1 });
     await connectionAction(page, 'Reconnect');
     await expect.poll(() => wire.requests.filter(row => row.method === 'thread/resume').length).toBe(2);
-    await expect.poll(() => gate.counts).toMatchObject({ sessions: 2, initializations: 2, lists: 2, completedLists: 0 });
+    await expect.poll(() => gate.counts).toMatchObject({ sessions: 2, initializations: 2, lists: 2, completedLists: 1 });
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
     const identities = wire.responses.filter(row => row.method === 'initialize').map(row => row.result.authority_id);
     expect(identities).toHaveLength(2);
@@ -333,7 +368,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
     expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
     expect(wire.requests.filter(row => row.method === 'inbound/queue')).toHaveLength(0);
-    expect(gate.counts).toMatchObject({ lists: 2, completedLists: 0 });
+    expect(gate.counts).toMatchObject({ lists: 2, completedLists: 1 });
     expect((await fixture.control('requests')).requests).toEqual([]);
     gate.release();
     await fixture.gate('startup-request');
@@ -348,7 +383,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     // Attachment IDs are local to one runtime host and may repeat after
     // eviction; the complete target and incarnation establish authority.
     expect(nextTarget).not.toEqual(firstTarget);
-    expect(gate.counts).toMatchObject({ lists: 2, completedLists: 1 });
+    expect(gate.counts).toMatchObject({ lists: 2, completedLists: 2 });
     await fixture.release('startup-request');
     await expect(page.getByText('Ready tools received.', { exact: true })).toBeVisible();
     passed = true;

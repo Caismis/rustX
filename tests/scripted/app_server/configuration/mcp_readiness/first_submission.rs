@@ -156,7 +156,19 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
             // A remote answer arriving after expiry cannot publish the source.
             mcp.control.gate.release();
             tokio::time::resume();
-            bounded(first_request(&fixture, &session, &[])).await;
+            let failure = bounded(flight.wait()).await.operation_result().unwrap_err();
+            assert!(
+                failure
+                    .to_string()
+                    .contains("first-submission wait deadline"),
+                "{failure}"
+            );
+            assert_eq!(
+                fixture.manager.load(&session.id, None).await.unwrap_err(),
+                failure
+            );
+            assert_eq!(fixture.manager.diagnostics().loaded, 0);
+            assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         }
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
@@ -945,7 +957,14 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
     use super::super::super::protocol::{call, initialize};
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::{Method, MethodResult};
+    use crate::tools::mcp::fixture::{self, FIXTURE_MODE_ENV, FixtureServer, TOOL_PREFIX_ENV};
     use std::io::Write as _;
+
+    if let Some(marker) = std::env::var_os(FIXTURE_MODE_ENV) {
+        std::fs::write(marker, []).unwrap();
+        fixture::serve_stdio(FixtureServer::from_env()).await;
+        return;
+    }
 
     bounded(async {
         let mcp = McpFixture::start().await;
@@ -954,12 +973,18 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
         only_mcp(&fixture, 0);
         let workspace = &fixture.workspaces[0];
         let marker = workspace.join("stdio-started");
+        let command = std::env::current_exe().unwrap();
+        let args = fixture::fixture_spawn_args(concat!(
+            module_path!(),
+            "::bound_session_first_submission_admits_the_configured_mcp_sources"
+        ).strip_prefix("rustx::").unwrap());
         writeln!(
             std::fs::OpenOptions::new()
                 .append(true)
                 .open(workspace.join(".agents/mcp.toml"))
                 .unwrap(),
-            "\n[mcp_servers.client]\ncommand = '/usr/bin/touch'\nargs = [{:?}]",
+            "\n[mcp_servers.client]\ncommand = {:?}\nargs = {args:?}\nenv = {{ {FIXTURE_MODE_ENV} = {:?}, {TOOL_PREFIX_ENV} = 'client_' }}",
+            command.display().to_string(),
             marker.display().to_string(),
         )
         .unwrap();
@@ -968,7 +993,7 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
                 .append(true)
                 .open(workspace.join("rustx.toml"))
                 .unwrap(),
-            "\n[agent.tools.sources.client]\nexposure = 'direct'\nselection = 'all'",
+            "\n[agent.tools.sources.client]\nexposure = 'direct'\nselection = ['client_echo']",
         )
         .unwrap();
         let session = create(&fixture).await;
@@ -992,7 +1017,8 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
             .await,
             MethodResult::SubmissionIntentAccepted {}
         ));
-        first_request(&fixture, &session, ALL_TOOLS).await;
+        let expected = [&["client_echo"], ALL_TOOLS].concat();
+        first_request(&fixture, &session, &expected).await;
         assert!(marker.exists());
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
