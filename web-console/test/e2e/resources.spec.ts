@@ -36,10 +36,14 @@ test('Workspace subagents save 64 KiB UTF-8 prompts through the configuration ca
     await newSubagent(surface, 'boundary');
     const prompt = surface.getByRole('textbox', { name: 'System prompt', exact: true });
     const edit = surface.getByRole('listitem', { name: 'boundary', exact: true }).getByRole('button', { name: 'boundary', exact: true });
+    await page.context().grantPermissions(['clipboard-write', 'clipboard-read']);
     for (const value of ['a'.repeat(65_536), '🦀"\\\n\t'.repeat(8192)]) {
       expect(Buffer.byteLength(value)).toBe(65_536);
       sizes.length = 0;
-      await prompt.fill(value);
+      await page.evaluate(text => navigator.clipboard.writeText(text), value);
+      await prompt.selectText();
+      await prompt.press('Control+v');
+      await expect(prompt).toHaveValue(value);
       await surface.getByRole('button', { name: 'Save', exact: true }).click();
       await edit.click();
       await expect(prompt).toHaveValue(value);

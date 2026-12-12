@@ -1055,25 +1055,15 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
     let rustx::app_server::protocol::MethodResult::Attached { target, .. } = attached else {
         panic!("session/attach must compose the Session: {attached:?}");
     };
-    let rustx::app_server::protocol::MethodResult::Checkpoint { checkpoint } = app_server_call(
-        &mut stdin,
-        &mut stdout,
-        20,
-        rustx::app_server::protocol::Method::SessionCheckpoint {
-            target: target.clone(),
-            trace_records: vec![],
-        },
-    )
-    .await
-    else {
-        panic!("bounded checkpoint")
-    };
-    let snapshot = checkpoint.snapshot;
-    let names = tool_names(&snapshot);
+    let (snapshot, tools) = super::app_server::checkpoint_with_tools(&target, async |method| {
+        app_server_call(&mut stdin, &mut stdout, 20, method).await
+    })
+    .await;
+    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
     for expected in ["read", "write", "bash"] {
         assert!(
             names.contains(&expected),
-            "native tool {expected} must be in the initial snapshot: {names:?}"
+            "native tool {expected} must be in the initial checkpoint: {names:?}"
         );
     }
     assert_eq!(

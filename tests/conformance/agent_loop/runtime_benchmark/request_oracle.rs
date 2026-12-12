@@ -738,6 +738,13 @@ mod tests {
         removed["tools"].as_array_mut().unwrap().remove(0);
         assert_rejected("short-small", 0, &removed);
 
+        let mut missing_read_selector = good.clone();
+        missing_read_selector["tools"][0]["function"]["parameters"]["properties"]["arguments"]
+            .as_object_mut()
+            .unwrap()
+            .remove("oneOf");
+        assert_rejected("short-small", 0, &missing_read_selector);
+
         let mut mutated_desc = good;
         mutated_desc["tools"][0]["function"]["description"] = json!("mutated description");
         assert_rejected("short-small", 0, &mutated_desc);

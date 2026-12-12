@@ -2438,7 +2438,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             .unwrap()
             .to_owned(),
         summary[0]["body"]["response_format"]["json_schema"]["schema"].clone(),
-        64 * 1024,
+        1024 * 1024,
     )
     .unwrap();
     let prompt_instruction = frozen_schema.prompt_instruction();

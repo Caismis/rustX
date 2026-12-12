@@ -5293,6 +5293,44 @@ async fn checkpoint_state(
     serde_json::to_value(checkpoint.snapshot).unwrap()
 }
 
+/// Keep the attachment and read cut fixed while both stdio drivers load the catalog.
+pub(super) async fn checkpoint_with_tools(
+    target: &rustx::app_server::protocol::AttachmentTarget,
+    mut call: impl AsyncFnMut(
+        rustx::app_server::protocol::Method,
+    ) -> rustx::app_server::protocol::MethodResult,
+) -> (
+    rustx::runtime_client::RuntimeClientSnapshot,
+    Vec<rustx::observation::capability_source::RuntimeClientTool>,
+) {
+    use rustx::app_server::protocol::{Method, MethodResult};
+    let MethodResult::Checkpoint { checkpoint } = call(Method::SessionCheckpoint {
+        target: target.clone(),
+        trace_records: vec![],
+    })
+    .await
+    else {
+        panic!("initial checkpoint")
+    };
+    let tools = super::composition::checkpoint_tools(&checkpoint, async |domain, offset| {
+        let MethodResult::CheckpointPage { page } = call(Method::ConversationCheckpointPage {
+            target: target.clone(),
+            agent_id: None,
+            cut: checkpoint.read_cut.clone(),
+            domain,
+            offset,
+            limit: 32,
+        })
+        .await
+        else {
+            panic!("active tool page")
+        };
+        page
+    })
+    .await;
+    (checkpoint.snapshot, tools)
+}
+
 async fn model_value(
     client: &driver::Driver,
     target: &rustx::app_server::protocol::AttachmentTarget,
@@ -6252,17 +6290,13 @@ chat_reasoning_replay = "omit"
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
         let target = attach(&client, session, 2).await;
-        let snapshot: rustx::runtime_client::RuntimeClientSnapshot =
-            serde_json::from_value(checkpoint_state(&client, &target).await).unwrap();
+        let (snapshot, tools) = checkpoint_with_tools(&target, async |method| {
+            result(&client, method).await
+        }).await;
         let model = snapshot.model.as_ref().unwrap();
         assert_eq!(model.configured.model.to_string(), "fixture/process-model");
         assert_eq!(model.effective.as_ref().unwrap().context_window, 128_000);
-        let names: Vec<_> = snapshot
-            .capabilities
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect();
+        let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
         for expected in ["job_status", "read", "write", "bash"] {
             assert!(names.contains(&expected), "{expected} missing from {names:?}");
         }
