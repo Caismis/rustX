@@ -1761,7 +1761,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -2155,7 +2167,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -2549,7 +2573,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -2943,7 +2979,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -3337,7 +3385,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -3731,7 +3791,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"
@@ -4125,7 +4197,19 @@
                     "minimum": 0,
                     "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
+                ]
               },
               "result": {
                 "type": "text"

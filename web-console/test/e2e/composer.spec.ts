@@ -108,7 +108,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal).toContainText('Active Goal');
     await expect(goal).toContainText('Verify the composer docks');
     await expect(goal).toContainText('1/10 rounds');
-    // The user sets the limit to the already admitted round before releasing it.
     await goal.getByRole('button', { name: 'Edit round budget' }).click();
     const budget = goal.getByRole('spinbutton', { name: 'Autonomous round budget' });
     await budget.fill('1'); await budget.press('Enter');

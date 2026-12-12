@@ -1098,6 +1098,7 @@
         "../../presentation/right-panel/preview-view-state",
         "../../presentation/right-panel/use-view-scroll",
         "../../presentation/right-panel/workbenchFilesCss",
+        "../useReadSnapshot",
         "./documents/GeometryDocument",
         "./documents/GeometryLoading",
         "./documents/errors",
@@ -1126,7 +1127,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "171c9df28efd0065f9bc08f570b8671aba220e4e618c0d530881849125d343b4"
+      "local_sha256": "e19be3d3e12e5f095c4ed940468864049bff595e3a197c35288c196d11b1711b"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",

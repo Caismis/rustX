@@ -53,6 +53,11 @@ server.handlers.set('agent/interrupt', () => {
 });
 server.handlers.set('agent/wait', () => ({ type: 'agent_wait', agent_id: agent.agent_id, activation_id: agent.current_activation, outcome: agent.current_activation ? 'succeeded' : null }));
 const liveOutputs = new Map<string, { text: string; truncated: boolean }>();
+server.handlers.set('job/list', request => {
+  if (request.method !== 'job/list' || request.params.active_only || request.params.cursor) throw new Error('Expected the first page of all jobs');
+  const jobs = s.jobs!;
+  return { type: 'job_page', page: { jobs, returned: jobs.length, matched: String(jobs.length), limit: 64, truncated: false, next_cursor: null } };
+});
 server.handlers.set('job/output', request => {
   if (request.method !== 'job/output') throw new Error('Wrong operation');
   const current = liveOutputs.get(request.params.job_id);

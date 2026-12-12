@@ -23,6 +23,7 @@ import { SettingsFeedback, SettingsNotice } from '../settings/SettingsFeedback';
 import { bindToolCatalog, type McpCatalog } from '../tool-catalog';
 import { McpActions, McpDetail, McpPage } from './mcp/McpPage';
 import { PageTransactionProvider } from '../settings/forms/bridge';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useMcpProbes } from './mcp/useMcpProbes';
 import { TransferDialog, type TransferIntent, type TransferReopenReason } from './shared/ResourceTransfer';
 import { ResourceAvailability } from './shared/ResourceAvailability';
@@ -100,11 +101,50 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   // An open Skill detail survives a catalog refresh; only a changed owner remounts it.
   const browserKey = JSON.stringify([candidateOwner, hostOwner, client.getSnapshot().generation, workspaceId, workspace?.location, sessionCandidate?.id, sessionCandidate?.cwd]);
   const boundKey = JSON.stringify([browserKey, catalogRefresh]);
-  const activeBoundKey = useRef(boundKey);
-  activeBoundKey.current = boundKey;
-  const [boundObservation, setBoundObservation] = useState<{ key: string; authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp']; plugins?: ResourceDefinition[]; loadPlugins?: () => void; error?: string }>();
+  const { actor: globalActor, transport } = useSettingsTarget(client, userSettingsTarget, host, visible && showingWorkspace && module !== 'skills');
+  const candidateId = sessionCandidate?.id;
+  const candidateCwd = sessionCandidate?.cwd;
+  const boundSource = useReadSnapshot<{
+    authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp'];
+    plugins?: ResourceDefinition[]; loadPlugins?: () => void; error?: string;
+  }>((signal, publish) => {
+    if (!candidateId || !candidateCwd) return;
+    const hostAuthority = authority.capture();
+    const before = client.getSnapshot();
+    const registration = hostAuthority?.catalog.workspaces.find(row => row.id === workspaceId);
+    if (!registration || !sameEndpoint(before.endpoint, hostAuthority?.scope.endpoint)) return;
+    const current = () => {
+      const live = client.getSnapshot();
+      const association = associations.getSnapshot().entries.get(candidateId);
+      const row = authority.getCatalog()?.workspaces.find(entry => entry.id === workspaceId);
+      return !signal.aborted && !!hostAuthority?.current()
+        && row?.location === registration.location
+        && clientCatalogWorkspace(association) === workspaceId && association?.cwd === candidateCwd
+        && live.connection === 'connected' && live.generation === before.generation
+        && live.endpoint === before.endpoint && live.authorityRevision === before.authorityRevision;
+    };
+    let loading = false;
+    const read = async (cursor?: string, previous: ResourceDefinition[] = []) => {
+      if (loading || !current()) return;
+      loading = true;
+      try {
+        const page = await client.request({ method: 'mcp/sourceRead', params: {
+          target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId, cursor,
+        } }, 'mcp_source', undefined, current, signal);
+        if (!current()) return;
+        const plugins = previous.concat(page.plugins ?? []);
+        const next = page.next_cursor;
+        publish({ authority: page.authority, source: page.source ?? undefined, plugins,
+          loadPlugins: next ? () => void read(next, plugins) : undefined });
+      } catch (error) {
+        if (current()) publish({ error: String(error) });
+      } finally {
+        loading = false;
+      }
+    };
+    void read();
+  }, [associations, authority, boundKey, candidateId, candidateCwd, client, module, workspaceId], visible && module === 'mcp' && transport.connection === 'connected');
   const [boundSkillObservation, setBoundSkillObservation] = useState<{ key: string; status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }>();
-  const boundSource = sessionCandidate && module === 'mcp' && boundObservation?.key === boundKey ? boundObservation : undefined;
   const workspaceSkills = showingWorkspace && module === 'skills';
   const boundSkillState = workspaceSkills && boundSkillObservation?.key === boundKey ? boundSkillObservation : undefined;
   const observeSkills = (state: { status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }) =>
@@ -113,8 +153,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const authoringConfirmed = !!sessionCandidate && (module === 'mcp' ? boundSource?.authority === 'authoring' : boundSkillState?.authority === 'authoring');
   const bound = sessionCandidate && (module === 'mcp' ? boundSource?.authority === 'client' && !!boundSource.source : boundSkillState?.authority === 'client')
     ? sessionCandidate : undefined;
-  const { actor, transport } = useSettingsTarget(client, target, host, visible && available && !awaitingAssociation && (!sessionCandidate || authoringConfirmed), showingWorkspace ? hostOwner : undefined);
-  const { actor: globalActor } = useSettingsTarget(client, userSettingsTarget, host, visible && showingWorkspace && module !== 'skills');
+  const { actor } = useSettingsTarget(client, target, host, visible && available && !awaitingAssociation && (!sessionCandidate || authoringConfirmed), showingWorkspace ? hostOwner : undefined);
   const globalObservation = useSelector(globalActor, state => state.context.observation);
   const globalSource = useSelector(globalActor, state => state.context.observation ?? state.context.staleObservation);
   const globalError = useSelector(globalActor, state => state.context.readError);
@@ -148,48 +187,6 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const boundDirectory = bound?.cwd;
   const probeSession = target.kind === 'user' ? executionSession?.id : boundSession;
   const boundTarget = boundDirectory ? { kind: 'workspace' as const, directory: boundDirectory } : undefined;
-  const candidateId = sessionCandidate?.id;
-  const candidateCwd = sessionCandidate?.cwd;
-  useEffect(() => {
-    if (!visible || module !== 'mcp' || !candidateId || !candidateCwd || transport.connection !== 'connected') return;
-    const hostAuthority = authority.capture();
-    const before = client.getSnapshot();
-    const registration = hostAuthority?.catalog.workspaces.find(row => row.id === workspaceId);
-    if (!registration || !sameEndpoint(before.endpoint, hostAuthority?.scope.endpoint)) return;
-    let currentRead = true;
-    const current = () => {
-      const live = client.getSnapshot();
-      const association = associations.getSnapshot().entries.get(candidateId);
-      const row = authority.getCatalog()?.workspaces.find(entry => entry.id === workspaceId);
-      return currentRead && activeBoundKey.current === boundKey && !!hostAuthority?.current()
-        && row?.location === registration.location
-        && clientCatalogWorkspace(association) === workspaceId && association?.cwd === candidateCwd
-        && live.connection === 'connected' && live.generation === before.generation
-        && live.endpoint === before.endpoint && live.authorityRevision === before.authorityRevision;
-    };
-    const controller = new AbortController();
-    let loading = false;
-    const read = async (cursor?: string, previous: ResourceDefinition[] = []) => {
-      if (loading || !current()) return;
-      loading = true;
-      try {
-        const page = await client.request({ method: 'mcp/sourceRead', params: {
-          target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId, cursor,
-        } }, 'mcp_source', undefined, current, controller.signal);
-        if (!current()) return;
-        const plugins = previous.concat(page.plugins ?? []);
-        const next = page.next_cursor;
-        setBoundObservation({ key: boundKey, authority: page.authority, source: page.source ?? undefined, plugins,
-          loadPlugins: next ? () => void read(next, plugins) : undefined });
-      } catch (error) {
-        if (current()) setBoundObservation({ key: boundKey, error: String(error) });
-      } finally {
-        loading = false;
-      }
-    };
-    void read();
-    return () => { currentRead = false; controller.abort(); };
-  }, [associations, authority, boundKey, candidateId, candidateCwd, client, module, transport.connection, visible, workspaceId]);
   const probes = useMcpProbes(client, host, target, observation, visible && available && module === 'mcp' && !mcpFocus,
     associations, probeSession, boundTarget && { target: boundTarget, document: boundSource?.source });
   const scope = target.kind;

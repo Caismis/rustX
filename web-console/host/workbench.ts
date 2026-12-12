@@ -105,7 +105,6 @@ export class WorkspaceDirectories {
       const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
       const entries = page.entries.map(entry => ({ ...entry, name: decoder.decode(entry.name) }));
       if (!page.more) return { cwd: root.cwd, entries };
-      // Evict idle listings, never grow a directory-sized snapshot or cursor history.
       if (this.cursors.size >= 32) this.discard(this.cursors.keys().next().value!);
       const nextDirectoryPage = randomUUID();
       const expiry = setTimeout(() => this.discard(nextDirectoryPage), 5 * 60_000).unref();

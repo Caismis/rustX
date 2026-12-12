@@ -351,7 +351,6 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       await saveDelivery(session.deliveryRanges(data), replaced);
       assert.equal(readFileSync(replaced, "utf8"), "replaced\n");
 
-      // The inline RPC stays bounded. Save reads the same original over authorized ranges.
       const source = join(workspace, "data set.csv");
       writeFileSync(source, LARGE_BYTES);
       await assert.rejects(session.readDelivery(data), rejectedWith("too_large"));

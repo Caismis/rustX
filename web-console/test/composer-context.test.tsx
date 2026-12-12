@@ -336,7 +336,6 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
       fireEvent.change(box(), { target: { value } });
       expect(save()).toHaveProperty('disabled', true);
     }
-    // A value below consumption reaches the owner and leaves the revision intact.
     fireEvent.change(box(), { target: { value: '1' } });
     expect(save()).toHaveProperty('disabled', false);
     fireEvent.keyDown(box(), { key: 'Enter' });
@@ -364,7 +363,6 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     }
     expect(goalControls()).toEqual([]);
     expect(methods()).not.toContain('goal/control');
-    // The exact maximum is a valid user budget.
     fireEvent.change(box(), { target: { value: '4294967295' } });
     expect(save()).toHaveProperty('disabled', false);
     fireEvent.keyDown(box(), { key: 'Enter' });

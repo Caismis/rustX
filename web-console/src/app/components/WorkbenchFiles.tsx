@@ -16,6 +16,7 @@ import { readGeometrySource } from '../../client/geometry-source';
 import type { PreviewObservation } from '../../../shared/file-observation.ts';
 import { FILE_PREVIEW_LIMITS, isFileData, type FilePreviewOperation } from '../../../shared/file-preview';
 import { Button } from '../../presentation/primitives/Button';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useViewScroll } from '../../presentation/right-panel/use-view-scroll';
 import type { WorkbenchRequest, WorkbenchResult } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
@@ -77,7 +78,6 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
   const [revision, setRevision] = useState(view.revision), body = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [searchState, setSearchState] = useState<{ results: string[]; loading: boolean; error: string; more?: () => void; found?: boolean }>({ results: [], loading: false, error: '' });
   const searchInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const el = body.current!; el.scrollTop = view.top;
@@ -92,30 +92,26 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
     if (searchOpen) searchInput.current?.focus();
   }, [searchOpen]);
   const trimmedQuery = query.trim().toLowerCase();
-  useEffect(() => {
-    if (!searchOpen || !trimmedQuery) {
-      setSearchState({ results: [], loading: false, error: '' });
-      return;
-    }
-    const abort = new AbortController();
-    const search = searchFiles(call, trimmedQuery, abort.signal);
-    const active = () => !abort.signal.aborted && revision === view.revision && view.current();
+  const searchState = useReadSnapshot<{
+    results: string[]; loading: boolean; error: string; more?: () => void; found?: boolean;
+  }>((signal, publish) => {
+    const search = searchFiles(call, trimmedQuery, signal);
+    const active = () => !signal.aborted && revision === view.revision && view.current();
     let found = false;
     const run = async () => {
-      setSearchState({ results: [], loading: true, error: '' });
+      publish({ results: [], loading: true, error: '' });
       try {
         const { value: results, done } = await search.next();
         if (!active()) return;
         found ||= results.length > 0;
         results.sort(byName.compare);
-        setSearchState({ results, loading: false, error: '', more: done ? undefined : run, found });
+        publish({ results, loading: false, error: '', more: done ? undefined : run, found });
       } catch (cause) {
-        if (active()) setSearchState({ results: [], loading: false, error: String(cause) });
+        if (active()) publish({ results: [], loading: false, error: String(cause) });
       }
     };
     void run();
-    return () => abort.abort();
-  }, [searchOpen, trimmedQuery, call, view, revision]);
+  }, [trimmedQuery, call, view, revision], searchOpen && !!trimmedQuery) ?? { results: [], loading: true, error: '' };
   const loaded = useCallback((result: WorkbenchResult) => { view.cwd = result.cwd ?? ''; redraw(); }, [view]);
   return <section className={workbenchFilesCss.root} aria-label={tx('artifacts:workbench.files')} data-workbench-files>
     {!embedded && <div className={workbenchFilesCss.header}>
@@ -169,49 +165,47 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
 }
 function Directory({ path, call, view, revision, onOpen, loaded, current }: { path: string; call: WorkbenchCall; view: FileTabView; revision: number; onOpen: (path: string) => void; loaded: (result: WorkbenchResult) => void; current?: string }) {
   const tx = useTranslation(), [, redraw] = useReducer(n => n + 1, 0);
-  const [error, setError] = useState('');
-  const [request, setRequest] = useState<{ continuation?: string } | null>(() => view.levels.has(path) ? null : {});
   const list = useRef<HTMLUListElement>(null), focusPage = useRef(false);
-  useLayoutEffect(() => {
-    if (!request && focusPage.current) {
-      focusPage.current = false;
-      list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    }
-  }, [request]);
-  useEffect(() => {
-    if (!request) return;
-    const abort = new AbortController();
-    const active = () => !abort.signal.aborted && revision === view.revision && view.current();
-    const finish = () => {
-      focusPage.current = !!list.current?.contains(document.activeElement);
-      if (view.levels.has(path)) {
-        // Retire descendants when replacing the page that contained them.
+  const page = useReadSnapshot<{ error?: string; navigate?: (continuation?: string) => void }>((signal, publish) => {
+    const active = () => !signal.aborted && revision === view.revision && view.current();
+    let loading = false;
+    const navigate = (continuation?: string) => {
+      if (loading || !active()) return;
+      loading = true;
+      publish({});
+      const finish = () => {
+        loading = false;
+        focusPage.current = !!list.current?.contains(document.activeElement);
+        if (!view.levels.has(path)) return;
         const descendant = (child: string) => child !== path && (!path || child.startsWith(path + '/'));
         for (const child of view.levels.keys()) if (descendant(child)) view.levels.delete(child);
         for (const child of view.expanded) if (descendant(child)) view.expanded.delete(child);
-      }
-      setRequest(null);
+      };
+      void call({ kind: 'files', path, ...(continuation && { continuation }) }, signal).then(result => {
+        if (!active()) return;
+        finish();
+        view.levels.set(path, { ...result, continued: !!continuation });
+        publish({ navigate });
+        if (!path) loaded(result);
+      }, cause => {
+        if (!active()) return;
+        finish();
+        view.levels.delete(path);
+        publish({ navigate, error: cause?.kind === 'source_changed' ? 'source_changed' : String(cause) });
+      });
     };
-    void call({ kind: 'files', path, ...request }, abort.signal).then(result => {
-      if (!active()) return;
-      finish();
-      view.levels.set(path, { ...result, continued: !!request.continuation });
-      setError('');
-      if (!path) loaded(result);
-    }, cause => {
-      if (!active()) return;
-      finish();
-      view.levels.delete(path);
-      setError(cause?.kind === 'source_changed' ? 'source_changed' : String(cause));
-    });
-    return () => abort.abort();
-  }, [call, path, view, revision, loaded, request]);
+    if (view.levels.has(path)) publish({ navigate });
+    else navigate();
+  }, [call, path, view, revision, loaded]);
+  const { error, navigate } = page ?? {};
+  useLayoutEffect(() => {
+    if (navigate && focusPage.current) {
+      focusPage.current = false;
+      list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    }
+  }, [navigate]);
   const value = view.levels.get(path);
-  const navigate = (continuation?: string) => {
-    if (request) return;
-    setRequest(continuation ? { continuation } : {});
-  };
-  return <ul className={workbenchFilesCss.level} ref={list} aria-busy={!!request}>
+  return <ul className={workbenchFilesCss.level} ref={list} aria-busy={!navigate}>
     {error ? <li className={workbenchFilesCss.noteCls} role="alert">{error === 'source_changed' ? tx('artifacts:workbench.directory-changed') : error}</li> : !value ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li> : !value.entries?.length ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.empty')}</li> : [...value.entries].sort((a,b) => Number(b.directory) - Number(a.directory) || byName.compare(a.name,b.name)).map(entry => {
       const child = [path, entry.name].filter(Boolean).join('/'), expanded = view.expanded.has(child);
       return <li className={workbenchFilesCss.item} key={entry.name} data-files-path={child}>
@@ -221,10 +215,10 @@ function Directory({ path, call, view, revision, onOpen, loaded, current }: { pa
         {entry.directory && expanded && <Directory path={child} {...{ call, view, revision, onOpen, loaded, current }}/ >}
       </li>;
     })}
-    {value?.nextDirectoryPage && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!!request} data-files-focus={`/next/${path}`}
-      onClick={() => navigate(value.nextDirectoryPage)}>{tx('artifacts:workbench.directory-next')}</button></li>}
-    {(value?.continued || error) && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!!request} data-files-focus={`/first/${path}`}
-      onClick={() => navigate()}>{tx('artifacts:workbench.directory-first')}</button></li>}
+    {value?.nextDirectoryPage && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!navigate} data-files-focus={`/next/${path}`}
+      onClick={() => navigate?.(value.nextDirectoryPage)}>{tx('artifacts:workbench.directory-next')}</button></li>}
+    {(value?.continued || error) && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!navigate} data-files-focus={`/first/${path}`}
+      onClick={() => navigate?.()}>{tx('artifacts:workbench.directory-first')}</button></li>}
   </ul>;
 }
 export function WorkspaceFile({ path, call, view, onOpen, visible = true, navigator, tools }: { navigator?: ReactNode; tools?: ReactNode; visible?: boolean; path: string; call: WorkbenchCall; view: FileTabView; onOpen:(path:string)=>void }) {
