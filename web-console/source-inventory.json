@@ -3011,7 +3011,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "6b91eb7d6dfd12109c5ec60f7da3bc2ad893e5ae6514aa52fd879f1738bbfb90",
+      "local_sha256": "834834c108fa6595fe976528925d0d757bf54ca7d3c75bafc6d9a22cead01b29",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -6539,7 +6539,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "56cb946e01a8b96bfd48bd0c2d82c833d8f56323d6d60dc4d387c7bf7fa2ca01"
+      "local_sha256": "424b9714070549dc5c7809513e7015ed48330fba38050f166e1de35d5e350762"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",
