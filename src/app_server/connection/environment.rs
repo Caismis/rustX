@@ -215,7 +215,6 @@ impl AppServerConnection {
                 limit,
                 expected_revision,
             } => {
-                // Enforce the page budget and wire cursor width before enqueue.
                 if !(1..=rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES).contains(&limit) {
                     return Err(domain(ErrorData::InvalidParams));
                 }

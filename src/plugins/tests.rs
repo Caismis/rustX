@@ -479,7 +479,6 @@ fn plugin_scale_observe_watch_decode_and_advance_cross_pages() {
     let index = PluginIndex::default();
     let state_path = agents.join(PLUGIN_REFRESH_STATE);
     let mut revisions = serde_json::Map::new();
-    // Unrelated files cannot consume the package reader's 4,096-entry budget.
     for number in 0..4097 {
         fs::write(collection.join(format!("extra-{number}")), []).unwrap();
     }

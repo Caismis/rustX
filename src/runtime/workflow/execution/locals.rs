@@ -148,7 +148,6 @@ impl<'a> Liveness<'a> {
                 values.remove(name);
             }
         }
-        // A producer with no readers (or whose readers were all skipped).
         if self.remaining.get(id).copied().unwrap_or_default() == 0 {
             values.remove(id);
         }

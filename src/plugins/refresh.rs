@@ -370,7 +370,6 @@ mod tests {
             .revisions
             .entry(reference.source.binding.clone())
             .or_default();
-        // A single history can cross the document boundary too.
         for index in 0..11_000 {
             history
                 .0

@@ -507,7 +507,6 @@ mod tests {
             server: McpServerDisplay::default(),
             tools,
         }));
-        // Exercise overflow with real declarations without allocating 16 MiB.
         Arc::get_mut(&mut snapshot).unwrap().encoded_bytes = BYTE_BUDGET + 1;
         publication
             .begin()

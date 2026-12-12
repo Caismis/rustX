@@ -149,7 +149,6 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
         assert_candidate_fits(&provenance, &[]);
     }
 
-    // Retained and retired references may cross the old limit together.
     let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(original)].into();
     let provenance = SummaryProvenance::collect(&input, 1, &scope(), Some(&previous)).unwrap();
     for count in [1, 2] {

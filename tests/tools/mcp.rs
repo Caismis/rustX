@@ -392,7 +392,6 @@ mod unix_tests {
             over.status,
             rustx::tools::types::ToolExecutionStatus::Success
         );
-        // The Session original remains readable alongside the normalized text copy.
         assert_eq!(over.artifacts.len(), 1);
         assert!(
             over.model_facing_projection()

@@ -1278,7 +1278,6 @@ fn diagnostics_and_listings_stay_bounded_for_oversized_invalid_identities() {
     assert_eq!(valid.description.as_deref(), Some("Still listed in full."));
     assert!(valid.diagnostic.is_none());
 
-    // Each listed entry retains a bounded preview across a large catalog.
     for index in 6..127 {
         std::fs::write(
             directory.join(format!("big{index}.yaml")),

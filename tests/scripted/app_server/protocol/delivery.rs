@@ -1052,7 +1052,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 reason: FileFailure::Unavailable
             }
         );
-        // The inline RPC is bounded. The same attachment can still read the whole delivery.
         std::fs::write(
             &path,
             vec![b'x'; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1],

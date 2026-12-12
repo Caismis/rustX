@@ -1886,7 +1886,6 @@ fn sync_locked(
                 let mut state = flight.state.lock().unwrap();
                 if let Some((expected, hook)) = state.after_transfer.take() {
                     assert_eq!(MAX_SYNC_BYTES - state.transfer_remaining, expected);
-                    // Model a package that consumed the last bytes of its batch.
                     state.transfer_remaining = 0;
                     drop(state);
                     hook();

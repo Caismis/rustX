@@ -3514,7 +3514,6 @@ async fn a_preflight_rejected_call_exposes_no_invocation_arguments() {
     let fixture = common::native_fixture();
     let observer = Arc::new(RecordingObserver::new(Vec::new()));
     let recorded = observer.recorded();
-    // Neither a path nor an artifact was supplied. Reject before invocation resolution.
     let model = fake_model(tool_turn_then_stop(&[ScriptedCall {
         id: "call-read",
         tool_id: "tool-read",

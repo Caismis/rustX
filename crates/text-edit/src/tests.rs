@@ -6,7 +6,6 @@ use super::*;
 use std::io::Cursor;
 use stream::CHUNK;
 
-// Small fixtures use the same seekable pipeline as the physical client.
 fn apply(original: &str, edits: &[Replacement]) -> Result<String, EditFailure> {
     let mut output = Cursor::new(Vec::new());
     match super::apply(

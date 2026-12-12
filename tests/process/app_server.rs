@@ -1342,8 +1342,6 @@ async fn http_mcp_output(case: HttpMcpOutput) {
             };
             assert!(locator.starts_with("/.rustx-output/import"));
             assert!(preview.as_text().contains("Read or Grep"));
-            // The Client and Server have both exited. Verify the entire sealed
-            // payload under the original conversation, even without Client scratch.
             let root = ArtifactStore::session_root(&access.database_path);
             let reader = ArtifactStore::open_owned_reader(
                 &root, &access.node.conversation_id, &rustx::runtime::ArtifactId::new("artifact_1"),

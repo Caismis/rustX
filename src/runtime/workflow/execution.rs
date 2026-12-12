@@ -112,6 +112,13 @@ pub(super) struct RunBudgets {
     reserved_bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepCharge {
+    StepOnly,
+    Agent,
+    Model,
+}
+
 impl RunBudgets {
     pub(super) fn for_program(program: &super::WorkflowProgram) -> Self {
         Self {
@@ -155,8 +162,7 @@ impl RunBudgets {
 
     fn admit(
         &mut self,
-        agent: bool,
-        model: bool,
+        charge: StepCharge,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         if cancellation.is_cancelled() {
@@ -165,12 +171,12 @@ impl RunBudgets {
         if self.steps >= self.policy.steps as usize {
             return Err(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps));
         }
-        if model && self.model_calls >= self.policy.model_calls as usize {
+        if charge == StepCharge::Model && self.model_calls >= self.policy.model_calls as usize {
             return Err(WorkflowRunError::LimitExceeded(
                 super::WorkflowLimit::ModelCalls,
             ));
         }
-        if agent && self.agents >= self.policy.agent_runs as usize {
+        if charge == StepCharge::Agent && self.agents >= self.policy.agent_runs as usize {
             return Err(WorkflowRunError::LimitExceeded(
                 super::WorkflowLimit::Agents,
             ));
@@ -179,8 +185,8 @@ impl RunBudgets {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
         self.steps += 1;
-        self.agents += usize::from(agent);
-        self.model_calls += usize::from(model);
+        self.agents += usize::from(charge == StepCharge::Agent);
+        self.model_calls += usize::from(charge == StepCharge::Model);
         Ok(())
     }
 }
@@ -771,7 +777,7 @@ impl WorkflowRuntime {
     ) -> Result<(WorkflowBlockInstance, Vec<u32>), WorkflowRunError> {
         {
             let mut budgets = run.budgets.lock().expect("run budgets");
-            budgets.admit(false, false, cancellation)?;
+            budgets.admit(StepCharge::StepOnly, cancellation)?;
             self.read_model.update(&run.run_id, |view| {
                 view.steps_consumed = budgets.steps;
                 view.agents_consumed = budgets.agents;
@@ -839,7 +845,12 @@ impl WorkflowRuntime {
             // count reservation are synchronous, before any child preparation.
             {
                 let mut budgets = run.budgets.lock().expect("run budgets");
-                budgets.admit(matches!(node, WorkflowNodeProgram::Agent(_)), matches!(node, WorkflowNodeProgram::Model(_)), cancellation)?;
+                let charge = match node {
+                    WorkflowNodeProgram::Agent(_) => StepCharge::Agent,
+                    WorkflowNodeProgram::Model(_) => StepCharge::Model,
+                    _ => StepCharge::StepOnly,
+                };
+                budgets.admit(charge, cancellation)?;
                 // Both locks belong to Workflow; no callback or await enters
                 // another owner. Admission and its bounded native cut commit
                 // together before the first poll of any descendant work.
@@ -1280,7 +1291,6 @@ impl WorkflowRuntime {
                         if !handled {
                             break Ok(projected?);
                         }
-                        // Only Code has an authored retry for invalid returns.
                         if let Some(retry) = retry && retries < retry.max_retries
                             && (!output_error || matches!(result, super::tool::WorkflowToolProjection::Code { .. })) {
                             retries += 1;
@@ -1860,20 +1870,20 @@ mod tests {
         let mut budgets = RunBudgets::default();
         budgets.policy.model_calls = 301;
         for _ in 0..300 {
-            budgets.admit(false, true, &cancellation).unwrap();
+            budgets.admit(StepCharge::Model, &cancellation).unwrap();
         }
         budgets.admit_model_retry(&cancellation).unwrap();
         assert_eq!(budgets.steps, 300);
         assert_eq!(budgets.agents, 0);
         let before = (budgets.steps, budgets.agents, budgets.model_calls);
         assert_eq!(
-            budgets.admit(false, true, &cancellation),
+            budgets.admit(StepCharge::Model, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
                 super::super::WorkflowLimit::ModelCalls
             ))
         );
         assert_eq!((budgets.steps, budgets.agents, budgets.model_calls), before);
-        budgets.admit(true, false, &cancellation).unwrap();
+        budgets.admit(StepCharge::Agent, &cancellation).unwrap();
         assert_eq!(
             (budgets.agents, budgets.model_calls),
             (1, budgets.policy.model_calls as usize)
@@ -1890,12 +1900,12 @@ mod tests {
         let mut budgets = RunBudgets::default();
         budgets.policy.agent_runs = 300;
         for _ in 0..budgets.policy.agent_runs as usize {
-            budgets.admit(true, false, &cancellation).unwrap();
+            budgets.admit(StepCharge::Agent, &cancellation).unwrap();
         }
-        budgets.admit(false, false, &cancellation).unwrap(); // an iteration is not an Agent
+        budgets.admit(StepCharge::StepOnly, &cancellation).unwrap();
         let before = (budgets.steps, budgets.agents);
         assert_eq!(
-            budgets.admit(true, false, &cancellation),
+            budgets.admit(StepCharge::Agent, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
                 super::super::WorkflowLimit::Agents
             ))
@@ -1904,7 +1914,7 @@ mod tests {
         signal.cancel();
         assert!(
             budgets
-                .admit(false, false, &cancellation)
+                .admit(StepCharge::StepOnly, &cancellation)
                 .unwrap_err()
                 .is_cancelled()
         );

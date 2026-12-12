@@ -1297,7 +1297,6 @@ fn directory_and_skill_pages_cross_4096_under_one_revision() {
     );
     assert_eq!(tail.next_offset, None);
 
-    // An entirely hidden page must still advance to the visible suffix.
     let deadline = Instant::now() + ACCEPT_DEADLINE;
     let hidden = connection
         .skill_directory_page_until(path, 3968, 128, Some(&revision), deadline)

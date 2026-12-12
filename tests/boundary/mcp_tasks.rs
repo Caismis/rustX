@@ -351,7 +351,6 @@ impl Harness {
             .expect("one pending interaction")
     }
 
-    /// Chooses the same label for every question in a published round.
     async fn answer(&self, request: &InteractionRequest, label: &str) {
         let questionnaire = questionnaire_of(request);
         let answers = questionnaire
@@ -890,7 +889,6 @@ async fn a_stale_input_request_creates_no_duplicate_interaction_or_update() {
     harness.shutdown().await;
 }
 
-/// After 29 answered keys, the four-key round must never reach a human.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_excess_task_input_round_is_never_published() {
     if serve_if_fixture_mode(FixtureServer::from_env()).await {

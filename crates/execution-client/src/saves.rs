@@ -92,18 +92,34 @@ impl Retired {
 
     fn cleanup(&self, files: &Captures) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt as _;
-        let mut statement = self
+        // Revocation and final shutdown can both close the same registry.
+        // Walk the locator index one row at a time so each verified unlink
+        // can retire its own obligation, even when another file fails.
+        let mut next = self
             .0
-            .prepare("SELECT receipt, identity FROM saves WHERE locator IS NOT NULL")
+            .prepare(
+                "SELECT locator, receipt, identity FROM saves
+                 WHERE locator > ? ORDER BY locator LIMIT 1",
+            )
             .map_err(io::Error::other)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
-            })
+        let mut forget = self
+            .0
+            .prepare("DELETE FROM saves WHERE locator = ?")
             .map_err(io::Error::other)?;
+        let mut cursor = String::new();
         let mut clean = true;
-        for row in rows {
-            let (bytes, identity) = row.map_err(io::Error::other)?;
+        while let Some((locator, bytes, identity)) = next
+            .query_row([&cursor], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(io::Error::other)?
+        {
+            cursor = locator;
             let SaveReply::Published { key, .. } =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?
             else {
@@ -120,7 +136,9 @@ impl Retired {
                 }
                 Ok(())
             });
-            clean &= removed.is_ok();
+            if removed.is_err() || !matches!(forget.execute([&cursor]), Ok(1)) {
+                clean = false;
+            }
         }
         if clean {
             Ok(())
@@ -755,13 +773,8 @@ mod tests {
         assert!(saves.close());
     }
 
-    #[test]
-    fn expired_save_cleanup_retries_unlink_and_preserves_published_output() {
-        let mut saves = Saves::new(fixture_admission());
-        let now = Instant::now();
-        let cutoff = now + OPTIONAL_SAVE_DEADLINE;
-        let abandoned = begin(&mut saves, now);
-        let completed = begin(&mut saves, now);
+    fn publish(saves: &mut Saves, now: Instant) -> (SaveKey, Locator) {
+        let completed = begin(saves, now);
         let length = 4_u64.into();
         let sha256 =
             rustx_execution_protocol::save::Sha256Hex::from_digest(Sha256::digest(b"done").into());
@@ -802,6 +815,38 @@ mod tests {
         ) else {
             panic!("completed output was not published");
         };
+        (completed, locator)
+    }
+
+    #[test]
+    fn repeated_close_retries_only_unconfirmed_published_outputs() {
+        let mut saves = Saves::new(fixture_admission());
+        let now = Instant::now();
+        let (first, _) = publish(&mut saves, now);
+        let (second, _) = publish(&mut saves, now);
+        let root = saves.files.path().unwrap();
+        let path =
+            |key: &SaveKey| root.join(format!("{:032x}.output", key.owner.operation.as_u128()));
+        let outside = tempfile::tempdir().unwrap();
+        let moved = outside.path().join("moved");
+        std::fs::rename(path(&first), &moved).unwrap();
+
+        assert!(!saves.close());
+        assert!(!path(&second).exists());
+        assert!(!saves.close(), "a missing file is not proof of removal");
+        std::fs::rename(moved, path(&first)).unwrap();
+        assert!(saves.close());
+        assert!(!root.exists());
+        assert!(saves.close(), "shutdown after confirmed revocation");
+    }
+
+    #[test]
+    fn expired_save_cleanup_retries_unlink_and_preserves_published_output() {
+        let mut saves = Saves::new(fixture_admission());
+        let now = Instant::now();
+        let cutoff = now + OPTIONAL_SAVE_DEADLINE;
+        let abandoned = begin(&mut saves, now);
+        let (completed, locator) = publish(&mut saves, now);
         saves.entries[&abandoned.owner.operation]
             .storage
             .file

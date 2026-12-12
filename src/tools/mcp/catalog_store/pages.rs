@@ -13,7 +13,6 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use tokio::time::Instant;
 
-/// This type is deliberately distinct from a complete discovery.
 pub(crate) struct ToolWindow {
     pub(crate) version: u64,
     pub(crate) offset: usize,
@@ -61,7 +60,6 @@ impl Spill {
         snapshot: &McpCatalogSnapshot,
         cancelled: &impl Fn() -> bool,
     ) -> io::Result<Option<Self>> {
-        // An on-disk offset table keeps even the index out of the hot cache.
         let mut file = BufWriter::new(tempfile::tempfile()?);
         let mut position = (snapshot.tool_bytes.len() as u64 + 1) * 8;
         file.write_all(&position.to_le_bytes())?;

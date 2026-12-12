@@ -386,7 +386,6 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
             "generate.text",
             Some("args.task"),
         ),
-        // Workflow retry count and interval boundaries.
         handled(
             fail.clone(),
             Some(json!({"max_retries":0,"interval_ms":100})),

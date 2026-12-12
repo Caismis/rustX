@@ -972,7 +972,6 @@ pub(crate) async fn filesystem_scenario() {
         panic!("list")
     };
     assert_eq!(page.entries.len(), 1);
-    // A deep offset past EOF is a valid empty page under the same revision.
     let MethodResult::DirectoryPage { page } = call(
         &connection,
         11,

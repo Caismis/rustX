@@ -441,7 +441,7 @@ impl PackageDirectory {
                 skip -= count;
                 false
             }) else {
-                return Ok((Vec::new(), false)); // At or beyond EOF.
+                return Ok((Vec::new(), false));
             };
             prefix.push(byte);
         }

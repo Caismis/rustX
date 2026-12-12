@@ -766,7 +766,6 @@ mod tests {
         let (dir, root) = workspace();
         let file = dir.path().join("gone.txt");
         std::fs::write(&file, "hit\n").unwrap();
-        // Missing roots fail before traversal.
         let spec = grep_spec("hit", 10);
         std::fs::remove_file(&file).unwrap();
         let reply = search(&root, Path::new("gone.txt"), &spec, later());
@@ -935,8 +934,6 @@ mod tests {
     #[test]
     fn narrow_prefix_skips_more_than_65536_unrelated_entries_and_descends_past_64() {
         let (dir, root) = workspace();
-        // The old traversal also charged both raw and display paths against
-        // 8 MiB, even for files outside the requested scope.
         let unrelated = dir.path().join("other".repeat(16));
         std::fs::create_dir(&unrelated).unwrap();
         // Separate link sources keep the fixture below filesystem link limits.
@@ -973,7 +970,6 @@ mod tests {
             page(search(&root, Path::new(""), &grep, later())).0,
             format!("{target}:1: needle")
         );
-        // Without a literal prefix the same late file must still be reachable.
         assert_eq!(
             page(search(
                 &root,

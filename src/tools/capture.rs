@@ -238,7 +238,6 @@ mod tests {
         let digest = Sha256::digest(b"done").into();
         publication.append(b"done").unwrap();
         publication.finish(path, Some((4, digest)), true).unwrap();
-        // Lose the return value and reopen without the original producer.
         drop(store);
         let reopened = ArtifactStore::new(owner, dir.path()).unwrap();
         assert!(settled(&reopened, path, 4, digest, true).unwrap());

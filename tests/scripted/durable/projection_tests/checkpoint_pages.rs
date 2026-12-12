@@ -19,7 +19,7 @@ fn parent_item(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Exercise one frozen publication through reopen and the next coverage commit.
+#[allow(clippy::too_many_lines)]
 fn large_checkpoint_reopens_with_exact_occurrences_and_a_bounded_trace_prefix() {
     use crate::durable::compaction_coverage::{VerifiedPrefixCoverage, capture_digest};
     use crate::durable::observation::trace::bounds::TRACE_DETAIL_BLOCKS;

@@ -2598,7 +2598,6 @@ mod tests {
             let owner = ensure_owned(&cache, OsStr::new(&id(index))).unwrap();
             locks.push(lock_authority(&owner).unwrap().unwrap());
         }
-        // More raw names than even twice the admission limit are harmless.
         for index in 0..257 {
             fs::write(path.join(format!("unrelated-{index}")), []).unwrap();
         }

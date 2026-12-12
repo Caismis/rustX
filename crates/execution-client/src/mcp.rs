@@ -1145,7 +1145,6 @@ mod identity_tests {
             failure: Some(Failure::Handshake),
             startup_stderr: None,
         };
-        // No second Close arrives. The next Open must sweep that owner.
         let mut abandoned = first.clone();
         abandoned.operation = OperationId::new();
         assert_eq!(

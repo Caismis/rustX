@@ -1903,7 +1903,6 @@ mod selected_input_tests {
             .map(|n| original(&format!("id-{n}")).into())
             .collect();
         let mut manifest = SelectedInputManifest::from_messages(&scope, std::iter::empty());
-        // Force the same transition as a full resident prefix using tiny bodies.
         manifest.history.resident_bytes = crate::context::resources::COMPACTION_RESOURCE_BYTES_MAX;
         for value in &expected {
             manifest

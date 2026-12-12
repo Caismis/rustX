@@ -1534,7 +1534,6 @@ mod tests {
                 Err(SettingsError::CatalogExpired)
             ));
         }
-        // A template observation does not replace the resource observation.
         assert!(
             fixture
                 .read(CatalogKind::ResourcesPage(first))

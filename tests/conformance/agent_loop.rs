@@ -3867,7 +3867,6 @@ async fn image_coverage_driver(scenario: &str, model: &str) -> Option<(Driver, P
     let emulator = ProviderEmulator::start_with_workspace(scenario, Some(&workspace)).await?;
     let mut setup = Setup::new(model);
     setup.images = true;
-    // The seventeenth result must invalidate the previously observed prefix.
     setup.image_cap = Some(16);
     setup.execution = true;
     if scenario == "image_coverage_overflow_retry" {
