@@ -26,8 +26,8 @@ Preconditions:
 
 - **Navigate to Workflows.** Connect via `Settings -> Advanced -> Connection`, return `Home`, then click `page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true })`. The workflow library list becomes visible.
 - **Open workflow canvas.** Click `page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'parallel_review', exact: true }) }).getByRole('button', { name: 'parallel_review', exact: true })`. `region[name="Workflow canvas"]` and `complementary[name="Inspector"]` mount.
-- **Select node and edit Inspector.** Focus a node inside `region[name="Workflow canvas"]` (e.g. `getByLabel('Model node <id>', { exact: true })`), press `Enter`, and modify a field or pick a variable with `inspector.getByRole('button', { name: 'Choose a variable', exact: true })`. `Unsaved changes` appears.
-- **Save and confirm persistence.** Click `button[name="Save"]` and wait for `button[name="Save"][aria-busy="false"]:disabled`. Inspect `<workspaceA>/.agents/workflows/<id>.yaml` on disk to confirm the written change, then reload the page, reconnect, reopen the same workflow, and confirm the updated field renders identically.
+- **Select node and edit Inspector.** Focus a node inside `region[name="Workflow canvas"]` (e.g. `getByLabel('Agent node reviews_quality_review', { exact: true })`), press `Enter`, and modify a field or pick a variable with `inspector.getByRole('button', { name: 'Choose a variable', exact: true })`. `Unsaved changes` appears.
+- **Save and confirm persistence.** Click `getByRole('button', { name: 'Save File', exact: true })` and wait for `expect(save).toBeDisabled()`. Inspect `<workspaceA>/.agents/workflows/<id>.yaml` on disk to confirm the written change, then reload the page, reconnect, reopen the same workflow, and confirm the updated field renders identically.
 - **Proof.** Capture screenshots of the edited canvas/inspector before save and after reload, plus the updated YAML file diff and `providerControl/requests` (0 model requests for pure authoring).
 
 ## Gotchas

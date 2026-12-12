@@ -36,7 +36,7 @@ diff artifacts/summary.md "$summary_dir/report.md"
 Run the implementation regressions serially from the repository root. The `conformance` target also needs the repository's provider-emulator and native test prerequisites.
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/rustx-trajectory-target CARGO_BUILD_JOBS=2
+export CARGO_BUILD_JOBS=1
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo test -p rustx-durable --lib --all-features --locked -- \
   request::document::tests:: observation_request::input_tests:: --test-threads=1 --nocapture
@@ -63,7 +63,8 @@ Run these tests from the repository root with the Cargo settings above.
 
 ```sh
 cargo test -p rustx-types --lib --all-features --locked tools::types::
-cargo test -p rustx --lib --all-features --locked -- summary_capture_reprices client_replays_257_durable_fragments_and_continues_to_complete_coverage \
+python3 .agents/skills/verify-request-input/fragments.py
+cargo test -p rustx --lib --all-features --locked -- summary_capture_reprices \
   context:: conversation_runtime::asynchronous_compaction:: conversation_runtime::compaction:: \
   --test-threads=1 --nocapture
 cargo test -p rustx-durable --all-features --locked projection::coverage::

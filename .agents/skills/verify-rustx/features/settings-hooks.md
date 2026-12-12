@@ -13,9 +13,9 @@ Settings and Hooks configuration lets users navigate User (global) and Workspace
 
 ## How to get to it (user POV)
 
-- **Global Settings:** click `Settings` in the primary rail, then select a tab in `tablist[name="Settings pages"]` (`General`, `Models`, `Agent`, `Tools & Permissions`, `Extensions`, `Advanced`).
+- **Global Settings:** click `Settings` in the primary rail, then select a tab in `Settings pages` or use the `Settings page:` menu on narrow screens (`General`, `Models`, `Agent`, `Tools & Permissions`, `Extensions`, `Advanced`).
 - **Workspace Settings:** on `Home`, hover `Select Workspace Workspace A`, click `Workspace actions for Workspace A`, and choose `Workspace settings`.
-- **Hooks:** click `Hooks` in the primary navigation rail and pick `User` or the active Workspace scope inside `region[name="Hooks"]`.
+- **Hooks:** click `Hooks` in the primary navigation rail and select `User` in the `Resource scope` group. Workspace scope requires an active session.
 
 ## Driving it with Playwright
 
