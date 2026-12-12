@@ -254,6 +254,54 @@ fn t08_t14_t19_trace_c_without_j_keeps_both_frozen_native_cuts() {
 }
 
 #[test]
+fn trace_reads_requests_with_and_without_frozen_relation_evidence_in_one_page() {
+    use crate::observation::trace::{TraceIndependentInputReason, TraceRequestInputRelation};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mixed-requests.sqlite");
+    let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    start(&store);
+    let first = request(&store, 0);
+    completion(&store, &first, None, None, 4);
+    let connection = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(connection.execute(
+        "UPDATE document_revisions SET content=json_remove(content,'$.summary.input_relation','$.summary.compaction_adoption') WHERE kind='request' AND key=?1",
+        [first.request_id.as_str()],
+    ).unwrap(), 1);
+    let second = request(&store, 1);
+    let mixed = page(&store);
+    let unconfirmed = TraceRequestInputRelation::Independent {
+        reason: TraceIndependentInputReason::Unconfirmed,
+    };
+    for (snapshot, relation) in [
+        (&first, unconfirmed),
+        (&second, TraceRequestInputRelation::Reuse),
+    ] {
+        let record = request_record_of(&mixed, snapshot);
+        let summary = record.request.as_ref().unwrap();
+        let detail = detail_of(&store, &record.id).request.unwrap();
+        assert_eq!(
+            record.location.attempt_id.as_ref(),
+            Some(&snapshot.identity.attempt_id)
+        );
+        assert_eq!(
+            record.location.step_id.as_ref(),
+            Some(&snapshot.identity.turn)
+        );
+        assert_eq!(summary.retry_number, snapshot.identity.retry_number);
+        assert_eq!(detail.request_id, snapshot.request_id);
+        assert_eq!(detail.model, snapshot.invocation.model);
+        assert_eq!(
+            detail.effective_system_prompt.text,
+            snapshot.effective_system_prompt
+        );
+        assert_eq!(summary.input_relation, relation);
+        assert!(summary.compaction_adoption.is_none());
+    }
+}
+
+#[test]
 fn t08_t14_t19_trace_request_lifecycle_is_independent_of_optional_summary_holes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("optional-trace-summary.sqlite");

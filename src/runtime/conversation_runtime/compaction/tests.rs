@@ -40,6 +40,7 @@ async fn manual_compaction_commits_and_restores_the_idle_conversation() {
         vec![
             one_turn_script(),
             summary_turn_script("compact factual summary"),
+            one_turn_script(),
         ],
         None,
         None,
@@ -256,6 +257,20 @@ async fn manual_compaction_commits_and_restores_the_idle_conversation() {
         canonical_before
     );
     assert!(completed.cursor > before_release.cursor);
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        runtime.inner.store.as_ref(),
+        &[false],
+    );
+    runtime
+        .submit_inbound(text_content("after manual compaction"))
+        .await
+        .unwrap();
+    within_liveness_guard("next primary settlement", runtime.attempt_settlement(1)).await;
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        runtime.inner.store.as_ref(),
+        &[false, true],
+    );
+    assert_eq!(model.requests().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

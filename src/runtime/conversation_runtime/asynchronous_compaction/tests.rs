@@ -57,8 +57,12 @@ fn permission_reminder_ids(
 }
 
 async fn start_background(runtime: &ConversationRuntime) -> CompactionAdmission {
-    let (admission, operation, captured) =
-        capture_background(runtime, &CompactionConstraints::default()).await;
+    let (admission, operation, captured) = capture_background(
+        runtime,
+        &AttemptId::new("trigger-attempt"),
+        &CompactionConstraints::default(),
+    )
+    .await;
     RuntimeCompactionCoordinator(Arc::downgrade(&runtime.inner))
         .start(admission.clone(), captured.unwrap(), operation)
         .unwrap();
@@ -67,6 +71,7 @@ async fn start_background(runtime: &ConversationRuntime) -> CompactionAdmission 
 
 async fn capture_background(
     runtime: &ConversationRuntime,
+    trigger: &AttemptId,
     constraints: &CompactionConstraints<'_>,
 ) -> (
     CompactionAdmission,
@@ -94,22 +99,21 @@ async fn capture_background(
             .unwrap();
         (
             context,
-            state
+            match state
                 .foreground
                 .slot
                 .hydrate(runtime.inner.store.as_ref())
                 .unwrap()
-                .unwrap()
-                .revision(),
+            {
+                Some(idle) => idle.revision(),
+                None => runtime.inner.store.load_head().unwrap().revision,
+            },
             resources.capability().tool_registry().model_definitions(),
             render_effective_system_prompt(&sections),
         )
     };
     let coordinator = RuntimeCompactionCoordinator(Arc::downgrade(&runtime.inner));
-    let admission = coordinator
-        .admit(&AttemptId::new("trigger-attempt"))
-        .unwrap()
-        .unwrap();
+    let admission = coordinator.admit(trigger).unwrap().unwrap();
     let operation = context
         .summarizer
         .operation(
@@ -290,6 +294,10 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
             .count(),
         1
     );
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        runtime.inner.store.as_ref(),
+        &[true],
+    );
     let requests = model.requests();
     let reminder_ids = permission_reminder_ids(&requests[2], mode);
     assert_eq!(
@@ -445,6 +453,78 @@ async fn mandatory_join_rejects_provably_insufficient_frozen_scope() {
     );
     runtime.shutdown().await.unwrap();
     assert_eq!(model.streams_exited_count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proactive_result_is_first_used_after_the_tool_in_its_triggering_attempt() {
+    use crate::scripted_suites::support::audit::assert_primary_input_trace;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (executor, mut running, release) = GatedBackgroundExecutor::new();
+    let (registry, call) = cause_probe_registry_and_script(Arc::new(executor));
+    let mut old = runtime_inbound_message("old-history");
+    old.content = text_content(&"original history ".repeat(512));
+    let (runtime, model) = headless_runtime_with_options(
+        &directory,
+        vec![
+            call,
+            summary_turn_script("retained fact"),
+            one_turn_script(),
+        ],
+        Some(registry),
+        None,
+        HeadlessRuntimeOptions {
+            initial_messages: vec![MessageBlock::User(old)],
+            ..HeadlessRuntimeOptions::default()
+        },
+    )
+    .await;
+    runtime.activate();
+    runtime
+        .submit_inbound(text_content("continue after tool result"))
+        .await
+        .unwrap();
+    within_liveness_guard("foreground tool started", running.wait_for(|v| *v))
+        .await
+        .unwrap();
+    let store = runtime.inner.store.as_ref();
+    let first = store
+        .read_request_snapshots(None, 1)
+        .unwrap()
+        .snapshots
+        .pop()
+        .unwrap();
+    let owner = &first.identity.attempt_id;
+    let (admission, operation, captured) =
+        capture_background(&runtime, owner, &CompactionConstraints::default()).await;
+    RuntimeCompactionCoordinator(Arc::downgrade(&runtime.inner))
+        .start(admission.clone(), captured.unwrap(), operation)
+        .unwrap();
+    within_liveness_guard(
+        "join ready summary",
+        runtime.inner.reap_async_compaction(true),
+    )
+    .await;
+    let work = runtime.inner.async_work(&admission).unwrap();
+    let status = work.state.lock().unwrap().status.clone();
+    assert_eq!(status.phase, CompactionOperationPhase::Ready);
+    assert_eq!(status.triggering_attempt_id.as_ref(), Some(owner));
+    assert_primary_input_trace(store, &[false]);
+    release.send_replace(true);
+    within_liveness_guard("second primary settlement", runtime.attempt_settlement(0)).await;
+    assert_primary_input_trace(store, &[false, true]);
+    let snapshots = store.read_request_snapshots(None, 2).unwrap().snapshots;
+    assert_eq!(&snapshots[1].identity.attempt_id, owner);
+    assert_ne!(snapshots[1].identity.turn, first.identity.turn);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2]
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_canonical(), Some(MessageBlock::Tool(_))))
+    );
+    runtime.shutdown().await.unwrap();
 }
 
 /// A result arriving during a started primary request waits for a later
@@ -655,6 +735,10 @@ async fn late_ready_does_not_rewrite_the_running_primary_request() {
         .read_request_snapshots(None, 8)
         .unwrap()
         .snapshots;
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        runtime.inner.store.as_ref(),
+        &[false, true, false],
+    );
     assert_eq!(snapshots.len(), 3);
     let reminder_owner = crate::runtime::identity::ContextContributorIdentity::Native(
         crate::runtime::identity::NativeContextContributor::PermissionReminder,

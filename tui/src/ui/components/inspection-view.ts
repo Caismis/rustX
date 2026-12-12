@@ -8,7 +8,7 @@
 
 import {
   Key,
-  Markdown,
+  Markdown, Text,
   matchesKey,
   truncateToWidth,
   type Focusable,
@@ -20,6 +20,7 @@ import type { PopupContent } from "./popup-frame.ts";
 export interface InspectionViewOptions {
   title: string;
   body: string;
+  verbatim?: boolean;
   /**
    * Initial number of Markdown-rendered body lines visible at once. The
    * PopupFrame keeps it in sync with the allocated body height.
@@ -35,14 +36,14 @@ export class InspectionView implements PopupContent, Focusable {
 
   readonly #title: string;
   #viewportLines: number;
-  readonly #markdown: Markdown;
+  readonly #content: Markdown | Text;
   #offset = 0;
   #bodyLineCount = 0;
 
   constructor(options: InspectionViewOptions) {
     this.#title = options.title;
     this.#viewportLines = Math.max(1, Math.floor(options.viewportLines ?? 10));
-    this.#markdown = new Markdown(options.body, 0, 0, markdownTheme);
+    this.#content = options.verbatim ? new Text(options.body, 0, 0) : new Markdown(options.body, 0, 0, markdownTheme);
   }
 
   /** The popup's frame title. */
@@ -105,7 +106,7 @@ export class InspectionView implements PopupContent, Focusable {
 
   render(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    const body = this.#markdown.render(safeWidth);
+    const body = this.#content.render(safeWidth);
     const bodyLines = body.length === 0 ? ["(empty inspection)"] : body;
     this.#bodyLineCount = bodyLines.length;
     this.#offset = Math.min(this.#offset, this.#maxOffset());
@@ -123,7 +124,7 @@ export class InspectionView implements PopupContent, Focusable {
   }
 
   invalidate(): void {
-    this.#markdown.invalidate();
+    this.#content.invalidate();
   }
 
   #maxOffset(): number {

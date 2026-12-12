@@ -166,6 +166,8 @@ export class AppServerSession {
   get deferredTraceFields() { return this.#reads.deferredTraceFields; }
   get observationContent() { return this.#reads.observationContent; }
   get deliveryAccess() { return this.#reads.deliveryAccess; }
+  requestChoices(...args: Parameters<SessionReaders['requestChoices']>) { return this.#reads.requestChoices(...args); }
+  frozenInput(...args: Parameters<SessionReaders['frozenInput']>) { return this.#reads.frozenInput(...args); }
   inspectTrace(...args: Parameters<SessionReaders['inspectTrace']>) { return this.#reads.inspectTrace(...args); }
   agentTraceInspection(...args: Parameters<SessionReaders['agentTraceInspection']>) { return this.#reads.agentTraceInspection(...args); }
   agentInspectionPage(...args: Parameters<SessionReaders['agentInspectionPage']>) { return this.#reads.agentInspectionPage(...args); }

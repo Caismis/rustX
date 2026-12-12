@@ -1,4 +1,3 @@
-//! Connection-local cache maintenance. Neither evidence owners nor stored facts change.
 use std::sync::TryLockError;
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,7 @@ enum Reclaimed {
 
 pub struct ConnectionSlot {
     pub connection: Option<Connection>,
+    pub(super) primary_input: Option<std::sync::Arc<super::request::document::CommittedInput>>,
     last_used: Instant,
     reclaimed: Reclaimed,
 }
@@ -25,6 +25,7 @@ impl ConnectionSlot {
     pub fn new(connection: Connection) -> Self {
         Self {
             connection: Some(connection),
+            primary_input: None,
             last_used: Instant::now(),
             reclaimed: Reclaimed::None,
         }
@@ -70,6 +71,11 @@ impl ConnectionOwner {
             .release_memory()
             .map_err(|error| storage(format!("release idle SQLite cache: {error}")))?;
         slot.reclaimed = target;
+        if target == Reclaimed::Statements {
+            let predecessor = slot.primary_input.take();
+            drop(slot);
+            drop(predecessor);
+        }
         Ok(true)
     }
 }

@@ -8,6 +8,8 @@ use std::sync::{Arc, OnceLock};
 /// Request image owners keyed by the canonical managed artifact identity.
 pub type ResolvedImages = BTreeMap<ArtifactId, FrozenImage>;
 
+pub const MAX_REQUEST_IMAGES: usize = 16;
+
 /// Immutable encoded PNG bytes and their owner-scoped validation result.
 /// Historical reads restore bytes without restoring any in-memory proof.
 #[derive(Debug, Clone)]
@@ -17,6 +19,50 @@ pub struct FrozenImage(Arc<ImageBytes>);
 struct ImageBytes {
     bytes: Vec<u8>,
     measurement: OnceLock<Result<ImageMeasurement, String>>,
+}
+
+/// Existing image bindings must keep their owner. A new key cannot resolve an
+/// image in the preceding input that previously had no binding.
+#[must_use]
+pub fn preserves_frozen_bindings(
+    previous: &ResolvedImages,
+    current: &ResolvedImages,
+    preceding: Option<&super::selected_input::InputNode>,
+) -> bool {
+    use super::projected::ModelMessageView;
+    use crate::message::types::AssistantContentBlock;
+    use crate::message::types::UserContentBlock;
+    use crate::tools::types::ToolResultContent;
+
+    if current.len() > MAX_REQUEST_IMAGES
+        || !previous.iter().all(|(id, image)| {
+            current
+                .get(id)
+                .is_some_and(|other| image.shares_owner(other))
+        })
+    {
+        return false;
+    }
+    if current.len() == previous.len() {
+        return true;
+    }
+    let unchanged = |id: &ArtifactId| previous.contains_key(id) || !current.contains_key(id);
+    preceding.is_none_or(|root| {
+        root.cached_metrics_confirm_all_media(&|message| {
+            match message.view() {
+        ModelMessageView::User(content) => content.iter().all(|block| {
+            !matches!(block, UserContentBlock::Image(image) if !unchanged(&image.artifact_id))
+        }),
+        ModelMessageView::Assistant(content) => content.iter().all(|block| {
+            !matches!(block, AssistantContentBlock::Image(image) if !unchanged(&image.artifact_id))
+        }),
+        ModelMessageView::Tool(_, result) => result.content.iter().all(|block| {
+            !matches!(block, ToolResultContent::Image(image) if !unchanged(&image.artifact_id))
+        }),
+        ModelMessageView::RequestOnly(_) => true,
+    }
+        })
+    })
 }
 
 impl FrozenImage {
@@ -29,6 +75,11 @@ impl FrozenImage {
             bytes,
             measurement: OnceLock::from(Ok(measurement)),
         })))
+    }
+
+    #[must_use]
+    pub fn shares_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// The exact frozen bytes, including for historical serialization.
@@ -63,7 +114,7 @@ impl std::ops::Deref for FrozenImage {
 
 impl PartialEq for FrozenImage {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.as_bytes() == other.as_bytes()
+        self.shares_owner(other) || self.as_bytes() == other.as_bytes()
     }
 }
 impl Eq for FrozenImage {}
@@ -378,7 +429,7 @@ pub fn resolve(
     use crate::message::types::UserContentBlock;
     use crate::model::projected::ModelMessageView;
     use crate::tools::types::ToolResultContent;
-    if image_count(messages) > 16 {
+    if image_count(messages) > MAX_REQUEST_IMAGES {
         return Err("request exceeds the 16-image limit".into());
     }
     let mut images = ResolvedImages::new();
@@ -405,7 +456,7 @@ pub fn resolve(
             if images.contains_key(&image.artifact_id) {
                 continue;
             }
-            if images.len() >= 16 {
+            if images.len() >= MAX_REQUEST_IMAGES {
                 return Err("request exceeds the 16-image limit".into());
             }
             let bytes = read(&image.artifact_id)?;

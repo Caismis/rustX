@@ -37,6 +37,8 @@ function clampDetailsWidth(width: number, splitWidth: number): number {
   return Math.round(Math.min(Math.max(width, DETAILS_MIN_WIDTH), maxWidth));
 }
 
+const skipRecordDetail = () => {};
+
 function defaultToolRequestWidth(splitWidth: number): number {
   return Math.min(Math.max(splitWidth * DEFAULT_TOOL_REQUEST_SHARE - DEFAULT_TOOL_REQUEST_OFFSET, TOOL_REQUEST_MIN_WIDTH), TOOL_REQUEST_MAX_WIDTH);
 }
@@ -76,7 +78,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const ledger = useRef<LedgerHandle>(null);
   const focusedDisplay = useRef<string | undefined>(undefined);
   const [pendingFocus, setPendingFocus] = useState<string | undefined>(() => selection?.display_key);
-  const context = useTraceContexts(cache, selection?.owner_record_id);
+  const context = useTraceContexts(cache, selection?.facet === 'request-input' ? undefined : selection?.owner_record_id);
   const text = query.trim();
   const remoteQuery = /\b(?:turn|step)\s+\d+\b/i.test(text) ? '' : text;
   const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch, cache.page.records.at(-1)?.id);
@@ -132,12 +134,14 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     const ids = timelineFocus(timelineModel, range);
     setFocus(ids && range ? { epoch: cache.epoch, ids, range, revision } : null);
   };
-  const select = useCallback((item?: InspectableDisplayItem, facet?: TrajectoryFacet) => {
+  const inputTrigger = useRef<HTMLButtonElement | undefined>(undefined);
+  const select = useCallback((item?: InspectableDisplayItem, facet?: TrajectoryFacet, trigger?: HTMLButtonElement) => {
+    inputTrigger.current = trigger;
     if (item) {
       const tabs = inspectorTabs(item);
-      const recent = facet ?? [...tabHistory.current].reverse().find(tab => tabs.includes(tab));
+      const recent = facet ?? [...tabHistory.current].reverse().find(tab => tab !== 'request-input' && tabs.includes(tab));
       setSelection({ ...selectionOf(item), facet: recent ?? (tabs.includes(item.facet) ? item.facet : tabs[0]!) });
-      setPendingFocus(item.display_key);
+      if (!trigger) setPendingFocus(item.display_key);
     } else setSelection(undefined);
     onSelect(item?.owner_record_id.startsWith('partial:') ? undefined : item?.owner_record_id);
   }, [onSelect]);
@@ -175,7 +179,8 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const toggleCalls = (id: string) => setCalls(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   const callOwners = useMemo(() => new Set([...executions].flatMap(([owner, tools]) => tools.length ? [owner] : [])), [executions]);
   const close = () => {
-    if (selection) setPendingFocus(rows.find(row => rowOwnsKey(row, selection.display_key))?.display_key);
+    if (inputTrigger.current?.isConnected) inputTrigger.current.focus({ preventScroll: true });
+    else if (selection) setPendingFocus(rows.find(row => rowOwnsKey(row, selection.display_key))?.display_key);
     select();
   };
   // Reveal a record from the inspector or the overview: unfold its Turn and
@@ -257,7 +262,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, workflowNodes, cache.details, cache.fields, cache.readCuts, completeWorkflowNodes]);
-  const actions: TrajectoryRowActions = { select, toggleTurn, toggleCalls, foldableTurns, callOwners, requestNumbers, messageHistory, workflows: workflowMap, openedWorkflows,
+  const actions: TrajectoryRowActions = { select, selectedInput: selection?.facet === 'request-input' ? selection.owner_record_id : undefined, toggleTurn, toggleCalls, foldableTurns, callOwners, requestNumbers, messageHistory, workflows: workflowMap, openedWorkflows,
     turnLabel: turnLabelOf,
     openWorkflowNodeCanvas: runCanvas ? openNodeCanvas : undefined,
     openWorkflowRootCanvas: runCanvas ? openRootCanvas : undefined,
@@ -286,9 +291,12 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
         ? (trigger: HTMLElement | null) => openRootCanvas(selectedWorkflowRoot, trigger)
         : undefined)
     : undefined;
+  const inputCut = selected && !isComposedTraceId(selected.id) ? cache.readCuts?.[selected.id] : undefined;
+  const directInput = selection?.facet === 'request-input' && inputCut && cache.fields;
   const inspector = selected && selection && selectedItem
-    ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={selectedDetail?.error}
-      facet={selection.facet} onFacet={setFacet} onLoadDetail={onLoadDetail} onClose={close} location={location}
+    ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={directInput ? undefined : selectedDetail?.error}
+      inputCut={inputCut} inputReader={cache.fields}
+      facet={selection.facet} onFacet={setFacet} onLoadDetail={directInput ? skipRecordDetail : onLoadDetail} onClose={close} location={location}
       records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(records, selected.id, historyCursor, cache.gaps)} onOpen={openRecord}
       turnLabel={turnLabelOf} onFocusTurn={focusTurn} onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />
     : unresolvedWorkflow ? <WorkflowNodeReadInspector node={unresolvedWorkflow.instance} error={workflowNodes.get(selection!.owner_record_id)?.error}

@@ -159,7 +159,7 @@ fn candidate(
 /// Integrity covers these coordinates independently of activation payload bytes.
 pub struct EligibilityHeader {
     id: u64,
-    checkpoint: String,
+    pub(super) checkpoint: String,
     ledger: u64,
     pub journal: u64,
     pub installation: Option<String>,

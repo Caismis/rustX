@@ -2248,6 +2248,12 @@
       "description": "One reconstructed provider-neutral request item.",
       "type": "object",
       "properties": {
+        "compaction_summary": {
+          "type": "boolean"
+        },
+        "input_unavailable": {
+          "type": "boolean"
+        },
         "request_occurrence": {
           "description": "Present only for one actual frozen request; projection detail has its own coordinate.",
           "anyOf": [
@@ -2876,20 +2882,11 @@
     },
     "TraceMessageRole": {
       "description": "The role of one reconstructed request item.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "user",
-            "assistant",
-            "tool"
-          ]
-        },
-        {
-          "description": "A request-only runtime context item with no canonical identity.",
-          "type": "string",
-          "const": "request_only"
-        }
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant",
+        "tool"
       ]
     },
     "TraceContentBlock": {
@@ -2917,6 +2914,12 @@
           "properties": {
             "text": {
               "$ref": "#/$defs/TraceText"
+            },
+            "text_absent": {
+              "type": "boolean"
+            },
+            "has_provider_state": {
+              "type": "boolean"
             },
             "type": {
               "type": "string",
@@ -3041,6 +3044,16 @@
                 "null"
               ]
             },
+            "frozen_bytes": {
+              "description": "A bound image is identified by the containing request and artifact ID.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
             "type": {
               "type": "string",
               "const": "image"
@@ -3057,6 +3070,12 @@
           "properties": {
             "artifact": {
               "$ref": "#/$defs/TraceArtifact"
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -3075,6 +3094,12 @@
           "properties": {
             "name": {
               "type": "string"
+            },
+            "batch_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -3311,6 +3336,10 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "input_header": {
+          "description": "Frozen structured output and continuation scope for this request.",
+          "$ref": "#/$defs/TraceInputHeader"
+        },
         "effective_system_prompt": {
           "$ref": "#/$defs/TraceText"
         },
@@ -3395,6 +3424,7 @@
         "context_window_tokens",
         "options",
         "omitted_option_count",
+        "input_header",
         "effective_system_prompt",
         "predecessor",
         "messages",
@@ -4288,6 +4318,110 @@
         "name",
         "value"
       ]
+    },
+    "TraceInputHeader": {
+      "type": "object",
+      "properties": {
+        "response_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TraceResponseSchema"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "continuation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TraceInputContinuation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TraceResponseSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "schema": true,
+        "max_output_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "strategy": {
+          "$ref": "#/$defs/StructuredOutputStrategy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "schema",
+        "max_output_bytes",
+        "strategy"
+      ]
+    },
+    "StructuredOutputStrategy": {
+      "description": "Preparation strategy, not another model capability or user-facing setting.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "native",
+            "prompt"
+          ]
+        },
+        {
+          "description": "Explicit Native-to-Prompt downgrade bound to one Compaction owner.\nAuxiliary admission verifies this identity against its business source.",
+          "type": "object",
+          "properties": {
+            "prompt_fallback": {
+              "type": "object",
+              "properties": {
+                "operation_id": {
+                  "$ref": "#/$defs/CompactionOperationId"
+                }
+              },
+              "required": [
+                "operation_id"
+              ]
+            }
+          },
+          "required": [
+            "prompt_fallback"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CompactionOperationId": {
+      "description": "One compaction operation, allocated before its lifecycle facts.",
+      "type": "string"
+    },
+    "TraceInputContinuation": {
+      "type": "object",
+      "properties": {
+        "source_request_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "TraceRequestPredecessor": {
       "description": "The exact shared predecessor of the prompt and Tool catalog comparison.",
@@ -5689,6 +5823,19 @@
         "predecessor": {
           "$ref": "#/$defs/TraceRequestPredecessor"
         },
+        "input_relation": {
+          "$ref": "#/$defs/TraceRequestInputRelation"
+        },
+        "compaction_adoption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TraceCompactionAdoption"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "tool_catalog": {
           "$ref": "#/$defs/TraceToolCatalogState"
         },
@@ -5725,6 +5872,7 @@
         "retry_number",
         "system_prompt",
         "predecessor",
+        "input_relation",
         "tool_catalog",
         "context_additions",
         "context_truncated",
@@ -5779,6 +5927,88 @@
           "type": "string",
           "const": "previous_unavailable"
         }
+      ]
+    },
+    "TraceRequestInputRelation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "reuse"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "start_ordinal": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "action": {
+              "type": "string",
+              "const": "append"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "start_ordinal"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/TraceIndependentInputReason"
+            },
+            "action": {
+              "type": "string",
+              "const": "independent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "TraceIndependentInputReason": {
+      "type": "string",
+      "enum": [
+        "first",
+        "header_changed",
+        "input_shortened",
+        "unconfirmed"
+      ]
+    },
+    "TraceCompactionAdoption": {
+      "type": "object",
+      "properties": {
+        "checkpoint_id": {
+          "$ref": "#/$defs/CheckpointId"
+        },
+        "summary_ordinal": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "checkpoint_id",
+        "summary_ordinal"
       ]
     },
     "TraceToolCatalogState": {
@@ -6002,10 +6232,6 @@
         "phase",
         "accepted_fragments"
       ]
-    },
-    "CompactionOperationId": {
-      "description": "One compaction operation, allocated before its lifecycle facts.",
-      "type": "string"
     },
     "CompactionOperationPhase": {
       "description": "Generation readiness and projection commitment are distinct states.",
@@ -6946,39 +7172,6 @@
         "conversation_id",
         "call_id",
         "through_journal"
-      ]
-    },
-    "StructuredOutputStrategy": {
-      "description": "Preparation strategy, not another model capability or user-facing setting.",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "native",
-            "prompt"
-          ]
-        },
-        {
-          "description": "Explicit Native-to-Prompt downgrade bound to one Compaction owner.\nAuxiliary admission verifies this identity against its business source.",
-          "type": "object",
-          "properties": {
-            "prompt_fallback": {
-              "type": "object",
-              "properties": {
-                "operation_id": {
-                  "$ref": "#/$defs/CompactionOperationId"
-                }
-              },
-              "required": [
-                "operation_id"
-              ]
-            }
-          },
-          "required": [
-            "prompt_fallback"
-          ],
-          "additionalProperties": false
-        }
       ]
     },
     "RuntimeClientProjectionHeadView": {

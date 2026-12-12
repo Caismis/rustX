@@ -20,6 +20,69 @@ use crate::scripted_suites::common::DurableExecutionAudit;
 use rustx::message::types::AssistantContentBlock;
 use rustx::model::ModelInputMessage;
 
+pub(crate) fn assert_primary_input_trace(
+    store: &dyn rustx::durable::ConversationStore,
+    adoptions: &[bool],
+) -> Vec<rustx::observation::trace::TraceRequestInputRelation> {
+    use rustx::observation::trace::{TraceKind, TraceRequestPredecessor};
+    use rustx::runtime_client::trace::TraceProjection;
+
+    let snapshots = store.read_request_snapshots(None, 32).unwrap().snapshots;
+    assert_eq!(snapshots.len(), adoptions.len(), "committed primary starts");
+    let trace = TraceProjection::new(store).unwrap();
+    let mut cursor = None;
+    let mut rows = Vec::new();
+    loop {
+        let page = trace.page(cursor.as_ref(), 32).unwrap();
+        rows.extend(
+            page.records
+                .into_iter()
+                .rev()
+                .filter(|row| row.kind == TraceKind::Request),
+        );
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    rows.reverse();
+    assert_eq!(rows.len(), adoptions.len(), "request input entries");
+    let mut relations = Vec::new();
+    for (index, (row, snapshot)) in rows.into_iter().zip(&snapshots).enumerate() {
+        let input = row.request.expect("primary request summary");
+        assert_eq!(input.request_id.as_ref(), Some(&snapshot.request_id));
+        assert_eq!(
+            row.location.attempt_id.as_ref(),
+            Some(&snapshot.identity.attempt_id)
+        );
+        assert_eq!(row.location.step_id.as_ref(), Some(&snapshot.identity.turn));
+        assert_eq!(input.retry_number, snapshot.identity.retry_number);
+        match input.predecessor {
+            TraceRequestPredecessor::NotApplicable => assert_eq!(index, 0),
+            TraceRequestPredecessor::Available { request_id, .. } => {
+                assert_eq!(request_id.as_ref(), Some(&snapshots[index - 1].request_id));
+            }
+            TraceRequestPredecessor::Unavailable { .. } => {
+                panic!("fixture predecessor is readable")
+            }
+        }
+        assert_eq!(
+            input.compaction_adoption.is_some(),
+            adoptions[index],
+            "adoption at primary {index}"
+        );
+        if let Some(adoption) = input.compaction_adoption {
+            assert_eq!(
+                Some(adoption.checkpoint_id),
+                snapshot.history_cut.checkpoint_id
+            );
+            assert_eq!(adoption.summary_ordinal, 0);
+        }
+        relations.push(input.input_relation);
+    }
+    relations
+}
+
 pub(crate) fn assistant_texts(audit: &DurableExecutionAudit) -> Vec<String> {
     audit
         .messages()

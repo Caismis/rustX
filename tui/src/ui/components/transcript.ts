@@ -1,3 +1,4 @@
+import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
 import { sameToolOccurrence, statusIdentity } from '../../../../protocol/app-server/projection.ts';
@@ -145,6 +146,7 @@ export function renderTranscript(
   preferences: PresentationPreferences,
   correlation?: ToolCorrelation,
   historicalCompactions: readonly NonNullable<PresentationState['context']['projection_head']>[] = [],
+  boundaries: readonly InputBoundary[] = [],
 ): TranscriptBlock[] {
   const context: TranscriptContext = {
     preferences,
@@ -158,7 +160,10 @@ export function renderTranscript(
   if (projection) known.set(compactionKey(projection), projection);
   const durable = state.transcript.filter(entry => 'cursor' in entry);
   const first = durable[0], last = durable.at(-1);
+  const seats = boundarySeats(state.transcript, boundaries, state.attempt?.attemptId);
+  const adopted = new Set([...seats.values()].flatMap(rows => rows.map(row => row.checkpoint)));
   const markers: Extract<TranscriptBlock, { kind: 'compaction' }>[] = [...known.values()].filter(head => {
+    if (adopted.has(head.checkpoint_id) && !preferences.expandedCompactions.has(compactionKey(head))) return false;
     const anchor = BigInt(head.transcript_anchor);
     return last ? anchor <= BigInt(last.cursor) && (anchor >= BigInt(first!.cursor) || state.transcriptNextCursor == null)
       : anchor === 0n && state.transcriptNextCursor == null;
@@ -167,11 +172,15 @@ export function renderTranscript(
     return delta < 0n ? -1 : delta > 0n ? 1 : 0;
   }).map(head => ({ kind: 'compaction', background: 'compaction', key: `compaction:${compactionKey(head)}`, head,
     receipt: state.context.latest_compaction, expanded: preferences.expandedCompactions.has(compactionKey(head)) }));
+  const addBoundaries = (index: number) => {
+    for (const row of seats.get(index) ?? []) blocks.push({ kind: 'text', key: `request-input:${row.id}`, text: role.compactionText(`${row.label} · /context input history`) });
+  };
   let nextMarker = 0;
-  for (const entry of state.transcript) {
+  for (const [index, entry] of state.transcript.entries()) {
     while (nextMarker < markers.length && (entry.kind === 'streaming' || 'cursor' in entry && BigInt(entry.cursor) > BigInt(markers[nextMarker]!.head.transcript_anchor))) {
       blocks.push(markers[nextMarker++]!);
     }
+    addBoundaries(index);
     blocks.push(...renderEntryBlocks(entry, context));
     if (entry.kind === "committed" && entry.message.role === "assistant") {
       const response = entry.completedResponse;
@@ -187,6 +196,7 @@ export function renderTranscript(
     blocks.push(...renderStatusAnnotations(entry, context));
   }
   blocks.push(...markers.slice(nextMarker));
+  addBoundaries(state.transcript.length);
   for(const row of state.deferredTranscriptEntries ?? []) {
     blocks.push({kind:"text",key:`deferred-transcript:${row.offset}`,text:`Transcript record ${row.offset} · content deferred; /content loads bounded source bytes`});
     for(const status of context.statuses.byCursor.get(String(row.offset)) ?? [])blocks.push(statusBlock(status,status.opportunities.fresh_inbound != null ? 'attached' : 'standalone'));

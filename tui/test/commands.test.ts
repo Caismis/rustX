@@ -1437,8 +1437,7 @@ describe("CommandDispatcher", () => {
     assert.equal(outcome.kind, "transient");
     if (outcome.kind === "transient") {
       assert.equal(outcome.level, "info");
-      assert.match(outcome.text, /generation 1/);
-      assert.match(outcome.text, /8400 → 1900 tokens/);
+      assert.equal(outcome.text, 'Compaction complete');
     }
     assert.equal(h.transport.log.count('session/checkpoint'), 1);
     assert.equal(h.transport.log.count('conversation/checkpointPage'), 0);

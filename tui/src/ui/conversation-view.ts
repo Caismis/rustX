@@ -16,6 +16,7 @@ import {
 import { renderResourceBanner } from "./components/resources.ts";
 import { backgroundCompactionStatus, compactionNotice, renderStartup, startupVisible, workingStatus } from "./components/status.ts";
 import { renderTodoPanel, deferredTodoRecords } from "./components/todos.ts";
+import type { InputBoundary } from '../presentation/input-boundaries.ts';
 import { renderTranscript } from "./components/transcript.ts";
 import { banded } from "./components/transcript-block.ts";
 import type { PresentationPreferences } from "./preferences.ts";
@@ -23,6 +24,7 @@ import { style } from "./theme.ts";
 
 /** Everything one total render reads besides the projection itself. */
 export interface ConversationRenderContext {
+  boundaries?: readonly InputBoundary[];
   threadStatus?:ThreadStatusEntry;
   compactions?: readonly import('../protocol/app-server.ts').RuntimeClientProjectionHeadView[];
   preferences: PresentationPreferences;
@@ -114,7 +116,7 @@ export class ConversationView {
     }
 
     this.transcript.clear();
-    for (const block of renderTranscript(state, preferences, correlation, context.compactions)) {
+    for (const block of renderTranscript(state, preferences, correlation, context.compactions, context.boundaries)) {
       this.transcript.addChild(banded(block));
       this.transcript.addChild(new Spacer(1));
     }
@@ -143,17 +145,18 @@ export class ConversationView {
 
     const status=context.threadStatus;
     const summaries = backgroundCompactionStatus(state);
-    const working = status?.status.type==='active'
-      ? status.status.activeFlags.length ? [threadStatusText(status), summaries].filter(Boolean).join(' · ') : workingStatus({...state,pendingInteractions:[]}) ?? 'Working…'
-      : summaries;
+    const working = state.context.compaction_in_progress ? workingStatus(state) : status?.status.type === 'active'
+      ? status.status.activeFlags.length ? threadStatusText(status) : workingStatus({...state, pendingInteractions: []}) ?? 'Working…'
+      : undefined;
     const notice = compactionNotice(state);
     if (working === undefined) {
       this.#loader.stop();
-      if (notice) this.activity.addChild(new Text(style.dim(notice), 1, 0));
     } else {
-      this.#loader.setMessage([working, notice].filter(Boolean).join(' · '));
+      this.#loader.setMessage(working);
       this.#loader.start();
       this.activity.addChild(this.#loader);
     }
+    if (summaries) this.activity.addChild(new Text(style.dim(summaries), 1, 0));
+    if (notice) this.activity.addChild(new Text(notice, 1, 0));
   }
 }

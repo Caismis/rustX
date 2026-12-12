@@ -1,16 +1,30 @@
-//! Immutable allowlisted Trace request source encoding at the native request commit.
-//! Reads later use indexed byte ranges; no observation read reconstructs the Surface.
-pub const REQUEST_FIELD_COUNT: u64 = 26;
-use super::{TraceRequestDetail, TraceRequestMessage, TraceRequestPredecessor, TraceText};
+pub const REQUEST_FIELD_COUNT: u64 = 27;
+use super::types::{TraceInputContinuation, TraceInputHeader, TraceResponseSchema};
+use super::{TraceRequestDetail, TraceRequestPredecessor, TraceText};
 use crate::model::snapshot::RequestSnapshot;
-use rustx_types::model::input::ModelInputMessage;
-#[must_use]
-pub fn input_message(
-    scope: &rustx_types::runtime::identity::ConversationId,
-    message: &ModelInputMessage,
-    original: Option<&rustx_types::model::projected::CanonicalMessageRef>,
-) -> TraceRequestMessage {
-    super::request::request_message_with_original(message, scope, original)
+
+impl From<&RequestSnapshot> for TraceInputHeader {
+    fn from(snapshot: &RequestSnapshot) -> Self {
+        Self {
+            response_schema: snapshot.response_schema.as_ref().map(|prepared| {
+                TraceResponseSchema {
+                    name: prepared.name().into(),
+                    schema: prepared.schema().clone(),
+                    max_output_bytes: prepared.schema.max_output_bytes(),
+                    strategy: prepared.strategy.clone(),
+                }
+            }),
+            continuation: snapshot
+                .continuation
+                .as_ref()
+                .map(|_| TraceInputContinuation {
+                    source_request_id: snapshot
+                        .continuation_source
+                        .as_ref()
+                        .map(|source| source.request_id.clone()),
+                }),
+        }
+    }
 }
 /// This positive allowlist is shared with Trace display semantics. Provider
 /// continuation, private configuration and nonallowlisted request options
@@ -102,7 +116,7 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
         value.serialize_field("predecessor", &TraceRequestPredecessor::NotApplicable)?;
         value.serialize_field("previous_system_prompt", &None::<TraceText>)?;
         value.serialize_field("messages", &self.messages)?;
-        value.serialize_field("messages_truncated", &true)?;
+        value.serialize_field("messages_truncated", &false)?;
         value.serialize_field(
             "tools",
             &(self.capture != Capture::Binding).then_some(Tools(snapshot)),
@@ -114,6 +128,7 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
         value.serialize_field("provider_id", &snapshot.provider_id)?;
         value.serialize_field("max_retries", &snapshot.max_retries)?;
         value.serialize_field("retry_delay_ms", &snapshot.retry_delay_ms)?;
+        value.serialize_field("input_header", &TraceInputHeader::from(snapshot))?;
         value.end()
     }
 }

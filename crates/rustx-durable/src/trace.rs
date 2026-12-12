@@ -225,6 +225,10 @@ pub struct RequestReadSummary {
     pub prompt_preview: TracePreview,
     pub prompt_digest: [u8; 32],
     pub tools_digest: [u8; 32],
+    #[serde(default)]
+    pub input_relation: crate::observation::trace::TraceRequestInputRelation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_adoption: Option<crate::observation::trace::TraceCompactionAdoption>,
     pub prompt_json_bytes: u64,
     pub tools_json_bytes: u64,
 }

@@ -469,7 +469,7 @@ describe("authoritative repair", () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
     const failure = (id: string, generation: string) => ({ live: false, status: { operation_id: id, admission_generation: generation,
-      phase: 'failed' as const, accepted_fragments: 0, diagnostic: `${id} failure`, triggering_attempt_id: null, waiting_attempt_id: null } });
+      phase: 'failed' as const, accepted_fragments: 0, diagnostic: `${id} failure`, triggering_attempt_id: null, waiting_attempt_id: 'blocked-attempt' } });
     const old = failure('old', '1'), unknown = failure('unknown', '2');
     const base = { compaction_in_progress: false, compaction_count: 0, compaction_operations: [old] };
     const next = { ...base, compaction_count: 1, latest_compaction: { operation_id: 'manual', generation: '1',

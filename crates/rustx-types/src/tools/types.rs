@@ -380,6 +380,34 @@ pub struct ToolResultProjection {
     contains_non_text_content: bool,
 }
 
+pub struct ToolTextProjection<'a> {
+    pub body: String,
+    pub media: Vec<(usize, ToolMedia<'a>)>,
+    pub feedback: Vec<String>,
+}
+
+pub enum ToolMedia<'a> {
+    Image(&'a crate::message::content::ImageReference),
+    File(&'a crate::message::content::FileReference),
+}
+
+struct ToolResultBudget {
+    content_bytes: usize,
+    status: Option<String>,
+    artifacts: Option<String>,
+    continuation: Option<String>,
+}
+
+impl ToolResultBudget {
+    fn parts(self, content: Option<String>) -> Vec<String> {
+        [self.status, content, self.artifacts, self.continuation]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect()
+    }
+}
+
 impl ToolResultProjection {
     /// Returns the already-bounded text parts in canonical order.
     #[must_use]
@@ -476,12 +504,7 @@ impl ToolExecutionResult {
                 .map(ModelToolResultPart::Text)
                 .collect());
         }
-        let feedback = Self::project_result(
-            &[],
-            &self.status,
-            self.managed_output.as_deref(),
-            &self.artifacts,
-        );
+        let feedback = self.project_with_content(&[]);
         let mut remaining =
             crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES.saturating_sub(feedback.byte_len());
         let mut parts = Vec::new();
@@ -495,7 +518,7 @@ impl ToolExecutionResult {
                 let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
                 let block = std::slice::from_ref(block);
                 let text = if remaining <= bound - CONTENT_TRUNCATION_MARKER.len() - 3 {
-                    render_content_prefix(block, remaining).finish("")
+                    render_content_prefix(block, remaining, None).finish("")
                 } else {
                     let mut text = render_tool_owned_content(block, bound);
                     text.truncate(text.floor_char_boundary(remaining.min(text.len())));
@@ -547,32 +570,53 @@ impl ToolExecutionResult {
 
     /// Apply the same projection and bounds when a native producer supplies a textual view.
     pub fn project_with_content(&self, content: &[ToolResultContent]) -> ToolResultProjection {
-        Self::project_result(
-            content,
-            &self.status,
-            self.managed_output.as_deref(),
-            &self.artifacts,
-        )
+        let budget = self.projection_budget();
+        let text = render_tool_owned_content(content, budget.content_bytes);
+        let projection = ToolResultProjection {
+            parts: budget.parts(Some(text)),
+            contains_non_text_content: content.iter().any(|block| {
+                matches!(
+                    block,
+                    ToolResultContent::Image(_) | ToolResultContent::File(_)
+                )
+            }),
+        };
+        debug_assert!(projection.byte_len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
+        projection
     }
 
-    /// The single projection policy borrows only model-visible fields. Media
-    /// segments never clone the full result or unrelated execution metadata.
-    fn project_result(
-        content: &[ToolResultContent],
-        status: &ToolExecutionStatus,
-        managed_output: Option<&ManagedOutputContinuation>,
-        artifacts: &[crate::message::content::FileReference],
-    ) -> ToolResultProjection {
+    #[must_use]
+    pub fn text_projection(&self) -> ToolTextProjection<'_> {
+        let budget = self.projection_budget();
+        let mut media = Vec::new();
+        let mut prefix =
+            render_content_prefix(&self.content, budget.content_bytes, Some(&mut media));
+        let notice = prefix.overflowed.then(|| {
+            prefix.bytes.truncate(
+                budget
+                    .content_bytes
+                    .saturating_sub(CONTENT_TRUNCATION_MARKER.len()),
+            );
+            CONTENT_TRUNCATION_MARKER.trim_start().to_owned()
+        });
+        let body = prefix.finish("");
+        for (offset, _) in &mut media {
+            *offset = (*offset).min(body.len());
+        }
+        ToolTextProjection {
+            body,
+            media,
+            feedback: budget.parts(notice),
+        }
+    }
+
+    fn projection_budget(&self) -> ToolResultBudget {
         const STATUS_TRUNCATION_MARKER: &str = "\n...[tool status truncated]";
         let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
 
+        let status = &self.status;
+        let managed_output = self.managed_output.as_deref();
         let has_status = *status != ToolExecutionStatus::Success;
-        let contains_non_text_content = content.iter().any(|block| {
-            matches!(
-                block,
-                ToolResultContent::File(_) | ToolResultContent::Image(_)
-            )
-        });
         // Reserve the minimum truthful continuation before allowing a large
         // status diagnostic to consume the result budget. This makes the
         // locator/guidance structural rather than something that can be
@@ -602,7 +646,7 @@ impl ToolExecutionResult {
         // materialization. Derive their text here, never in canonical JSON or
         // managed output that cannot participate in reference remapping.
         let artifacts = render_artifact_references(
-            artifacts,
+            &self.artifacts,
             bound.saturating_sub(reserved + usize::from(reserved > 0)),
         );
         let reserved = reserved
@@ -614,22 +658,12 @@ impl ToolExecutionResult {
                 + usize::from(continuation.is_some())
                 + usize::from(artifacts.is_some()),
         );
-        let content = render_tool_owned_content(content, content_budget);
-
-        let parts = [status, Some(content), artifacts, continuation]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect();
-        let projection = ToolResultProjection {
-            parts,
-            contains_non_text_content,
-        };
-        debug_assert!(
-            projection.byte_len() <= bound,
-            "the complete model-facing tool result projection is bounded"
-        );
-        projection
+        ToolResultBudget {
+            content_bytes: content_budget,
+            status,
+            artifacts,
+            continuation,
+        }
     }
 }
 
@@ -675,17 +709,42 @@ fn render_artifact_references(
 const CONTENT_TRUNCATION_MARKER: &str = "\n...[tool-owned result content truncated]";
 
 fn render_tool_owned_content(content: &[ToolResultContent], budget: usize) -> String {
-    render_content_prefix(content, budget).finish(CONTENT_TRUNCATION_MARKER)
+    render_content_prefix(content, budget, None).finish(CONTENT_TRUNCATION_MARKER)
 }
 
-fn render_content_prefix(content: &[ToolResultContent], budget: usize) -> ProjectionText {
+fn render_content_prefix<'a>(
+    content: &'a [ToolResultContent],
+    budget: usize,
+    mut media: Option<&mut Vec<(usize, ToolMedia<'a>)>>,
+) -> ProjectionText {
     let mut text = ProjectionText::new(budget);
-    for (index, block) in content.iter().enumerate() {
-        if index > 0 {
-            text.append("\n");
+    let mut separator = false;
+    for block in content {
+        if let Some(refs) = &mut media {
+            match block {
+                ToolResultContent::Image(image) => {
+                    refs.push((text.bytes.len(), ToolMedia::Image(image)));
+                    continue;
+                }
+                ToolResultContent::File(file) => {
+                    refs.push((text.bytes.len(), ToolMedia::File(file)));
+                    continue;
+                }
+                ToolResultContent::Text(_) | ToolResultContent::Json { .. } => {}
+            }
         }
         if text.overflowed {
-            break;
+            continue;
+        }
+        if separator {
+            text.append("\n");
+        }
+        separator = true;
+        if text.overflowed {
+            if media.is_none() {
+                break;
+            }
+            continue;
         }
         match block {
             ToolResultContent::Text(value) => text.append(&value.text),
@@ -708,7 +767,7 @@ fn render_content_prefix(content: &[ToolResultContent], budget: usize) -> Projec
             }
             ToolResultContent::Image(_) => text.append("[image content]"),
         }
-        if text.overflowed {
+        if text.overflowed && media.is_none() {
             break;
         }
     }
@@ -1526,6 +1585,19 @@ mod tests {
         let second = result.model_facing_projection();
         assert_eq!(first, second, "projection is deterministic");
         assert!(first.byte_len() <= bound);
+        let projected = result.text_projection();
+        assert_eq!(projected.media.len(), 0);
+        assert_ne!(projected.body, "");
+        assert!(projected.body.bytes().all(|byte| byte == b'o'));
+        assert_eq!(
+            first.parts()[1],
+            format!("{}{}", projected.body, super::CONTENT_TRUNCATION_MARKER)
+        );
+        let feedback = projected.feedback;
+        assert_eq!(feedback.len(), 3);
+        assert!(feedback[0].starts_with("Tool call failed:"));
+        assert_eq!(feedback[1], super::CONTENT_TRUNCATION_MARKER.trim_start());
+        assert!(feedback[2].contains("Complete output:"));
         let text = first.as_text();
         assert!(
             text.contains("Tool call failed: input schema validation failed: query is required")
@@ -1597,7 +1669,7 @@ mod tests {
             80,
             bound,
         ] {
-            let rendered = super::render_content_prefix(&content, budget);
+            let rendered = super::render_content_prefix(&content, budget, None);
             assert!(rendered.bytes.capacity() <= budget);
             let expected = if budget <= marker.len() {
                 marker[..budget].to_owned()

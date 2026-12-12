@@ -178,8 +178,7 @@ export function deferredContent(state: PresentationState) {
  */
 function settledSummaryNotices(context: PresentationState['context']): string[] {
   return (context.compaction_operations ?? [])
-    .filter(({status, live}) => ['failed', 'cancelled', 'superseded', 'no_effect'].includes(status.phase)
-      || (!live && ['generating', 'retrying', 'foreground_waiting', 'ready'].includes(status.phase)))
+    .filter(({status}) => status.phase === 'failed' && status.waiting_attempt_id != null)
     .map(({status}) => compactionNoticeKey(status));
 }
 

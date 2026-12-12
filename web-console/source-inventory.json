@@ -2738,7 +2738,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "1204ee34b10090d14293630536332f2b530e6e770ec3a8fbbbdab9cdf547cc80"
+      "local_sha256": "a8d2b1f17ed80924a5ce904af129edd50c5a07082b35151ad39b3ab2cac885ec"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2784,7 +2784,7 @@
           "treatment": "Summarize successful image results from recorded attachments."
         }
       ],
-      "local_sha256": "49d5861a51d2780e595223188a66422bc77cbb03d7a04801864711b3fad57ef2"
+      "local_sha256": "6b90c571c862cb25f02157ce5f4a6551fcfdc9f7d32442a680746c22a3238c06"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2817,6 +2817,7 @@
         "../agent/workflow-state",
         "../components/Artifact",
         "./CompactionInspection",
+        "./RequestInput",
         "./TraceFields",
         "./TrajectoryCell",
         "./TrajectoryRow",
@@ -2877,7 +2878,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "be5adc5388d709bfb7a24ec9f43c43048cd1c2cd01eea2c99c3fde66f256c62a"
+      "local_sha256": "fe268d923c38c8fcc2278505d51adaa97ee40e878066fa79997e6773497264e5"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2946,7 +2947,7 @@
           "treatment": "Event-cell turn label (full/compact) and active-turn rail adapted onto native Turn/Step/Request controls."
         }
       ],
-      "local_sha256": "e88e10b64bc0cb43dfaaa27d4f92a5dfbe5a5b1053c64fb8b66242eab8ceefd0"
+      "local_sha256": "f792b1764ff0391c822c2ce236ac0e3dbf415e8a0df92e8f840d0866de5c81f3"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTimeline.tsx",
@@ -3010,7 +3011,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "1a14a51c27bec51ec33c5928176c7dea54491d0011a980ffaa3dd3844d0567f7",
+      "local_sha256": "834834c108fa6595fe976528925d0d757bf54ca7d3c75bafc6d9a22cead01b29",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3462,7 +3463,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "2fd2928cc8ed4fca8683c8b5cb65109c7a79dea8421702b4e4345a7905eb27bc"
+      "local_sha256": "ac1bbe541c212b08d3c7dc73aac7d995f5a22a4aeabcf65d718125a8ac6628a4"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",
@@ -6538,7 +6539,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "e9bcce5c188568e327fe63c802a138e03605323f8e71c48ea179f8276b62f283"
+      "local_sha256": "424b9714070549dc5c7809513e7015ed48330fba38050f166e1de35d5e350762"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

@@ -57,7 +57,7 @@ import { until } from "./support/app-server-peer.ts";
 import { mcpStartupGate, requireMcpStartupSupervisor, startupToolSchema, startupWait } from './support/mcp-startup-gate.ts';
 import { compactionCatalog, compactionModelFields, compactionPrompt, compactionSummary } from '../../test-support/compaction-client-fixture.mts';
 import { renderTranscript } from '../src/ui/components/transcript.ts';
-import { workingStatus } from '../src/ui/components/status.ts';
+import { backgroundCompactionStatus } from '../src/ui/components/status.ts';
 import { defaultPreferences, compactionKey, withToggledCompaction } from '../src/ui/preferences.ts';
 import { blockText } from './support/render.ts';
 
@@ -292,7 +292,7 @@ it('renders one native multi-call compaction through the actual TUI client and r
     const operations = session.state.context.compaction_operations!;
     assert.equal(operations.length, 1);
     const id = operations[0]!.status.operation_id;
-    assert.match(workingStatus(session.state)!, /context|summary|Compacting/);
+    assert.match(backgroundCompactionStatus(session.state)!, /context|summary/);
     assert.equal(renderTranscript(session.state, defaultPreferences()).filter(block => block.kind === 'compaction').length, 0);
     await provider.releaseGate('first-prompt-summary');
     await until(() => session.state.attempt?.phase.type === 'settled', 'multi-call attempt settles');

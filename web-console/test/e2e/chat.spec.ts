@@ -138,7 +138,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     await trajectory.getByLabel('Search trajectory').fill(requestModel);
     await trajectory.locator(`[data-request-owner="${requestRecord.id}"]`).click();
     const inspector = trajectory.getByRole('complementary', { name: 'Event details' });
-    await expect(inspector.getByRole('tab')).toHaveText(['Summary', 'Options', 'Usage', 'Timing']);
+    await expect(inspector.getByRole('tab')).toHaveText(['Summary', 'Request input', 'Options', 'Usage', 'Timing']);
     await inspector.getByRole('tab', { name: 'Options', exact: true }).click();
     await expect(inspector).toContainText(requestModel);
     await page.screenshot({ path: '/tmp/rustx-364-trajectory-desktop.png' });

@@ -43,6 +43,7 @@ struct MetadataRef<'a> {
     snapshot: &'a RequestSnapshot,
     prompt_digest: &'a str,
     catalog_digest: &'a str,
+    response_schema: Option<&'a serde_json::value::RawValue>,
 }
 impl Serialize for MetadataRef<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -112,7 +113,7 @@ impl Serialize for MetadataRef<'_> {
         field!(retry_delay_ms);
         field!(context_window_tokens);
         field!(profile);
-        field!(response_schema);
+        state.serialize_field("response_schema", &self.response_schema)?;
         state.serialize_field("tool_definitions", &[] as &[u8])?;
         field!(capability_revision);
         field!(context_generation);
@@ -283,6 +284,10 @@ impl FreshConfiguration {
         })
     }
 
+    pub(super) fn catalog_digest(&self) -> &str {
+        &self.catalog.digest
+    }
+
     fn bytes(&self) -> usize {
         self.prompt.json.len() + self.catalog.json.len()
     }
@@ -364,20 +369,36 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
     }
 }
 
+pub(super) struct StoredConfiguration {
+    pub json: String,
+    pub documents: FreshConfiguration,
+    pub schema_digest: Option<[u8; 32]>,
+}
+
 /// Serializes borrowed data, stores a new configuration only on an exact-byte
 /// miss, and returns the small per-request metadata. The enclosing transaction
 /// owns rollback of both rows.
-pub fn persist(
+pub(super) fn persist(
     connection: &Transaction<'_>,
     snapshot: &RequestSnapshot,
     input_bytes: usize,
-) -> Result<(String, FreshConfiguration), ConversationStoreError> {
+) -> Result<StoredConfiguration, ConversationStoreError> {
     let configuration = FreshConfiguration::capture(snapshot)?;
+    let response_schema = snapshot
+        .response_schema
+        .as_ref()
+        .map(serde_json::value::to_raw_value)
+        .transpose()
+        .map_err(|error| storage(format!("native request schema encoding: {error}")))?;
+    let schema_digest = response_schema
+        .as_ref()
+        .map(|schema| Sha256::digest(schema.get().as_bytes()).into());
     let json = encode(
         &MetadataRef {
             snapshot,
             prompt_digest: &configuration.prompt.digest,
             catalog_digest: &configuration.catalog.digest,
+            response_schema: response_schema.as_deref(),
         },
         MAX_BYTES + NORMALIZATION_OVERHEAD,
     )?;
@@ -390,7 +411,11 @@ pub fn persist(
         .map_err(|error| storage(error.to_string()))?;
     configuration.prompt.persist(connection, &scope, PROMPT)?;
     configuration.catalog.persist(connection, &scope, CATALOG)?;
-    Ok((json, configuration))
+    Ok(StoredConfiguration {
+        json,
+        documents: configuration,
+        schema_digest,
+    })
 }
 
 /// Authenticates the reference and exact shared bytes on every native read.

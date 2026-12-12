@@ -21,6 +21,7 @@ export const traceRecord = (n: number, overrides: Partial<TraceRecord> = {}): Tr
     generation: null,
     system_prompt: { state: 'unchanged', preview: null },
     predecessor: { availability: 'available', request_id: 'previous-request',request_id_source:null },
+    input_relation: { action: 'reuse' },
     tool_catalog: 'unchanged',
     context_additions: [],
     context_truncated: false,context_total:'0',context_domain:`trace.records.${n}.context`,context_next_offset:null,
@@ -60,6 +61,7 @@ export const requestDetail = (n: number, overrides: Partial<TraceDetail> = {}): 
   id: `trace:${n}`,
   kind: 'request',
   request: {
+    input_header: { response_schema: null, continuation: null },
     tool_associations: [], tool_associations_truncated: false,
     contributions: [],
     request_id: `request-${n}`,

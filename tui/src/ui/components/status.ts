@@ -25,7 +25,6 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
  */
 
 import type { PresentationState } from "../../presentation/state.ts";
-import { compactionNoticeKey } from "../../presentation/projection.ts";
 import type {
   ConfigurationApplication,
   ModelInvocationView,
@@ -37,21 +36,9 @@ import {
   sessionLabel,
   unavailableCapabilities,
 } from "../../presentation/selectors.ts";
+import { compactionNoticeKey } from "../../presentation/projection.ts";
 import { role, plainWidth } from "../theme.ts";
 import { sanitizeField } from "../../sanitize.ts";
-
-/**
- * The working label, or `undefined` when the runtime is not working.
- *
- * A settled attempt is not work, and neither is an attempt this client has
- * merely asked to cancel: cancellation acceptance is not a runtime phase, and
- * inventing a `Cancelling…` state would be the client asserting a lifecycle
- * rustX did not publish.
- */
-export function workingStatus(state: PresentationState): string | undefined {
-  const primary = primaryWorkingStatus(state);
-  return [primary, backgroundCompactionStatus(state)].filter(Boolean).join(' · ') || undefined;
-}
 
 /** Session-owned work has native lifecycle facts independent of Attempt status. */
 export function backgroundCompactionStatus(state: PresentationState): string | undefined {
@@ -67,26 +54,14 @@ export function backgroundCompactionStatus(state: PresentationState): string | u
   return summaries.join(' · ') || undefined;
 }
 
-/** Readiness and terminal outcomes are static facts, not a working spinner. */
 export function compactionNotice(state: PresentationState): string | undefined {
-  const operation = state.context.compaction_operations?.findLast(({status, live}) =>
-    status.phase !== 'committed' && !state.dismissedCompactionNotices?.includes(compactionNoticeKey(status))
-      && (!live || !['generating', 'retrying', 'foreground_waiting'].includes(status.phase)));
-  if (!operation) return undefined;
-  const { status, live } = operation;
-  if (!live && ['generating', 'retrying', 'foreground_waiting', 'ready'].includes(status.phase)) return 'Previous context summary is no longer active';
-  if (status.phase === 'ready') return 'Context summary ready';
-  if (status.phase === 'cancelled') return 'Context summary cancelled';
-  if (status.phase === 'superseded') return 'Context summary replaced';
-  if (status.phase === 'no_effect') return 'Context summary not applied';
-  if (status.phase === 'failed') {
-    const diagnostic = status.diagnostic && Array.from(sanitizeField(status.diagnostic)).slice(0, 160).join('');
-    return `Context summary failed${diagnostic ? `: ${diagnostic}` : ''}`;
-  }
-  return undefined;
+  const { manual_compaction, compaction_error, compaction_operations } = state.context;
+  const blocked = compaction_operations?.findLast(({ status }) => status.phase === 'failed' && status.waiting_attempt_id != null && !state.dismissedCompactionNotices?.includes(compactionNoticeKey(status)));
+  const diagnostic = manual_compaction?.error ?? compaction_error ?? blocked?.status.diagnostic;
+  return diagnostic ? `Compaction failed: ${Array.from(sanitizeField(diagnostic)).slice(0, 160).join('')}` : blocked ? 'Compaction failed' : undefined;
 }
 
-function primaryWorkingStatus(state: PresentationState): string | undefined {
+export function workingStatus(state: PresentationState): string | undefined {
   if (state.context.compaction_in_progress) {
     const mode = state.context.compaction_progress?.mode;
     const cancellable = state.attempt && ['admitted', 'running'].includes(state.attempt.phase.type);

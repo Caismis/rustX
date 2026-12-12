@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fake_provider.scenario import (
     OPENAI_CHAT_COMPLETIONS,
+    AdaptiveScenario,
     Expect,
     Finish,
     Gate,
@@ -20,7 +21,7 @@ from fake_provider.scenario import (
     ToolCall,
     Usage,
 )
-from fake_provider.scenarios.conformance import summary_json
+from fake_provider.scenarios.conformance import SUMMARY_INSTRUCTION, summary_json
 
 
 def web_console_dogfood() -> Scenario:
@@ -500,6 +501,36 @@ def web_compaction() -> Scenario:
 
 
 SCENARIOS["web_compaction"] = web_compaction
+
+
+def pressure_compaction(background: bool) -> AdaptiveScenario:
+    name = "proactive_compaction" if background else "blocking_compaction"
+    goal = "Keep parser tests offline."
+    expected = {"protocol": OPENAI_CHAT_COMPLETIONS, "model": "console-model"}
+
+    def select(requests):
+        if len(requests) > (4 if background else 3):
+            raise ValueError("unexpected request after adoption")
+        if len(requests) == 1:
+            return Step(Expect(**expected, body_contains=("parser history",)),
+                        Stream(Text("History recorded."), Finish())), False
+        if SUMMARY_INSTRUCTION in requests[-1].body_text:
+            return Step(Expect(**expected, no_direct_tools=True,
+                               body_contains=("parser history",), body_excludes=("new constraint",)),
+                        Stream(Gate("pressure-summary"), Text(summary_json(goal)), Finish())), False
+        if background and len(requests) < 4:
+            return Step(Expect(**expected, body_contains=("new constraint", "parser history"),
+                               body_excludes=(goal,)), Stream(Gate("pressure-primary"),
+                               Text("Foreground continued."), Finish())), False
+        return Step(Expect(**expected, body_contains=(goal, "new constraint"),
+                           body_excludes=("parser history",)), Stream(Text("Adopted offline plan."), Finish())), True
+
+    gates = ("pressure-summary", "pressure-primary") if background else ("pressure-summary",)
+    return AdaptiveScenario(name, select, gates)
+
+
+SCENARIOS["blocking_compaction"] = lambda: pressure_compaction(False)
+SCENARIOS["proactive_compaction"] = lambda: pressure_compaction(True)
 
 
 def web_stop() -> Scenario:

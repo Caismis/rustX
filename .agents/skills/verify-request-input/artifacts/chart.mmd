@@ -1,0 +1,17 @@
+---
+title: "When a request first uses compressed input"
+---
+stateDiagram-v2
+  s0: Generating summary
+  s1: Summary ready
+  s2: Summary discarded
+  s3: Checkpoint installed
+  s4: Compressed input prepared
+  s5: Request started with compressed input
+  [*] --> s0
+  s0 --> s1: Finish summary
+  s1 --> s2: Discard unused summary
+  s1 --> s3: Install checkpoint
+  s3 --> s4: Prepare request
+  s4 --> s3: Cancel before start
+  s4 --> s5: Start request

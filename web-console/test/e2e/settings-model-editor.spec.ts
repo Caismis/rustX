@@ -203,6 +203,7 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await identity.fill(high);
     await identity.press('Enter');
     await expect(params).toHaveText(JSON.stringify({},null,2), {useInnerText:true});
+    await modal.getByLabel('Model ID', { exact: true }).scrollIntoViewIfNeeded();
     await replaceJson(params, '{"request_params":');
     await modal.getByRole('button', {name:'Profile low',exact:true}).click();
     await expect(params).toHaveText('{"request_params":', {useInnerText:true});

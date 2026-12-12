@@ -59,94 +59,181 @@ fn file_artifact(file: &FileReference) -> TraceArtifact {
     }
 }
 
-/// Projects canonical User content blocks.
-#[must_use]
-pub fn user_blocks(content: &[UserContentBlock]) -> (Vec<TraceContentBlock>, bool) {
-    let mut truncated = content.len() > TRACE_DETAIL_BLOCKS;
-    let mut blocks = Vec::new();
-    for block in content.iter().take(TRACE_DETAIL_BLOCKS) {
-        let projected = match block {
-            UserContentBlock::Text(text) => Some(TraceContentBlock::Text {
-                text: TraceText::detail(&text.text),
-            }),
-            UserContentBlock::Image(image) if identity_fits(image.artifact_id.as_str()) => {
-                Some(TraceContentBlock::Image {
-                    artifact: image_artifact(image),
-                    alt: image.alt.clone(),
-                })
-            }
-            UserContentBlock::File(file) if identity_fits(file.artifact_id.as_str()) => {
-                Some(TraceContentBlock::File {
-                    artifact: file_artifact(file),
-                })
-            }
-            UserContentBlock::UploadedFile(upload) => Some(TraceContentBlock::Upload {
-                // This canonical block records a name, not a host path.
-                // Do not infer a historical path from current allocation.
-                name: upload.name.clone(),
-            }),
-            UserContentBlock::Image(_) | UserContentBlock::File(_) => {
-                truncated = true;
-                None
-            }
-        };
-        if let Some(block) = projected {
-            blocks.push(block);
-        }
-    }
-    (blocks, truncated)
+pub(super) struct InputProjection<'a> {
+    pub images: Option<&'a rustx_types::model::images::ResolvedImages>,
 }
 
-/// Projects canonical Assistant content blocks.
-#[must_use]
-pub fn assistant_blocks(content: &[AssistantContentBlock]) -> (Vec<TraceContentBlock>, bool) {
-    let mut truncated = content.len() > TRACE_DETAIL_BLOCKS;
-    let mut blocks = Vec::new();
-    for block in content.iter().take(TRACE_DETAIL_BLOCKS) {
-        let projected = match block {
-            AssistantContentBlock::Text(text) => Some(TraceContentBlock::Text {
-                text: TraceText::detail(&text.text),
-            }),
-            AssistantContentBlock::Refusal(refusal) => Some(TraceContentBlock::Refusal {
-                text: TraceText::detail(&refusal.text),
-            }),
-            // Reasoning text is already authorized conversation content. The
-            // block's `continuation` sibling is provider-internal resumption
-            // state and is deliberately not reached by any arm.
-            AssistantContentBlock::Reasoning(reasoning) => {
-                reasoning
-                    .text
-                    .as_ref()
-                    .map(|text| TraceContentBlock::Reasoning {
-                        text: TraceText::detail(text),
-                    })
+impl InputProjection<'_> {
+    fn text(&self, value: &str) -> TraceText {
+        if self.images.is_some() {
+            TraceText {
+                text: value.to_owned(),
+                truncated: false,
             }
-            AssistantContentBlock::ToolCall(call)
-                if identity_fits(call.id.as_str()) && identity_fits(call.tool_id.as_str()) =>
-            {
-                Some(TraceContentBlock::ToolCall {
-                    call_id: call.id.clone(),
-                    tool_id: call.tool_id.clone(),
-                    name: call.name.clone(),
-                    arguments: TraceJson::bounded(&call.arguments),
-                })
-            }
-            AssistantContentBlock::Image(image) if identity_fits(image.artifact_id.as_str()) => {
-                Some(TraceContentBlock::Image {
-                    artifact: image_artifact(image),
-                    alt: image.alt.clone(),
-                })
-            }
-            AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => {
-                truncated = true;
-                None
-            }
-        };
-        if let Some(block) = projected {
-            blocks.push(block);
+        } else {
+            TraceText::detail(value)
         }
     }
-    (blocks, truncated)
+
+    fn image(&self, value: &ImageReference) -> TraceContentBlock {
+        TraceContentBlock::Image {
+            artifact: image_artifact(value),
+            alt: value.alt.clone(),
+            frozen_bytes: self
+                .images
+                .and_then(|images| images.get(&value.artifact_id))
+                .map(|image| u32::try_from(image.len()).expect("bounded frozen image")),
+        }
+    }
+
+    fn limit(&self) -> usize {
+        if self.images.is_some() {
+            usize::MAX
+        } else {
+            TRACE_DETAIL_BLOCKS
+        }
+    }
+
+    fn admits_id(&self, id: &str) -> bool {
+        self.images.is_some() || identity_fits(id)
+    }
+
+    pub(super) fn user(&self, content: &[UserContentBlock]) -> (Vec<TraceContentBlock>, bool) {
+        let blocks: Vec<_> = content
+            .iter()
+            .take(self.limit())
+            .filter_map(|block| match block {
+                UserContentBlock::Text(value) => Some(TraceContentBlock::Text {
+                    text: self.text(&value.text),
+                }),
+                UserContentBlock::Image(value) if self.admits_id(value.artifact_id.as_str()) => {
+                    Some(self.image(value))
+                }
+                UserContentBlock::File(value) if self.admits_id(value.artifact_id.as_str()) => {
+                    Some(TraceContentBlock::File {
+                        artifact: file_artifact(value),
+                        description: value.description.clone(),
+                    })
+                }
+                UserContentBlock::UploadedFile(value) => Some(TraceContentBlock::Upload {
+                    name: value.name.clone(),
+                    batch_id: Some(value.batch_id.clone()),
+                }),
+                UserContentBlock::Image(_) | UserContentBlock::File(_) => None,
+            })
+            .collect();
+        let truncated = blocks.len() < content.len();
+        (blocks, truncated)
+    }
+
+    pub(super) fn assistant(
+        &self,
+        content: &[AssistantContentBlock],
+    ) -> (Vec<TraceContentBlock>, bool) {
+        let blocks: Vec<_> = content
+            .iter()
+            .take(self.limit())
+            .filter_map(|block| match block {
+                AssistantContentBlock::Text(value) => Some(TraceContentBlock::Text {
+                    text: self.text(&value.text),
+                }),
+                AssistantContentBlock::Refusal(value) => Some(TraceContentBlock::Refusal {
+                    text: self.text(&value.text),
+                }),
+                AssistantContentBlock::Reasoning(value) => Some(TraceContentBlock::Reasoning {
+                    text: self.text(value.text.as_deref().unwrap_or_default()),
+                    text_absent: value.text.is_none(),
+                    has_provider_state: value.provider_state.is_some(),
+                }),
+                AssistantContentBlock::ToolCall(call)
+                    if self.admits_id(call.id.as_str())
+                        && self.admits_id(call.tool_id.as_str()) =>
+                {
+                    Some(TraceContentBlock::ToolCall {
+                        call_id: call.id.clone(),
+                        tool_id: call.tool_id.clone(),
+                        name: call.name.clone(),
+                        arguments: if self.images.is_some() {
+                            TraceJson {
+                                value: call.arguments.clone(),
+                                truncated: false,
+                            }
+                        } else {
+                            TraceJson::bounded(&call.arguments)
+                        },
+                    })
+                }
+                AssistantContentBlock::Image(value)
+                    if self.admits_id(value.artifact_id.as_str()) =>
+                {
+                    Some(self.image(value))
+                }
+                AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => None,
+            })
+            .collect();
+        let truncated = blocks.len() < content.len();
+        (blocks, truncated)
+    }
+
+    pub(super) fn tool(
+        &self,
+        call_id: &rustx_types::runtime::identity::ToolCallId,
+        tool_id: &rustx_types::runtime::identity::ToolId,
+        result: &ToolExecutionResult,
+    ) -> (Vec<TraceContentBlock>, bool, bool) {
+        use rustx_types::tools::types::{ModelToolResultContent, ModelToolResultPart};
+        if !self.admits_id(call_id.as_str()) || !self.admits_id(tool_id.as_str()) {
+            return (Vec::new(), true, false);
+        }
+        let parts = match result.model_visible_content() {
+            Ok(ModelToolResultContent::Text(text)) => vec![ModelToolResultPart::Text(text)],
+            Ok(ModelToolResultContent::Parts(parts)) => parts,
+            Err(_) => return (Vec::new(), false, true),
+        };
+        let truncated = parts.len() > self.limit();
+        let mut blocks = Vec::new();
+        for part in parts.into_iter().take(self.limit()) {
+            let block = match part {
+                ModelToolResultPart::Text(text) if self.images.is_some() => {
+                    TraceContentBlock::Text {
+                        text: TraceText {
+                            text,
+                            truncated: false,
+                        },
+                    }
+                }
+                ModelToolResultPart::Text(text) => TraceContentBlock::Text {
+                    text: self.text(&text),
+                },
+                ModelToolResultPart::Image(image) if self.admits_id(image.artifact_id.as_str()) => {
+                    self.image(&image)
+                }
+                ModelToolResultPart::Image(_) => return (Vec::new(), true, false),
+            };
+            blocks.push(block);
+        }
+        (
+            vec![TraceContentBlock::ToolResult {
+                call_id: call_id.clone(),
+                tool_id: tool_id.clone(),
+                outcome: tool_outcome(&result.status),
+                blocks,
+                truncated,
+            }],
+            truncated,
+            false,
+        )
+    }
+}
+
+#[must_use]
+pub fn user_blocks(content: &[UserContentBlock]) -> (Vec<TraceContentBlock>, bool) {
+    InputProjection { images: None }.user(content)
+}
+
+#[must_use]
+pub fn assistant_blocks(content: &[AssistantContentBlock]) -> (Vec<TraceContentBlock>, bool) {
+    InputProjection { images: None }.assistant(content)
 }
 
 /// The typed outcome class of one canonical Tool status.
@@ -223,11 +310,13 @@ pub fn tool_result_blocks(result: &ToolExecutionResult) -> (Vec<TraceContentBloc
                 Some(TraceContentBlock::Image {
                     artifact: image_artifact(image),
                     alt: image.alt.clone(),
+                    frozen_bytes: None,
                 })
             }
             ToolResultContent::File(file) if identity_fits(file.artifact_id.as_str()) => {
                 Some(TraceContentBlock::File {
                     artifact: file_artifact(file),
+                    description: None,
                 })
             }
             ToolResultContent::Image(_) | ToolResultContent::File(_) => {

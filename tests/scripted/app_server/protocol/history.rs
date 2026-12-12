@@ -11,29 +11,6 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::ProjectionStore;
 
-fn trace_content_references(
-    value: &serde_json::Value,
-    output: &mut Vec<crate::observation::content::ContentRef>,
-) {
-    match value {
-        serde_json::Value::Object(fields) => {
-            if let Some(reference) = fields.get("content_ref") {
-                output
-                    .push(crate::observation::structural_json::decode(reference.clone()).unwrap());
-            }
-            for field in fields.values() {
-                trace_content_references(field, output);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                trace_content_references(item, output);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_foreign_cut() {
     bounded(async {
@@ -164,16 +141,46 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             "deferred native request requires advancing reads"
         );
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let mut references = Vec::new();
-        trace_content_references(&value, &mut references);
-        let reference = references
-            .into_iter()
+        let messages = value["request"]["messages"].as_array().unwrap();
+        let ordinal = messages
+            .iter()
+            .position(|message| message["role"] == "user")
+            .unwrap();
+        assert_eq!(messages[ordinal]["blocks"][0]["text"]["text"], text);
+        let domain = format!("{}.request.messages", page.domain);
+        assert!(
+            page.collections
+                .iter()
+                .any(|frontier| frontier.domain == domain)
+        );
+        let MethodResult::CheckpointPage { page: input } = call(
+            &connection,
+            46_709,
+            Method::SessionTracePage {
+                session_id: session_id.clone(),
+                node_id: None,
+                cut: page.read_cut.clone(),
+                domain,
+                offset: ordinal as u64,
+                limit: 1,
+            },
+        )
+        .await
+        else {
+            panic!("cold request message descriptor")
+        };
+        assert_eq!(input.items.len(), 1);
+        let reference = input.items[0]
+            .content
+            .iter()
+            .map(|binding| binding.content_ref.as_ref())
             .find(|reference| {
                 reference.representation
                     == crate::observation::content::ContentRepresentation::Utf8Text
                     && reference.readable_end == text.len() as u64
             })
-            .expect("frozen canonical input content descriptor");
+            .expect("frozen canonical input content descriptor")
+            .clone();
         let mut content = Vec::new();
         let mut offset = 0;
         loop {

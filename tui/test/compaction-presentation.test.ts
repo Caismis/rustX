@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import type { RuntimeClientContextView, RuntimeClientProjectionHeadView } from '../src/protocol/app-server.ts';
 import { expandPreference } from '../src/commands/outcome.ts';
-import { compactionNotice, workingStatus } from '../src/ui/components/status.ts';
+import { backgroundCompactionStatus, compactionNotice, workingStatus } from '../src/ui/components/status.ts';
 import { renderTranscript } from '../src/ui/components/transcript.ts';
 import { CompactionSummary } from '../src/ui/components/compaction-summary.ts';
 import { compactionKey, withAllCollapsed, withToggledCompaction } from '../src/ui/preferences.ts';
@@ -23,31 +23,36 @@ const head: RuntimeClientProjectionHeadView = {
   summary_preview: { text: '## 保留的事实\n\n继续处理 CJK 与 Unicode。\n\n- next step', truncated: false },
 };
 
-it('uses one updating work label and a static Ready/terminal notice across Attempts', () => {
+it('shows background work only while it is active', () => {
   const state = stateOf({ context: { ...base, compaction_operations: [operation('generating')] } });
-  assert.equal(workingStatus(state), 'Summarizing previous context…');
+  assert.equal(backgroundCompactionStatus(state), 'Summarizing previous context…');
   state.attempt = undefined;
-  assert.equal(workingStatus(state), 'Summarizing previous context…');
+  assert.equal(backgroundCompactionStatus(state), 'Summarizing previous context…');
   state.context.compaction_operations = [operation('ready')];
-  assert.equal(workingStatus(state), undefined);
-  assert.equal(compactionNotice(state), 'Context summary ready');
+  assert.equal(backgroundCompactionStatus(state), undefined);
+  assert.equal(compactionNotice(state), undefined);
   state.context.compaction_operations.push(operation('generating'));
-  assert.equal(compactionNotice(state), 'Context summary ready');
+  assert.equal(compactionNotice(state), undefined);
   state.context.compaction_operations = [operation('no_effect', false)];
-  assert.equal(workingStatus(state), undefined);
-  assert.equal(compactionNotice(state), 'Context summary not applied');
+  assert.equal(backgroundCompactionStatus(state), undefined);
+  assert.equal(compactionNotice(state), undefined);
   state.context.compaction_operations = [operation('generating', false)];
-  assert.equal(workingStatus(state), undefined);
-  assert.match(compactionNotice(state)!, /no longer active/);
+  assert.equal(backgroundCompactionStatus(state), undefined);
+  assert.equal(compactionNotice(state), undefined);
+  state.context.compaction_operations = [operation('failed', false)];
+  assert.equal(compactionNotice(state), undefined);
+  state.context.compaction_error = 'Recovery failed';
+  assert.match(compactionNotice(state)!, /Recovery failed/);
 });
 
-it('keeps background and foreground identities distinct in a single work label', () => {
+it('keeps background and foreground identities distinct in their own status rows', () => {
   const state = stateOf({ context: { ...base, compaction_in_progress: true,
     compaction_progress: { operation_id: 'foreground', mode: 'overflow', accepted_fragments: 1, source_ranges: [], generation: null },
     compaction_operations: [operation('retrying')] } });
-  assert.match(workingStatus(state)!, /Context limit reached.*Retrying context summary/);
+  assert.match(workingStatus(state)!, /Context limit reached/);
+  assert.equal(backgroundCompactionStatus(state), 'Retrying context summary…');
   state.context.compaction_progress!.operation_id = 'summary-operation';
-  assert.equal(workingStatus(state)!.includes('Retrying context summary'), false);
+  assert.equal(backgroundCompactionStatus(state), undefined);
 });
 
 it('seats one collapsed checkpoint at its native transcript anchor and expands only by a view preference', () => {
@@ -69,6 +74,16 @@ it('seats one collapsed checkpoint at its native transcript anchor and expands o
   assert.deepEqual(expandPreference('compaction'), { kind: 'preference', preference: { type: 'expand_compaction', checkpointId: undefined } });
 });
 
+it('shows one adoption entry in the transcript and keeps its operation available for explicit expansion', () => {
+  const state = stateOf({ messages: [userMessage('u', 'Question'), assistantMessage('a', 'Reply')], context: { ...base, projection_head: head } });
+  const boundary = [{ id: 'trace:21', checkpoint: head.checkpoint_id, response: 'a', label: 'Using compacted context' }];
+  const collapsed = renderTranscript(state, prefs(), undefined, [head], boundary);
+  assert.deepEqual(collapsed.filter(block => block.kind === 'compaction'), []);
+  assert.equal(collapsed.filter(block => blockText(block).includes('/context input history')).length, 1);
+  const expanded = renderTranscript(state, withToggledCompaction(prefs(), compactionKey(head)), undefined, [head], boundary);
+  assert.match(blockText(expanded.find(block => block.kind === 'compaction')!), /保留的事实/);
+});
+
 it('does not create a marker from readiness or seat a checkpoint outside the loaded window', () => {
   const state = stateOf({ messages: [userMessage('one', 'loaded')], context: { ...base, compaction_operations: [operation('ready')] } });
   assert.equal(renderTranscript(state, prefs()).some(block => block.kind === 'compaction'), false);
@@ -88,22 +103,16 @@ it('deduplicates a native history page against the active head and orders equal-
   assert.equal(markers[1]!.head.checkpoint_id, head.checkpoint_id);
 });
 
-it('targets the historical checkpoint in its displayed expand and collapse commands', async () => {
-  const historical = { ...head, checkpoint_id: 'older-checkpoint' };
-  const active = { ...head, checkpoint_id: 'active-checkpoint', activation_id: '2' };
-  const state = stateOf({ messages: [userMessage('one', 'question'), assistantMessage('two', 'answer')],
-    context: { ...base, projection_head: active } });
-  const loaded = [historical, active];
-  assert.equal(renderTranscript(state, prefs(), undefined, loaded).filter(block => block.kind === 'compaction').length, 2);
+it('keeps local expansion available without repeating checkpoint commands in the transcript', async () => {
   const h = await harness();
   try {
     for (const expanded of [false, true]) {
-      const marker = new CompactionSummary(historical, expanded).render(120).map(plainText).join('\n');
-      const command = marker.match(/\/expand compaction \S+/)?.[0];
-      assert.ok(command);
-      const outcome = await h.dispatcher.submit(command);
-      assert.deepEqual(outcome, { kind: 'preference', preference: { type: 'expand_compaction', checkpointId: historical.checkpoint_id } });
+      const marker = new CompactionSummary(head, expanded).render(120).map(plainText).join('\n');
+      assert.doesNotMatch(marker, /checkpoint-one|\/expand/);
     }
+    const count = h.transport.log.requests.length;
+    assert.equal((await h.dispatcher.submit('/expand compaction')).kind, 'preference');
+    assert.equal(h.transport.log.requests.length, count);
   } finally { h.client.close(); }
 });
 
@@ -116,7 +125,7 @@ it('renders CJK, bounded summaries and exact token quantities within narrow term
       assert.ok(lines.every(line => plainWidth(line) <= width), `terminal width ${width}`);
     }
   }
-  const text = new CompactionSummary(head, false, receipt).render(120).map(plainText).join('\n');
+  const text = new CompactionSummary(head, true, receipt).render(120).map(plainText).join('\n');
   assert.match(text, /~9,007,199,254,740,993/);
   assert.doesNotMatch(text, /frontier|Origin:|conversation-one/);
 });

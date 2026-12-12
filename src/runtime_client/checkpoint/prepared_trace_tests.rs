@@ -123,8 +123,9 @@ fn prepared_trace_preserves_original_count_and_invalid_head_frontiers() {
 #[test]
 fn prepared_trace_keeps_original_dto_normalization_before_cloning() {
     use crate::observation::trace::{
-        TraceGeneration, TraceRequestPredecessor, TraceRequestSummary,
-        TraceSystemPromptPresentation, TraceSystemPromptState, TraceToolCatalogState,
+        TraceGeneration, TraceIndependentInputReason, TraceRequestInputRelation,
+        TraceRequestPredecessor, TraceRequestSummary, TraceSystemPromptPresentation,
+        TraceSystemPromptState, TraceToolCatalogState,
     };
     let mut row = record();
     row.request = Some(TraceRequestSummary {
@@ -154,6 +155,10 @@ fn prepared_trace_keeps_original_dto_normalization_before_cloning() {
             preview: None,
         },
         predecessor: TraceRequestPredecessor::NotApplicable,
+        input_relation: TraceRequestInputRelation::Independent {
+            reason: TraceIndependentInputReason::First,
+        },
+        compaction_adoption: None,
         tool_catalog: TraceToolCatalogState::Initial,
         context_additions: Vec::new(),
         context_truncated: false,

@@ -322,6 +322,7 @@ async fn shutdown_waits_for_named_cancellation_of_a_joined_ready_worker() {
         .collect();
     assert_eq!(terminal.len(), 1);
     assert_eq!(terminal[0].phase, CompactionOperationPhase::Cancelled);
+    crate::scripted_suites::support::audit::assert_primary_input_trace(store.as_ref(), &[]);
     let settled_cut = store.compaction_resource_cut().unwrap().journal;
     assert!(!runtime.cancel_compaction(&admission.operation_id).unwrap());
     assert_eq!(
@@ -366,7 +367,8 @@ async fn capture_failure_keeps_cancellation(named: bool) {
             ..CompactionConstraints::default()
         }
     };
-    let (admission, operation, captured) = capture_background(&runtime, &constraints).await;
+    let (admission, operation, captured) =
+        capture_background(&runtime, &AttemptId::new("trigger-attempt"), &constraints).await;
     let Err(error) = captured else {
         panic!("expected planning failure")
     };
