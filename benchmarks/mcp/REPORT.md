@@ -1,5 +1,28 @@
 # §14 MCP Code Mode benchmark report
 
+## Strict Direct admission at `4d777a064`
+
+Direct finished a single cold query sooner at both widths. The first provider request showed a different pattern. With 16 tools, its median was 405.6 ms for Direct and 441.6 ms for Code Mode. With 64 tools the respective medians were 483.5 and 352.0 ms. Deferring discovery moves work to the first tool access. These five repetitions on a shared Linux development host cannot predict production latency.
+
+The [16-tool capture](admission-16.json.gz) and [64-tool capture](admission-64.json.gz) compare `17f4e494f` with `4d777a064` after Direct began rejecting incomplete catalogs. All 210 Attempts completed. Comparable phases matched on business call count, payload hashes and answers. The parallel task made four calls and returned `[84, 85, 86, 87]` in each variant. Result messages visible to the provider totaled 54,908 bytes for Direct and 28 bytes for Code Mode. Current Direct exposed 20 and 68 definitions. Code Mode exposed four at both widths. Neither unused sources nor `sources()` generated MCP traffic.
+
+The table gives milliseconds from phase start through settlement, P50 / P95. Each cell covers five trials. Nearest-rank P95 therefore equals the largest observation. The process traces later in this report cover an earlier revision.
+
+| Width and task | Base Direct | Direct | Code Mode |
+| --- | ---: | ---: | ---: |
+| 16 cold small | 567.6 / 1364.3 | 505.8 / 1035.8 | 760.0 / 1796.7 |
+| 16 warm small | 274.9 / 933.6 | 257.6 / 994.0 | 450.4 / 3822.8 |
+| 16 reload small | 283.7 / 308.4 | 282.0 / 339.6 | 433.5 / 568.4 |
+| 16 warm serial | 428.9 / 909.4 | 420.7 / 2860.0 | 462.4 / 1087.8 |
+| 16 warm parallel | 523.0 / 1002.7 | 510.9 / 1199.8 | 516.8 / 1430.2 |
+| 16 restart small | 614.4 / 2704.1 | 610.4 / 648.8 | 783.6 / 911.6 |
+| 64 cold small | 600.2 / 613.1 | 605.0 / 632.5 | 676.2 / 711.5 |
+| 64 warm small | 331.4 / 366.6 | 331.2 / 340.2 | 430.8 / 443.9 |
+| 64 reload small | 346.9 / 361.5 | 359.0 / 399.4 | 465.6 / 483.0 |
+| 64 warm serial | 527.3 / 551.0 | 527.3 / 540.0 | 479.3 / 494.2 |
+| 64 warm parallel | 573.9 / 627.8 | 572.9 / 647.8 | 522.6 / 567.1 |
+| 64 restart small | 646.3 / 666.2 | 649.9 / 673.1 | 749.0 / 758.6 |
+
 ## Verification after catalog invalidation fixes
 
 At `79d704eeb540e80ffa729caee04a5349791fdc9a`, the first model request came earlier with Code Mode, but a single cold query finished later. For 16 tools, the median time to the first request was 341.1 ms with Code Mode and 396.8 ms with Direct. With 64 tools it was 323.5 and 450.2 ms respectively. The two unused-source scenarios, including `sources()`, sent zero MCP requests in all trials.
