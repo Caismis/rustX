@@ -40,7 +40,6 @@ use crate::{
     process::{Operations, WorkerGuard},
 };
 
-const MAX_IDENTITIES: usize = 4096;
 const MAX_ADMISSION_BYTES: usize = 64 * 1024;
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(20);
 const SEND_BUDGET: Duration = Duration::from_secs(5);
@@ -48,7 +47,7 @@ const STARTUP_STDERR_BUDGET: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub(crate) struct Sessions {
-    entries: HashMap<OperationId, Entry>,
+    entries: HashMap<OperationId, Session>,
     lane: Arc<Lane>,
     packages: Option<crate::skills::PluginAccess>,
 }
@@ -127,12 +126,16 @@ impl Drop for LaneTask {
     }
 }
 
-enum Entry {
-    Session(Session),
-    Retired {
-        fingerprint: [u8; 32],
-        failure: Option<Failure>,
-    },
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Retired {
+    fingerprint: Option<[u8; 32]>,
+    failure: Option<Failure>,
+}
+
+impl Retired {
+    fn reply(&self) -> Reply {
+        self.failure.map_or(Reply::Closed, Reply::Failed)
+    }
 }
 
 struct Session {
@@ -195,12 +198,38 @@ impl Sessions {
         {
             return self.open(key.operation, &source_id, launch, operations, python);
         }
-        let Some(entry) = self.entries.get_mut(&key.operation) else {
-            return Reply::Failed(Failure::Unavailable);
+        let id = key.operation;
+        if let Request::Close { .. } = request
+            && let Some(session) = self.entries.get(&id)
+        {
+            session.signal.cancel();
+        }
+        let Some(_worker) = operations.admit_auxiliary() else {
+            return Reply::Failed(Failure::SettlementUnconfirmed);
         };
-        let Entry::Session(session) = entry else {
-            return entry.state();
-        };
+        if !self.entries.contains_key(&id) {
+            let index = operations.identities();
+            return match index.mcp(id) {
+                Ok(Some(record)) => record.reply(),
+                Ok(None) => {
+                    if matches!(request, Request::Close { .. }) {
+                        let closed = Retired {
+                            fingerprint: None,
+                            failure: Some(Failure::Unavailable),
+                        };
+                        if index.retire_mcp(id, &closed).is_err() {
+                            return Reply::Failed(Failure::IdentityStorageUnavailable);
+                        }
+                    }
+                    Reply::Failed(Failure::Unavailable)
+                }
+                Err(()) => Reply::Failed(Failure::IdentityStorageUnavailable),
+            };
+        }
+        if let Some(reply) = self.retire_closed(id, operations) {
+            return reply;
+        }
+        let session = self.entries.get_mut(&id).expect("live MCP session");
         match request {
             Request::Open { .. } => unreachable!("handled above"),
             Request::State { .. } => session.state(true),
@@ -208,20 +237,68 @@ impl Sessions {
             Request::Receive {
                 sequence, offset, ..
             } => session.receive(sequence.get(), offset.get()),
-            Request::Close { .. } => {
-                session.signal.cancel();
-                let Status::Settled { failure, .. } =
-                    *session.status.lock().expect("stdio MCP status")
-                else {
-                    return Reply::Closing;
-                };
-                *entry = Entry::Retired {
-                    fingerprint: session.fingerprint,
-                    failure,
-                };
-                entry.state()
-            }
+            Request::Close { .. } => Reply::Closing,
         }
+    }
+
+    // A Close can lose its receipt or return Closing before the worker exits.
+    // Reap only after explicit abandonment (Close or lane loss) and proof.
+    fn retire_closed(&mut self, id: OperationId, operations: &Operations) -> Option<Reply> {
+        let session = self.entries.get(&id)?;
+        if !session.signal.is_cancelled() {
+            return None;
+        }
+        let Status::Settled { failure, .. } = *session.status.lock().expect("stdio MCP status")
+        else {
+            return None;
+        };
+        if failure == Some(Failure::SettlementUnconfirmed) {
+            return Some(Reply::Failed(Failure::SettlementUnconfirmed));
+        }
+        let retired = Retired {
+            fingerprint: Some(session.fingerprint),
+            failure,
+        };
+        if operations.identities().retire_mcp(id, &retired).is_err() {
+            return Some(Reply::Failed(Failure::IdentityStorageUnavailable));
+        }
+        self.entries.remove(&id);
+        Some(retired.reply())
+    }
+
+    fn replay_open(
+        &mut self,
+        id: OperationId,
+        fingerprint: [u8; 32],
+        operations: &Operations,
+    ) -> Result<Option<Reply>, ()> {
+        if let Some(registered) = self.entries.get(&id) {
+            if registered.fingerprint != fingerprint {
+                return Ok(Some(Reply::Failed(Failure::Invalid)));
+            }
+            return Ok(Some(
+                self.retire_closed(id, operations)
+                    .unwrap_or_else(|| self.entries[&id].state(true)),
+            ));
+        }
+        // A prior Close may have returned before the physical worker exited.
+        // Sweep the bounded set before any new admission checks capacity.
+        for closed in self.entries.keys().copied().collect::<Vec<_>>() {
+            self.retire_closed(closed, operations);
+        }
+        let index = operations.identities();
+        let Some(mut retired) = index.mcp(id)? else {
+            return Ok(None);
+        };
+        if retired.fingerprint.is_none() {
+            retired.fingerprint = Some(fingerprint);
+            index.retire_mcp(id, &retired)?;
+        }
+        Ok(Some(if retired.fingerprint == Some(fingerprint) {
+            retired.reply()
+        } else {
+            Reply::Failed(Failure::Invalid)
+        }))
     }
 
     fn open(
@@ -239,21 +316,15 @@ impl Sessions {
             return Reply::Failed(Failure::Invalid);
         }
         let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
-        if let Some(registered) = self.entries.get(&id) {
-            return if registered.fingerprint() == &fingerprint {
-                registered.state()
-            } else {
-                Reply::Failed(Failure::Invalid)
-            };
+        let Some(_worker) = operations.admit_auxiliary() else {
+            return Reply::Failed(Failure::Unavailable);
+        };
+        match self.replay_open(id, fingerprint, operations) {
+            Ok(Some(reply)) => return reply,
+            Err(()) => return Reply::Failed(Failure::IdentityStorageUnavailable),
+            Ok(None) => {}
         }
-        if self.entries.len() == MAX_IDENTITIES
-            || self
-                .entries
-                .values()
-                .filter(|entry| matches!(entry, Entry::Session(_)))
-                .count()
-                >= MAX_SESSIONS
-        {
+        if self.entries.len() >= MAX_SESSIONS {
             return Reply::Failed(Failure::Capacity);
         }
         let plugin = if let McpLaunchRoot::Plugin(reference) = &launch.root {
@@ -273,6 +344,9 @@ impl Sessions {
                 Ok(parameters) => parameters,
                 Err(failure) => return Reply::Failed(failure),
             };
+        if operations.identities().reserve_mcp(id).is_err() {
+            return Reply::Failed(Failure::IdentityStorageUnavailable);
+        }
         let (outgoing, requests) = mpsc::channel(MAX_PENDING_SENDS);
         let (replies, incoming) = mpsc::channel(1);
         let Some((signal, lane_task)) = self.lane.admit() else {
@@ -281,7 +355,7 @@ impl Sessions {
         let status = Arc::new(Mutex::new(Status::Opening));
         self.entries.insert(
             id,
-            Entry::Session(Session {
+            Session {
                 fingerprint,
                 signal: signal.clone(),
                 status: status.clone(),
@@ -290,7 +364,7 @@ impl Sessions {
                 current: None,
                 sequence: 1,
                 offset: 0,
-            }),
+            },
         );
         if !operations.start_auxiliary_owned(move |worker| async move {
             let _plugin = plugin;
@@ -299,13 +373,13 @@ impl Sessions {
             )
             .await;
         }) {
-            self.entries.insert(
-                id,
-                Entry::Retired {
-                    fingerprint,
-                    failure: Some(Failure::Unavailable),
-                },
-            );
+            let session = self.entries.get(&id).expect("admitted MCP session");
+            session.signal.cancel();
+            *session.status.lock().expect("stdio MCP status") = Status::Settled {
+                failure: Some(Failure::Unavailable),
+                startup_stderr: None,
+            };
+            self.retire_closed(id, operations);
             return Reply::Failed(Failure::Unavailable);
         }
         Reply::Opening
@@ -318,27 +392,11 @@ impl Drop for Session {
     }
 }
 
-impl Entry {
-    fn fingerprint(&self) -> &[u8; 32] {
-        match self {
-            Self::Session(session) => &session.fingerprint,
-            Self::Retired { fingerprint, .. } => fingerprint,
-        }
-    }
-
-    fn state(&self) -> Reply {
-        match self {
-            Self::Session(session) => session.state(true),
-            Self::Retired { failure, .. } => failure.map_or(Reply::Closed, Reply::Failed),
-        }
-    }
-}
-
 impl Session {
     fn state(&self, include_startup_stderr: bool) -> Reply {
         match &*self.status.lock().expect("stdio MCP status") {
+            Status::Opening | Status::Ready(_) if self.signal.is_cancelled() => Reply::Closing,
             Status::Opening => Reply::Opening,
-            Status::Ready(_) if self.signal.is_cancelled() => Reply::Closing,
             Status::Ready(admission) => Reply::Ready {
                 admission_base64: admission.clone(),
             },
@@ -984,6 +1042,206 @@ fn encode_bounded<T: serde::Serialize>(value: &T, limit: usize) -> serde_json::R
     let mut buffer = Bounded(Vec::new(), limit);
     serde_json::to_writer(&mut buffer, value)?;
     Ok(buffer.0)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use rustx_execution_protocol::{
+        Admission, ClientInstanceId, EnvironmentId, Generation, PROTOCOL_VERSION, SessionId,
+        process::ServerIncarnation,
+    };
+
+    fn fixture(
+        workspace: &Path,
+    ) -> (
+        Arc<Operations>,
+        managed_python::Catalog,
+        ProcessOperationKey,
+    ) {
+        let key = ProcessOperationKey {
+            incarnation: ServerIncarnation::generate(),
+            session: SessionId::new("session"),
+            instance: ClientInstanceId::new("client"),
+            generation: Generation::try_from(1_u64).unwrap(),
+            operation: OperationId::new(),
+        };
+        let operations = Operations::new(Admission {
+            version: PROTOCOL_VERSION,
+            server_incarnation: key.incarnation,
+            session: key.session.clone(),
+            environment: EnvironmentId::new("env"),
+            instance: key.instance.clone(),
+            generation: key.generation,
+            workspace: workspace.to_owned(),
+        })
+        .unwrap();
+        (
+            Arc::new(operations),
+            managed_python::Catalog::new(workspace),
+            key,
+        )
+    }
+
+    fn open(key: &ProcessOperationKey, source: &str) -> Request {
+        Request::Open {
+            key: key.clone(),
+            source_id: source.into(),
+            launch: Launch {
+                program: "/bin/cat".into(),
+                args: Vec::new(),
+                cwd: std::path::PathBuf::new(),
+                environment: std::collections::BTreeMap::new(),
+                versions: vec![ProtocolVersion::V_2025_06_18.as_str().into()],
+                legacy_version: None,
+                root: McpLaunchRoot::Workspace,
+            },
+        }
+    }
+
+    // Park a worker just before it publishes proof. Control its last receipt
+    // explicitly so the test never depends on scheduler timing.
+    fn park(sessions: &mut Sessions, key: &ProcessOperationKey) -> Arc<Mutex<Status>> {
+        let Request::Open {
+            source_id, launch, ..
+        } = open(key, "source")
+        else {
+            unreachable!()
+        };
+        let status = Arc::new(Mutex::new(Status::Opening));
+        sessions.entries.insert(
+            key.operation,
+            Session {
+                fingerprint: Sha256::digest(serde_json::to_vec(&(source_id, launch)).unwrap())
+                    .into(),
+                signal: ProcessSignal::new(),
+                status: status.clone(),
+                outgoing: mpsc::channel(1).0,
+                incoming: mpsc::channel(1).1,
+                current: None,
+                sequence: 1,
+                offset: 0,
+            },
+        );
+        status
+    }
+
+    #[test]
+    fn late_close_reclaims_only_proven_sessions_and_replays_beyond_4096() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ops, python, first) = fixture(dir.path());
+        let mut sessions = Sessions::default();
+        let exchange =
+            |sessions: &mut Sessions, request| sessions.exchange(request, &ops, &python).reply;
+        let status = park(&mut sessions, &first);
+        let close = Request::Close { key: first.clone() };
+        assert_eq!(exchange(&mut sessions, close.clone()), Reply::Closing);
+        assert_eq!(
+            exchange(&mut sessions, open(&first, "source")),
+            Reply::Closing
+        );
+        assert!(ops.identities().mcp(first.operation).unwrap().is_none());
+        *status.lock().unwrap() = Status::Settled {
+            failure: Some(Failure::Handshake),
+            startup_stderr: None,
+        };
+        // No second Close arrives. The next Open must sweep that owner.
+        let mut abandoned = first.clone();
+        abandoned.operation = OperationId::new();
+        assert_eq!(
+            exchange(
+                &mut sessions,
+                Request::Close {
+                    key: abandoned.clone()
+                }
+            ),
+            Reply::Failed(Failure::Unavailable)
+        );
+        assert_eq!(
+            exchange(&mut sessions, open(&abandoned, "source")),
+            Reply::Failed(Failure::Unavailable)
+        );
+        assert_eq!(
+            exchange(&mut sessions, open(&abandoned, "other")),
+            Reply::Failed(Failure::Invalid)
+        );
+        assert!(sessions.entries.is_empty());
+        for _ in 0..4097 {
+            let mut key = first.clone();
+            key.operation = OperationId::new();
+            *park(&mut sessions, &key).lock().unwrap() = Status::Settled {
+                failure: None,
+                startup_stderr: None,
+            };
+            assert_eq!(
+                exchange(&mut sessions, Request::Close { key }),
+                Reply::Closed
+            );
+        }
+        sessions.bind_lane(ops.auxiliary_signal());
+        assert_eq!(
+            exchange(&mut sessions, open(&first, "source")),
+            Reply::Failed(Failure::Handshake)
+        );
+        assert_eq!(
+            exchange(&mut sessions, open(&first, "other")),
+            Reply::Failed(Failure::Invalid)
+        );
+        assert_eq!(
+            exchange(&mut sessions, close),
+            Reply::Failed(Failure::Handshake)
+        );
+        assert!(sessions.entries.is_empty());
+        let mut next = first;
+        next.operation = OperationId::new();
+        assert_eq!(
+            exchange(&mut sessions, open(&next, "source")),
+            Reply::Opening
+        );
+        sessions.lane.cancel();
+        ops.shutdown().unwrap();
+    }
+
+    #[test]
+    fn unproven_close_and_failed_retirement_keep_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ops, python, key) = fixture(dir.path());
+        let mut sessions = Sessions::default();
+        let status = park(&mut sessions, &key);
+        let close = || Request::Close { key: key.clone() };
+        *status.lock().unwrap() = Status::Settled {
+            failure: Some(Failure::SettlementUnconfirmed),
+            startup_stderr: None,
+        };
+        assert_eq!(
+            sessions.exchange(close(), &ops, &python).reply,
+            Reply::Failed(Failure::SettlementUnconfirmed)
+        );
+        assert!(sessions.entries.contains_key(&key.operation));
+        assert!(ops.identities().mcp(key.operation).unwrap().is_none());
+        let mut other = key.clone();
+        other.operation = OperationId::new();
+        *park(&mut sessions, &other).lock().unwrap() = Status::Settled {
+            failure: None,
+            startup_stderr: None,
+        };
+        ops.identities().refuse_writes();
+        let failure = sessions
+            .exchange(Request::Close { key: other.clone() }, &ops, &python)
+            .reply;
+        assert_eq!(failure, Reply::Failed(Failure::IdentityStorageUnavailable));
+        assert!(!failure.proves_close());
+        assert_eq!(sessions.entries.len(), 2);
+        other.operation = OperationId::new();
+        assert_eq!(
+            sessions
+                .exchange(open(&other, "source"), &ops, &python)
+                .reply,
+            Reply::Failed(Failure::IdentityStorageUnavailable)
+        );
+        assert_eq!(sessions.entries.len(), 2);
+        ops.shutdown().unwrap();
+    }
 }
 
 #[cfg(test)]

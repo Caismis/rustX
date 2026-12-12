@@ -3,12 +3,12 @@
 //! conversation state. [`SubagentRegistry::commit`] is the only linearization
 //! point that can make a prepared child visible.
 
-use super::super::MAX_CONTEXT_PACKAGE_BYTES;
-use super::super::MAX_TASK_BYTES;
 use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
 use super::super::catalog::SubagentExecutionDeadline;
 use super::super::catalog::SubagentName;
+use super::super::input::{ActivationContext, ActivationTask, INBOUND_TEXT_BYTES};
+use super::super::ipc::DelegationFrame;
 use super::super::process::StagedChild;
 use super::super::resolver::SubagentExecutionProfileDigest;
 use super::SubagentRegistry;
@@ -59,8 +59,8 @@ pub struct SubagentStartSpec {
 #[derive(Debug, Clone)]
 pub struct ActivationAdmission {
     pub attachments: Vec<crate::message::content::UploadedFileRef>,
-    pub task: String,
-    pub context: Option<String>,
+    pub task: ActivationTask,
+    pub context: Option<ActivationContext>,
     pub origin: AgentActivationOrigin,
     pub terminal: SubagentTerminalMode,
     /// Caller's frozen approval mode for this Activation only (Issue #544).
@@ -85,9 +85,7 @@ pub struct PreparedSubagent {
     pub(super) definition_digest: NamedAgentDefinitionDigest,
     pub(super) profile_digest: SubagentExecutionProfileDigest,
     pub(super) terminal: SubagentTerminalMode,
-    pub(super) task: String,
-    pub(super) context: Option<String>,
-    pub(super) attachments: Vec<crate::message::content::UploadedFileRef>,
+    pub(super) delegation: DelegationFrame,
     /// The definition-level deadline frozen before preparation. It is only
     /// scheduled after durable ownership commits.
     pub(super) execution_deadline: Option<SubagentExecutionDeadline>,
@@ -134,16 +132,13 @@ pub enum SubagentStartOutcome {
 pub enum SubagentStartError {
     /// The owning conversation is draining or draining-complete.
     ConversationInactive,
-    /// The task input is empty or its text exceeds `MAX_TASK_BYTES`.
+    /// The task has no nonblank text or attachment.
     InvalidTask {
         /// The offending byte length.
         bytes: usize,
     },
-    /// The explicit context package exceeds `MAX_CONTEXT_PACKAGE_BYTES`.
-    ContextOversized {
-        /// The offending byte length.
-        bytes: usize,
-    },
+    /// Input exceeded the inbound working set or could not be sealed for this child.
+    DelegationInput { detail: String },
     /// The per-conversation concurrency bound is reached.
     CapacityExceeded {
         /// The configured bound.
@@ -197,13 +192,11 @@ impl core::fmt::Display for SubagentStartError {
             }
             Self::InvalidTask { bytes } => write!(
                 f,
-                "the task input must contain text or attachments and at most {MAX_TASK_BYTES} text bytes ({bytes} bytes given)"
+                "the task input must contain text or attachments ({bytes} text bytes given)"
             ),
-            Self::ContextOversized { bytes } => write!(
-                f,
-                "the context package exceeds the {MAX_CONTEXT_PACKAGE_BYTES}-byte bound \
-                 ({bytes} bytes)"
-            ),
+            Self::DelegationInput { detail } => {
+                write!(f, "could not prepare delegation input: {detail}")
+            }
             Self::CapacityExceeded { max } => {
                 write!(f, "the per-conversation subagent bound ({max}) is reached")
             }
@@ -240,7 +233,7 @@ impl SubagentStartError {
             Self::Rollback { .. } => false,
             Self::ConversationInactive
             | Self::InvalidTask { .. }
-            | Self::ContextOversized { .. }
+            | Self::DelegationInput { .. }
             | Self::CapacityExceeded { .. }
             | Self::Spawn { .. }
             | Self::Workspace { .. }
@@ -307,16 +300,21 @@ impl SubagentRegistry {
         if preparation_cancellation.is_cancelled() {
             return Err(SubagentStartError::Cancelled);
         }
-        if !Self::valid_input(&spec.admission.task, spec.admission.attachments.len()) {
-            return Err(SubagentStartError::InvalidTask {
-                bytes: spec.admission.task.len(),
-            });
+        let task = spec.admission.task.as_str();
+        if task.trim().is_empty() && spec.admission.attachments.is_empty() {
+            return Err(SubagentStartError::InvalidTask { bytes: task.len() });
         }
-        if let Some(context) = &spec.admission.context {
-            let bytes = context.len();
-            if bytes > MAX_CONTEXT_PACKAGE_BYTES {
-                return Err(SubagentStartError::ContextOversized { bytes });
-            }
+        let context_bytes = spec
+            .admission
+            .context
+            .as_ref()
+            .map_or(0, |text| text.as_str().len());
+        if task.len().saturating_add(context_bytes) > INBOUND_TEXT_BYTES {
+            return Err(SubagentStartError::DelegationInput {
+                detail: format!(
+                    "task and context exceed the {INBOUND_TEXT_BYTES}-byte child inbound materialization budget"
+                ),
+            });
         }
         #[cfg(test)]
         self.state
@@ -343,7 +341,7 @@ impl SubagentRegistry {
         // published; skip that identity rather than ever allowing a new child
         // to append to its history.
         let mut identity_attempts = 0;
-        let (subagent_id, child_conversation_id, child_agent_id, runtime_root) = loop {
+        let (subagent_id, child_conversation_id, child_agent_id, staged) = loop {
             if preparation_cancellation.is_cancelled() {
                 return Err(SubagentStartError::Cancelled);
             }
@@ -484,85 +482,61 @@ impl SubagentRegistry {
                 Some(runtime_root)
             };
             #[cfg(test)]
-            {
-                if let Some(staged) = override_child {
-                    return Ok(PreparedSubagent {
-                        authority: spec.authority.clone(),
-                        workspace,
-                        subagent_id,
-                        child_agent_id,
-                        child_conversation_id,
-                        origin: spec.admission.origin.clone(),
-                        agent: spec.authority.resolved.agent.clone(),
-                        definition_digest: spec.authority.resolved.definition_digest.clone(),
-                        profile_digest: spec.authority.resolved.profile_digest(),
-                        terminal: spec.admission.terminal.clone(),
-                        attachments: spec.admission.attachments.clone(),
-                        task: spec.admission.task.clone(),
-                        context: spec.admission.context.clone(),
-                        execution_deadline: spec.authority.resolved.execution_deadline,
-                        profile,
-                        staged,
-                    });
-                }
+            if let Some(staged) = override_child {
+                break (subagent_id, child_conversation_id, child_agent_id, staged);
             }
             let runtime_root = runtime_root.expect("production preparation allocated its root");
             #[cfg(test)]
             if let Some(stage) = allocation_stage {
-                return Ok(PreparedSubagent {
-                    authority: spec.authority.clone(),
-                    workspace,
+                break (
                     subagent_id,
-                    child_agent_id,
                     child_conversation_id,
-                    origin: spec.admission.origin.clone(),
-                    agent: spec.authority.resolved.agent.clone(),
-                    definition_digest: spec.authority.resolved.definition_digest.clone(),
-                    profile_digest: spec.authority.resolved.profile_digest(),
-                    terminal: spec.admission.terminal.clone(),
-                    attachments: spec.admission.attachments.clone(),
-                    task: spec.admission.task.clone(),
-                    context: spec.admission.context.clone(),
-                    execution_deadline: spec.authority.resolved.execution_deadline,
-                    profile,
-                    staged: stage(runtime_root),
-                });
+                    child_agent_id,
+                    stage(runtime_root),
+                );
             }
-            break (
-                subagent_id,
-                child_conversation_id,
-                child_agent_id,
-                runtime_root,
+            let child_spec = self.config.spawn.child_spec(
+                &subagent_id,
+                &child_conversation_id,
+                &child_agent_id,
+                &self.config.agent_id,
+                &spec.authority.resolved,
+                spec.admission.approval_mode,
+                spec.authority.execution_policy,
+                &runtime_root,
+                &workspace,
+                &spec.admission.terminal,
             );
+            let staged = super::super::process::spawn_staged(
+                &self.config.spawn,
+                &child_spec,
+                runtime_root,
+                preparation_cancellation,
+                self.execution_scope.clone(),
+            )
+            .await?;
+            crate::runtime::process_death::reach("after:subagent_staged");
+            break (subagent_id, child_conversation_id, child_agent_id, staged);
         };
-        let child_spec = self.config.spawn.child_spec(
-            &subagent_id,
-            &child_conversation_id,
-            &child_agent_id,
-            &self.config.agent_id,
-            &spec.authority.resolved,
-            spec.admission.approval_mode,
-            spec.authority.execution_policy,
-            &runtime_root,
-            &workspace,
-            &spec.admission.terminal,
-        );
-        let staged = match super::super::process::spawn_staged(
-            &self.config.spawn,
-            &child_spec,
-            runtime_root,
-            preparation_cancellation,
-            self.execution_scope.clone(),
-        )
-        .await
-        {
-            Ok(staged) => staged,
-            Err(error) => {
-                let start_error = SubagentStartError::from(error);
-                return Err(start_error);
+        // Never publish ownership until both inputs and the exact envelope are ready.
+        let input =
+            DelegationFrame::stage(&spec.admission, staged.input_root(), &child_conversation_id)
+                .await;
+        let delegation = match input {
+            Ok(frame) if !preparation_cancellation.is_cancelled() => frame,
+            result => {
+                let error = match result {
+                    Ok(_) => SubagentStartError::Cancelled,
+                    Err(detail) => SubagentStartError::DelegationInput { detail },
+                };
+                return match staged.rollback().await {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(SubagentStartError::Rollback {
+                        detail: format!("{error}; {rollback}"),
+                    }),
+                };
             }
         };
-        crate::runtime::process_death::reach("after:subagent_staged");
         Ok(PreparedSubagent {
             authority: spec.authority.clone(),
             workspace,
@@ -574,9 +548,7 @@ impl SubagentRegistry {
             definition_digest: spec.authority.resolved.definition_digest.clone(),
             profile_digest: spec.authority.resolved.profile_digest(),
             terminal: spec.admission.terminal.clone(),
-            attachments: spec.admission.attachments.clone(),
-            task: spec.admission.task.clone(),
-            context: spec.admission.context.clone(),
+            delegation,
             execution_deadline: spec.authority.resolved.execution_deadline,
             profile,
             staged,

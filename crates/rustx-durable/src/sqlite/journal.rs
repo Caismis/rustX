@@ -1388,14 +1388,12 @@ fn validate_compaction_progress(
         ));
     }
     let limits = crate::context_resources::ResourceLimits::default();
-    let mut remaining_records = limits.total_items;
     let mut remaining_bytes = limits.total_bytes;
     let mut call = super::auxiliary_lineage::progress_call(
         transaction,
         &envelope.conversation_id,
         operation_id,
         reference,
-        &mut remaining_records,
         &mut remaining_bytes,
     )?;
     let rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
@@ -1410,12 +1408,8 @@ fn validate_compaction_progress(
             "compaction progress ranges disagree with the Summary Call input".into(),
         ));
     }
-    // Reductions are real completed Summary Calls between accepted fragments.
-    // Follow their explicit previous-output links, never more than the shared
-    // operation start ceiling, until the previous accepted generation.
-    for _ in 0..(rustx_types::context::operation::MAX_PLANNED_SUMMARY_STARTS
-        + rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT)
-    {
+    // Only reductions can bridge two accepted fragments. Each consumes a recovery.
+    for _ in 0..=rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT {
         let prior = match &call.input {
             rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
                 previous_summary,
@@ -1441,7 +1435,6 @@ fn validate_compaction_progress(
             &envelope.conversation_id,
             operation_id,
             prior,
-            &mut remaining_records,
             &mut remaining_bytes,
         )?;
         if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_ranges, .. } if source_ranges.is_empty())

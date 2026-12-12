@@ -101,7 +101,7 @@ use crate::runtime::subagent::ipc::{
     SUBAGENT_IPC_VERSION, SubagentChildSpec, read_parent_frame, write_child_frame,
 };
 use crate::runtime::subagent::{
-    MAX_RESULT_CONTENT_BYTES, bound_utf8, child_conversation_inspection_socket_path,
+    MAX_DIAGNOSTIC_BYTES, bound_utf8, child_conversation_inspection_socket_path,
 };
 
 use super::composition::{ChildPreparation, LocalConversationCore, LocalRuntimeDependencies};
@@ -416,6 +416,9 @@ async fn run_child_inner(
         // those before publishing proof for the parent's settlement.
         return Ok(());
     };
+    let input_root = spec
+        .runtime_root()
+        .map_err(|error| ChildExit::Startup(error.to_string()))?;
     let workflow_output = core.workflow_terminal();
     // The child is a real live Runtime Client owner. Its host receives the
     // primary projection queue, while the bounded parent activity projector
@@ -487,6 +490,7 @@ async fn run_child_inner(
             dispatcher,
             handle,
             spec.parent_agent_id,
+            &input_root,
             runtime.clone(),
             workflow_output,
         )
@@ -529,6 +533,7 @@ pub(crate) async fn serve_child_delegation(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
     parent_agent_id: crate::runtime::identity::AgentId,
+    input_root: &std::path::Path,
     runtime: crate::runtime::conversation_runtime::ConversationRuntime,
     workflow_output: Option<crate::runtime::workflow::WorkflowChildTerminal>,
 ) -> Result<(), ChildExit> {
@@ -592,21 +597,10 @@ pub(crate) async fn serve_child_delegation(
 
     // The delegated task enters through the child's ordinary durable
     // inbound path. IPC transports the envelope; it never appends.
-    let mut content = Vec::new();
-    if let Some(context) = delegate.context {
-        content.push(UserContentBlock::Text(TextBlock {
-            text: format!("Context supplied by the delegating agent:\n{context}"),
-        }));
-    }
-    content.push(UserContentBlock::Text(TextBlock {
-        text: delegate.task,
-    }));
-    content.extend(
-        delegate
-            .attachments
-            .into_iter()
-            .map(UserContentBlock::UploadedFile),
-    );
+    let content = delegate
+        .materialize(input_root, runtime.conversation_id())
+        .await
+        .map_err(ChildExit::Protocol)?;
     if let Err(error) = runtime.submit_sourced_inbound(
         UserSource::Agent {
             agent_id: parent_agent_id.clone(),
@@ -619,6 +613,7 @@ pub(crate) async fn serve_child_delegation(
             ResultFrame {
                 status: ChildResultStatus::Failed,
                 content: None,
+                report: None,
                 diagnostic: Some(bound_diagnostic(format!(
                     "the delegated task was refused by the child runtime: {error}"
                 ))),
@@ -773,38 +768,42 @@ pub(crate) async fn serve_child_delegation(
             let latch = workflow_output
                 .as_ref()
                 .and_then(crate::runtime::workflow::WorkflowChildTerminal::latch);
-            let answer = match latch {
+            let result = match latch {
                 Some(latch) => latch
                     .committed_value()
-                    .and_then(|value| serde_json::to_string(&value).ok()),
-                None => final_answer(&runtime, &attempt_id),
-            };
-            match answer {
-                Some(answer) => ResultFrame {
-                    status: ChildResultStatus::Succeeded,
-                    content: Some(answer),
-                    diagnostic: None,
-                },
-                None => ResultFrame {
-                    status: ChildResultStatus::Failed,
-                    content: None,
-                    diagnostic: Some(if latch.is_some() {
-                        "the Workflow Agent completed without a valid workflow_output commit"
-                            .to_owned()
-                    } else {
-                        "the attempt completed without a final answer".to_owned()
+                    .and_then(|value| serde_json::to_string(&value).ok())
+                    .map(|json| ResultFrame {
+                        status: ChildResultStatus::Succeeded,
+                        content: Some(json),
+                        report: None,
+                        diagnostic: None,
                     }),
-                },
-            }
+                None => crate::runtime::subagent::report::final_frame(
+                    runtime.store().as_ref(),
+                    attempt_id,
+                ),
+            };
+            result.unwrap_or_else(|| ResultFrame {
+                status: ChildResultStatus::Failed,
+                content: None,
+                report: None,
+                diagnostic: Some(if latch.is_some() {
+                    "the Workflow Agent completed without a valid workflow_output commit".to_owned()
+                } else {
+                    "the attempt completed without a final answer".to_owned()
+                }),
+            })
         }
         AttemptTerminal::Cancelled => ResultFrame {
             status: ChildResultStatus::Cancelled,
             content: None,
+            report: None,
             diagnostic: None,
         },
         AttemptTerminal::Failed(diagnostic) => ResultFrame {
             status: ChildResultStatus::Failed,
             content: None,
+            report: None,
             diagnostic: Some(bound_diagnostic(diagnostic)),
         },
         AttemptTerminal::Orphaned => {
@@ -1353,27 +1352,9 @@ async fn native_terminal_receipt(
     receipt
 }
 
-/// The bounded final assistant answer of the settled attempt.
-fn final_answer(
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-    attempt_id: &crate::runtime::identity::AttemptId,
-) -> Option<String> {
-    let assistant = runtime.durable_final_assistant(attempt_id)?;
-    let answer = assistant
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            crate::message::types::AssistantContentBlock::Text(text) => Some(text.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    (!answer.is_empty()).then(|| bound_utf8(answer, MAX_RESULT_CONTENT_BYTES))
-}
-
 /// Caps one diagnostic at the result-content bound.
 fn bound_diagnostic(diagnostic: String) -> String {
-    bound_utf8(diagnostic, MAX_RESULT_CONTENT_BYTES)
+    bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)
 }
 
 /// Test-only proof seam of the Issue #145 cancellation regressions: when
@@ -2183,7 +2164,7 @@ pub(crate) mod tests {
             &mut parent,
             &ParentFrame::Delegate(crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: "too early".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline("too early".into()),
                 context: None,
                 interaction_provider_available: false,
             }),
@@ -2440,6 +2421,7 @@ pub(crate) mod tests {
                 &mut dispatcher,
                 &handle,
                 AgentId::new("agent-parent"),
+                tempfile::tempdir().unwrap().path(),
                 child_runtime,
                 workflow_output.map(crate::runtime::workflow::WorkflowChildTerminal::Output),
             )
@@ -2484,7 +2466,7 @@ pub(crate) mod tests {
             parent,
             &ParentFrame::Delegate(crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: task.to_owned(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(task.to_owned()),
                 context: None,
                 interaction_provider_available: false,
             }),
@@ -2526,7 +2508,9 @@ pub(crate) mod tests {
             &mut fixture.parent,
             &ParentFrame::Delegate(crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
-                task: "input that cannot commit".into(),
+                task: crate::runtime::subagent::ipc::WireText::Inline(
+                    "input that cannot commit".into(),
+                ),
                 context: None,
                 interaction_provider_available: false,
             }),
@@ -2673,6 +2657,7 @@ pub(crate) mod tests {
                     &mut dispatcher,
                     &handle,
                     AgentId::new("agent-parent"),
+                    tempfile::tempdir().unwrap().path(),
                     serving_runtime,
                     None,
                 )
@@ -2845,6 +2830,7 @@ pub(crate) mod tests {
                         &mut dispatcher,
                         &handle,
                         AgentId::new("agent-parent"),
+                        tempfile::tempdir().unwrap().path(),
                         runtime,
                         None,
                     )
@@ -2990,6 +2976,7 @@ pub(crate) mod tests {
                 &mut dispatcher,
                 &handle,
                 AgentId::new("agent-parent"),
+                tempfile::tempdir().unwrap().path(),
                 serving_runtime,
                 None,
             )
@@ -3531,22 +3518,26 @@ pub(crate) mod tests {
 
     /// A real semantic activation over the same on-disk child conversation.
     /// Registry tests forward its emitted Result through the parent publisher.
-    #[allow(clippy::too_many_lines)] // One persistent child/IPC/commit interleaving.
     pub(crate) async fn persistent_answer_activation(
         dir: &tempfile::TempDir,
+        id: ConversationId,
+        mode: &str,
+    ) -> ResultFrame {
+        answer_activation_at(dir, &dir.path().join("answer-child.sqlite"), id, mode).await
+    }
+
+    #[allow(clippy::too_many_lines)] // One persistent child/IPC/commit interleaving.
+    pub(crate) async fn answer_activation_at(
+        dir: &tempfile::TempDir,
+        database: &std::path::Path,
         id: ConversationId,
         mode: &str,
     ) -> ResultFrame {
         use crate::message::types::ContentBlockIndex;
         use crate::model::event::ModelEvent;
         use crate::model::finish::ModelFinishReason;
-        let store = Arc::new(
-            crate::durable::SqliteConversationStore::open(
-                id.clone(),
-                &dir.path().join("answer-child.sqlite"),
-            )
-            .unwrap(),
-        );
+        let store =
+            Arc::new(crate::durable::SqliteConversationStore::open(id.clone(), database).unwrap());
         let refusal = vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::RefusalDelta {
@@ -3666,11 +3657,14 @@ pub(crate) mod tests {
                     _ => None,
                 })
                 .unwrap();
-            let answer = final_answer(&runtime, &terminal);
+            let answer = crate::runtime::subagent::report::final_frame(store.as_ref(), terminal)
+                .and_then(|frame| frame.content);
             restore.release();
             assert_eq!(
                 answer.as_deref(),
-                if matches!(mode, "refusal" | "narration") {
+                if matches!(mode, "refusal" | "narration")
+                    || mode.len() > crate::runtime::subagent::REPORT_INLINE_BYTES
+                {
                     None
                 } else {
                     Some(mode)
@@ -3816,6 +3810,7 @@ pub(crate) mod tests {
                         &mut dispatcher,
                         &handle,
                         AgentId::new("agent-parent"),
+                        tempfile::tempdir().unwrap().path(),
                         runtime,
                         Some(crate::runtime::workflow::WorkflowChildTerminal::Output(
                             latch,

@@ -4,6 +4,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
+#[cfg(unix)]
+use crate::local_runtime::session_runtime_manager::StandaloneExecution;
 use crate::message::types::ContentBlockIndex;
 use crate::runtime::identity::{ConversationId, McpServerId, MessageId};
 use crate::runtime::{CancellationSignal, ManualMonotonicClock};
@@ -122,6 +124,35 @@ impl Fixture {
             clock,
             dir,
         }
+    }
+
+    #[cfg(unix)]
+    async fn with_execution() -> (Self, StandaloneExecution) {
+        use crate::runtime::identity::SessionId;
+
+        let mut fixture = Self::new();
+        let services = Arc::get_mut(&mut fixture.services).unwrap();
+        let execution_root = fixture.dir.path().join("execution");
+        std::fs::create_dir(&execution_root).unwrap();
+        let workspace_root = services.runtime.workspace().root().to_path_buf();
+        let execution = StandaloneExecution::start(
+            SessionId::generate(),
+            workspace_root.clone(),
+            execution_root,
+        )
+        .await
+        .unwrap();
+        let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
+            workspace_root,
+            fixture.dir.path().join("bound-artifacts"),
+        );
+        config.execution_scope = Some(execution.scope());
+        services.runtime = ConversationToolRuntime::from_config(
+            services.runtime.conversation_id().clone(),
+            config,
+        )
+        .unwrap();
+        (fixture, execution)
     }
 
     fn context(&self) -> ToolExecutionContext<'_> {
@@ -420,32 +451,10 @@ async fn streamable_http_preserves_structured_content_presence() {
 async fn programmatic_reply_frame_boundary_saves_the_oversized_output() {
     use rustx_code_mode_protocol::MAX_RECORD_BYTES;
 
-    use crate::local_runtime::session_runtime_manager::StandaloneExecution;
-    use crate::runtime::identity::SessionId;
     use crate::tools::mcp::McpToolExecutor;
     use crate::tools::types::ManagedOutputContinuation;
 
-    let mut fixture = Fixture::new();
-    let services = Arc::get_mut(&mut fixture.services).unwrap();
-    let execution_root = fixture.dir.path().join("execution");
-    std::fs::create_dir(&execution_root).unwrap();
-    let workspace_root = services.runtime.workspace().root().to_path_buf();
-    let execution = StandaloneExecution::start(
-        SessionId::generate(),
-        workspace_root.clone(),
-        execution_root,
-    )
-    .await
-    .unwrap();
-    let scope = execution.scope();
-    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
-        workspace_root,
-        fixture.dir.path().join("bound-artifacts"),
-    );
-    config.execution_scope = Some(scope.clone());
-    services.runtime =
-        ConversationToolRuntime::from_config(services.runtime.conversation_id().clone(), config)
-            .unwrap();
+    let (fixture, execution) = Fixture::with_execution().await;
     let context = fixture.context();
     let (runtime, _server) = raw_http_fixture(context.workspace).await;
     let tool = definition();
@@ -493,27 +502,38 @@ async fn programmatic_reply_frame_boundary_saves_the_oversized_output() {
             ));
             assert!(result.managed_output.is_none());
         } else {
-            assert_eq!(
-                result.output,
-                ProgrammaticResultContent::ProgrammaticResultTooLarge
-            );
+            let ProgrammaticResultContent::Referenced { original } = &result.output else {
+                panic!("oversized result missing original")
+            };
+            let reader = crate::tools::ArtifactStore::open_owned_reader(
+                context.artifacts.root(),
+                context.conversation_id,
+                &original.artifact_id,
+            )
+            .unwrap();
+            let mut bytes = Vec::new();
+            reader
+                .stream_verified(|page| {
+                    bytes.extend_from_slice(page);
+                    Ok(())
+                })
+                .unwrap();
+            let recovered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(recovered["content"][0]["text"], text);
             let Some(ManagedOutputContinuation::Complete { locator }) =
                 result.managed_output.as_deref()
             else {
                 panic!("oversized result lost its available managed output: {result:?}");
             };
-            let locator = crate::tools::managed_import::locator_at(locator).unwrap();
-            let conversation = rustx_execution_protocol::save::ConversationId::parse(
-                context.conversation_id.as_str(),
-            )
-            .unwrap();
+            let reader =
+                crate::tools::capture::open(context.artifacts, locator, program.cancellation())
+                    .await
+                    .unwrap()
+                    .expect("Session publication");
             let last_byte = u64::try_from(text.len() - 1).unwrap();
-            let saved = scope
-                .read_saved_output_range(locator, conversation, last_byte, program.cancellation())
-                .await
-                .unwrap();
-            assert_eq!(saved.bytes, b"x");
-            assert_eq!(saved.next_offset, None);
+            let (bytes, length) = reader.bytes(last_byte).unwrap();
+            assert_eq!(bytes, b"x");
+            assert_eq!(length, last_byte + 1);
         }
     }
     runtime.close().await.unwrap();

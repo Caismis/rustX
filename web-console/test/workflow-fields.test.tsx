@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createActor } from 'xstate';
 import { exampleSource } from './workflow-fixtures';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v89';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v90';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import { workflowEditorMachine } from '../src/app/workflows/machines/editor';
@@ -56,7 +56,7 @@ const saveShortcut = (target: Element) => fireEvent.keyDown(target, { key: 's', 
 
 it('saves the focused field\'s valid text: Ctrl/Cmd+S applies it before writing', async () => {
   const { editor, field } = await openBlockSettings();
-  const schema = { type: 'object', description: 'Any proposal' };
+  const schema = { type: 'object', properties: { text: { type: 'string', maxLength: 65537, default: '中😀e\u0301' } } };
   fireEvent.change(field, { target: { value: JSON.stringify(schema) } });
   expect(document.activeElement).toBe(field);
   expect(editorHolds(editor)).toBe(true);
@@ -88,6 +88,26 @@ it('never writes a number the browser would round, and says why', async () => {
   expect(writes).toHaveLength(0);
   expect(Object.values(editor.getSnapshot().context.drafts).map(draft => draft.error)).toEqual([{ kind: 'number' }]);
   expect(screen.getByText(/would change in the browser editor/)).toBeTruthy();
+});
+
+it('edits a loaded length without truncating pasted astral characters or newlines', async () => {
+  rawInput = { type: 'object', properties: { text: { type: 'string', maxLength: 65537, default: '中' } } };
+  await mountSettings();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit text' })[0]);
+  const dialog = within(screen.getByRole('dialog'));
+  const max = dialog.getByLabelText('Max length') as HTMLInputElement;
+  expect(max.value).toBe('65537');
+  fireEvent.change(max, { target: { value: '3' } });
+  const value = dialog.getByLabelText('Default value') as HTMLTextAreaElement;
+  expect(value.hasAttribute('maxlength')).toBe(false);
+  fireEvent.change(value, { target: { value: '😀\ne\u0301' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  expect(dialog.getByRole('alert').textContent).toMatch(/longer than the max length/);
+  expect(value.value).toBe('😀\ne\u0301');
+  fireEvent.change(max, { target: { value: '4' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  saveShortcut(screen.getByRole('complementary', { name: 'Inspector' }));
+  expect(writes[0].edit).toMatchObject({ document: { block: { input: { properties: { text: { maxLength: 4, default: '😀\ne\u0301' } } } } } });
 });
 
 it('adds an optional input field through the dialog, validating it before one native schema edit', async () => {

@@ -258,7 +258,7 @@ async fn reduction_format_change_reprices_without_repeating_accepted_source() {
         if text.contains("<retired-conversation>") {
             if (text.contains("marker-a") && text.contains("marker-b"))
                 || (text.contains("<previous-accepted-summary>\nexpensive")
-                    && text.contains("[source "))
+                    && !text.contains("<summary-reduction>"))
             {
                 300
             } else {

@@ -240,7 +240,7 @@ it('renames Start defaults and references in one history transaction', async () 
   oneTransaction(actor, before, after); actor.stop();
 });
 
-it.each([false, true].flatMap(nested => (['loop', 'code', 'template', 'list', 'classifier', 'aggregate'] as const).map(kind => ({ nested, kind }))))('atomically rejects copied descendants that shadow target outer $kind IDs, nested=$nested', ({ nested, kind }) => {
+it.each([false, true].flatMap(nested => (['loop', 'code', 'template', 'read_content', 'list', 'classifier', 'aggregate'] as const).map(kind => ({ nested, kind }))))('atomically rejects copied descendants that shadow target outer $kind IDs, nested=$nested', ({ nested, kind }) => {
   const source = fixture();
   source.block.nodes.repeat = { type: 'loop', loop_count: 1, body: { input: {}, nodes: { worker: { type: 'start' } }, edges: [] } };
   const fragment = parseFragment(copyFragment(source, 'source', [], ['repeat'], []));

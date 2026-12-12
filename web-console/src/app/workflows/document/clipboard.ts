@@ -1,4 +1,4 @@
-import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v89';
+import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v90';
 import { readJson } from '../../../../shared/json-numbers';
 import { boundedDocument, CommandRejected, freshNodeId, validLocalKey, validNodeId } from './commands';
 import { blockAt, deepNodeCount, edgesOf, sameBlockPath, sameDocument, updateBlock, type Block, type BlockPath, type NodeDefinition, type WorkflowDocument } from './model';
@@ -103,6 +103,9 @@ function node(input: unknown): void {
   const record = object(input);
   switch (record.type) {
     case 'start': keys(record, ['type']); return;
+    case 'read_content':
+      keys(record, ['type', 'source', 'offset', 'limit']);
+      value(record.source); value(record.offset); unsigned(record.limit); return;
     case 'template':
       keys(record,['type','variables','template']); text(record.template);
       for (const item of Object.values(object(record.variables))) value(item); return;
@@ -163,7 +166,7 @@ function node(input: unknown): void {
     }
     case 'branch': {
       keys(record, ['type', 'cases']); const cases = array(record.cases);
-      if (!cases.length || cases.length > 32) fail();
+      if (!cases.length) fail();
       const ids = new Set<string>();
       for (const item of cases) {
         const entry = keys(item, ['id', 'condition']); text(entry.id);
@@ -304,7 +307,7 @@ export function pasteFragment(document: WorkflowDocument, source: string, path: 
   }
   // A copied descendant must not shadow any variable around its new body.
   // Check the complete subtree before accepting the paste transaction.
-  const produces = (node: NodeDefinition) => ['agent', 'model', 'tool', 'code', 'template', 'list', 'classifier', 'aggregate', 'loop', 'iteration', 'review'].includes(node.type);
+  const produces = (node: NodeDefinition) => ['agent', 'model', 'tool', 'code', 'read_content', 'template', 'list', 'classifier', 'aggregate', 'loop', 'iteration', 'review'].includes(node.type);
   const outer = new Set(['args', ...[...names].filter(([id]) => produces(fragment.nodes[id])).map(([, name]) => name)]);
   for (let depth = 0; depth <= path.length; depth++)
     for (const [id, node] of Object.entries(blockAt(document, path.slice(0, depth))?.nodes ?? {})) if (produces(node)) outer.add(id);

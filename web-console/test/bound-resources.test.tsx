@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v89';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v90';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
@@ -60,6 +60,26 @@ it('opens Client-only Skills without a Server Workspace source observation', asy
     expect(within(skill).queryByRole('button', { name: /Actions/ })).toBeNull();
     expect(subject.request.mock.calls.some(([op]) =>
       op.method === 'configuration/sourcesRead' && op.params.target.kind === 'workspace')).toBe(false);
+  } finally { stop(); }
+});
+
+it('loads the next Client plugin MCP page without replacing earlier rows', async () => {
+  const subject = cfg3Client(async op => {
+    if (op.method !== 'mcp/sourceRead') return;
+    const document = mcpDocument('native', 'rev');
+    if (document.type !== 'mcp_source') throw new Error('expected MCP source');
+    const name = op.params.cursor === 'second' ? 'tail' : 'head';
+    return { ...document, next_cursor: name === 'head' ? 'second' : undefined,
+      plugins: [{ family: 'mcp', name, location: { scope: 'workspace', path: cwd }, valid: true }] };
+  });
+  const { associations, surface } = mountResources(subject);
+  const stop = associations.start();
+  try {
+    render(surface('mcp', first));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more plugin MCP servers' }));
+    expect(await screen.findByRole('listitem', { name: 'tail' })).toBeTruthy();
+    expect(screen.getByRole('listitem', { name: 'head' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load more plugin MCP servers' })).toBeNull();
   } finally { stop(); }
 });
 

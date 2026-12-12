@@ -1,7 +1,7 @@
 //! Conservative typed construction and lexical reference resolution.
 use super::{
-    BTreeMap, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SchemaMap, Serialize,
-    Value, WorkflowCompileError, WorkflowPredicate, WorkflowRunError, WorkflowValue, schema_type,
+    BTreeMap, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SchemaMap, Value,
+    WorkflowCompileError, WorkflowPredicate, WorkflowRunError, WorkflowValue, schema_type,
 };
 mod inference;
 pub(super) use inference::{InferenceError, Schema, SchemaBudget, SchemaInference};
@@ -10,15 +10,6 @@ pub use rustx_types::runtime::workflow::valid_local_key;
 
 fn invalid(detail: impl Into<String>) -> WorkflowCompileError {
     WorkflowCompileError::InvalidReference(detail.into())
-}
-
-fn check_size<T: Serialize>(value: &T, depth: usize) -> Result<(), WorkflowCompileError> {
-    if depth > MAX_VALUE_DEPTH
-        || serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > MAX_VALUE_BYTES)
-    {
-        return Err(invalid("construction depth/byte bound exceeded"));
-    }
-    Ok(())
 }
 
 pub(super) fn value_schema(
@@ -143,7 +134,9 @@ pub(super) fn validate_predicate(
     node: &str,
     depth: usize,
 ) -> Result<(), WorkflowCompileError> {
-    check_size(predicate, depth)?;
+    if depth > MAX_VALUE_DEPTH {
+        return Err(invalid("construction depth/byte bound exceeded"));
+    }
     match predicate {
         WorkflowPredicate::Boolean { value } => {
             if schema_type(&value_schema(value, available, node, depth + 1)?) != Some("boolean") {
@@ -236,32 +229,71 @@ pub(super) fn validate_predicate(
     Ok(())
 }
 
+pub(super) fn reference_value<'a>(
+    path: &[String],
+    input: &'a Value,
+    values: &'a super::execution::Variables,
+) -> Result<&'a Value, WorkflowRunError> {
+    let (first, rest) = path
+        .split_first()
+        .ok_or_else(|| WorkflowRunError::InvalidValue("empty reference".into()))?;
+    let root = if first == "args" {
+        input
+    } else {
+        &values
+            .get(first)
+            .ok_or_else(|| WorkflowRunError::UncommittedReference(path.to_vec()))?
+            .value
+    };
+    rest.iter()
+        .try_fold(root, |value, key| value.get(key))
+        .ok_or_else(|| WorkflowRunError::InvalidValue(format!("uncommitted reference {path:?}")))
+}
+
+/// Count the selected JSON before copying it. Rendered text is bounded when
+/// evaluated, so a template takes the entire inline allowance until commit.
+pub(super) fn construction_bytes(
+    expression: &WorkflowValue,
+    input: &Value,
+    values: &super::execution::Variables,
+) -> Result<usize, WorkflowRunError> {
+    let mut bytes = 2;
+    match expression {
+        WorkflowValue::Literal { value } => return bounded_value_bytes(value),
+        WorkflowValue::Reference { path } => {
+            return bounded_value_bytes(reference_value(path, input, values)?);
+        }
+        WorkflowValue::Template { .. } => return Ok(MAX_VALUE_BYTES),
+        WorkflowValue::Object { fields } => {
+            for (index, (key, field)) in fields.iter().enumerate() {
+                bytes += super::defaults::serialized_bytes(key)?
+                    + 1
+                    + usize::from(index != 0)
+                    + construction_bytes(field, input, values)?;
+                if bytes >= MAX_VALUE_BYTES {
+                    return Ok(MAX_VALUE_BYTES);
+                }
+            }
+        }
+        WorkflowValue::Array { items } => {
+            for (index, item) in items.iter().enumerate() {
+                bytes += usize::from(index != 0) + construction_bytes(item, input, values)?;
+                if bytes >= MAX_VALUE_BYTES {
+                    return Ok(MAX_VALUE_BYTES);
+                }
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 pub(super) fn evaluate_value(
     expression: &WorkflowValue,
     input: &Value,
-    values: &imbl::OrdMap<String, Value>,
+    values: &super::execution::Variables,
 ) -> Result<Value, WorkflowRunError> {
     let value = match expression {
-        WorkflowValue::Reference { path } => {
-            let first = path
-                .first()
-                .ok_or_else(|| WorkflowRunError::InvalidValue("empty reference".into()))?;
-            let mut value = if first == "args" {
-                Some(input)
-            } else {
-                Some(
-                    values
-                        .get(first)
-                        .ok_or_else(|| WorkflowRunError::UncommittedReference(path.clone()))?,
-                )
-            };
-            for key in &path[1..] {
-                value = value.and_then(|value| value.get(key));
-            }
-            value.cloned().ok_or_else(|| {
-                WorkflowRunError::InvalidValue(format!("uncommitted reference {path:?}"))
-            })?
-        }
+        WorkflowValue::Reference { path } => reference_value(path, input, values)?.clone(),
         WorkflowValue::Literal { value } => value.clone(),
         WorkflowValue::Object { fields } => evaluate_object(
             fields.iter().map(|(key, value)| (key.as_str(), value)),
@@ -273,7 +305,7 @@ pub(super) fn evaluate_value(
             let mut bytes = 2;
             for item in items {
                 let value = evaluate_value(item, input, values)?;
-                bytes += serde_json::to_vec(&value).expect("JSON value").len() + 1;
+                bytes += bounded_value_bytes(&value)? + 1;
                 if bytes - 1 > MAX_VALUE_BYTES {
                     return Err(WorkflowRunError::InvalidValue(
                         "constructed array byte bound exceeded".into(),
@@ -298,7 +330,7 @@ pub(super) fn evaluate_value(
 pub(super) fn evaluate_object<'a>(
     fields: impl IntoIterator<Item = (&'a str, &'a WorkflowValue)>,
     input: &Value,
-    values: &imbl::OrdMap<String, Value>,
+    values: &super::execution::Variables,
 ) -> Result<Value, WorkflowRunError> {
     let mut result = serde_json::Map::new();
     let mut bytes = 2;
@@ -319,14 +351,7 @@ pub(super) fn evaluate_object<'a>(
 }
 
 pub(super) fn bounded_value_bytes(value: &Value) -> Result<usize, WorkflowRunError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|error| WorkflowRunError::InvalidValue(error.to_string()))?
-        .len();
-    if bytes > MAX_VALUE_BYTES {
-        return Err(WorkflowRunError::InvalidValue(
-            "constructed value byte bound exceeded".into(),
-        ));
-    }
+    let bytes = super::defaults::serialized_bytes(value)?;
     let mut pending = vec![(value, 0)];
     while let Some((value, depth)) = pending.pop() {
         if depth > MAX_VALUE_DEPTH {
@@ -357,18 +382,65 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn evaluate_predicate(
     predicate: &WorkflowPredicate,
     input: &Value,
-    values: &imbl::OrdMap<String, Value>,
+    values: &super::execution::Variables,
 ) -> Result<bool, WorkflowRunError> {
+    evaluate_condition(predicate, input, values, |_| Ok(()))
+}
+
+fn compare_numbers(
+    predicate: &WorkflowPredicate,
+    left: &Value,
+    right: &Value,
+) -> Result<bool, WorkflowRunError> {
+    if !left.is_number() || !right.is_number() {
+        return Err(WorkflowRunError::InvalidValue(
+            "non-numeric comparison operand".into(),
+        ));
+    }
+    let order = super::transform::compare(left, right).ok_or_else(|| {
+        WorkflowRunError::InvalidValue("numeric operands are not comparable".into())
+    })?;
     Ok(match predicate {
-        WorkflowPredicate::Boolean { value } => evaluate_value(value, input, values)?
+        WorkflowPredicate::Greater { .. } => order.is_gt(),
+        WorkflowPredicate::GreaterEqual { .. } => !order.is_lt(),
+        WorkflowPredicate::Less { .. } => order.is_lt(),
+        _ => !order.is_gt(),
+    })
+}
+
+/// Plain conditions borrow their producers. Computed operands coexist only
+/// within a comparison, and short-circuited terms never reserve or evaluate.
+pub(super) fn evaluate_condition<'a, T>(
+    predicate: &'a WorkflowPredicate,
+    input: &'a Value,
+    values: &'a super::execution::Variables,
+    reserve: impl Fn(usize) -> Result<T, WorkflowRunError> + Copy,
+) -> Result<bool, WorkflowRunError> {
+    use std::borrow::Cow;
+    let mut leases = Vec::new();
+    let mut operand = |expression: &'a WorkflowValue| -> Result<Cow<'a, Value>, WorkflowRunError> {
+        match expression {
+            WorkflowValue::Literal { value } => Ok(Cow::Borrowed(value)),
+            WorkflowValue::Reference { path } => {
+                Ok(Cow::Borrowed(reference_value(path, input, values)?))
+            }
+            _ => {
+                leases.push(reserve(construction_bytes(expression, input, values)?)?);
+                evaluate_value(expression, input, values).map(Cow::Owned)
+            }
+        }
+    };
+    Ok(match predicate {
+        WorkflowPredicate::Boolean { value } => operand(value)?
             .as_bool()
             .ok_or_else(|| WorkflowRunError::InvalidValue("nonboolean predicate".into()))?,
         WorkflowPredicate::Equal { left, right } | WorkflowPredicate::NotEqual { left, right } => {
-            let left = evaluate_value(left, input, values)?;
-            let right = evaluate_value(right, input, values)?;
+            let left = operand(left)?;
+            let right = operand(right)?;
             (if left.is_number() && right.is_number() {
                 super::transform::compare(&left, &right) == Some(std::cmp::Ordering::Equal)
             } else {
@@ -379,33 +451,20 @@ pub(super) fn evaluate_predicate(
         | WorkflowPredicate::GreaterEqual { left, right }
         | WorkflowPredicate::Less { left, right }
         | WorkflowPredicate::LessEqual { left, right } => {
-            let left = evaluate_value(left, input, values)?;
-            let right = evaluate_value(right, input, values)?;
-            if !left.is_number() || !right.is_number() {
-                return Err(WorkflowRunError::InvalidValue(
-                    "non-numeric comparison operand".into(),
-                ));
-            }
-            let order = super::transform::compare(&left, &right).ok_or_else(|| {
-                WorkflowRunError::InvalidValue("numeric operands are not comparable".into())
-            })?;
-            match predicate {
-                WorkflowPredicate::Greater { .. } => order.is_gt(),
-                WorkflowPredicate::GreaterEqual { .. } => !order.is_lt(),
-                WorkflowPredicate::Less { .. } => order.is_lt(),
-                _ => !order.is_gt(),
-            }
+            let left = operand(left)?;
+            let right = operand(right)?;
+            compare_numbers(predicate, &left, &right)?
         }
         WorkflowPredicate::Contains { left, right }
         | WorkflowPredicate::NotContains { left, right } => {
-            let left = evaluate_value(left, input, values)?;
-            let right = evaluate_value(right, input, values)?;
-            let contains = match left {
+            let left = operand(left)?;
+            let right = operand(right)?;
+            let contains = match left.as_ref() {
                 Value::Array(items) => items.iter().any(|item| {
                     if item.is_number() && right.is_number() {
                         super::transform::compare(item, &right) == Some(std::cmp::Ordering::Equal)
                     } else {
-                        item == &right
+                        item == right.as_ref()
                     }
                 }),
                 Value::String(text) => text.contains(right.as_str().ok_or_else(|| {
@@ -421,8 +480,8 @@ pub(super) fn evaluate_predicate(
         }
         WorkflowPredicate::StartsWith { left, right }
         | WorkflowPredicate::EndsWith { left, right } => {
-            let left = evaluate_value(left, input, values)?;
-            let right = evaluate_value(right, input, values)?;
+            let left = operand(left)?;
+            let right = operand(right)?;
             let left = left
                 .as_str()
                 .ok_or_else(|| WorkflowRunError::InvalidValue("nonstring left operand".into()))?;
@@ -436,16 +495,18 @@ pub(super) fn evaluate_predicate(
             }
         }
         WorkflowPredicate::Empty { value } | WorkflowPredicate::NotEmpty { value } => {
-            let value = evaluate_value(value, input, values)?;
+            let value = operand(value)?;
             let empty = is_empty(&value);
             empty == matches!(predicate, WorkflowPredicate::Empty { .. })
         }
-        WorkflowPredicate::Not { predicate } => !evaluate_predicate(predicate, input, values)?,
+        WorkflowPredicate::Not { predicate } => {
+            !evaluate_condition(predicate, input, values, reserve)?
+        }
         WorkflowPredicate::And { predicates } | WorkflowPredicate::Or { predicates } => {
             let and = matches!(predicate, WorkflowPredicate::And { .. });
             let mut boolean = and;
             for predicate in predicates {
-                let value = evaluate_predicate(predicate, input, values)?;
+                let value = evaluate_condition(predicate, input, values, reserve)?;
                 if and {
                     boolean &= value;
                 } else {
@@ -547,7 +608,7 @@ mod tests {
     /// data from any producers, and an uncommitted reference still fails.
     #[test]
     fn constructed_values_compose_committed_data_and_reject_uncommitted_references() {
-        let values = imbl::OrdMap::from(vec![
+        let values = super::super::execution::test_variables(vec![
             ("a".to_owned(), serde_json::json!({"passed": true})),
             ("b".to_owned(), serde_json::json!({"passed": false})),
         ]);
@@ -576,7 +637,7 @@ mod tests {
     /// JSON text. Its parts are text or references only, in scope.
     #[test]
     fn templates_render_text_and_references_into_one_string() {
-        let values = imbl::OrdMap::from(vec![(
+        let values = super::super::execution::test_variables(vec![(
             "search".to_owned(),
             serde_json::json!({"topic": "rust", "count": 3}),
         )]);
@@ -633,7 +694,7 @@ mod tests {
                 .iter()
                 .inspect(|_| evaluated.set(evaluated.get() + 1))
                 .map(|(key, value)| (key.as_str(), value)),
-            &serde_json::json!({"payload":"x".repeat(60_000)}),
+            &serde_json::json!({"payload":"x".repeat(MAX_VALUE_BYTES / 2)}),
             &imbl::OrdMap::new(),
         );
         assert!(

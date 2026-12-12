@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { standaloneTraceCut, inlineTraceDetail, retainedTraceDetailPage, bindTraceDetailReader, isComposedTraceId, TRACE_PAGE_SIZE, TRACE_REFRESH_SIZE, beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace, traceInterestBatches, type TraceCache, type TraceFieldReader } from './trace';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v89';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v90';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';

@@ -5,22 +5,20 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::{
-    AGENT_ROUTE_FIELD, LOOP_NODE_MAX_COUNT, MAX_AGENT_ROUTE_DESCRIPTION_BYTES, MAX_AGENT_ROUTES,
-    MAX_BLOCK_DEPTH, MAX_LOCAL_BYTES, MAX_MODEL_MESSAGE_BYTES, MAX_MODEL_MESSAGE_PARTS,
-    MAX_MODEL_MESSAGES, MAX_PARALLEL_LIMIT, MAX_RETRIES, MAX_REVIEW_ACTIONS,
-    MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_WORKFLOW_BYTES,
-    MAX_WORKFLOW_NODES, RETRY_INTERVAL_MS, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
+    AGENT_ROUTE_FIELD, MAX_AGENT_ROUTE_DESCRIPTION_BYTES, MAX_LOCAL_BYTES, MAX_RETRIES,
+    MAX_REVIEW_ACTIONS, MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH,
+    MAX_WORKFLOW_BYTES, RETRY_INTERVAL_MS, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
     WorkflowAgentProgram, WorkflowAgentRoute, WorkflowBlock, WorkflowBlockProgram,
-    WorkflowDefinition, WorkflowEdgeProgram, WorkflowId, WorkflowModelErrorStrategy,
-    WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram, WorkflowModelRole,
-    WorkflowNodeDefinition, WorkflowNodeProgram, WorkflowPort, WorkflowProgram, WorkflowRetry,
-    WorkflowReturnOutput, WorkflowReviewAction, WorkflowRunDefinitionSnapshot, WorkflowValue,
-    WorkflowValueErrorStrategy, WorkflowVarType, agent_value_schema, code, empty_object_schema,
-    execution, expressions, flow, is_empty_object_schema, loop_variables_schema, references,
-    review, tool, transform, valid_local_key, validate_predicate, value_schema,
+    WorkflowCompilePolicy, WorkflowDefinition, WorkflowEdgeProgram, WorkflowId,
+    WorkflowModelErrorStrategy, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram,
+    WorkflowModelRole, WorkflowNodeDefinition, WorkflowNodeProgram, WorkflowPolicy, WorkflowPort,
+    WorkflowProgram, WorkflowRetry, WorkflowReturnOutput, WorkflowReviewAction,
+    WorkflowRunDefinitionSnapshot, WorkflowValue, WorkflowValueErrorStrategy, WorkflowVarType,
+    agent_value_schema, code, empty_object_schema, execution, expressions, flow,
+    is_empty_object_schema, loop_variables_schema, references, review, tool, transform,
+    valid_local_key, validate_predicate, value_schema,
 };
 
 /// A compile-time graph/type/reference rejection.
@@ -29,7 +27,19 @@ fn compile_program(
     id: WorkflowId,
     source_revision: Option<String>,
     document: crate::workflow_file::WorkflowFileDocument,
+    policy: WorkflowPolicy,
 ) -> Result<WorkflowProgram, WorkflowCompileError> {
+    if policy.run.steps == 0
+        || policy.run.rendered_prompt_bytes == 0
+        || policy.run.parallel == 0
+        || policy.compile.nodes == 0
+        || policy.compile.activation_nodes < 2
+    {
+        return Err(WorkflowCompileError::Capacity(
+            "owner policy requires positive steps, parallelism and nodes, and at least two activation nodes".into(),
+        ));
+    }
+    validate_graph_capacity(&document.definition.block, policy.compile)?;
     document
         .validate()
         .map_err(|error| WorkflowCompileError::InvalidField(error.reason).at(error.path))?;
@@ -54,32 +64,25 @@ fn compile_program(
         .at("description"));
     }
     if !rustx_bounded_file::json_fits(&definition, MAX_WORKFLOW_BYTES) {
-        return Err(WorkflowCompileError::InvalidField(
-            "aggregate program size exceeded".into(),
+        return Err(WorkflowCompileError::Capacity(
+            "aggregate program size".into(),
         ));
     }
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&definition).expect("validated definition"))
-    );
-    let mut total_nodes = 0;
-    let (block, _) = compile_block(definition.block, Vec::new(), &mut total_nodes, None)
+    let digest = super::snapshot::program_digest(&definition, policy);
+    let (block, _) = compile_block(definition.block, Vec::new(), policy, None)
         .map_err(|error| error.at("block"))?;
-    let retained_bound = execution::static_retained_bound(&block);
+    // Freeze the run's working set. Actual occupancy follows the selected
+    // control-flow edges and live values, never a sum of possible paths.
+    let retained_bound = MAX_LOCAL_BYTES;
     let (execution_bound, agent_bound, model_call_bound) =
-        execution::static_execution_bound(&block).map_err(|e| e.at("block"))?;
-    if retained_bound > MAX_LOCAL_BYTES {
-        return Err(WorkflowCompileError::InvalidField(
-            "aggregate retained-data reservation exceeds the run budget".into(),
-        )
-        .at("block"));
-    }
+        execution::static_execution_bound(&block, policy.run);
     let has_source_presentation = snapshot_document
         .editor
         .as_ref()
         .is_some_and(|editor| editor.nodes.iter().any(|node| node.position.is_some()));
     let source_revision = source_revision.unwrap_or_else(|| format!("program:{digest}"));
     let snapshot = Arc::new(WorkflowRunDefinitionSnapshot {
+        policy,
         workflow_id: id.clone(),
         program_digest: digest.clone(),
         source_revision,
@@ -101,6 +104,36 @@ fn compile_program(
         permissions: definition.permissions,
         snapshot,
     })
+}
+
+/// Check the entire static graph before cloning, lowering, or building proofs.
+pub(super) fn validate_graph_capacity(
+    root: &WorkflowBlock,
+    policy: WorkflowCompilePolicy,
+) -> Result<(), WorkflowCompileError> {
+    let mut remaining = policy.nodes;
+    let mut pending = vec![(root, 0usize)];
+    while let Some((block, depth)) = pending.pop() {
+        if depth > policy.block_depth {
+            return Err(WorkflowCompileError::Capacity(format!(
+                "block depth exceeds {}",
+                policy.block_depth
+            ))
+            .at("block"));
+        }
+        remaining = remaining.checked_sub(block.nodes.len()).ok_or_else(|| {
+            WorkflowCompileError::Capacity(format!("graph exceeds {} nodes", policy.nodes))
+                .at("block")
+        })?;
+        for node in block.nodes.values() {
+            if let WorkflowNodeDefinition::Loop { body, .. }
+            | WorkflowNodeDefinition::Iteration { body, .. } = node
+            {
+                pending.push((body.as_ref(), depth + 1));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_tool_selectors(
@@ -137,7 +170,7 @@ fn compile_body(
     body: &WorkflowBlock,
     path: &[String],
     owner: &str,
-    total_nodes: &mut usize,
+    policy: WorkflowPolicy,
     container: &Container,
 ) -> Result<(WorkflowBlockProgram, SchemaMap), WorkflowCompileError> {
     if !is_empty_object_schema(&body.input) {
@@ -148,22 +181,16 @@ fn compile_body(
     }
     let mut child_path = path.to_vec();
     child_path.extend([owner.to_owned(), "body".into()]);
-    compile_block(body.clone(), child_path, total_nodes, Some(container)).map_err(|e| e.at("body"))
+    compile_block(body.clone(), child_path, policy, Some(container)).map_err(|e| e.at("body"))
 }
 
 #[allow(clippy::too_many_lines)]
 fn compile_block(
     definition: WorkflowBlock,
     path: Vec<String>,
-    total_nodes: &mut usize,
+    policy: WorkflowPolicy,
     container: Option<&Container>,
 ) -> Result<(WorkflowBlockProgram, SchemaMap), WorkflowCompileError> {
-    *total_nodes += definition.nodes.len();
-    if path.len() / 2 > MAX_BLOCK_DEPTH || *total_nodes > MAX_WORKFLOW_NODES {
-        return Err(WorkflowCompileError::InvalidField(
-            "aggregate block depth/node bound exceeded".into(),
-        ));
-    }
     validate_root_schema(&definition.input, "input").map_err(|e| e.at("input"))?;
     let base = container.map_or_else(
         || SchemaMap::from_schema(&definition.input),
@@ -181,23 +208,29 @@ fn compile_block(
         topological,
         entry,
         scopes,
-    } = control_flow(&definition)?;
+    } = control_flow(&definition, policy.compile)?;
 
     let writers = definition
         .nodes
         .iter()
         .filter_map(|(id, node)| match node {
-            WorkflowNodeDefinition::Assigner { items } => Some((id, items)),
+            WorkflowNodeDefinition::Assigner { items } => {
+                let mut targets = BTreeSet::new();
+                let mut owners = BTreeSet::new();
+                for item in items {
+                    if let [owner, label] = item.variable.as_slice() {
+                        targets.insert((owner, label));
+                        owners.insert(owner);
+                    }
+                }
+                Some((id, targets, owners))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
-    for (index, (left, items)) in writers.iter().enumerate() {
-        for (right, other) in &writers[index + 1..] {
-            if scopes.unordered_together(left, right)
-                && items
-                    .iter()
-                    .any(|item| other.iter().any(|other| item.variable == other.variable))
-            {
+    for (index, (left, targets, _)) in writers.iter().enumerate() {
+        for (right, other, _) in &writers[index + 1..] {
+            if scopes.unordered_together(left, right) && !targets.is_disjoint(other) {
                 return Err(WorkflowCompileError::InvalidField(format!(
                     "Assigners {left:?} and {right:?} write the same variable without an execution order"
                 )).at(format!("nodes.{right}.items")));
@@ -210,15 +243,14 @@ fn compile_block(
         .iter()
         .map(|(id, node)| (id, references::node(node)))
         .collect::<Vec<_>>();
-    for (writer, items) in &writers {
+    for (writer, targets, owners) in &writers {
         for (reader, paths) in &reads {
             if writer != reader
                 && scopes.unordered_together(writer, reader)
-                && items.iter().any(|item| {
-                    paths.iter().any(|path| {
-                        path.first() == item.variable.first()
-                            && (path.len() == 1 || path.get(1) == item.variable.get(1))
-                    })
+                && paths.iter().any(|&path| match path {
+                    [owner] => owners.contains(owner),
+                    [owner, label, ..] => targets.contains(&(owner, label)),
+                    [] => false,
                 })
             {
                 return Err(WorkflowCompileError::InvalidField(format!(
@@ -228,6 +260,23 @@ fn compile_block(
         }
     }
 
+    let reads = reads
+        .into_iter()
+        .map(|(id, paths)| {
+            let mut producers = paths
+                .into_iter()
+                .filter_map(|path| path.first().cloned())
+                .collect::<BTreeSet<_>>();
+            if let WorkflowNodeDefinition::Assigner { items } = &definition.nodes[id] {
+                producers.extend(
+                    items
+                        .iter()
+                        .filter_map(|item| item.variable.first().cloned()),
+                );
+            }
+            (id.clone(), producers)
+        })
+        .collect();
     let mut nodes = BTreeMap::new();
     let mut available_after: BTreeMap<String, SchemaMap> = BTreeMap::new();
     let mut returned = Vec::new();
@@ -241,10 +290,40 @@ fn compile_block(
         } else {
             scopes.scope(&node_id, &available_after, &base)
         };
+        // Control flow sorts outgoing edges by port, then destination.
+        let connected = |port: &WorkflowPort| {
+            outgoing[&node_id]
+                .binary_search_by(|edge| edge.port.cmp(port))
+                .is_ok()
+        };
         let compiled = (|| { Ok(match node {
             WorkflowNodeDefinition::Start {} => {
                 available_after.insert(node_id.clone(), available_before.clone());
                 WorkflowNodeProgram::Start
+            }
+            WorkflowNodeDefinition::ReadContent { source, offset, limit } => {
+                let actual = value_schema(source, &available_before, &node_id, 0).map_err(|e| e.at("source"))?;
+                let typed = match source {
+                    WorkflowValue::Literal { value } => super::content::parse(value).is_ok(),
+                    WorkflowValue::Reference { .. } => super::content::declared(&actual),
+                    _ => false,
+                };
+                if !typed {
+                    return Err(WorkflowCompileError::IncompatibleReference("read_content requires a declared ContentRef or tagged literal".into()).at("source"));
+                }
+                let cursor = value_schema(offset, &available_before, &node_id, 0).map_err(|e| e.at("offset"))?;
+                if schema_type(&cursor) != Some("integer") || matches!(offset, WorkflowValue::Literal { value } if !value.is_u64()) {
+                    return Err(WorkflowCompileError::InvalidField("content offset must be a non-negative integer".into()).at("offset"));
+                }
+                if !(1..=super::content::PAGE_BYTES).contains(&(*limit as usize)) {
+                    return Err(WorkflowCompileError::InvalidField("invalid content page size".into()).at("limit"));
+                }
+                available_after.insert(node_id.clone(), available_before.with_prefix(&node_id, &super::content::page_schema()));
+                WorkflowNodeProgram::ReadContent {
+                    source: source.clone(),
+                    offset: offset.clone(),
+                    limit: *limit,
+                }
             }
             WorkflowNodeDefinition::Template { variables, template } => {
                 transform::validate_template(template, variables)?;
@@ -255,13 +334,13 @@ fn compile_block(
             WorkflowNodeDefinition::List { input, filter, sort, limit, extract } => {
                 let array = value_schema(input,&available_before,&node_id,0).map_err(|e| e.at("input"))?;
                 transform::validate_list_values(&array, filter.as_ref(), extract.as_ref(), &available_before, &node_id)?;
-                let output_schema = transform::list_schema(&array,filter.as_ref(),sort.as_ref(),*limit)?;
+                let output_schema = transform::list_schema(&array,filter.as_ref(),sort.as_ref())?;
                 available_after.insert(node_id.clone(),available_before.with_prefix(&node_id,&output_schema));
                 WorkflowNodeProgram::List { input:input.clone(),filter:filter.clone(),sort:sort.clone(),limit:*limit,extract:extract.clone(),output_schema }
             }
             WorkflowNodeDefinition::Classifier { model,input,instruction,classes } => {
                 let model = transform::classifier(model,input,instruction,classes,&available_before,&node_id)?;
-                if container.is_none() && classes.iter().any(|class| !outgoing[&node_id].iter().any(|edge| edge.port == WorkflowPort::case(&class.id))) { return Err(WorkflowCompileError::InvalidBranch("Classifier requires a successor per class".into())); }
+                if container.is_none() && classes.iter().any(|class| !connected(&WorkflowPort::case(&class.id))) { return Err(WorkflowCompileError::InvalidBranch("Classifier requires a successor per class".into())); }
                 available_after.insert(node_id.clone(),available_before.with_prefix(&node_id,&transform::classifier_result_schema()));
                 WorkflowNodeProgram::Model(model)
             }
@@ -270,9 +349,8 @@ fn compile_block(
                 let schema = code::output_schema(outputs)?;
                 validate_workflow_schema(&schema, "Code outputs")?;
                 validate_retry(retry.as_ref(), "Code", &node_id)?;
-                if let WorkflowValueErrorStrategy::DefaultValue { value } = on_error
-                    && !jsonschema::Validator::new(&schema).is_ok_and(|validator| validator.is_valid(value)) {
-                    return Err(WorkflowCompileError::InvalidField("Code default value must satisfy its outputs".into()).at("on_error.value"));
+                if let WorkflowValueErrorStrategy::DefaultValue { value } = on_error {
+                    validate_default(&schema, value, "Code")?;
                 }
                 available_after.insert(node_id.clone(), available_before.with_prefix(&node_id, &schema));
                 WorkflowNodeProgram::Tool {
@@ -318,9 +396,9 @@ fn compile_block(
                 loop_count,
                 body,
             } => {
-                if *loop_count == 0 || *loop_count > LOOP_NODE_MAX_COUNT {
+                if *loop_count == 0 {
                     return Err(WorkflowCompileError::InvalidField(format!(
-                        "Loop {node_id:?} loop_count must be 1..={LOOP_NODE_MAX_COUNT}"
+                        "Loop {node_id:?} loop_count must be positive"
                     )).at("loop_count"));
                 }
                 let mut labels = BTreeSet::new();
@@ -344,8 +422,12 @@ fn compile_block(
                     owner: node_id.clone(),
                     loop_variables: Some(loop_variables.iter().map(|variable| (variable.label.clone(), variable.var_type)).collect()),
                 };
-                let (body, end) = compile_body(body, &path, &node_id, total_nodes, &container)?;
+                let (mut body, end) = compile_body(body, &path, &node_id, policy, &container)?;
+                body.exports.insert(node_id.clone());
                 if let Some(condition) = break_condition {
+                    let mut paths = Vec::new();
+                    references::predicate(condition, &mut paths);
+                    body.exports.extend(paths.into_iter().filter_map(|path| path.first().cloned()));
                     validate_predicate(condition, &end, &node_id, 0).map_err(|e| e.at("break_condition"))?;
                 }
                 available_after.insert(
@@ -380,9 +462,9 @@ fn compile_block(
                         "Iteration input must be an array with declared items".into(),
                     ).at("iterator"));
                 };
-                if *is_parallel && (*parallel_nums == 0 || *parallel_nums > MAX_PARALLEL_LIMIT) {
+                if *is_parallel && *parallel_nums == 0 {
                     return Err(WorkflowCompileError::InvalidField(format!(
-                        "Iteration {node_id:?} parallel_nums must be 1..={MAX_PARALLEL_LIMIT}"
+                        "Iteration {node_id:?} parallel_nums must be positive"
                     )).at("parallel_nums"));
                 }
                 if !matches!(output, WorkflowValue::Reference { .. }) {
@@ -401,8 +483,11 @@ fn compile_block(
                     owner: node_id.clone(),
                     loop_variables: None,
                 };
-                let (body, end) = compile_body(body, &path, &node_id, total_nodes, &container)?;
+                let (mut body, end) = compile_body(body, &path, &node_id, policy, &container)?;
                 let produced = value_schema(output, &end, &node_id, 0).map_err(|e| e.at("output"))?;
+                if let WorkflowValue::Reference { path } = output {
+                    body.exports.insert(path[0].clone());
+                }
                 let output_schema = execution::iteration_result_schema(Some(&produced), *error_handle_mode, *flatten_output);
                 available_after.insert(
                     node_id.clone(),
@@ -411,7 +496,7 @@ fn compile_block(
                 WorkflowNodeProgram::Iteration {
                     iterator: iterator.clone(),
                     output: output.clone(),
-                    parallel: if *is_parallel { *parallel_nums } else { 1 },
+                    parallel: if *is_parallel { (*parallel_nums).min(policy.run.parallel) } else { 1 },
                     error_handle_mode: *error_handle_mode,
                     flatten_output: *flatten_output,
                     body: Box::new(body),
@@ -438,9 +523,9 @@ fn compile_block(
                         "a Variable Assigner writes Loop variables, so it belongs directly in a Loop body".into(),
                     ));
                 };
-                if items.is_empty() || items.len() > 32 {
+                if items.is_empty() {
                     return Err(WorkflowCompileError::InvalidField(
-                        "a Variable Assigner makes 1..=32 writes".into(),
+                        "a Variable Assigner requires at least one write".into(),
                     ).at("items"));
                 }
                 let mut types = Vec::new();
@@ -504,6 +589,7 @@ fn compile_block(
                 retry,
                 on_error,
             } => {
+                let result = super::tool::typed_result(selector, result);
                 let selector = selector.lower().map_err(|error| error.at("selector"))?;
                 if let crate::capabilities::selection::ExactToolSelector::Builtin { name } = &selector
                     && let Some(extension) = crate::capabilities::extension_provided_tool(name)
@@ -514,16 +600,11 @@ fn compile_block(
                 }
                 let input = value_schema(arguments, &available_before, &node_id, 0).map_err(|e| e.at("arguments"))?;
                 validate_tool_arguments_root(&input).map_err(|e| e.at("arguments"))?;
-                let output = super::tool::tool_result_schema(result);
+                let output = super::tool::tool_result_schema(&result);
                 validate_workflow_schema(&output, "Tool result").map_err(|e| e.at("result.schema"))?;
                 validate_retry(retry.as_ref(), "Tool", &node_id)?;
-                if let WorkflowValueErrorStrategy::DefaultValue { value } = on_error
-                    && !jsonschema::Validator::new(&output).is_ok_and(|validator| validator.is_valid(value))
-                {
-                    return Err(WorkflowCompileError::InvalidField(format!(
-                        "Tool {node_id:?} default value must satisfy its result schema"
-                    ))
-                    .at("on_error.value"));
+                if let WorkflowValueErrorStrategy::DefaultValue { value } = on_error {
+                    validate_default(&output, value, &format!("Tool {node_id:?}"))?;
                 }
                 available_after.insert(
                     node_id.clone(),
@@ -532,7 +613,7 @@ fn compile_block(
                 WorkflowNodeProgram::Tool {
                     selector,
                     arguments: tool::WorkflowToolArguments::Value(arguments.clone()),
-                    result: tool::WorkflowToolProjection::Native(result.clone()),
+                    result: tool::WorkflowToolProjection::Native(result),
                     retry: *retry,
                     on_error: on_error.clone(),
                 }
@@ -549,7 +630,7 @@ fn compile_block(
                 validate_agent(task, output, routes, on_error, &available_before, &node_id)?;
                 let exits = routes.iter().map(|route| WorkflowPort::case(&route.id))
                     .chain(on_error.eq(&WorkflowValueErrorStrategy::FailBranch).then_some(WorkflowPort::Fail));
-                if container.is_none() && exits.into_iter().any(|port| !outgoing[&node_id].iter().any(|edge| edge.port == port)) {
+                if container.is_none() && exits.into_iter().any(|port| !connected(&port)) {
                     return Err(WorkflowCompileError::InvalidBranch(format!(
                         "Agent {node_id:?} requires a successor for every route and its fail branch"
                     )));
@@ -577,7 +658,7 @@ fn compile_block(
                 let ports = cases.iter().map(|case| WorkflowPort::case(&case.id))
                     .chain(std::iter::once(WorkflowPort::False));
                 // A body's path may end at any port, as Dify's.
-                if container.is_none() && ports.into_iter().any(|port| !outgoing[&node_id].iter().any(|edge| edge.port == port)) {
+                if container.is_none() && ports.into_iter().any(|port| !connected(&port)) {
                     return Err(WorkflowCompileError::InvalidBranch(format!(
                         "Branch {node_id:?} requires a successor for every case and ELSE"
                     )));
@@ -649,6 +730,8 @@ fn compile_block(
             entry,
             nodes,
             outgoing,
+            reads,
+            exports: BTreeSet::new(),
         },
         completed,
     ))
@@ -665,10 +748,17 @@ pub(super) struct ControlFlow {
 #[allow(clippy::too_many_lines)]
 pub(super) fn control_flow(
     definition: &WorkflowBlock,
+    policy: WorkflowCompilePolicy,
 ) -> Result<ControlFlow, WorkflowCompileError> {
-    if definition.nodes.is_empty() || definition.nodes.len() > MAX_WORKFLOW_NODES {
-        return Err(WorkflowCompileError::InvalidField(format!(
-            "block must contain between one and {MAX_WORKFLOW_NODES} nodes"
+    if definition.nodes.is_empty() {
+        return Err(WorkflowCompileError::InvalidField(
+            "block must contain at least one node".into(),
+        ));
+    }
+    if definition.nodes.len() > policy.nodes {
+        return Err(WorkflowCompileError::Capacity(format!(
+            "block exceeds {} nodes",
+            policy.nodes
         )));
     }
     let starts = definition
@@ -692,9 +782,9 @@ pub(super) fn control_flow(
     }
     for (id, node) in &definition.nodes {
         if let WorkflowNodeDefinition::Branch { cases } = node {
-            if cases.is_empty() || cases.len() > 32 {
+            if cases.is_empty() {
                 return Err(WorkflowCompileError::InvalidBranch(
-                    "Branch requires 1..=32 cases".into(),
+                    "Branch requires at least one case".into(),
                 )
                 .at(format!("nodes.{id}.cases")));
             }
@@ -723,6 +813,26 @@ pub(super) fn control_flow(
         .cloned()
         .map(|node| (node, 0))
         .collect();
+    let mut seen = BTreeSet::new();
+    let mut exits = BTreeMap::new();
+    for (id, node) in &definition.nodes {
+        let ports: BTreeSet<_> = match node {
+            WorkflowNodeDefinition::Branch { cases } => cases
+                .iter()
+                .map(|case| WorkflowPort::case(&case.id))
+                .collect(),
+            WorkflowNodeDefinition::Classifier { classes, .. } => classes
+                .iter()
+                .map(|class| WorkflowPort::case(&class.id))
+                .collect(),
+            WorkflowNodeDefinition::Agent { routes, .. } => routes
+                .iter()
+                .map(|route| WorkflowPort::case(&route.id))
+                .collect(),
+            _ => continue,
+        };
+        exits.insert(id, ports);
+    }
     for (edge_index, edge) in definition.edges.iter().enumerate() {
         if !definition.nodes.contains_key(&edge.from) {
             return Err(WorkflowCompileError::DanglingReference(format!(
@@ -740,26 +850,20 @@ pub(super) fn control_flow(
         }
         let node = definition.nodes.get(&edge.from).expect("checked above");
         let port = match (node, edge.port.clone()) {
-            (WorkflowNodeDefinition::Classifier { classes, .. }, Some(port))
-                if classes
-                    .iter()
-                    .any(|class| WorkflowPort::case(&class.id) == port) =>
-            {
-                port
-            }
+            (
+                WorkflowNodeDefinition::Classifier { .. }
+                | WorkflowNodeDefinition::Branch { .. }
+                | WorkflowNodeDefinition::Agent { .. },
+                Some(port),
+            ) if exits[&edge.from].contains(&port) => port,
             (WorkflowNodeDefinition::Classifier { .. }, _) => {
                 return Err(WorkflowCompileError::InvalidBranch(
                     "Classifier edge must name a class ID".into(),
                 )
                 .at(format!("edges.{edge_index}.port")));
             }
-            (WorkflowNodeDefinition::Branch { cases }, Some(port))
-                if port == WorkflowPort::False
-                    || cases
-                        .iter()
-                        .any(|case| WorkflowPort::case(&case.id) == port) =>
-            {
-                port
+            (WorkflowNodeDefinition::Branch { .. }, Some(WorkflowPort::False)) => {
+                WorkflowPort::False
             }
             (WorkflowNodeDefinition::Branch { .. }, _) => {
                 return Err(WorkflowCompileError::InvalidBranch(format!(
@@ -787,13 +891,6 @@ pub(super) fn control_flow(
                 },
                 Some(WorkflowPort::Fail),
             ) => WorkflowPort::Fail,
-            (WorkflowNodeDefinition::Agent { routes, .. }, Some(port))
-                if routes
-                    .iter()
-                    .any(|route| WorkflowPort::case(&route.id) == port) =>
-            {
-                port
-            }
             (WorkflowNodeDefinition::Review { actions, .. }, Some(port))
                 if port == WorkflowPort::case(REVIEW_TIMEOUT_PORT)
                     || actions
@@ -828,10 +925,7 @@ pub(super) fn control_flow(
         let successors = outgoing.get_mut(&edge.from).expect("node exists");
         // Validate in authored order before sorting the immutable runtime edges.
         // The later identical connection owns the duplicate-edge diagnostic.
-        if successors
-            .iter()
-            .any(|successor| successor.port == port && successor.to == edge.to)
-        {
+        if !seen.insert((&edge.from, &edge.port, &edge.to)) {
             return Err(WorkflowCompileError::InvalidBranch(format!(
                 "node {:?} already has this {port:?} connection",
                 edge.from
@@ -891,7 +985,13 @@ pub(super) fn control_flow(
             .at(format!("nodes.{unreachable}")));
     }
 
-    let scopes = flow::ActivationScopes::new(definition, &entry, &outgoing, &topological)?;
+    let scopes = flow::ActivationScopes::new(
+        definition,
+        &entry,
+        &outgoing,
+        &topological,
+        policy.activation_nodes,
+    )?;
     Ok(ControlFlow {
         entry,
         scopes,
@@ -911,11 +1011,18 @@ impl WorkflowProgram {
         id: WorkflowId,
         definition: WorkflowDefinition,
     ) -> Result<Self, WorkflowCompileError> {
-        compile_program(
-            id,
-            None,
-            crate::workflow_file::WorkflowFileDocument::from(definition),
-        )
+        Self::compile_with_policy(id, definition, WorkflowPolicy::default())
+    }
+
+    /// Compile against a trusted native owner's policy, supplied separately from source.
+    /// # Errors
+    /// Rejects invalid policy, unavailable compiler capacity or invalid source.
+    pub fn compile_with_policy(
+        id: WorkflowId,
+        definition: WorkflowDefinition,
+        policy: WorkflowPolicy,
+    ) -> Result<Self, WorkflowCompileError> {
+        compile_program(id, None, definition.into(), policy)
     }
 
     /// Compiles and validates one full workflow document while preserving its
@@ -931,7 +1038,19 @@ impl WorkflowProgram {
         source_revision: impl Into<String>,
         document: crate::workflow_file::WorkflowFileDocument,
     ) -> Result<Self, WorkflowCompileError> {
-        compile_program(id, Some(source_revision.into()), document)
+        Self::compile_document_with_policy(id, source_revision, document, WorkflowPolicy::default())
+    }
+
+    /// Freeze a deployment policy together with the exact source revision.
+    /// # Errors
+    /// Rejects invalid policy, unavailable compiler capacity or invalid documents.
+    pub fn compile_document_with_policy(
+        id: WorkflowId,
+        source_revision: impl Into<String>,
+        document: crate::workflow_file::WorkflowFileDocument,
+        policy: WorkflowPolicy,
+    ) -> Result<Self, WorkflowCompileError> {
+        compile_program(id, Some(source_revision.into()), document, policy)
     }
 }
 
@@ -970,6 +1089,7 @@ pub(super) fn validate_root_schema(
 /// `description` and `default` are annotations; a property's `default` is
 /// filled in at block entry (see [`apply_schema_defaults`]).
 const WORKFLOW_SCHEMA_KEYWORDS: &[&str] = &[
+    super::content::MARKER,
     "additionalProperties",
     "const",
     "default",
@@ -1024,15 +1144,30 @@ fn validate_workflow_schema_at(
             "workflow schema {path:?} must declare one string type"
         )));
     };
-    if object.get("description").is_some_and(|description| {
-        description
-            .as_str()
-            .is_none_or(|text| text.len() > crate::model::structured::SCHEMA_DESCRIPTION_BYTES_MAX)
-    }) {
+    if object
+        .get("description")
+        .is_some_and(|description| !description.is_string())
+    {
         return Err(WorkflowCompileError::InvalidSchema(
-            "schema description must be a string of at most 4096 UTF-8 bytes".into(),
+            "schema description must be a string".into(),
         )
         .at("description"));
+    }
+    if object.contains_key(super::content::MARKER) {
+        if kind != "object"
+            || !super::content::declared(schema)
+            || object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "type" | "description" | super::content::MARKER
+                )
+            })
+        {
+            return Err(WorkflowCompileError::InvalidSchema(format!(
+                "workflow schema {path:?} must declare ContentRef as an object with x-rustx-content-ref: true"
+            )));
+        }
+        return Ok(());
     }
     if !WORKFLOW_SCHEMA_TYPES.contains(&kind) {
         return Err(WorkflowCompileError::InvalidSchema(format!(
@@ -1077,12 +1212,11 @@ fn validate_workflow_schema_at(
                 "workflow schema {path:?} maxLength is only valid for string schemas"
             )));
         }
-        if !max_length
-            .as_u64()
-            .is_some_and(|max| (1..=MAX_VALUE_BYTES as u64).contains(&max))
-        {
+        // JSON Schema counts Unicode code points. Serialized value bytes are
+        // charged independently for finite values below and at execution.
+        if !max_length.is_u64() {
             return Err(WorkflowCompileError::InvalidSchema(format!(
-                "workflow schema {path:?} maxLength must be an integer from 1 to {MAX_VALUE_BYTES}"
+                "workflow schema {path:?} maxLength must be a non-negative integer"
             ))
             .at("maxLength"));
         }
@@ -1092,7 +1226,7 @@ fn validate_workflow_schema_at(
         constraint.remove("default");
         let valid = jsonschema::Validator::new(&Value::Object(constraint))
             .is_ok_and(|validator| validator.is_valid(default));
-        if !valid {
+        if !valid || super::content::visit(schema, default, &mut |_| {}).is_err() {
             return Err(WorkflowCompileError::InvalidSchema(format!(
                 "workflow schema {path:?} default does not satisfy its own schema"
             ))
@@ -1255,12 +1389,6 @@ fn validate_agent(
         );
     }
     validate_agent_output(output, routes, node)?;
-    if routes.len() > MAX_AGENT_ROUTES {
-        return Err(WorkflowCompileError::InvalidBranch(format!(
-            "Agent {node:?} has at most {MAX_AGENT_ROUTES} routes"
-        ))
-        .at("routes"));
-    }
     let mut ids = BTreeSet::new();
     for (index, route) in routes.iter().enumerate() {
         if !valid_local_key(&route.id) || is_reserved_port(&route.id) || !ids.insert(&route.id) {
@@ -1280,12 +1408,7 @@ fn validate_agent(
     }
     if let WorkflowValueErrorStrategy::DefaultValue { value } = on_error {
         let schema = agent_value_schema(output, routes);
-        if !jsonschema::Validator::new(&schema).is_ok_and(|validator| validator.is_valid(value)) {
-            return Err(WorkflowCompileError::InvalidField(format!(
-                "Agent {node:?} default value must satisfy the node's own value contract"
-            ))
-            .at("on_error.value"));
-        }
+        validate_default(&schema, value, &format!("Agent {node:?}"))?;
     }
     Ok(())
 }
@@ -1447,18 +1570,11 @@ pub(super) fn validate_prompt(
     what: &str,
     at: &str,
 ) -> Result<bool, WorkflowCompileError> {
-    if parts.len() > MAX_MODEL_MESSAGE_PARTS {
-        return Err(WorkflowCompileError::InvalidField(format!(
-            "{what} exceeds {MAX_MODEL_MESSAGE_PARTS} parts"
-        ))
-        .at(at));
-    }
-    let mut text = 0usize;
     for (position, part) in parts.iter().enumerate() {
         match part {
             WorkflowValue::Literal {
-                value: Value::String(fixed),
-            } => text += fixed.len(),
+                value: Value::String(_),
+            } => {}
             WorkflowValue::Reference { .. } => {
                 value_schema(part, available, node, 0)
                     .map_err(|e| e.at(format!("{at}.{position}")))?;
@@ -1470,12 +1586,6 @@ pub(super) fn validate_prompt(
                 .at(format!("{at}.{position}")));
             }
         }
-    }
-    if text > MAX_MODEL_MESSAGE_BYTES {
-        return Err(WorkflowCompileError::InvalidField(format!(
-            "{what} text exceeds {MAX_MODEL_MESSAGE_BYTES} bytes"
-        ))
-        .at(at));
     }
     Ok(parts.iter().all(|part| {
         matches!(part, WorkflowValue::Literal { value: Value::String(fixed) } if fixed.trim().is_empty())
@@ -1490,9 +1600,9 @@ fn validate_model(
     node: &str,
 ) -> Result<(), WorkflowCompileError> {
     validate_model_policy(model).map_err(|error| error.at("model"))?;
-    if messages.is_empty() || messages.len() > MAX_MODEL_MESSAGES {
+    if messages.is_empty() {
         return Err(WorkflowCompileError::InvalidField(format!(
-            "Model {node:?} needs a system message and at most {MAX_MODEL_MESSAGES} messages"
+            "Model {node:?} needs a system message"
         ))
         .at("messages"));
     }
@@ -1545,9 +1655,25 @@ fn validate_retry(
             || !RETRY_INTERVAL_MS.contains(&retry.interval_ms))
     {
         return Err(WorkflowCompileError::InvalidField(format!(
-            "{kind} {node:?} retries 1..={MAX_RETRIES} times, 100..=5000 ms apart"
+            "{kind} {node:?} retries 1..={MAX_RETRIES} times, 100..=60000 ms apart"
         ))
         .at("retry"));
+    }
+    Ok(())
+}
+
+// A configured fallback is a possible commit. Reject an unusable one before
+// any attempt can create an external effect.
+fn validate_default(schema: &Value, value: &Value, node: &str) -> Result<(), WorkflowCompileError> {
+    expressions::bounded_value_bytes(value).map_err(|error| {
+        WorkflowCompileError::InvalidField(format!("{node} default value: {error}"))
+            .at("on_error.value")
+    })?;
+    if execution::validate_commit(schema, value).is_err() {
+        return Err(WorkflowCompileError::InvalidField(format!(
+            "{node} default value must satisfy its result schema"
+        ))
+        .at("on_error.value"));
     }
     Ok(())
 }
@@ -1566,16 +1692,15 @@ fn validate_model_failure(
     else {
         return Ok(());
     };
-    if text.len() > MAX_MODEL_MESSAGE_BYTES {
-        return Err(WorkflowCompileError::InvalidField(format!(
-            "Model {node:?} default text exceeds {MAX_MODEL_MESSAGE_BYTES} bytes"
-        ))
-        .at("on_error.text"));
-    }
+    let fallback = super::defaults::model_value(text, structured_output.as_ref());
+    expressions::bounded_value_bytes(&fallback).map_err(|error| {
+        WorkflowCompileError::InvalidField(format!("Model {node:?} default value: {error}"))
+            .at("on_error")
+    })?;
     match (output, structured_output) {
         (WorkflowModelOutput::Text {}, None) => Ok(()),
         (WorkflowModelOutput::JsonSchema { schema }, Some(value))
-            if jsonschema::Validator::new(schema).is_ok_and(|validator| validator.is_valid(value)) =>
+            if execution::validate_commit(schema, value).is_ok() =>
         {
             Ok(())
         }
@@ -1845,6 +1970,9 @@ pub(super) fn schemas_compatible_with<E>(
     admit: &mut impl FnMut(&Value, &Value, SchemaProofStep) -> Result<(), E>,
 ) -> Result<bool, E> {
     admit(actual, expected, SchemaProofStep::Structure)?;
+    if super::content::declared(expected) {
+        return Ok(super::content::declared(actual));
+    }
     if let Some(values) = finite_schema_values(actual) {
         if values.is_empty() {
             return Ok(false);
@@ -1855,7 +1983,9 @@ pub(super) fn schemas_compatible_with<E>(
         };
         for value in values {
             admit(value, expected, SchemaProofStep::ValidateValue)?;
-            if !expected_validator.is_valid(value) {
+            if !expected_validator.is_valid(value)
+                || super::content::visit(expected, value, &mut |_| {}).is_err()
+            {
                 return Ok(false);
             }
         }

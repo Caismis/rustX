@@ -83,6 +83,178 @@ fn bound_bash_context(
     (context, execution)
 }
 
+fn workflow_stdout_definition(command: &str) -> WorkflowDefinition {
+    let result = selectable_builtin_tools()
+        .into_iter()
+        .find(|tool| tool.name == "bash")
+        .unwrap()
+        .result;
+    assert!(matches!(result, WorkflowToolResult::Json { .. }));
+    serde_json::from_value(json!({"description":"Read complete Bash stdout", "block":{
+        "nodes":{"start":{"type":"start"},
+            "script":{"type":"tool", "selector":{"origin":"builtin","name":"bash"},
+                "arguments":{"type":"literal", "value":{"command":command}}, "result":result},
+            "done":returns("script", &["stdout", "stderr"])},
+        "edges":[{"from":"start","to":"script"},{"from":"script","to":"done"}]
+    }}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn workflow_stdout_crosses_preview_and_value_bounds_and_survives_client_teardown() {
+    use crate::tools::output::{read_stdout, stdout::BashStdout};
+    use sha2::{Digest as _, Sha256};
+
+    for length in [0, 24 * 1024, 64 * 1024 + 1, 1024 * 1024 + 1] {
+        let plane = workflow_test_plane(1);
+        let runtime = workflow_runtime(&plane);
+        let (context, execution) = bash_context(&plane, None);
+        let store = context.native.runtime.artifacts().clone();
+        let (_, cancellation) = workflow_cancellation();
+        let command = format!("printf diagnostic >&2; printf '%{length}s' ''");
+        let output = runtime
+            .run_test_foreground(
+                Arc::new(compile_test(workflow_stdout_definition(&command)).unwrap()),
+                ToolCallId::new("workflow-stdout"),
+                context,
+                json!({}),
+                cancellation.clone(),
+            )
+            .await
+            .unwrap();
+        drop(execution);
+        assert_eq!(output["stderr"], "diagnostic");
+        let expected = vec![b' '; length];
+        let stdout: BashStdout = serde_json::from_value(output["stdout"].clone()).unwrap();
+        let bytes = match stdout {
+            BashStdout::Inline { text } => {
+                assert!(length < MAX_VALUE_BYTES);
+                text.into_bytes()
+            }
+            BashStdout::Artifact(reference) => {
+                assert!(length > MAX_VALUE_BYTES);
+                assert_eq!(reference.bytes, length as u64);
+                assert_eq!(reference.sha256, format!("{:x}", Sha256::digest(&expected)));
+                let mut actual = Vec::new();
+                read_stdout(&store, &reference, &cancellation, |page| {
+                    actual.extend_from_slice(page);
+                    Ok(())
+                })
+                .unwrap();
+                actual
+            }
+        };
+        assert_eq!(bytes, expected);
+    }
+}
+
+#[tokio::test]
+async fn workflow_read_content_consumes_native_bash_stdout_across_the_inline_boundary() {
+    for length in [17, MAX_VALUE_BYTES + 1] {
+        let plane = workflow_test_plane(1);
+        let runtime = workflow_runtime(&plane);
+        let (context, _execution) = bash_context(&plane, None);
+        let mut definition = workflow_stdout_definition(&format!("printf '%{length}s' ''"));
+        definition.block.nodes.insert(
+            "page".into(),
+            WorkflowNodeDefinition::ReadContent {
+                source: reference("script.stdout"),
+                offset: WorkflowValue::Literal {
+                    value: json!(length - 2),
+                },
+                limit: 3,
+            },
+        );
+        definition.block.nodes.insert(
+            "done".into(),
+            serde_json::from_value(returns("page", &["base64", "next_offset", "bytes", "eof"]))
+                .unwrap(),
+        );
+        definition.block.edges = serde_json::from_value(json!([
+            {"from":"start","to":"script"}, {"from":"script","to":"page"}, {"from":"page","to":"done"}
+        ])).unwrap();
+        let page = runtime
+            .run_test_foreground(
+                Arc::new(compile_test(definition).unwrap()),
+                ToolCallId::new("workflow-stdout-page"),
+                context,
+                json!({}),
+                workflow_cancellation().1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page,
+            json!({"base64":"ICA=","next_offset":length,"bytes":length,"eof":true})
+        );
+    }
+}
+
+#[tokio::test]
+async fn workflow_stdout_publication_failure_does_not_commit_a_preview() {
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let (context, _execution) = bash_context(&plane, None);
+    let (_, cancellation) = workflow_cancellation();
+    let root = context.native.runtime.artifacts().root();
+    std::fs::rename(root, plane.dir.path().join("offline-artifacts")).unwrap();
+    std::fs::write(root, b"destination unavailable").unwrap();
+    let command = format!("printf ran > marker; printf '%{}s' ''", MAX_VALUE_BYTES + 1);
+    let error = runtime
+        .run_test_foreground(
+            Arc::new(compile_test(workflow_stdout_definition(&command)).unwrap()),
+            ToolCallId::new("workflow-stdout-failure"),
+            context,
+            json!({}),
+            cancellation,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        std::fs::read(plane.dir.path().join("workspace/marker")).unwrap(),
+        b"ran"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Bash stdout delivery unavailable"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn workflow_stdout_binary_bytes_use_references() {
+    use crate::tools::output::{read_stdout, stdout::BashStdout};
+    let plane = workflow_test_plane(1);
+    let runtime = workflow_runtime(&plane);
+    let (context, _execution) = bash_context(&plane, None);
+    let store = context.native.runtime.artifacts().clone();
+    let (_, cancellation) = workflow_cancellation();
+    let command = r"printf '\377\000'; printf '%20000s' ''";
+    let output = runtime
+        .run_test_foreground(
+            Arc::new(compile_test(workflow_stdout_definition(command)).unwrap()),
+            ToolCallId::new("workflow-binary"),
+            context,
+            json!({}),
+            cancellation.clone(),
+        )
+        .await
+        .unwrap();
+    let BashStdout::Artifact(reference) = serde_json::from_value(output["stdout"].clone()).unwrap()
+    else {
+        panic!("binary stdout was decoded")
+    };
+    let mut bytes = Vec::new();
+    read_stdout(&store, &reference, &cancellation, |page| {
+        bytes.extend_from_slice(page);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(&bytes[..2], &[0xff, 0]);
+    assert_eq!(bytes[2..], vec![b' '; 20000]);
+}
+
 fn code_definition(script: &str, extra: Value) -> WorkflowDefinition {
     let mut node = json!({"type":"code","code_language":"python3","variables":{},"code":script,"outputs":{"result":"string"}});
     let Value::Object(extra) = extra else {
@@ -156,6 +328,157 @@ async fn code_context(plane: &WorkflowTestPlane) -> (NativeContext, ExecutionFix
     .await
     .expect("Client Python readiness receipt");
     (context, execution)
+}
+
+fn message_code(language: &str, script: &str) -> WorkflowDefinition {
+    let mut definition = code_definition(
+        script,
+        json!({
+            "code_language": language,
+            "variables": {"message": {"type":"reference", "path":["args", "message"]}}
+        }),
+    );
+    definition.block.input = schema(json!({"message":{"type":"string"}}), &["message"]);
+    definition
+}
+
+#[tokio::test]
+async fn both_code_runners_receive_exactly_one_mib_of_inputs_beside_large_source() {
+    use sha2::{Digest as _, Sha256};
+    let mut message = "界'\"\nRUSTX_CODE_PAYLOAD\n$(touch injected)\0".to_owned();
+    let overhead = serde_json::to_vec(&json!({"message":message}))
+        .unwrap()
+        .len();
+    message.push_str(&"a".repeat(MAX_VALUE_BYTES - overhead));
+    let expected = format!("{:x}", Sha256::digest(message.as_bytes()));
+    let input = json!({"message":message});
+    assert_eq!(serde_json::to_vec(&input).unwrap().len(), MAX_VALUE_BYTES);
+    for (language, comment, main) in [
+        (
+            "python3",
+            "#",
+            "import hashlib\ndef main(message):\n    return {'result':hashlib.sha256(message.encode()).hexdigest()}",
+        ),
+        (
+            "javascript",
+            "//",
+            "function main({message}) { return {result:require('node:crypto').createHash('sha256').update(message).digest('hex')}; }",
+        ),
+    ] {
+        let plane = workflow_test_plane(1);
+        let script = format!("{comment} {}\n{main}", "界".repeat(32 * 1024));
+        let definition = message_code(language, &script);
+        let (context, _execution) = code_context(&plane).await;
+        let (_, cancellation) = workflow_cancellation();
+        let output = workflow_runtime(&plane)
+            .run_test_foreground(
+                Arc::new(compile_test(definition).unwrap()),
+                ToolCallId::new("code-stdin"),
+                context,
+                input.clone(),
+                cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(output, json!({"result":expected}));
+        assert!(!plane.dir.path().join("workspace/injected").exists());
+    }
+}
+
+struct InspectCode(Value);
+
+impl crate::agent::PreToolPolicy for InspectCode {
+    fn evaluate<'a>(
+        &'a self,
+        view: &'a crate::agent::PreToolView<'a>,
+        _: &'a ExecutionCancellation,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<crate::agent::PreToolDecision, crate::agent::LifecycleError>,
+    > {
+        assert_eq!(view.tool_name, "bash");
+        assert_eq!(view.arguments, &self.0);
+        assert_eq!(view.audit_arguments, &self.0);
+        Box::pin(async {
+            Ok(crate::agent::PreToolDecision::Ask {
+                reason: "inspect Code".into(),
+            })
+        })
+    }
+}
+
+impl crate::runtime::interaction::TestInteractionRendezvous for InspectCode {
+    fn request_approval(
+        &self,
+        facts: crate::runtime::interaction::ApprovalFacts,
+        _: ExecutionCancellation,
+    ) -> futures_util::future::BoxFuture<'_, crate::runtime::interaction::InteractionOutcome> {
+        use crate::runtime::interaction::{
+            ApprovalDecision, InteractionOutcome, InteractionResponse,
+        };
+        assert_eq!(facts.arguments, self.0);
+        assert_eq!(facts.audit_arguments, self.0);
+        Box::pin(async {
+            InteractionOutcome::Responded {
+                response: InteractionResponse::Approval {
+                    decision: ApprovalDecision::Deny {
+                        reason: "denied Code".into(),
+                    },
+                },
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn code_review_and_prepared_digest_cover_both_source_and_frozen_inputs() {
+    let plane = workflow_test_plane(1);
+    let script = "def main(message):\n    open('unexpected', 'w').write(message)\n    return {'result':'ok'}";
+    let input = json!({"message":"review-this".repeat(7000)});
+    let review = crate::runtime::workflow::code::arguments(
+        WorkflowCodeLanguage::Python3,
+        input.clone(),
+        script,
+    );
+    assert_eq!(review["stdin"], json!({"code":script,"inputs":input}));
+    let command = review["command"].as_str().unwrap();
+    assert!(command.len() < rustx_execution_protocol::process::MAX_PROCESS_ARGV_BYTES);
+    assert!(!command.contains("review-this") && !command.contains("unexpected"));
+    let digest = crate::events::interaction::interaction_arguments_digest(&review);
+    let inspect = Arc::new(InspectCode(review));
+    let lifecycle = crate::agent::AttemptLifecycle::default()
+        .with_pre_tool_policy(inspect.clone())
+        .with_test_interaction_rendezvous(inspect);
+    let (context, _execution) = bound_bash_context(&plane, lifecycle, ToolEnvironment::new());
+    let (_, cancellation) = workflow_cancellation();
+    let error = workflow_runtime(&plane)
+        .run_test_foreground(
+            Arc::new(compile_test(message_code("python3", script)).unwrap()),
+            ToolCallId::new("review-code"),
+            context,
+            input,
+            cancellation,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.execution_status(),
+        ToolExecutionStatus::Denied { .. }
+    ));
+    let events = plane.store.read_events(None, 256).unwrap().events;
+    assert!(events.iter().any(
+        |event| matches!(&event.event, RuntimeEvent::NativeToolInvocation {
+        fact: NativeInvocationFact::Prepared { arguments_digest, .. }, ..
+    } if arguments_digest == &digest)
+    ));
+    assert!(!events.iter().any(|event| matches!(
+        &event.event,
+        RuntimeEvent::NativeToolInvocation {
+            fact: NativeInvocationFact::Started,
+            ..
+        }
+    )));
+    assert!(!plane.dir.path().join("workspace/unexpected").exists());
 }
 
 #[tokio::test]
@@ -313,11 +636,11 @@ async fn code_results_over_the_workflow_bound_are_explicitly_rejected() {
     for (language, script) in [
         (
             "python3",
-            "def main():\n    return {'result':'x' * 65536}\n",
+            format!("def main():\n    return {{'result':'x' * {MAX_VALUE_BYTES}}}\n"),
         ),
         (
             "javascript",
-            "function main() { return {result:'x'.repeat(65536)}; }",
+            format!("function main() {{ return {{result:'x'.repeat({MAX_VALUE_BYTES})}}; }}"),
         ),
     ] {
         let plane = workflow_test_plane(1);
@@ -327,7 +650,7 @@ async fn code_results_over_the_workflow_bound_are_explicitly_rejected() {
         let error = runtime
             .run_test_foreground(
                 Arc::new(
-                    compile_test(code_definition(script, json!({"code_language":language})))
+                    compile_test(code_definition(&script, json!({"code_language":language})))
                         .unwrap(),
                 ),
                 ToolCallId::new("oversized-code-result"),

@@ -15,6 +15,156 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
+fn managed_jpeg_is_projected_to_a_single_frozen_png_for_every_adapter() {
+    use crate::message::{
+        content::ImageReference,
+        types::{MessageBlock, UserContentBlock},
+    };
+    use crate::model::{ModelInputMessage, ModelProtocol, catalog::Modality};
+    use rustx_identity::ArtifactId;
+
+    let mut source = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut source)
+        .encode(
+            &[30, 60, 90, 120, 150, 180],
+            2,
+            1,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    let id = ArtifactId::new("photo");
+    for protocol in [
+        ModelProtocol::AnthropicMessages,
+        ModelProtocol::OpenAiChatCompletions,
+        ModelProtocol::OpenAiResponses,
+    ] {
+        let mut request = crate::scripted_suites::common::simple_request(protocol, "test", "input");
+        request
+            .invocation
+            .capabilities
+            .input_modalities
+            .insert(Modality::Image);
+        let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0]
+        else {
+            panic!("fixture starts with user input");
+        };
+        let block = UserContentBlock::Image(ImageReference {
+            artifact_id: id.clone(),
+            alt: None,
+        });
+        user.content.extend([block.clone(), block]);
+        let mut reads = 0;
+        let mut messages = request.messages.to_vec();
+        request.images = resolve_and_project(
+            &mut messages,
+            request.invocation.capabilities.request_image_budget(),
+            |key| {
+                assert_eq!(key, &id);
+                reads += 1;
+                Ok(source.clone())
+            },
+        )
+        .unwrap();
+        request.messages = messages.into();
+        assert_eq!(reads, 1);
+        let frozen = request.images[&id].clone();
+        assert_eq!(
+            measure_png(&frozen).unwrap(),
+            ImageMeasurement {
+                width: 2,
+                height: 1
+            }
+        );
+        let prepared =
+            crate::model::adapter::validation::prepare_request(request, protocol).unwrap();
+        assert!(prepared.input().images[&id].shares_owner(&frozen));
+    }
+}
+
+#[test]
+fn image_occurrences_pay_each_route_dimension_and_only_selected_bindings_survive() {
+    use crate::message::{
+        content::ImageReference,
+        types::{MessageBlock, UserContentBlock},
+    };
+    use crate::model::{ModelInputMessage, ModelProtocol};
+    use rustx_identity::ArtifactId;
+    let mut request = crate::scripted_suites::common::simple_request(
+        ModelProtocol::OpenAiResponses,
+        "test",
+        "input",
+    );
+    let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0] else {
+        panic!("user input")
+    };
+    let block = |name| {
+        UserContentBlock::Image(ImageReference {
+            artifact_id: ArtifactId::new(name),
+            alt: None,
+        })
+    };
+    user.content
+        .extend([block("old"), block("new"), block("new")]);
+    let bytes = png(17, 19);
+    let encoded = bytes.len().div_ceil(3) * 4;
+    let pixels = 17 * 19;
+    let tokens = measure_png(&bytes).unwrap().input_tokens();
+    let exact = ImageRequestBudget {
+        max_images: 3,
+        max_base64_bytes: 3 * encoded,
+        max_pixels: 3 * pixels,
+        max_tokens: 3 * tokens,
+    };
+    let canonical = request.messages.to_vec();
+    let mut full = canonical.clone();
+    let all = resolve_and_project(&mut full, exact, |_| Ok(bytes.clone())).unwrap();
+    assert_eq!(full, canonical);
+    assert_eq!(all.len(), 2);
+    exact.validate(&full, &all).unwrap();
+    for (budget, reason) in [
+        (
+            ImageRequestBudget {
+                max_images: 2,
+                ..exact
+            },
+            "image count budget",
+        ),
+        (
+            ImageRequestBudget {
+                max_base64_bytes: 3 * encoded - 1,
+                ..exact
+            },
+            "image base64 byte budget",
+        ),
+        (
+            ImageRequestBudget {
+                max_pixels: 3 * pixels - 1,
+                ..exact
+            },
+            "image pixel budget",
+        ),
+        (
+            ImageRequestBudget {
+                max_tokens: 3 * tokens - 1,
+                ..exact
+            },
+            "image token budget",
+        ),
+    ] {
+        assert!(budget.validate(&full, &all).unwrap_err().contains(reason));
+        let mut input = canonical.clone();
+        let selected = resolve_and_project(&mut input, budget, |_| Ok(bytes.clone())).unwrap();
+        assert_eq!(image_count(&input), 2);
+        assert_eq!(selected.len(), 1);
+        assert!(selected.contains_key(&ArtifactId::new("new")));
+        let rendered = serde_json::to_string(&input).unwrap();
+        assert!(rendered.contains("Image artifact old") && rendered.contains(reason));
+        budget.validate(&input, &selected).unwrap();
+        assert!(budget.validate(&input, &all).is_err());
+    }
+}
+
+#[test]
 fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlation() {
     use crate::message::{content::ImageReference, types::*};
     use crate::tools::types::*;
@@ -79,12 +229,11 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             .unwrap()
             .contains(id.as_str())
     );
-    let resolved = resolve(&messages, |id| {
+    let resolved = resolve_and_project(&mut messages, ImageRequestBudget::default(), |id| {
         store.read_bounded(id).map_err(|error| error.to_string())
     })
     .unwrap();
     assert_eq!(resolved[&id].as_bytes(), bytes);
-    project(&mut messages, true);
     let [crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(kept))] =
         messages.as_slice()
     else {

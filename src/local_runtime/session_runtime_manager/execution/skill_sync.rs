@@ -117,7 +117,7 @@ struct FlightState {
     pair: Option<FlightPair>,
     transfer_remaining: u64,
     #[cfg(test)]
-    after_transfer: Option<Box<dyn FnOnce() + Send>>,
+    after_transfer: Option<(u64, Box<dyn FnOnce() + Send>)>,
     #[cfg(test)]
     on_chunk: Option<super::SkillChunkHook>,
     #[cfg(test)]
@@ -224,6 +224,16 @@ impl SyncFlight {
             .lock()
             .expect("User Skill flight state")
             .sync_unresolved = false;
+    }
+
+    // Reserve enough room to finish any legal package. Only a package
+    // boundary may roll a batch. The flight, deadline and leases stay live.
+    fn reserve_package(&self, total: &mut u64) {
+        let mut state = self.state.lock().expect("User Skill flight state");
+        if MAX_SYNC_BYTES - *total < MAX_SKILL_BYTES || state.transfer_remaining < MAX_SKILL_BYTES {
+            *total = 0;
+            state.transfer_remaining = MAX_SYNC_BYTES;
+        }
     }
 
     fn transfer_remaining(&self) -> u64 {
@@ -982,16 +992,16 @@ impl LocalExecutionEndpoint {
     #[cfg(test)]
     pub(crate) fn after_user_skill_transfer(
         &self,
-        limit: u64,
+        expected_bytes: u64,
         hook: impl FnOnce() + Send + 'static,
     ) {
-        assert!(limit <= MAX_SYNC_BYTES);
+        assert!(expected_bytes <= MAX_SYNC_BYTES);
         let was_empty = self
             .test_hooks
             .lock()
             .unwrap()
             .after_user_skill_transfer
-            .replace((limit, Box::new(hook)))
+            .replace((expected_bytes, Box::new(hook)))
             .is_none();
         assert!(was_empty);
     }
@@ -1290,7 +1300,7 @@ impl LocalExecutionEndpoint {
                     state.on_transfer_ack = hooks.on_user_skill_transfer_ack.clone();
                 }
                 #[cfg(test)]
-                if let Some((limit, hook)) = endpoint
+                if let Some((expected_bytes, hook)) = endpoint
                     .test_hooks
                     .lock()
                     .unwrap()
@@ -1298,8 +1308,7 @@ impl LocalExecutionEndpoint {
                     .take()
                 {
                     let mut state = flight.state.lock().unwrap();
-                    state.transfer_remaining = limit;
-                    state.after_transfer = Some(hook);
+                    state.after_transfer = Some((expected_bytes, hook));
                 }
                 with_marker_refresh(&flight.signal, deadline, || {
                     endpoint.sync_user_skills_owned(&home, &flight.signal, deadline, flight)
@@ -1765,6 +1774,7 @@ fn sync_locked(
                         deadline.min(wire_deadline()),
                     )? {
                         Reply::Retained { package, bytes, .. } if package == path => {
+                            flight.reserve_package(&mut total);
                             charge_retained(&mut total, bytes.get())?;
                             cached = Some(path);
                         }
@@ -1801,6 +1811,7 @@ fn sync_locked(
                 Ok(Reply::Retained { package, bytes, .. })
                     if package == cache_path(authority, &version) =>
                 {
+                    flight.reserve_package(&mut total);
                     charge_retained(&mut total, bytes.get())?;
                     marker.verify(&source, &source_name)?;
                     if host_marker
@@ -1840,6 +1851,7 @@ fn sync_locked(
                 Reply::VersionExists => continue,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
+            flight.reserve_package(&mut total);
             let mut budget = CopyBudget {
                 bytes: 0,
                 entries: 0,
@@ -1871,8 +1883,12 @@ fn sync_locked(
             budget.flush(connection)?;
             #[cfg(test)]
             {
-                let hook = flight.state.lock().unwrap().after_transfer.take();
-                if let Some(hook) = hook {
+                let mut state = flight.state.lock().unwrap();
+                if let Some((expected, hook)) = state.after_transfer.take() {
+                    assert_eq!(MAX_SYNC_BYTES - state.transfer_remaining, expected);
+                    // Model a package that consumed the last bytes of its batch.
+                    state.transfer_remaining = 0;
+                    drop(state);
                     hook();
                 }
             }
@@ -1997,7 +2013,7 @@ fn charge_retained(total: &mut u64, bytes: u64) -> io::Result<()> {
     if bytes > MAX_SKILL_BYTES || bytes > MAX_SYNC_BYTES.saturating_sub(*total) {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
-            "User Skills exceed the sync cap; exclude a package with .ignore",
+            "retained Skill exceeds its package or transfer batch budget",
         ));
     }
     *total += bytes;
@@ -2229,7 +2245,7 @@ impl<'a> CopyBudget<'a> {
             ))
         } else if length > MAX_SYNC_BYTES.saturating_sub(*self.total) {
             Some(format!(
-                "exceeds the active per-bind payload limit of {MAX_SYNC_BYTES} bytes"
+                "exceeds the active batch payload limit of {MAX_SYNC_BYTES} bytes"
             ))
         } else if length
             > self
@@ -2238,7 +2254,7 @@ impl<'a> CopyBudget<'a> {
                 .saturating_sub(self.batch.bytes)
         {
             Some(format!(
-                "exceeds the active per-bind transfer limit of {MAX_SYNC_BYTES} bytes, including retries"
+                "exceeds the active batch transfer limit of {MAX_SYNC_BYTES} bytes, including retries"
             ))
         } else {
             None
@@ -2928,11 +2944,7 @@ mod tests {
         };
         let transfer_error = budget.charge_file(4).unwrap_err();
         assert_eq!(transfer_error.kind(), io::ErrorKind::FileTooLarge);
-        assert!(
-            transfer_error
-                .to_string()
-                .contains("per-bind transfer limit")
-        );
+        assert!(transfer_error.to_string().contains("batch transfer limit"));
         assert!(SkillColdCopyLimit::in_error(&transfer_error).is_some());
         assert_eq!(budget.bytes, 7);
         assert_eq!(*budget.total, 7);
@@ -2957,7 +2969,7 @@ mod tests {
         *budget.total = MAX_SYNC_BYTES;
         let bind_error = budget.charge_file(1).unwrap_err();
         assert!(bind_error.to_string().contains(&MAX_SYNC_BYTES.to_string()));
-        assert!(bind_error.to_string().contains("per-bind payload limit"));
+        assert!(bind_error.to_string().contains("batch payload limit"));
         assert!(SkillColdCopyLimit::in_error(&bind_error).is_some());
     }
 
@@ -3763,10 +3775,21 @@ mod tests {
     }
 
     #[test]
-    fn retained_and_new_bytes_share_the_total_cap() {
+    fn package_boundaries_roll_full_transfer_batches_without_resetting_the_flight() {
+        let signal = crate::runtime::CancellationSignal::new();
+        let flight = SyncFlight::new(signal, wire_deadline());
         let mut total = 0;
-        charge_retained(&mut total, MAX_SKILL_BYTES).unwrap();
-        charge_retained(&mut total, MAX_SKILL_BYTES).unwrap();
-        assert!(charge_retained(&mut total, 1).is_err());
+        for _ in 0..2 {
+            flight.reserve_package(&mut total);
+            charge_retained(&mut total, MAX_SKILL_BYTES).unwrap();
+            flight.transferred(MAX_SKILL_BYTES);
+        }
+        assert_eq!(total, MAX_SYNC_BYTES);
+        assert_eq!(flight.transfer_remaining(), 0);
+        flight.reserve_package(&mut total);
+        assert_eq!(flight.transfer_remaining(), MAX_SYNC_BYTES);
+        charge_retained(&mut total, 1).unwrap();
+        assert_eq!(total, 1);
+        assert!(charge_retained(&mut total, MAX_SKILL_BYTES + 1).is_err());
     }
 }

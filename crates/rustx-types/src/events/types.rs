@@ -817,6 +817,8 @@ pub enum RuntimeEvent {
         child_agent_id: AgentId,
         /// The pending/canonical `MessageId` of the terminal publication.
         message_id: MessageId,
+        /// Exact child source and any parent-owned full report, keyed by this activation.
+        report: Option<crate::runtime::subagent::ChildReport>,
         /// The terminal state represented by the publication.
         state: SubagentTerminalState,
         /// Direct child and nested ownership physically settled before publication.

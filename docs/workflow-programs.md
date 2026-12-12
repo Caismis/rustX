@@ -39,20 +39,18 @@ multiple distinct targets. Identical `(from, port, to)` connections are rejected
 
 ## Direct Model nodes (Issue #496)
 
-A `model` node performs one logical, tool-free Auxiliary Call. Its prompt is
-`messages`, at most 32: the first has `role: system` and is the system prompt;
-every later one has `role: user` or `role: assistant`, and at least one is a
-user message. A message's `content` is a list of parts rendered in order:
-string literals are fixed text (at most 32 KiB per message) and `reference`
-parts insert a value, a string as itself and anything else as its JSON text.
-A message holds at most 64 parts, and every non-system message must contain
-something besides whitespace. References are the ordinary explicit
-`WorkflowValue` references, checked against the node's scope like any other;
-there is no template string syntax. No filesystem reads, child Conversation,
-Agent Loop or parent canonical Assistant message is introduced.
-All rendered Model messages share a 256 KiB UTF-8 budget, checked before each
-append and before the retry prompt can be cloned. Prepared-request validation
-still counts JSON encoding and any schema fallback added afterwards.
+A `model` node performs one logical, tool-free Auxiliary Call. The first
+message has role `system`. Subsequent messages have role `user` or
+`assistant`, with at least one user message. Each non-system message must
+contain non-whitespace text. String literals and scoped references render
+in order. References insert strings directly and other values as JSON.
+Message and part counts have no separate admission limit.
+
+The native run policy bounds combined rendered UTF-8 text before each
+append and before retry cloning. The default is 1 MiB. The frozen invocation
+sets the input token allowance after output reservation and margin. The
+adapter checks the translated request against the 64 MiB Auxiliary transport
+budget, including escaping and schema fallback, before durable admission.
 
 ```yaml
 summarize:
@@ -86,7 +84,7 @@ A Model node's value is one object, as Dify's LLM node outputs:
   the parsed, locally validated object, and `text` is its JSON text. The
   declared schema is this field's downstream reference type. It must satisfy
   both the closed Workflow schema vocabulary and the bounded Auxiliary
-  response-schema profile (16 KiB, depth eight, closed object properties and
+  response-schema profile (64 KiB, depth 32, closed object properties and
   required fields).
 
 `output: {type: text}` declares no structured output. Reference the parts you
@@ -150,10 +148,9 @@ commit-availability notification, independently of capacity releases. Neither
 wait reserves a permit or consumes another node visit or Model Call budget.
 Cancellation and admission-owner closure end either wait. The Executor's
 nonblocking Busy contract and Compaction allowance
-are unchanged. The compiler computes worst-case expanded Model demand and
-rejects more than 256 Calls independently of Agent and step bounds. Each
-committed value remains at most 64 KiB, and aggregate retained values remain
-at most 4 MiB; satisfying the Call bound does not waive retention checks.
+are unchanged. The compiler estimates expanded Model demand. The run admits
+calls against the frozen policy, with a default of 256. Each inline value
+can occupy up to 1 MiB of compact JSON and live reservations share 4 MiB.
 
 Cancellation before Auxiliary admission prevents dispatch. Once admitted,
 the existing owner receives cancellation and the Workflow awaits physical
@@ -450,13 +447,13 @@ join after mutually exclusive paths cannot read an optional producer. A
 reference also requires every traversed object field to be required.
 
 Schema `description` is a bounded **annotation**, accepted at every supported
-schema position (root, properties and items), with at most 4096 UTF-8 bytes per
-annotation. Descriptions are preserved in native reads, serialization, declared
+schema position (root, properties and items). Each description counts toward the
+containing document budget. Descriptions are preserved in native reads, serialization, declared
 and derived outputs, Workflow Tool schemas and provider adapter requests. They
 are included in program identity and aggregate schema/prompt/resource budgets,
 but do not change structural compatibility. Model JSON output also retains the
-existing strict Auxiliary schema profile, 16 KiB aggregate schema bound and depth
-8; the shared annotation ceiling does not weaken that profile. Unknown keywords,
+strict Auxiliary schema profile with a 64 KiB aggregate schema budget and depth
+32. Descriptions count toward the encoded schema budget. Unknown keywords,
 assertions outside the closed vocabulary and coercion remain rejected.
 
 A property's `default` must satisfy that property's own schema and is bounded
@@ -497,21 +494,21 @@ format_answer:
   template: 'Answer: {{ answer | trim }}'
 ```
 
-The result is `{output: <string>}`. Up to 32 inputs have unique ASCII identifier
-names. As in Dify's Jinja2 sandbox, unbound names and missing object keys print
+The result is `{output: <string>}`. Input names must be unique ASCII identifiers.
+As in Dify's Jinja2 sandbox, unbound names and missing object keys print
 empty; `default` and `is defined` can handle them. Invalid syntax, operations
 on an undefined value and unresolved native reference bindings still fail.
 Text is not HTML-escaped. Python-style string/dictionary methods use
 MiniJinja's maintained `pycompat` extension, and `range` allows at most 100,000
 entries. There is no file loader or access to Python/host objects. Template
-source, resolved input context and rendered text each have a 64 KiB budget.
+source has a 64 KiB budget. Resolved input context and rendered text each have a 1 MiB value budget.
 Rendering also has a 50,000-operation fuel budget and recursion limit 32.
-The final output object must fit the ordinary 64 KiB node-value limit.
+The final output object must fit the ordinary 1 MiB node-value limit.
 
 Admission parses Jinja syntax without evaluating or constant-folding source.
 Compilation and rendering run in the native `workflow-renderer` helper beside
 `rustx` (built and installed with the other binaries by `cargo build --bins`
-or `cargo install --path .`). Its private input files each fit 64 KiB and
+or `cargo install --path .`). Its private source and context files obey their respective budgets and
 remain owned until the existing process supervisor drains and reaps the
 worker. The worker has a 128 MiB live requested-heap limit, a one-second CPU
 limit and a two-second wall deadline; Linux additionally caps its address
@@ -560,19 +557,22 @@ native exact-order comparison rather than being rounded to binary64.
 
 Serials are positive 1-based integers, applied to the filtered list before
 sorting; an out-of-range serial fails. An originally empty input returns an
-empty list directly. Limits are 1–20, initially 10, with a slider and numeric
-input. Stable ascending/descending sorting keeps source order on ties.
+empty list directly. Stable ascending/descending sorting keeps source order
+on ties. After sorting, an omitted `limit` keeps all results. An explicit
+unsigned 32-bit count takes up to that many items, so zero returns an empty
+list. The editor starts at 10 when the limit is switched on.
 
 Outputs are `result` (the resulting typed array), `first_record` and
 `last_record`. Empty lists explicitly produce null for both endpoint records;
 their schemas are nullable. The complete output, including first/last copies,
-must fit 64 KiB. JSON object arrays retain rustX's required-field selectors;
-Dify-specific File/transfer metadata is not represented as fabricated JSON
-file controls.
+must fit the serialized node-value byte budget. JSON object arrays retain
+rustX's required-field selectors. The editor omits Dify-specific File and
+transfer metadata controls.
 
 ### Question Classifier (`classifier`)
 
-Select a string or numeric input variable. Each class has a stable `id`, a
+Select a string or numeric input variable and define at least one class.
+Each class has a unique, stable `id`, a
 human-readable `label`, and `description` parts (text literals or variable
 references). The optional `instruction` is the same typed parts array. Renaming
 or reordering labels keeps the exit IDs and connections intact. Native scope
@@ -622,8 +622,9 @@ merge:
 ```
 
 The grouped result is `{answer: {output: <selected value>}}`, with selectors
-such as `[merge, answer, output]`. Groups and sources each have a 1–32 active
-limit. The panel provides group naming, automatic type badges, same-type
+such as `[merge, answer, output]`. Define at least one group. Group names must
+be unique, and each active group needs at least one source. The panel provides
+group naming, automatic type badges, same-type
 source selection, empty-state guidance and an output disclosure. Disabling
 groups uses the first group's sources and retains the other configurations
 for reenabling, as Dify does. Inactive sources do not create execution reads,
@@ -675,8 +676,7 @@ JavaScript uses its ordinary Number semantics. Return an object from `main`;
 the runner serializes it automatically. Normal `print`, `console.log` and
 stdout writes are recorded as native stderr logs and do not pollute the result.
 All declared outputs are required and undeclared extra fields are rejected.
-Each Code invocation receives a separate complete stdout capture bounded to
-64 KiB. The runtime parses its original bytes only after EOF and native
+Each Code invocation receives a separate complete stdout capture. The compact JSON result must fit the 1 MiB value budget. The runtime parses its original bytes only after EOF and native
 settlement, independently of Bash's 16 KiB model-facing previews and combined
 stdout/stderr spill. Overflow is an explicit output error, never a truncated
 JSON return. Valid large returns therefore do not trigger retries merely
@@ -687,8 +687,22 @@ calling Session's workspace. It does not install interpreters or load shell
 startup files. As Workflow Bash, it inherits the launched host environment.
 `python` and `python3` use the Workspace `.venv` when that environment is
 ready, and a guard that exits 127 when it is not. `node` remains a host
-`PATH` lookup. Workspace Python imports use that default environment. Source and typed inputs arrive as
-quoted JSON stdin data, never shell interpolation or command-line arguments.
+`PATH` lookup. Workspace Python imports use that default environment.
+
+Only the fixed interpreter and runner appear in the shell command. The compact
+JSON object of named inputs may use the full 1 MiB value budget. Source counts
+toward the Workflow definition limit independently. Permission checks, approval
+and the invocation audit digest cover the runner and the complete frozen
+`stdin` object containing `code` and `inputs`. An automatic reviewer that cannot
+inspect the complete request within its budget cannot grant approval based on
+the runner alone.
+
+The Execution Client stages pages of up to 64 KiB and verifies their combined
+length and SHA-256 against the registered operation before START. It delivers
+those bytes once over anonymous stdin, then closes the stream. No workspace
+file holds the payload. Ordinary Bash retains its 64 KiB command limit and
+accepts no model-supplied `stdin` argument.
+
 Native approval, physical settlement, deadline, cancellation and Scheduled
 effects retain their existing owners. A failed process or invalid return
 follows `retry` and `on_error` (`stop`, `default_value` or `fail_branch`). Every
@@ -732,7 +746,8 @@ partial local value.
 Branch evaluates `cases` in order: the first matching condition selects that
 case's exit; otherwise it selects `false` (ELSE). Every case and ELSE requires
 at least one outgoing edge. Case IDs are stable local keys, independent of their
-IF/ELIF position; they must be unique and cannot be `false`, `next` or `fail`. A Branch has 1–32 cases. Each condition is explicitly tagged:
+IF/ELIF position. They must be unique and cannot be `false`, `next` or `fail`.
+A Branch requires at least one case. Each condition is explicitly tagged:
 
 ```yaml
 type: branch
@@ -778,9 +793,19 @@ coercions are unsupported.
 Every schema declares one string `type`: object, array, string, boolean,
 null, integer, or number. The closed recursive keyword vocabulary is
 `type`, `properties`, `required`, boolean `additionalProperties`, one-schema
-`items`, `enum`, `const`, string `maxLength` (1 to 65536), and the annotations
-`description` and `default`. A consumer's `maxLength` is proven only by a
-producer with an equal or smaller `maxLength` (or a finite value that fits). Numeric `const`/`enum` refinements are rejected:
+`items`, `enum`, `const`, string `maxLength`, and the annotations
+`description` and `default`. `maxLength` is a non-negative integer counting
+Unicode code points. For example, `😀` counts as one and `e` followed by a
+combining acute accent counts as two. Zero allows only the empty string.
+Omitting the keyword leaves length unconstrained by the schema. Browser edits
+require exactly representable safe integers. Defaults and runtime values must
+still fit the independent serialized UTF-8 byte budget, including JSON quoting
+and escapes. A consumer's `maxLength` requires a producer with an equal or
+smaller `maxLength` or a finite value that fits. Model structured outputs also
+require the provider-facing response schema subset, which rejects unsupported
+keywords such as `maxLength` explicitly.
+
+Numeric `const`/`enum` refinements are rejected:
 the current runtime validator's numeric-const approximation is unsuitable
 for a sound finite-value static proof. Numeric values in ordinary typed
 fields remain supported.
@@ -885,22 +910,37 @@ root block terminal, WorkflowRun terminal. Terminal outcomes are unique.
 
 ## Aggregate budgets and retirement
 
+Branch cases, Agent routes, Classifier classes, Assigner writes, Aggregate
+groups and sources, and Template inputs have no independent count limits.
+They share the document and execution budgets below. The compiler also checks
+that it can prove which paths make each referenced value available. Exceeding
+the activation proof budget produces a capacity error.
+
 | Bound | Limit | Admission/commit owner |
 | --- | --- | --- |
 | Complete YAML file / expanded file document / executable definition | 16 MiB each, inclusive | Independent native byte dimensions; 64 KiB document chunks preserve the 1 MiB control-record bound |
-| Static nodes, including every nested graph | 256 | One compiler counter shared by all blocks |
-| Nested body depth | 8, root depth zero | Recursive compiler admission |
-| Loop `loop_count` | 1–100 rounds (Dify's `LOOP_NODE_MAX_COUNT`) | Trusted compiler ceiling |
-| Iteration `parallel_nums` | 1–10 rounds at once (Dify's `MAX_PARALLEL_LIMIT`) | Trusted compiler ceiling |
+| Static nodes across all nested graphs | Default 256 | Shared compile policy |
+| Decision diagram nodes per activation proof operation | Default 65,536 | Shared compile policy |
+| Nested body depth | Default 8, root depth zero | Recursive compiler admission |
+| Loop `loop_count` | Positive u32 | Run charges each admission against remaining steps |
+| Iteration `parallel_nums` | Positive u32 | Shared run concurrency, default 10 |
 | Reference path | 32 components, 64 bytes each | Expression static validation |
 | Native conversation/attempt identity components | 256 bytes each | Run admission; static paths have at most 16 bounded keys |
 | Expression/predicate serialized size | 64 KiB each | Compiler; aggregate program bytes still apply |
 | Expression/schema/value depth | 32 | Compiler; runtime value commit |
-| One constructed/retained value | 64 KiB | Construction before commit and local reservation |
-| Admitted steps (nodes plus iteration admissions) | Program's expanded bound, at most 4096 | One WorkflowRun counter at both frontiers |
-| Admitted Agent executions | At most 256 | Same run-owned reservation, before native preparation |
-| Retained Workflow inputs, locals and exports | 4 MiB | Compiler proves whole-program reservation; run charges actual bytes before local commit |
+| One constructed/retained inline value | 1 MiB | Construction before commit and local reservation |
+| Admitted steps (nodes plus iteration admissions) | Default 4096 | Shared run counter at both frontiers |
+| Admitted Agent executions | Default 256 | Shared run reservation before native preparation |
+| Retained Workflow inputs, locals and exports | 4 MiB | Reserve before construction and release after last use |
 | Native/node failure diagnostic text | 1 KiB per diagnostic | Clamp before retention/aggregation; preserve every failed node ID |
+
+### Reading large reports
+
+Declare a report field with `{"type":"object","x-rustx-content-ref":true}`. The value is either `{"type":"inline","text":"..."}` or an artifact object with `type` set to `artifact`, an `artifact_id`, raw byte count `bytes` and lowercase hex `sha256`. Bash stdout uses this representation. Ordinary objects retain their JSON meaning.
+
+A `read_content` node takes the declared source or a tagged literal, a zero-based byte offset and a limit of 1 through 65,536 bytes. Append each decoded `base64` page in order, passing `next_offset` until `eof`. Decode text after reassembly because a page can split a UTF-8 scalar. The reader checks conversation ownership and verifies the underlying bytes against the declared size and digest. Manual and scheduled runs use the same value budget.
+
+### Run accounting
 
 Downstream admission evaluates dependencies, then observes cancellation and
 checks/commits node and Agent counts in one synchronous run-budget critical
@@ -917,16 +957,11 @@ them. The joined object is validated/reserved before insertion into parent
 locals. Conservative overlap during export/join transfer is counted too.
 Rejected byte reservations change no counters or local values.
 
-Data admission is independent of sibling completion timing. Before execution,
-the compiler sums conservative maximum sizes for every block input, producing
-node local, and Return export across the entire nested program. Closed
-objects, booleans, nulls and supported finite schemas give tighter bounds;
-otherwise a value reserves the full 64 KiB maximum. Mutually exclusive paths
-are conservatively counted together. A program exceeding 4 MiB is rejected
-before any work starts, even if a particular input might have fit. The run
-owns that frozen reservation; actual retained bytes cannot exceed it. Private
-retirement releases actual bytes without redistributing admission authority
-between siblings. This avoids completion-order-dependent budget failures.
+The runtime tracks consumers of each local. A completed or skipped reader
+releases its claim. The last reader releases the local's reservation. Pending
+producers reserve construction space before their effects can start. Parallel
+rounds share the same budget, so the runtime can admit fewer simultaneous
+rounds than the authored parallelism requests.
 
 Failure text is separate from business JSON. The 256-node aggregate bound,
 64-byte keys, bounded instance paths, and 1 KiB diagnostic clamp also bound
@@ -954,8 +989,8 @@ schema}` requires the sole native `workflow_output` protocol with that root
 object schema, and the committed object is the node's value, its fields read
 as `[agent, field]`.
 
-As Dify's Agent output routes, an Agent may declare up to 32 `routes`, each an
-`id` (a local key that cannot name a reserved port) and a non-empty
+An Agent may declare `routes`. Each route has a unique `id` (a local key
+that cannot name a reserved port) and a non-empty
 `description` of when to choose it. Routes replace the `next` exit: every route
 needs a successor. The child's terminal schema gains a required `switch` whose
 enum is the route IDs and whose description lists them, so a text Agent with
@@ -1056,8 +1091,10 @@ and writes that Loop's variables (`variable: [loop, label]`) with Dify's write
 modes: `overwrite` and `set` assign (from a variable or a constant), `clear`
 leaves the type's empty value, `append`/`extend`/`remove_first`/`remove_last`
 change arrays, and `increment`/`decrement`/`multiply`/`divide` change numbers.
-The compiler checks each mode against the variable's type and its operand. Later
-nodes in the round read the written value. Two Assigners that can run in the
+An Assigner requires at least one write. The compiler checks each mode against
+the variable's type and its operand. Writes run in order, so each sees earlier
+writes in the same node. Later nodes see the changes only after the whole
+Assigner succeeds. Two Assigners that can run in the
 same round may write one variable only when an authored edge orders them.
 An unordered node also cannot read a variable another node writes, including
 reads in inherited nested bodies, predicates and prompts. Reading a whole Loop

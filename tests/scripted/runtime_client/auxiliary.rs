@@ -28,7 +28,7 @@ async fn result(
 ) -> AuxiliaryResult {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            if let Some(copy) = attachment.auxiliary_result(call).unwrap() {
+            if let Some(copy) = attachment.auxiliary_result(call, 0).unwrap() {
                 return copy.result().unwrap().clone();
             }
             tokio::task::yield_now().await;
@@ -36,6 +36,67 @@ async fn result(
     })
     .await
     .expect("native completion")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn btw_uses_frozen_input_budget_and_recovers_large_answer_by_call_id() {
+    use std::fmt::Write;
+    let mut expected = String::new();
+    for row in 0..8000 {
+        writeln!(expected, "{row:05} 界🦀").unwrap();
+    }
+    let (provider, host) = super::model::runtime(vec![answer(&expected)]).await;
+    let (attachment, _) = host.attach(RUNTIME_CLIENT_PROTOCOL_VERSION).unwrap();
+    let too_large = attachment
+        .btw(BtwSubmission {
+            correlation: correlation("outside-model-window"),
+            question: "界".repeat(512_000),
+        })
+        .await;
+    assert!(matches!(
+        too_large,
+        Err(crate::runtime_client::RuntimeClientError::Auxiliary {
+            reason: crate::runtime::auxiliary::submission::AuxiliaryFailure::InputTooLarge,
+        })
+    ));
+    assert_eq!(provider.requests().len(), 0);
+    let command = BtwSubmission {
+        correlation: correlation("large-temporary-answer"),
+        question: "界🦀".repeat(4096),
+    };
+    let receipt = attachment.btw(command.clone()).await.unwrap();
+    let first = result(&attachment, &receipt.call_id).await;
+    let ConsumerResult::BtwPage {
+        mut text,
+        page: 0,
+        pages,
+    } = first.value
+    else {
+        panic!("expected paged answer")
+    };
+    assert!(pages > 1);
+    for page in 1..pages {
+        let copy = attachment
+            .auxiliary_result(&receipt.call_id, page)
+            .unwrap()
+            .unwrap();
+        let result = copy.result().unwrap();
+        assert_eq!(result.final_request_id, first.final_request_id);
+        let ConsumerResult::BtwPage {
+            text: part,
+            page: actual,
+            ..
+        } = &result.value
+        else {
+            panic!("missing page")
+        };
+        assert_eq!(*actual, page);
+        text.push_str(part);
+    }
+    assert_eq!(text, expected);
+    assert_eq!(attachment.btw(command).await.unwrap(), receipt);
+    assert_eq!(provider.requests().len(), 1);
+    host.shutdown().await.unwrap();
 }
 
 async fn park_primary_admission(
@@ -170,7 +231,7 @@ async fn admitted_btw_survives_detach_and_successor_cancels_without_observation(
     assert!(successor.auxiliary_discard(&receipt.call_id).unwrap());
     assert!(
         observer
-            .auxiliary_result(&receipt.call_id)
+            .auxiliary_result(&receipt.call_id, 0)
             .unwrap()
             .is_none()
     );
@@ -801,7 +862,7 @@ async fn host_detach_revokes_auxiliary_handles_but_preserves_calls_for_the_succe
             Err(NotAttached)
         ));
         assert!(matches!(
-            revoked.auxiliary_result(&retained.call_id),
+            revoked.auxiliary_result(&retained.call_id, 0),
             Err(NotAttached)
         ));
         assert!(matches!(revoked.model_get(), Err(NotAttached)));

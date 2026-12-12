@@ -560,8 +560,8 @@ file. A fork validates each referenced artifact against the source integrity
 seal and writes the verified bytes into the new Session. Tree nodes read the
 same Session-owned bytes. A failed fork is discarded before catalog
 publication. Healthy forks remain possible after optional display-index
-rollback, and their bytes remain available after the source Session is deleted. The copy
-keeps its existing 256-Artifact/64-MiB aggregate copied-payload budget. Destination
+rollback, and their bytes remain available after the source Session is deleted. A temporary SQLite index deduplicates the selected references. The copy
+verifies one 64 KiB chunk at a time without an aggregate byte or identity limit. Destination
 finalization additionally rereads that payload to bind its seal to the source
 aggregate before publication. A canonical
 ContentRead still reads at most two segments; lineage verification does not add a

@@ -21,7 +21,6 @@ pub enum AuxiliaryFailure {
 }
 
 pub const SUBMISSION_ENCODING_VERSION: u16 = 1;
-pub const INPUT_TEXT_BYTES_MAX: usize = 16_384;
 pub const LABEL_COUNT_MAX: usize = 32;
 pub const LABEL_BYTES_MAX: usize = 128;
 
@@ -83,27 +82,22 @@ pub struct BtwSubmission {
 }
 
 fn validate_text(text: &str) -> Result<(), String> {
-    if text.is_empty() || text.len() > INPUT_TEXT_BYTES_MAX {
-        return Err(format!(
-            "auxiliary text must contain 1..={INPUT_TEXT_BYTES_MAX} UTF-8 bytes"
-        ));
+    // Admission counts the complete frozen request, including history, instructions
+    // and media. This check only validates the command before deduplication.
+    if text.is_empty() {
+        return Err("auxiliary text must be nonempty".into());
     }
     Ok(())
 }
 fn fingerprint(value: &impl Serialize) -> Result<AuxiliaryFingerprint, String> {
     // All input components are validated before serialization. Tuple order is
     // the versioned canonical encoding; text and array order remain exact.
-    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    AuxiliaryFingerprint::new(format!("{:x}", Sha256::digest(bytes)))
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, value).map_err(|error| error.to_string())?;
+    AuxiliaryFingerprint::new(format!("{:x}", hash.finalize()))
 }
 impl ClassificationSubmission {
-    /// Validate caller semantics and fingerprint the exact authorized command.
-    /// # Errors
-    /// Rejects invalid text, references, label counts and duplicate labels.
-    pub fn fingerprint(
-        &self,
-        conversation: &ConversationId,
-    ) -> Result<AuxiliaryFingerprint, String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         match &self.input {
             ClassificationInput::Text { text } => validate_text(text)?,
             ClassificationInput::History { message_id } => {
@@ -129,6 +123,17 @@ impl ClassificationSubmission {
                 "classification requires 1..=32 unique labels of 1..=128 UTF-8 bytes".into(),
             );
         }
+        Ok(())
+    }
+
+    /// Validate caller semantics and fingerprint the exact authorized command.
+    /// # Errors
+    /// Rejects invalid text, references, label counts and duplicate labels.
+    pub fn fingerprint(
+        &self,
+        conversation: &ConversationId,
+    ) -> Result<AuxiliaryFingerprint, String> {
+        self.validate()?;
         fingerprint(&(
             SUBMISSION_ENCODING_VERSION,
             "auxiliary/classify",
@@ -139,14 +144,18 @@ impl ClassificationSubmission {
     }
 }
 impl BtwSubmission {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        validate_text(&self.question)
+    }
+
     /// Validate and fingerprint an explicit question; current context is excluded.
     /// # Errors
-    /// Rejects empty or oversized questions.
+    /// Rejects empty questions.
     pub fn fingerprint(
         &self,
         conversation: &ConversationId,
     ) -> Result<AuxiliaryFingerprint, String> {
-        validate_text(&self.question)?;
+        self.validate()?;
         fingerprint(&(
             SUBMISSION_ENCODING_VERSION,
             "auxiliary/btw",
@@ -378,6 +387,28 @@ mod tests {
         );
         changed.labels = vec!["Yes".into(), "Yes".into()];
         assert!(changed.fingerprint(&target).is_err());
+    }
+    #[test]
+    fn large_questions_and_classification_preserve_exact_utf8() {
+        let target = ConversationId::new("conv_01900000-0000-7000-8000-000000000001");
+        let mut command = classify();
+        let mut btw = BtwSubmission {
+            correlation: command.correlation.clone(),
+            question: String::new(),
+        };
+        assert!(btw.fingerprint(&target).is_err());
+        btw.question = "🦀".repeat(4096) + "界\0 ";
+        let expected = btw.fingerprint(&target).unwrap();
+        command.input = ClassificationInput::Text {
+            text: btw.question.clone(),
+        };
+        assert!(command.fingerprint(&target).is_ok());
+        btw.question.pop();
+        assert_ne!(btw.fingerprint(&target).unwrap(), expected);
+        command.labels = vec!["🦀".repeat(32)];
+        assert!(command.fingerprint(&target).is_ok());
+        command.labels[0].push('x');
+        assert!(command.fingerprint(&target).is_err());
     }
     #[test]
     fn closure_and_native_transfer_have_one_ordering() {

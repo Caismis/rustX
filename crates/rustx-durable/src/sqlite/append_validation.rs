@@ -5,7 +5,7 @@ use super::statements::FixedStatements;
 use super::{
     Arc, AtomicU64, Connection, ConversationStoreError, MessageBlock, MessageId, Mutex, Ordering,
     SurfaceRevision, Transaction, TranscriptCursor, canonical::ledger::head_frontier,
-    canonical::ledger::materialize_head, nonnegative, storage,
+    canonical::ledger::validate_checkpoint_head, nonnegative, storage,
 };
 use rusqlite::hooks::PreUpdateCase;
 use std::sync::atomic::AtomicBool;
@@ -41,7 +41,6 @@ struct Certificate {
     epoch: u64,
     revision: SurfaceRevision,
     generation: u64,
-    count: usize,
 }
 pub struct Owner {
     epoch: AtomicU64,
@@ -222,34 +221,26 @@ impl Batch {
             && self.owner.conversation_record.is_some()
             && versions.main_schema == self.owner.installed_schema
             && epoch != u64::MAX;
-        let count = if let Some(proof) = self.proof.filter(|proof| {
+        if self.proof.is_some_and(|proof| {
             reusable
                 && proof.versions == versions
                 && proof.epoch == epoch
                 && proof.revision == revision
                 && proof.generation == generation
         }) {
-            if proof.count > 8192 {
-                return Err(crate::context_resources::bound(
-                    "canonical working set exceeds bounded projection size",
-                ));
-            }
             #[cfg(any(test, feature = "test-hooks"))]
             WORK.with(|work| {
                 let (cold, warm) = work.get();
                 work.set((cold, warm + 1));
             });
-            proof.count
         } else {
             #[cfg(any(test, feature = "test-hooks"))]
             WORK.with(|work| {
                 let (cold, warm) = work.get();
                 work.set((cold + 1, warm));
             });
-            if checkpoint.is_some() {
-                materialize_head(transaction, ledger, checkpoint)?
-                    .active_message_ids
-                    .len()
+            if let Some(checkpoint) = checkpoint {
+                validate_checkpoint_head(transaction, ledger, &checkpoint)?;
             } else {
                 let count = super::canonical::ledger::validate_append_identities(
                     transaction,
@@ -257,15 +248,13 @@ impl Batch {
                     self.owner.identity_rewritten.load(Ordering::Acquire),
                 )?;
                 super::canonical::ledger::record_identity_frontier(transaction, ledger, count)?;
-                count
             }
-        };
+        }
         self.proof = reusable.then_some(Certificate {
             versions,
             epoch,
             revision,
             generation,
-            count,
         });
         Ok((revision, generation))
     }
@@ -314,14 +303,13 @@ impl Batch {
             // it receives no certificate; the next append uses the old validator.
             proof.epoch = epoch;
             proof.revision = head.0.next();
-            proof.count += 1;
             Some(proof)
         });
         Ok(appended)
     }
     pub fn committed(self, connection: &Connection) {
         // Call only after Transaction::commit succeeded. No fallible SQL after
-        // acceptance, and no cached count can escape an open transaction.
+        // acceptance, and no certificate can escape an open transaction.
         if connection.is_autocommit() {
             self.after_commit();
         }

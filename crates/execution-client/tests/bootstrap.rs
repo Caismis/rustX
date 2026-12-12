@@ -16,8 +16,8 @@ use rustx_execution_protocol::machine::{ContextId, MachineRequest};
 use rustx_execution_protocol::transport::{read_record, write_record};
 use rustx_execution_protocol::{
     BindingCredential, Bootstrap, Capability, ClientInstanceId, ClientReply, ClientRequest,
-    DataHelloReply, EditRefusal, EntryKind, EnvironmentId, Generation, LineEnd,
-    MAX_EDIT_FILE_BYTES, PeerHello, Reject, SessionId, TextReplacement, TreeMutation,
+    DataHelloReply, EditRefusal, EntryKind, EnvironmentId, Generation, LineEnd, PeerHello, Reject,
+    SessionId, TextReplacement, TreeMutation,
 };
 use rustx_execution_server::{Binding, BindingPhase, RefusedEdit, Reservation};
 
@@ -1260,6 +1260,80 @@ fn metadata_and_directory_cover_root_and_leaf_symlinks() {
 }
 
 #[test]
+fn directory_and_skill_pages_cross_4096_under_one_revision() {
+    let rig = rig();
+    for index in (0..4096).rev() {
+        fs::write(rig.workspace_path.join(format!(".{index:04}")), []).unwrap();
+    }
+    fs::create_dir(rig.workspace_path.join("node_modules")).unwrap();
+    for name in ["visible", "z"] {
+        fs::write(rig.workspace_path.join(name), []).unwrap();
+    }
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let path = Path::new("");
+    let revision = connection.entry_metadata(path).unwrap().stamp.revision;
+    for offset in (0..4096_u32).step_by(128) {
+        let page = connection
+            .directory_page(path, offset, 128, Some(&revision))
+            .unwrap();
+        assert_eq!(page.revision, revision);
+        assert_eq!(page.skipped, 0);
+        assert_eq!(page.entries.len(), 128);
+        for (entry, index) in page.entries.iter().zip(offset..) {
+            assert_eq!(entry.name, format!(".{index:04}"));
+        }
+        assert_eq!(page.next_offset, Some(offset + 128));
+    }
+    let tail = connection
+        .directory_page(path, 4096, 3, Some(&revision))
+        .unwrap();
+    assert_eq!(
+        tail.entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["node_modules", "visible", "z"]
+    );
+    assert_eq!(tail.next_offset, None);
+
+    // An entirely hidden page must still advance to the visible suffix.
+    let deadline = Instant::now() + ACCEPT_DEADLINE;
+    let hidden = connection
+        .skill_directory_page_until(path, 3968, 128, Some(&revision), deadline)
+        .unwrap();
+    assert_eq!(hidden.entries.len(), 0);
+    assert_eq!(hidden.skipped, 128);
+    assert_eq!(hidden.next_offset, Some(4096));
+    let mixed = connection
+        .skill_directory_page_until(path, 4096, 2, Some(&revision), deadline)
+        .unwrap();
+    assert_eq!(mixed.skipped, 1);
+    assert_eq!(mixed.entries.len(), 1);
+    assert_eq!(mixed.entries[0].name, "visible");
+    assert_eq!(mixed.next_offset, Some(4098));
+    let last = connection
+        .skill_directory_page_until(path, 4098, 2, Some(&revision), deadline)
+        .unwrap();
+    assert_eq!(last.skipped, 0);
+    assert_eq!(last.entries[0].name, "z");
+    assert_eq!(last.next_offset, None);
+
+    fs::rename(rig.workspace_path.join("z"), rig.workspace_path.join("a")).unwrap();
+    let stale = connection
+        .skill_directory_page_until(path, 4098, 2, Some(&revision), deadline)
+        .unwrap_err();
+    assert_eq!(stale.kind(), io::ErrorKind::AlreadyExists);
+    let stale = connection
+        .directory_page(path, 4098, 2, Some(&revision))
+        .unwrap_err();
+    assert_eq!(stale.kind(), io::ErrorKind::AlreadyExists);
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
 fn directory_pages_bound_the_listing_and_reject_stale_revisions() {
     let rig = rig();
     for name in ["a", "b", "c"] {
@@ -1522,29 +1596,58 @@ fn filesystem_operations_use_the_private_mount_view() {
     );
     fs::write(physical.1.join("ignored"), b"post-capture\n").unwrap();
     fs::write(physical.1.join("marker"), b"changed-git-file\n").unwrap();
+    let extra = physical.1.join("tail");
+    fs::create_dir(&extra).unwrap();
+    for index in 2..=500 {
+        fs::write(
+            extra.join(format!("{index:03}")),
+            format!("snapshot {index}\n"),
+        )
+        .unwrap();
+    }
     assert_eq!(
         request(ChangeRequest::Finish { key: key.clone() }),
         ChangeReply::Accepted
     );
     let summary = loop {
-        match request(ChangeRequest::Summary { key: key.clone() }) {
+        match request(ChangeRequest::Summary {
+            key: key.clone(),
+            offset: 0,
+        }) {
             ChangeReply::Summary(Some(summary)) => break summary,
             ChangeReply::Pending => std::thread::yield_now(),
             other => panic!("unexpected summary state: {other:?}"),
         }
     };
-    assert_eq!(summary.total, 2);
-    assert_eq!(summary.added, 2);
+    assert_eq!(summary.total, 501);
+    assert_eq!(summary.added, 501);
     assert_eq!(summary.deleted, 2);
     assert_eq!(
         summary
             .files
             .iter()
+            .take(2)
             .map(|file| file.display.as_str())
             .collect::<Vec<_>>(),
         ["ignored", "marker"]
     );
+    let mut page = summary;
+    while let Some(offset) = page.next_offset {
+        assert_eq!(offset, page.offset + page.files.len());
+        let ChangeReply::Summary(Some(next)) = request(ChangeRequest::Summary {
+            key: key.clone(),
+            offset,
+        }) else {
+            panic!("missing workspace page")
+        };
+        assert_eq!(next.previous_offset, Some(page.offset));
+        page = next;
+    }
+    assert_eq!(page.offset + page.files.len(), 501);
+    assert_eq!(page.files.last().unwrap().display, "tail/500");
+    fs::remove_dir_all(extra).unwrap();
     for (index, before, after) in [
+        (500, "", "snapshot 500"),
         (0, "pre-capture", "post-capture"),
         (1, "mount-view-proof-marker", "changed-git-file"),
     ] {
@@ -1580,7 +1683,7 @@ fn filesystem_operations_use_the_private_mount_view() {
         ChangeReply::Accepted
     );
     assert_eq!(
-        request(ChangeRequest::Summary { key }),
+        request(ChangeRequest::Summary { key, offset: 0 }),
         ChangeReply::Unavailable
     );
     assert!(!rig.workspace_path.join("ignored").exists());
@@ -1801,6 +1904,102 @@ fn workspace_python_prepares_and_runs_in_the_private_mount_view() {
     );
     drop(connection);
     expect_success(&mut child);
+}
+
+#[test]
+fn tree_slice_reauthorization_stops_staging_and_keeps_a_clean_pair() {
+    let rig = rig();
+    fs::File::create(rig.workspace_path.join("source"))
+        .unwrap()
+        .set_len(10 * 1024 * 1024)
+        .unwrap();
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let cancel = std::cell::Cell::new(false);
+    let error = connection
+        .mutate_tree_observed(
+            TreeMutation::Copy {
+                source: "source".into(),
+                destination: "copy".into(),
+                recursive: false,
+            },
+            || {
+                if cancel.get() {
+                    Err(io::ErrorKind::ConnectionAborted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            |progress, _| {
+                assert_eq!(progress.changes.get(), 0);
+                cancel.set(progress.staged_bytes.get() > 0);
+            },
+        )
+        .unwrap_err();
+    assert!(cancel.get());
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    assert!(!rig.workspace_path.join("copy").exists());
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn tree_slice_cancellation_after_a_child_preserves_partial_receipt() {
+    let rig = rig();
+    let source = rig.workspace_path.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a"), b"settled").unwrap();
+    fs::File::create(source.join("b"))
+        .unwrap()
+        .set_len(10 * 1024 * 1024)
+        .unwrap();
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let cancel = std::cell::Cell::new(false);
+    let mut terminal = None;
+    let error = connection
+        .mutate_tree_observed(
+            TreeMutation::Copy {
+                source: "source".into(),
+                destination: "copy".into(),
+                recursive: true,
+            },
+            || {
+                if cancel.get() {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            |progress, reason| {
+                if let Some(kind) = reason {
+                    terminal = Some((progress, kind));
+                }
+                if progress.staged_bytes.get() > 7 {
+                    cancel.set(true);
+                }
+            },
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .get_ref()
+            .unwrap()
+            .is::<rustx_execution_server::WriteOutcomeUnknown>()
+    );
+    let (progress, kind) = terminal.unwrap();
+    assert_eq!(kind, rustx_execution_protocol::ReadError::Denied);
+    assert_eq!(progress.changes.get(), 2);
+    assert_eq!(
+        fs::read(rig.workspace_path.join("copy/a")).unwrap(),
+        b"settled"
+    );
+    assert!(!rig.workspace_path.join("copy/b").exists());
+    assert_eq!(rig.binding.status().phase, BindingPhase::Detached);
+    rig.binding.revoke();
+    drop(connection);
+    expect_terminal_refusal(&rig, &mut child);
 }
 
 #[test]
@@ -2357,6 +2556,79 @@ fn a_write_over_the_chunk_limit_prepares_and_commits() {
     assert_eq!(published.size.get(), payload.len() as u64);
 }
 
+/// Both real process exchanges operate on bounded buffers. The first CR
+/// of the first newline is the last byte in the first scanner chunk.
+#[test]
+fn large_exact_edits_stream_across_chunks_before_atomic_publication() {
+    let rig = rig_with(BTreeSet::from([
+        Capability::Connection,
+        Capability::ConditionalEdit,
+    ]));
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let path = rig.workspace_path.join("large");
+    let old = "old\r\n🦀";
+    let new = "updated\r\nline\r\n🦀";
+    let bom = "\u{feff}".as_bytes();
+    let prefix = 64 * 1024 - 4 - bom.len();
+    for size in [3_usize << 20, 32 << 20] {
+        let tail = size - bom.len() - prefix - old.len();
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(bom).unwrap();
+        io::copy(&mut io::repeat(b'x').take(prefix as u64), &mut file).unwrap();
+        file.write_all(old.as_bytes()).unwrap();
+        io::copy(&mut io::repeat(b'y').take(tail as u64), &mut file).unwrap();
+        let original = rustx_confined_fs::FileMetadata::of(&file).unwrap();
+        drop(file);
+        let receipt = connection
+            .edit_file(
+                Path::new("large"),
+                &original.revision,
+                &[TextReplacement {
+                    old_text: "old\n🦀".into(),
+                    new_text: "updated\nline\n🦀".into(),
+                }],
+                |stamp| {
+                    assert_eq!(stamp.size.get(), size as u64);
+                    assert_eq!(fs::metadata(&path)?.len(), size as u64);
+                    assert!(fs::read_dir(&rig.workspace_path)?.all(|entry| {
+                        !entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".rustx-write-")
+                    }));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(receipt.size.get(), (size - old.len() + new.len()) as u64);
+        let mut file = fs::File::open(&path).unwrap();
+        let mut head = vec![0; bom.len() + prefix + new.len()];
+        file.read_exact(&mut head).unwrap();
+        assert!(head.starts_with(bom));
+        assert!(
+            head[bom.len()..bom.len() + prefix]
+                .iter()
+                .all(|&byte| byte == b'x')
+        );
+        assert!(head.ends_with(new.as_bytes()));
+        let mut buffer = vec![0; 64 * 1024];
+        let mut seen = 0;
+        loop {
+            let count = file.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            assert!(buffer[..count].iter().all(|&byte| byte == b'y'));
+            seen += count;
+        }
+        assert_eq!(seen, tail);
+    }
+    drop(connection);
+    expect_success(&mut child);
+}
+
 /// Every semantic `EditRefused` is a typed reason only — the connection
 /// stays live, nothing is staged, and no path or anchor text crosses.
 #[test]
@@ -2368,7 +2640,7 @@ fn edit_refusals_are_typed_and_the_connection_stays_live() {
     fs::write(rig.workspace_path.join("file"), "dup dup\n").unwrap();
     fs::write(
         rig.workspace_path.join("huge"),
-        "x".repeat(MAX_EDIT_FILE_BYTES + 1),
+        "x".repeat(rustx_text_edit::MAX_FUZZY_PROJECTION_ENTRIES + 1),
     )
     .unwrap();
     fs::write(rig.workspace_path.join("binary"), [0xffu8, 0xfe, 0x00]).unwrap();
@@ -2405,7 +2677,7 @@ fn edit_refusals_are_typed_and_the_connection_stays_live() {
         refused(ambiguous),
         Some(EditRefusal::Ambiguous {
             index: 0,
-            occurrences: 2
+            occurrences: rustx_execution_protocol::DecimalU64::new(2)
         })
     );
 
@@ -2419,15 +2691,15 @@ fn edit_refusals_are_typed_and_the_connection_stays_live() {
         .unwrap_err();
     assert_eq!(refused(no_change), Some(EditRefusal::NoChange));
 
-    let oversized = connection
+    let capacity = connection
         .edit_file(
             Path::new("huge"),
             &stamp_of("huge").revision,
-            &[edit("x", "y")],
+            &[edit("absent", "y")],
             |_| panic!("a refusal never reaches the gate"),
         )
         .unwrap_err();
-    assert_eq!(refused(oversized), Some(EditRefusal::TooLarge));
+    assert_eq!(refused(capacity), Some(EditRefusal::FuzzyCapacity));
 
     // Non-UTF-8 is a typed error, not an edit refusal.
     let binary = connection
@@ -2669,7 +2941,7 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
         connection.save_by(&request, deadline, || Ok(())).unwrap(),
         SaveReply::Begun { key: key.clone() }
     );
-    let data = b"prefix\nmiddle needle\ntail";
+    let data = b"prefix\nmiddle needle\ntail needle";
     let sha256 = Sha256Hex::of(data);
     let chunk = SaveRequest::Chunk {
         key: key.clone(),
@@ -2774,10 +3046,11 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
         std::io::ErrorKind::NotFound,
     );
     let name = locator.file_name().to_owned();
-    let grep = ClientRequest::SearchSavedOutput {
-        conversation: owner.conversation.clone(),
-        locator,
+    let grep = |conversation, cursor| ClientRequest::SearchSavedOutput {
+        conversation,
+        locator: locator.clone(),
         spec: rustx_execution_protocol::SearchSpec::Grep {
+            cursor,
             literal: true,
             ignore_case: false,
             context: 0,
@@ -2786,10 +3059,34 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
             glob: Some(name.clone()),
         },
     };
+    let ContinuationPage::Search(first) = connection
+        .inspect_output(&grep(owner.conversation.clone(), None), deadline, || Ok(()))
+        .unwrap()
+    else {
+        panic!("expected a search page")
+    };
+    assert_eq!(first.body, format!("{name}:2: middle needle"));
+    assert!(first.hit_limit && first.matches == 1);
+    let cursor = first.next_cursor.expect("saved output continuation");
+    assert_eq!(
+        connection
+            .inspect_output(
+                &grep(
+                    ConversationId::parse("conv-2").unwrap(),
+                    Some(cursor.clone())
+                ),
+                deadline,
+                || Ok(())
+            )
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
     assert!(matches!(
-        connection.inspect_output(&grep, deadline, || Ok(())).unwrap(),
+        connection.inspect_output(&grep(owner.conversation.clone(), Some(cursor)), deadline, || Ok(())).unwrap(),
         ContinuationPage::Search(page)
-            if page.matches == 1 && page.body == format!("{name}:2: middle needle"),
+            if page.matches == 1 && page.body == format!("{name}:3: tail needle") && page.next_cursor.is_none() && page.incomplete.is_none(),
     ));
 
     let SaveReply::Begun { key } = connection
@@ -2960,10 +3257,12 @@ fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
     );
 
     let glob = SearchSpec::Glob {
+        cursor: None,
         pattern: "*.txt".into(),
         limit: DecimalU64::new(10),
     };
     let grep = SearchSpec::Grep {
+        cursor: None,
         pattern: "needle".into(),
         glob: None,
         literal: false,
@@ -3721,6 +4020,7 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new(""),
             &rustx_execution_protocol::SearchSpec::Glob {
+                cursor: None,
                 pattern: "**/*.txt".to_owned(),
                 limit: rustx_execution_protocol::DecimalU64::new(100),
             },
@@ -3736,6 +4036,7 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new(""),
             &rustx_execution_protocol::SearchSpec::Grep {
+                cursor: None,
                 pattern: "needle".to_owned(),
                 glob: None,
                 literal: false,
@@ -3757,6 +4058,7 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new("a.txt"),
             &rustx_execution_protocol::SearchSpec::Grep {
+                cursor: None,
                 pattern: "needle".to_owned(),
                 glob: None,
                 literal: false,
@@ -3773,6 +4075,7 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new("linked-dir"),
             &rustx_execution_protocol::SearchSpec::Glob {
+                cursor: None,
                 pattern: "*".to_owned(),
                 limit: rustx_execution_protocol::DecimalU64::new(10),
             },

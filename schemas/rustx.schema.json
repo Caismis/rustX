@@ -308,6 +308,14 @@
     "Capabilities": {
       "additionalProperties": false,
       "properties": {
+        "image_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageRequestBudget"
+            }
+          ],
+          "description": "Per-request limits for this provider and model, after PNG conversion."
+        },
         "input_modalities": {
           "items": {
             "$ref": "#/$defs/Modality"
@@ -627,6 +635,36 @@
           "type": "object"
         }
       ]
+    },
+    "ImageRequestBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_base64_bytes": {
+          "default": 20971520,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_images": {
+          "default": 50,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_pixels": {
+          "default": 67108864,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_tokens": {
+          "default": 327680,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "McpServerId": {
       "description": "Identifies an MCP server bound to the runtime.",

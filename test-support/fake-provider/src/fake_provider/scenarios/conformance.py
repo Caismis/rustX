@@ -88,7 +88,7 @@ FILLER = _filler(COMPACTION_MARKER)
 SUMMARY_TEXT = "conformance summary: the assistant produced one long report."
 #: The exact deterministic prefix `ModelBackedSummarizer` sends. A summary
 #: request is identified structurally, never by guessing at its content.
-SUMMARY_INSTRUCTION = "Produce one structured context summary matching the runtime-owned JSON Schema"
+SUMMARY_INSTRUCTION = "Write the minimum handoff needed to continue the current user task."
 
 
 def summary_json(goal: str) -> str:

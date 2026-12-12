@@ -5,8 +5,7 @@
  * local   AppServerHost.spawnLocal -> owned stdio child
  *         read/save original bytes, locate + identity-verified local open
  * remote  AppServerHost.connectRemote -> WebSocket
- *         without the delivery credential: metadata only, reads fail closed
- *         with it: client-local save; never a local open of a server path
+ *         authenticated range Save after reconnect, never a local open of a server path
  * ```
  *
  * Every action after the turn issues zero provider requests: the emulator
@@ -59,6 +58,8 @@ const TRANSPORT_TOKEN = "tui-delivery-transport-token-000000000000000";
 const REPORT = "报告 final file.md";
 const REPORT_BYTES = Buffer.from("# 报告\r\n\r\nOriginal CRLF bytes\r\n\u0000tail", "utf8");
 const DATA_BYTES = Buffer.from("a,b\r\n1,2\r\n");
+const LARGE_BYTES = Buffer.alloc(512 * 1024 + 1);
+for (let index = 0; index < LARGE_BYTES.length; index++) LARGE_BYTES[index] = index % 251;
 
 class Fixture {
   retainFailure = false;
@@ -102,7 +103,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v89.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v90.ts').CheckpointReadCut | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
@@ -112,7 +113,7 @@ function cutDiagnostic(cut: import('../../protocol/app-server/v89.ts').Checkpoin
       pending: source.read.pending_through } : null };
 }
 
-function eventDiagnostic(event: import('../../protocol/app-server/v89.ts').RuntimeClientEvent) {
+function eventDiagnostic(event: import('../../protocol/app-server/v90.ts').RuntimeClientEvent) {
   if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
     conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
     attempt: event.checkpoint.snapshot.attempt?.phase.type };
@@ -332,42 +333,55 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
 
       // Save: original bytes, Unicode/spaces name, client-local destination.
       const saved = await saveDelivery(
-        () => session.readDelivery(report),
+        session.deliveryRanges(report),
         deliveryDestination(`saved/${report.file!.name}`, fixture.temp.path(".")),
       ).catch((error: unknown) => error);
       assert.ok(saved instanceof Error, "a missing destination directory fails before writing");
       mkdirSync(fixture.temp.path("saved"));
       const destination = deliveryDestination(`saved/${report.file!.name}`, fixture.temp.path("."));
-      assert.deepEqual(await saveDelivery(() => session.readDelivery(report), destination), { path: destination });
+      assert.deepEqual(await saveDelivery(session.deliveryRanges(report), destination), { path: destination });
       assert.deepEqual(readFileSync(destination), REPORT_BYTES);
       assert.equal(statSync(destination).mode & 0o777, 0o600, "private to this user, whatever the umask");
-      await assert.rejects(saveDelivery(() => session.readDelivery(data), destination), /already exists/);
+      await assert.rejects(saveDelivery(session.deliveryRanges(data), destination), /already exists/);
       assert.deepEqual(readFileSync(destination), REPORT_BYTES, "existing data is never truncated");
 
       // Mutable source: reopening observes the current file.
       writeFileSync(join(workspace, "data set.csv"), "replaced\n");
       const replaced = fixture.temp.path("saved/data set.csv");
-      await saveDelivery(() => session.readDelivery(data), replaced);
+      await saveDelivery(session.deliveryRanges(data), replaced);
       assert.equal(readFileSync(replaced, "utf8"), "replaced\n");
 
-      // Oversized sources remain declared, fail explicitly, and leave no file.
-      writeFileSync(join(workspace, "data set.csv"), Buffer.alloc(512 * 1024 + 1, 0x78));
-      const oversized = fixture.temp.path("saved/oversized.csv");
-      await assert.rejects(saveDelivery(() => session.readDelivery(data), oversized), rejectedWith("too_large"));
-      assert.equal(existsSync(oversized), false);
-      rmSync(join(workspace, "data set.csv"));
-      await assert.rejects(session.readDelivery(data), rejectedWith("missing"));
+      // The inline RPC stays bounded. Save reads the same original over authorized ranges.
+      const source = join(workspace, "data set.csv");
+      writeFileSync(source, LARGE_BYTES);
+      await assert.rejects(session.readDelivery(data), rejectedWith("too_large"));
+      const large = fixture.temp.path("saved/large.csv");
+      assert.deepEqual(await saveDelivery(session.deliveryRanges(data), large), { path: large });
+      assert.deepEqual(readFileSync(large), LARGE_BYTES);
+
+      // Change the source after the last data range. The final one-byte probe must reject it.
+      const read = session.deliveryRanges(data);
+      const changed = fixture.temp.path("saved/changed.csv");
+      await assert.rejects(saveDelivery(async (offset, length, signal) => {
+        const page = await read(offset, length, signal);
+        if (page.eof) writeFileSync(source, DATA_BYTES);
+        return page;
+      }, changed), /changed during Save/);
+      assert.equal(existsSync(changed), false);
+      rmSync(source);
+      await assert.rejects(saveDelivery(session.deliveryRanges(data), changed), rejectedWith("missing"));
 
       // Cancellation after the read and before the write leaves nothing.
       const abort = new AbortController();
       const cancelled = fixture.temp.path("saved/cancelled.md");
-      await assert.rejects(saveDelivery(async () => {
-        const body = await session.readDelivery(report);
+      const readReport = session.deliveryRanges(report);
+      await assert.rejects(saveDelivery(async (offset, length, signal) => {
+        const page = await readReport(offset, length, signal);
         abort.abort();
-        return body;
+        return page;
       }, cancelled, abort.signal), { name: "AbortError" });
       assert.equal(existsSync(cancelled), false);
-      assert.deepEqual(readdirSync(fixture.temp.path("saved")).sort(), ["data set.csv", REPORT].sort(), "no staging left behind");
+      assert.deepEqual(readdirSync(fixture.temp.path("saved")).sort(), ["data set.csv", "large.csv", REPORT].sort(), "no staging left behind");
 
       // Request-scoped cancellation over the real protocol: the native
       // request answers exactly once (bytes only if its publication won),
@@ -484,9 +498,10 @@ describe("committed deliveries through a remote WebSocket App Server", { skip: S
       assert.equal(session.deliveryAccess, true);
       const [report] = (await session.deliveryPage()).records;
       assert.ok(report);
+      writeFileSync(join(fixture.temp.path("remote"), REPORT), LARGE_BYTES);
       const destination = fixture.temp.path("remote-copy.md");
-      assert.deepEqual(await saveDelivery(() => session.readDelivery(report), destination), { path: destination });
-      assert.deepEqual(readFileSync(destination), REPORT_BYTES);
+      assert.deepEqual(await saveDelivery(session.deliveryRanges(report), destination), { path: destination });
+      assert.deepEqual(readFileSync(destination), LARGE_BYTES);
       assert.equal(statSync(destination).mode & 0o777, 0o600, "private to this user, whatever the umask");
       assert.deepEqual(readdirSync(fixture.temp.path(".")).filter((name) => name.startsWith(".rustx-save-")), [], "no staging left behind");
       // A remote server path is never interpreted as a local one.

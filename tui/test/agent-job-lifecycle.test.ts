@@ -190,17 +190,47 @@ for (const [command, method] of [["/job-wait", "job/wait"], ["/job-cancel", "job
   });
 }
 
-test("/jobs renders the owner's omission counts without inferring totals", async () => {
+test('/jobs ignores a late page after a fresh filter selection', async () => {
   const h = await harness();
-  const listing = h.dispatcher.submit("/jobs");
-  const request = await nextRequest(h, "job/list");
-  const jobs = Array.from({ length: 32 }, (_, index) => backgroundExecution(`exec_00000000-0000-7000-8000-${(66 - index).toString(16).padStart(12, "0")}`, "succeeded"));
-  h.transport.respond(request.id, domainReceipt('jobs',jobs,{total:67,next:(jobs).length}));
-  const result = await listing;
-  assert.match(JSON.stringify(result), /Returned 32 of 67 Jobs \(limit 32\); older Jobs omitted/);
-  assert.equal(h.transport.transportCount("job/list"), 1);
+  let release!: () => void;
+  const first = new Promise<void>(resolve => { release = resolve; });
+  const empty = { jobs: [], returned: 0, matched: '0', limit: 64, truncated: false, next_cursor: null };
+  h.session.listJobs = async active => {
+    if (active) return empty;
+    await first;
+    return { ...empty, matched: '65', truncated: true, next_cursor: 'stale-cut' };
+  };
+  const stale = h.dispatcher.submit('/jobs');
+  assert.match(JSON.stringify(await h.dispatcher.submit('/jobs active')), /Returned 0 of 0/);
+  release();
+  assert.deepEqual(await stale, { kind: 'none' });
+  assert.match(JSON.stringify(await h.dispatcher.submit('/jobs next')), /No next page/);
   h.client.close();
 });
+
+for (const activeOnly of [false, true]) {
+  test(`/jobs follows the owner cursor to the end (active_only=${activeOnly})`, async () => {
+    const h = await harness();
+    const all = Array.from({ length: 129 }, (_, i) => backgroundExecution(`exec_00000000-0000-7000-8000-${(128 - i).toString(16).padStart(12, "0")}`, activeOnly ? 'running' : 'succeeded'));
+    for (const offset of [0, 64, 128]) {
+      const listing = h.dispatcher.submit(offset ? '/jobs next' : activeOnly ? '/jobs active' : '/jobs');
+      const request = await nextRequest(h, 'job/list');
+      assert.deepEqual(request.params, { target: h.target, active_only: activeOnly, ...(offset ? { cursor: `cut-${offset}` } : {}) });
+      const jobs = all.slice(offset, offset + 64);
+      const next = offset < 128 ? `cut-${offset + 64}` : null;
+      h.transport.respond(request.id, { type: 'job_page', page: {
+        jobs, returned: jobs.length, limit: 64, matched: '129', truncated: next !== null, next_cursor: next,
+      } });
+      const result = JSON.stringify(await listing);
+      assert.ok(result.includes(`Returned ${jobs.length} of 129 Jobs (limit 64)`));
+      for (const job of jobs) assert.ok(result.includes(job.job_id));
+      assert.equal(result.includes('/jobs next'), next !== null);
+    }
+    assert.match(JSON.stringify(await h.dispatcher.submit('/jobs next')), /No next page/);
+    assert.equal(h.transport.transportCount('job/list'), 3);
+    h.client.close();
+  });
+}
 
 for (const [kind, expected] of [["agent_not_delivered", "input was not delivered"], ["agent_delivery_unknown", "do not replay automatically"]] as const) {
   test(`send-message renders ${kind} without retrying or mutating owner state`, async () => {

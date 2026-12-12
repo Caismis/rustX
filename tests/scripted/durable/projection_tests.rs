@@ -773,7 +773,7 @@ fn missing_head_content_or_original_dependencies_never_fall_back_to_identity() {
             }
             "content" => {
                 connection
-                    .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint'", [])
+                    .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint' AND seq=1", [])
                     .unwrap();
             }
             _ => {
@@ -1010,7 +1010,7 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
 }
 
 #[test]
-fn trusted_metadata_sources_share_one_predecode_materialization_budget() {
+fn trusted_metadata_sources_stream_across_the_body_working_set() {
     for count in [16, 33] {
         let store = store();
         let messages: Vec<_> = (1..=count)
@@ -1044,14 +1044,12 @@ fn trusted_metadata_sources_share_one_predecode_materialization_budget() {
             &CancellationSignal::new(),
         ));
         let decoded = crate::durable::sqlite::compaction_resources::take_body_decodes();
-        if count == 16 {
-            result.unwrap();
-            assert_eq!(decoded, 16);
-        } else {
-            assert!(result.is_err(), "cumulative 16 MiB budget bypassed");
-            assert_eq!(decoded, 31, "next body must be rejected before decoding");
-            assert!(store.projection_head().unwrap().is_none());
-        }
+        result.unwrap();
+        assert_eq!(
+            decoded,
+            usize::try_from(count).unwrap(),
+            "one read per source"
+        );
     }
 }
 
@@ -1114,7 +1112,7 @@ fn early_lineage_selection_never_hydrates_later_large_checkpoints() {
 }
 
 #[test]
-fn metadata_checkpoint_sources_cannot_reset_the_operation_budget() {
+fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
     let store = store();
     store.initialize(&[message(1)]).unwrap();
     let mut sources = Vec::new();
@@ -1147,30 +1145,22 @@ fn metadata_checkpoint_sources_cannot_reset_the_operation_budget() {
     d.checkpoint_sources = sources;
     let mut value = candidate(&store, "child", vec![item]);
     value.summary_metadata = Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
-    let before = store.compaction_resource_cut().unwrap();
     take_candidate_decodes();
     take_metadata_decodes();
-    assert!(
-        store
-            .commit_projection(commit_input(
-                &store,
-                "child",
-                value,
-                &CancellationSignal::new()
-            ))
-            .is_err()
-    );
-    assert_eq!(
-        take_candidate_decodes(),
-        1,
-        "only CAS reads the head body; metadata extraction hydrates no retired body"
-    );
+    store
+        .commit_projection(commit_input(
+            &store,
+            "child",
+            value,
+            &CancellationSignal::new(),
+        ))
+        .unwrap();
+    assert_eq!(take_candidate_decodes(), 1, "only CAS reads the head body");
     assert_eq!(
         take_metadata_decodes(),
-        2,
-        "third parent refused before metadata decode"
+        3,
+        "all parent metadata is verified"
     );
-    assert_eq!(store.compaction_resource_cut().unwrap(), before);
 }
 
 #[test]
@@ -1765,11 +1755,11 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P3'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P3'",
             [],
         )
         .unwrap();
-    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P4'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P4'", []).unwrap();
     take_candidate_decodes();
     let page =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
@@ -1807,7 +1797,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         0,
         "ineligible records are never decoded"
     );
-    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P3'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P3'", []).unwrap();
     assert_eq!(
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .unwrap()
@@ -1825,7 +1815,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P1'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P1'",
             [],
         )
         .unwrap();
@@ -2274,7 +2264,7 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     let second_bytes = serde_json::to_vec(&second).unwrap().len();
     let connection = store.lock().unwrap();
     let raw_second: usize = connection.query_row(
-        "SELECT octet_length(candidate_json)+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
+        "SELECT candidate_bytes+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
     assert!(raw_second < second_bytes);
     take_candidate_decodes();
     let page = timeline_page(
@@ -2345,7 +2335,7 @@ fn checkpoint_fingerprints_are_admitted_before_owned_materialization_and_body_de
         "0".repeat(64),
     ] {
         let (_root, store, _) = n1_file_history(2);
-        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'", [&corrupt]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'", [&corrupt]).unwrap();
         FINGERPRINT_MATERIALIZATIONS.with(|n| n.set(0));
         take_candidate_decodes();
         assert!(store.projection_head().is_err());
@@ -2569,12 +2559,12 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         });
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
-        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P1'", [&value]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P1'", [&value]).unwrap();
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'",
+                "UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'",
                 [&value],
             )
             .unwrap();
@@ -3558,6 +3548,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     );
 }
 
+mod checkpoint_pages;
 mod trace_preview_tests;
 
 #[test]
@@ -3764,27 +3755,144 @@ fn native_history_actual_leases_canonical_ledger_allocations_before_and_after_re
 }
 
 #[test]
-fn selected_history_at_capacity_rejects_the_next_canonical_message() {
+fn selected_history_crosses_8192_on_warm_and_cold_reads() {
     let store = store();
     store.initialize(&[]).unwrap();
     let messages: Vec<_> = (1..=8192).map(message).collect();
     store.append_canonical_batch(&messages).unwrap();
     assert_eq!(store.projected_history().unwrap().messages.len(), 8192);
     store.append_canonical(&message(8193)).unwrap();
-    let error = store.projected_history().unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("historical Tail materialization exceeds bound"),
-        "unexpected failure: {error}"
-    );
+    let warm = store.projected_history().unwrap();
+    assert_eq!(warm.messages.len(), 8193);
     *store.conn.history_cache.history.lock().unwrap() = None;
-    let error = store.projected_history().unwrap_err();
+    assert_eq!(
+        store.projected_history().unwrap().messages.to_vec(),
+        warm.messages.to_vec()
+    );
+}
+
+fn half_mib_message(n: u64) -> MessageBlock {
+    let mut value = message(n);
+    let MessageBlock::User(user) = &mut value else {
+        unreachable!()
+    };
+    user.content = vec![UserContentBlock::Text(TextBlock {
+        text: format!("{n}-{}", "x".repeat(512 * 1024)),
+    })];
+    value
+}
+
+fn assert_spilled_history(
+    history: &crate::durable::projection::HistoricalModelInput,
+    count: usize,
+) {
+    let limit = ResourceLimits::default().total_bytes;
+    assert_eq!(history.messages.len(), count);
+    assert_eq!(history.input_manifest.len(), count);
+    assert!(history.input_manifest.resident_history_bytes() <= limit);
+    assert!(history.messages.visible_bytes(0..count).unwrap() > u64::try_from(limit).unwrap());
+    let mut bodies = history.messages.try_shared_iter();
+    for n in 1..=count {
+        let lease = bodies.next().unwrap().unwrap();
+        assert_eq!(
+            lease.as_canonical(),
+            Some(&half_mib_message(u64::try_from(n).unwrap()))
+        );
+        if n == count {
+            let weak = std::sync::Arc::downgrade(&lease);
+            drop(lease);
+            assert!(
+                weak.upgrade().is_none(),
+                "streamed spill body remained pinned"
+            );
+        }
+    }
+    assert!(bodies.next().is_none());
+    assert_eq!(
+        history.messages.semantic_fingerprint(),
+        history.input_manifest.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn selected_history_spills_complete_warm_cold_and_checkpoint_bodies() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("large-history.sqlite");
+    let scope = ConversationId::generate();
+    let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    for n in 1..=31 {
+        store.append_canonical(&half_mib_message(n)).unwrap();
+    }
+    let prefix = store.projected_history().unwrap();
+    for n in 32..=33 {
+        store.append_canonical(&half_mib_message(n)).unwrap();
+    }
+    let warm = store.projected_history().unwrap();
+    assert_spilled_history(&warm, 33);
     assert!(
-        error
-            .to_string()
-            .contains("historical Tail materialization exceeds bound"),
-        "unexpected cold failure: {error}"
+        warm.messages
+            .shares_prefix(prefix.input_manifest.root.as_ref())
+    );
+    assert_eq!(prefix.messages.len(), 31);
+    assert_eq!(prefix.cut.ledger, LedgerFrontier(31));
+    store.append_canonical(&half_mib_message(34)).unwrap();
+    let extended = store.projected_history().unwrap();
+    assert!(
+        extended
+            .messages
+            .shares_prefix(warm.input_manifest.root.as_ref())
+    );
+    assert_eq!(
+        warm.messages.try_shared(32).unwrap().as_canonical(),
+        Some(&half_mib_message(33))
+    );
+    assert!(warm.messages.try_shared(33).is_err());
+    drop(store);
+    let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    let cold = store.projected_history().unwrap();
+    assert_spilled_history(&cold, 34);
+    assert_eq!(cold.input_manifest, extended.input_manifest);
+    assert_eq!(
+        cold.messages.semantic_fingerprint(),
+        extended.messages.semantic_fingerprint()
+    );
+    let restored = rustx_conversation::ConversationState::from_projected_head(
+        cold.messages.clone(),
+        rustx_conversation::SurfaceRevision::new(34),
+        0,
+    )
+    .unwrap();
+    assert_eq!(restored.active_ids().len(), 34);
+    assert_eq!(
+        restored.ledger().get(&MessageId::new("M34")),
+        Some(&half_mib_message(34))
+    );
+    let items = cold.checkpoint_items(None).unwrap();
+    store
+        .commit_projection(commit_input(
+            &store,
+            "large-checkpoint",
+            candidate(&store, "retained", items),
+            &CancellationSignal::new(),
+        ))
+        .unwrap();
+    drop(store);
+    let store = SqliteConversationStore::open(scope, &path).unwrap();
+    let retained = store.projected_history().unwrap();
+    assert_spilled_history(&retained, 34);
+    assert_eq!(retained.input_manifest, cold.input_manifest);
+    assert_eq!(retained.cut.base_frontier, LedgerFrontier(34));
+    store.append_canonical(&half_mib_message(35)).unwrap();
+    let tail = store.projected_history().unwrap();
+    assert_eq!(tail.messages.len(), 35);
+    assert_eq!(
+        tail.messages.try_shared(34).unwrap().as_canonical(),
+        Some(&half_mib_message(35))
+    );
+    assert_eq!(
+        tail.input_manifest.resident_history_bytes(),
+        retained.input_manifest.resident_history_bytes()
     );
 }
 

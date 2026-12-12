@@ -98,18 +98,7 @@ pub(super) fn load(
         });
     let mut selected = users.clone();
     selected.extend(projects.clone());
-    if selected.len() > crate::runtime::subagent::MAX_SUBAGENT_DEFINITIONS {
-        diagnostics.push(
-            RuntimeResourceLoadError::new("Agent catalog exceeds native count bound").at(
-                &workspace.map_or_else(
-                    || user_root.to_path_buf(),
-                    |workspace| workspace.join(".agents/agents"),
-                ),
-                "agents",
-            ),
-        );
-        selected.clear();
-    }
+
     let mut definitions = Vec::new();
     let mut invalid = BTreeMap::new();
     let mut sources = BTreeMap::new();
@@ -355,6 +344,30 @@ mod tests {
         std::fs::create_dir_all(root).unwrap();
         std::fs::write(root.join(format!("{name}.toml")), text).unwrap();
     }
+    #[test]
+    fn large_agent_catalog_preserves_each_identity_and_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let user = workspace.join("user");
+        for index in 0..129 {
+            write(
+                &user,
+                &format!("agent-{index}"),
+                "description = 'agent'\ninstructions = 'user'",
+            );
+        }
+        write(
+            &workspace.join(".agents/agents"),
+            "agent-32",
+            "description = 'agent'\ninstructions = 'workspace'",
+        );
+        let (catalog, sources) = load_authorized(Some(&workspace), &user).unwrap();
+        assert_eq!(catalog.len(), 129);
+        let name = SubagentName::parse("agent-32").unwrap();
+        assert_eq!(catalog.get(&name).unwrap().instructions(), "workspace");
+        assert_eq!(sources[&name].overridden, Some(user.join("agent-32.toml")));
+    }
+
     #[test]
     fn canonical_agents_are_sorted_and_project_replaces_user_whole() {
         for reverse in [false, true] {

@@ -121,6 +121,16 @@ pub fn visit(
     else {
         return Ok(None);
     };
+    let binding = super::workflow_documents::read_binding(
+        connection,
+        conversation_id,
+        start,
+        &instance.block.run,
+    )?
+    .ok_or_else(invalid)?;
+    if instance.block.definition.blocks.len() / 2 > binding.policy.compile.block_depth {
+        return Err(invalid());
+    }
     let through = run_through(connection, &run, start, cut.read.journal)?;
     let Some((sequence, timestamp)): Option<(u64, String)> = connection
         .query_row(
@@ -231,6 +241,13 @@ pub fn page(
         serde_json::from_str(&run).map_err(|error| storage(error.to_string()))?;
     let workflow_id = rustx_types::runtime::workflow::WorkflowId::parse(&workflow_id)
         .map_err(|error| storage(error.to_string()))?;
+    let binding = super::workflow_documents::read_binding(
+        connection,
+        &run_id.conversation_id,
+        start,
+        &run_id,
+    )?
+    .ok_or_else(invalid)?;
     let parent_sequence = parent_tool(connection, &run_id, call_id.as_deref(), start)?;
     let request = owning_request(connection, parent_sequence)?;
     let through = run_through(connection, &run, start, cut.read.journal)?;
@@ -260,9 +277,13 @@ pub fn page(
         .map_err(|error| storage(error.to_string()))?;
     let mut nodes = Vec::with_capacity(starts.len());
     for (sequence, timestamp, instance) in starts {
-        nodes.push(node(
-            connection, sequence, &timestamp, instance, through, request,
-        )?);
+        let row = node(connection, sequence, &timestamp, instance, through, request)?;
+        if !row.instance.block.has_valid_nesting()
+            || row.instance.block.definition.blocks.len() / 2 > binding.policy.compile.block_depth
+        {
+            return Err(invalid());
+        }
+        nodes.push(row);
     }
     let next = offset.saturating_add(nodes.len() as u64);
     Ok(WorkflowTraceNodes {

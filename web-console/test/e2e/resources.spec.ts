@@ -20,6 +20,35 @@ async function checkCatalogView(scope: Locator, item: Locator) {
   expect(await scope.locator(':scope > div').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
 
+test('Workspace subagents save 64 KiB UTF-8 prompts through the configuration carrier', async ({ page }) => {
+  const fixture = await startDogfood();
+  const sizes: number[] = [];
+  try {
+    await routeWorkspaceHost(page, fixture, undefined, (request, response) => {
+      if (request.url().endsWith('/configuration-write')) {
+        expect(response.status).toBe(200);
+        sizes.push(Buffer.from(request.postDataJSON().data, 'base64').length);
+      }
+    });
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const surface = await openResourceModule(page, 'subagents', 'Workspace A');
+    await newSubagent(surface, 'boundary');
+    const prompt = surface.getByRole('textbox', { name: 'System prompt', exact: true });
+    const edit = surface.getByRole('listitem', { name: 'boundary', exact: true }).getByRole('button', { name: 'boundary', exact: true });
+    for (const value of ['a'.repeat(65_536), '🦀"\\\n\t'.repeat(8192)]) {
+      expect(Buffer.byteLength(value)).toBe(65_536);
+      sizes.length = 0;
+      await prompt.fill(value);
+      await surface.getByRole('button', { name: 'Save', exact: true }).click();
+      await edit.click();
+      await expect(prompt).toHaveValue(value);
+      expect(sizes[0]).toBe(65_536);
+      expect(sizes.length).toBeGreaterThan(1);
+    }
+  } finally { await fixture.stop(false); }
+});
+
 test('subagent icons reuse the offline picker and persist to the owning Workspace', async ({ page }) => {
   const fixture = await startDogfood();
   const errors: string[] = [];

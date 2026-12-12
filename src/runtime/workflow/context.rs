@@ -12,6 +12,7 @@ use crate::tools::invocation::{NativeInvocationScope, NativeInvocationServices};
 pub(crate) struct WorkflowExecutionContext {
     pub(super) agent: NativeExecutionContext,
     pub(super) native: Arc<NativeInvocationServices>,
+    pub(super) content: super::content::ContentAccess,
     deadline: Option<Arc<ScheduledDeadline>>,
 }
 
@@ -29,6 +30,7 @@ impl WorkflowExecutionContext {
         Self {
             agent,
             native,
+            content: super::content::ContentAccess::default(),
             deadline: None,
         }
     }

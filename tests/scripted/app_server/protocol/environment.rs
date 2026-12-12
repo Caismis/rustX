@@ -972,6 +972,24 @@ pub(crate) async fn filesystem_scenario() {
         panic!("list")
     };
     assert_eq!(page.entries.len(), 1);
+    // A deep offset past EOF is a valid empty page under the same revision.
+    let MethodResult::DirectoryPage { page } = call(
+        &connection,
+        11,
+        Method::FsReadDirectory {
+            session_id: session_id.clone(),
+            path: directory.clone(),
+            offset: 4097,
+            limit: 1,
+            expected_revision: Some(page.revision),
+        },
+    )
+    .await
+    else {
+        panic!("list past EOF")
+    };
+    assert_eq!(page.entries, []);
+    assert_eq!(page.next_offset, None);
     let copied_root = fixture.workspaces[0].join("copied-root");
     assert_eq!(
         rejected(
@@ -1000,6 +1018,32 @@ pub(crate) async fn filesystem_scenario() {
     )
     .await;
     assert_eq!(std::fs::read(copied_root.join("copy")).unwrap(), b"after");
+    let move_copy = |target: &Path| Method::FsMove {
+        session_id: session_id.clone(),
+        source_path: copied_root.join("copy").display().to_string(),
+        destination_path: target.display().to_string(),
+    };
+    assert_eq!(
+        rejected(
+            &connection,
+            20,
+            move_copy(&fixture.workspaces[1].join("outside"))
+        )
+        .await,
+        ErrorData::EnvironmentUnauthorized
+    );
+    assert_eq!(
+        rejected(
+            &connection,
+            21,
+            move_copy(&Path::new(&directory).join("copy"))
+        )
+        .await,
+        ErrorData::EnvironmentCapacityOrConflict
+    );
+    call(&connection, 22, move_copy(&copied_root.join("moved"))).await;
+    assert!(!copied_root.join("copy").exists());
+    assert_eq!(std::fs::read(copied_root.join("moved")).unwrap(), b"after");
     let inside = format!("{directory}/recursive-cycle");
     assert_eq!(
         rejected(

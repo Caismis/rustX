@@ -165,6 +165,7 @@ struct Setup {
     /// The model the session selects.
     model: String,
     images: bool,
+    image_cap: Option<usize>,
     /// The declared context window of every catalog model.
     context_window: u64,
     /// The explicit summary-model policy, when the session declares one.
@@ -188,6 +189,7 @@ impl Setup {
         Self {
             model: model.to_owned(),
             images: false,
+            image_cap: None,
             context_window: 128_000,
             auxiliary: None,
             summary_scenario: SummaryScenario::Standard,
@@ -1000,6 +1002,10 @@ fn models_json(emulator: &ProviderEmulator, setup: &Setup) -> String {
                 "capabilities":{"input_modalities":["text","image"],"output_modalities":["text"]}
             }));
         }
+    }
+    if let Some(cap) = setup.image_cap {
+        let model = models.get_mut(&setup.model).unwrap();
+        model["capabilities"]["image_budget"] = serde_json::json!({"max_images": cap});
     }
     toml::to_string_pretty(&serde_json::json!({
         "providers": {
@@ -3861,6 +3867,8 @@ async fn image_coverage_driver(scenario: &str, model: &str) -> Option<(Driver, P
     let emulator = ProviderEmulator::start_with_workspace(scenario, Some(&workspace)).await?;
     let mut setup = Setup::new(model);
     setup.images = true;
+    // The seventeenth result must invalidate the previously observed prefix.
+    setup.image_cap = Some(16);
     setup.execution = true;
     if scenario == "image_coverage_overflow_retry" {
         setup.auxiliary = Some("emulator/summary-model".into());
@@ -4125,6 +4133,8 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     };
     let mut setup = Setup::new(image_model);
     setup.images = true;
+    let cap = 12;
+    setup.image_cap = Some(cap);
     setup.execution = true;
     let driver = Driver::start_in(root, &emulator, &setup).await;
     driver.submit("Read the same PNG seventeen times in parallel.");
@@ -4156,8 +4166,8 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     assert_eq!(requests.len(), 2);
     let body = body_text(&requests[1]);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    assert_eq!(body.matches(&encoded).count(), 16);
-    assert!(body.contains("Image artifact"));
+    assert_eq!(body.matches(&encoded).count(), cap);
+    assert!(body.contains("Image artifact") && body.contains("image count budget"));
     if let Some(text_model) = text_model {
         let body = &requests[1]["body"];
         let (items, tool_tag, id_key) = if text_model.contains("responses") {
@@ -4193,7 +4203,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
                         .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
             })
             .collect();
-        assert_eq!(media.len(), if chat { 16 } else { 0 });
+        assert_eq!(media.len(), if chat { cap } else { 0 });
         assert_eq!(
             items.iter().filter(|item| item["role"] == "user").count(),
             expected_context_users + media.len(),
@@ -4323,7 +4333,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         let requests = emulator.requests().await;
         assert_eq!(requests.len(), 4);
         assert!(!body_text(&requests[2]).contains(&encoded));
-        assert_eq!(body_text(&requests[3]).matches(&encoded).count(), 16);
+        assert_eq!(body_text(&requests[3]).matches(&encoded).count(), cap);
         // Original successful canonical Tool results remain immutable.
         let after = driver.canonical_history();
         for message in &canonical {
@@ -4343,7 +4353,23 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         .reconstruct(&snapshots.last().unwrap().identity)
         .unwrap();
     let reconstructed_json = serde_json::to_string(&reconstructed.messages).unwrap();
-    assert_eq!(reconstructed_json.matches("\"type\":\"image\"").count(), 16);
+    assert_eq!(
+        reconstructed_json.matches("\"type\":\"image\"").count(),
+        cap
+    );
+    assert_eq!(
+        reconstructed
+            .invocation
+            .capabilities
+            .image_budget
+            .unwrap()
+            .max_images,
+        cap
+    );
+    assert_eq!(
+        reconstructed_json.matches("image count budget").count(),
+        17 - cap
+    );
     assert!(reconstructed_json.contains("Image artifact"));
     assert!(
         !reconstructed.images.is_empty(),

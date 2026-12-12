@@ -1,7 +1,7 @@
 //! Frozen request bindings written with their request-start fact.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use rustx_types::model::images::{MAX_REQUEST_IMAGES, ResolvedImages, preserves_frozen_bindings};
+use rustx_types::model::images::{ResolvedImages, preserves_frozen_bindings};
 use rustx_types::model::projected::{
     FrozenModelInput, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
 };
@@ -48,7 +48,7 @@ pub(in crate::sqlite) struct CommittedInput {
     sequence: u64,
     request_id: RequestId,
     root: Option<Arc<InputNode>>,
-    images: Option<ResolvedImages>,
+    images: ResolvedImages,
     headers: InputHeaders,
 }
 
@@ -98,9 +98,8 @@ fn input_relation(
             reason: InputShortened,
         };
     }
-    if !previous.images.as_ref().is_some_and(|images| {
-        preserves_frozen_bindings(images, &snapshot.images, previous.root.as_deref())
-    }) || !snapshot.input.shares_frozen_prefix(previous.root.as_ref())
+    if !preserves_frozen_bindings(&previous.images, &snapshot.images, previous.root.as_deref())
+        || !snapshot.input.shares_frozen_prefix(previous.root.as_ref())
     {
         return Independent {
             reason: Unconfirmed,
@@ -228,7 +227,7 @@ pub(super) fn freeze(
             sequence: start_sequence,
             request_id: snapshot.request_id.clone(),
             root: snapshot.input.root.clone(),
-            images: (snapshot.images.len() <= MAX_REQUEST_IMAGES).then(|| snapshot.images.clone()),
+            images: snapshot.images.clone(),
             headers,
         },
     ))
@@ -238,15 +237,12 @@ pub(super) fn freeze(
 #[path = "input_relation_tests.rs"]
 mod tests;
 
-const MAX_INPUT_ITEMS: usize = 8192;
-
 pub(super) fn encode_input(snapshot: &RequestSnapshot) -> Result<String, ConversationStoreError> {
-    if snapshot.input.len() > MAX_INPUT_ITEMS
-        || snapshot
-            .input
-            .root
-            .as_ref()
-            .is_some_and(|root| root.frozen_count != root.count)
+    if snapshot
+        .input
+        .root
+        .as_ref()
+        .is_some_and(|root| root.frozen_count != root.count)
     {
         return Err(ConversationStoreError::InvalidReference(
             "selected input lacks bounded frozen evidence".into(),
@@ -269,11 +265,10 @@ pub(super) fn load_input(
         .query_row_cached(
             "SELECT CASE WHEN octet_length(content->'$.input')<=?2
                                AND json_type(content,'$.input')='array'
-                               AND json_array_length(content,'$.input')<=?3
                          THEN content->'$.input' END
              FROM addressed_revisions WHERE kind='request' AND key=?1
                AND scope=rustx_conversation_row()",
-            params![request.as_str(), max_bytes, MAX_INPUT_ITEMS],
+            params![request.as_str(), max_bytes],
             |row| row.get(0),
         )
         .optional()

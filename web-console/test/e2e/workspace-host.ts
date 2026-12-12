@@ -72,7 +72,7 @@ export async function routeWorkspaceHost(page: Page, fixture: { workspaceHostUrl
     if (route.request().url().endsWith('/file-observe-events')) {
       await route.continue({ url: `${fixture.workspaceHostUrl}/product-host/file-observe-events` }); return;
     }
-    const write = route.request().url().endsWith('/configuration') && route.request().postDataJSON()?.operation?.kind === 'write';
+    const write = route.request().url().endsWith('/configuration-commit');
     if (write) await writeGate?.before();
     let response: Response;
     try {

@@ -1,4 +1,4 @@
-import type { WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowConsumerAddress, WorkflowConsumerField, WorkflowExpressionStep } from '../../../../../protocol/app-server/v89';
+import type { WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowConsumerAddress, WorkflowConsumerField, WorkflowExpressionStep } from '../../../../../protocol/app-server/v90';
 import { sameAnalysisQuery } from '../../../../../protocol/app-server/workflow-analysis';
 import { blockAt, nodeAt, sameDocument, type WorkflowDocument } from './model';
 import type { FieldAddress } from './fields';
@@ -15,6 +15,8 @@ export function consumerAddress(document: WorkflowDocument, field: FieldAddress)
   if (first === 'variables' && (node.type === 'template' || node.type === 'code')) {
     const name = key(); if (name === undefined) return undefined; consumer = { kind: node.type==='code' ? 'code_variable' : 'template_variable', name };
   } else if (first === 'input' && (node.type === 'list' || node.type === 'classifier')) consumer = { kind: 'transform_input' };
+  else if (node.type === 'read_content' && first === 'source') consumer = { kind: 'transform_input' };
+  else if (node.type === 'read_content' && first === 'offset') consumer = { kind: 'content_offset' };
   else if (node.type==='list' && first==='filter' && parts.shift()==='value') return {address:{block:[...field.block],node:field.node},field:{kind:'list_filter_value'},path:[]};
   else if (node.type==='list' && first==='extract') return {address:{block:[...field.block],node:field.node},field:{kind:'list_extract'},path:[]};
   else if (first === 'instruction' && node.type === 'classifier') return { address: { block: [...field.block], node: field.node }, field: { kind: 'classifier_instruction' }, path: [] };

@@ -113,6 +113,11 @@ pub trait ProjectionStore: Send + Sync + 'static {
         &self,
         id: &rustx_types::runtime::identity::CheckpointId,
     ) -> Result<crate::projection::ProjectionCheckpoint, ConversationStoreError>;
+    /// Verify the exact completed activation and project only its Trace detail prefix.
+    fn projection_trace(
+        &self,
+        completed: &rustx_types::events::types::RuntimeEventEnvelope,
+    ) -> Result<(Vec<crate::observation::trace::TraceRequestMessage>, bool), ConversationStoreError>;
     fn projection_timeline(
         &self,
         after: rustx_types::context::checkpoint::ProjectionActivationId,

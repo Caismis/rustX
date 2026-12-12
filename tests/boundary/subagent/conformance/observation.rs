@@ -39,7 +39,7 @@ fn stage_resume(
         process,
         driver,
         observation_driver,
-        physical_root,
+        physical_root.clone(),
     ));
     let parent_id = plane.parent_agent_id.clone();
     let runtime = child.runtime.clone();
@@ -54,6 +54,7 @@ fn stage_resume(
             &mut dispatcher,
             &handle,
             parent_id,
+            &physical_root,
             runtime,
             None,
         )

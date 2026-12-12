@@ -70,8 +70,9 @@ consumption lease.
 
 ## Inputs, models and domain acceptance
 
-Correlation is 1–128 ASCII bytes (`A-Z a-z 0-9 - _ . :`). Input text is 1–16384
-UTF-8 bytes. Classification has 1–32 distinct labels of 1–128 bytes. Its input is
+Correlation is 1–128 ASCII bytes (`A-Z a-z 0-9 - _ . :`). Explicit text must be nonempty UTF-8. The frozen request must fit the selected
+model's input budget after reserving output, including instructions, history and media.
+Classification has 1–32 distinct labels of 1–128 UTF-8 bytes. Its input is
 explicit text or one authorized historical MessageId. The fingerprint encodes
 version, consumer, Conversation, exact input and ordered labels; transport state,
 resolved models and sampled history are excluded. Whitespace is semantic input.
@@ -83,7 +84,7 @@ the existing text-oriented ToolResult projection are supported. ToolCall-bearing
 Assistant messages, reasoning state and media are explicitly rejected before
 dispatch. A ToolResult is never replayed as an orphan provider tool message;
 there is no fabricated ToolCall, canonical identity or continuation. The complete
-classification text, including its source header, must fit the 16 KiB input bound.
+classification text, including its source header, participates in the same request check.
 
 Classification accepts exactly one JSON object with the sole `label` property,
 whose string exactly matches a supplied label. Arrays, extra/duplicate members,
@@ -114,14 +115,25 @@ boundary. A duplicate returns before resolution.
 
 ## Retention, delivery and browser behavior
 
-Completed compact results expire five minutes after completion. Repeated reads
+Temporary answers and classification results expire five minutes after completion. Repeated reads
 neither consume nor renew them. Native retention reserves 16 slots/1 MiB per
 Conversation and 128 slots/8 MiB per process. A separate copy budget has the same
 bounds and survives discard/expiry until response disposition. Each complete
 auxiliary response/notification is limited to 64 KiB; result payload counting
-reserves 4 KiB envelope headroom. Visible generated text is at most 8 KiB; the
-normalized generation budget, including reasoning, is 256 KiB. Oversize output
-fails rather than becoming a truncated successful result.
+reserves 4 KiB envelope headroom. The frozen invocation supplies the provider
+output-token limit and normalized generation safety budget. Visible output and
+reasoning share that budget, with a separate reasoning guard.
+
+Read `auxiliary/result` with the current attachment read authority, CallId and
+zero-based `page`. Start at zero. A complete inline answer has kind `btw`.
+When the JSON-encoded result exceeds the inline record budget, an anonymous
+temporary file holds the exact UTF-8 answer for that slot. The result has kind
+`btw_page` with `text`, `page` and `pages`. Concatenating pages in order
+reproduces the answer byte for byte. Reads are repeatable, and a page never
+splits a Unicode scalar. Each file is bounded by the admitted generation.
+An unsuccessful spill yields a rejected result with reason `unavailable`.
+Discard, expiry and runtime teardown release the file after any admitted read
+finishes. A durable receipt cannot reconstruct a lost temporary answer.
 
 One weakly owned cleanup task per result owner handles TTL; rapid completion and
 discard cannot accumulate timer tasks or keep an idle Runtime resident. A bounded
@@ -136,9 +148,11 @@ A missing reset/chunk means incomplete display. Only an authorized retained fina
 result repairs it; late fragments cannot overwrite that completed answer.
 
 The Web client retains at most 16 shared question/draft slots across visible and
-hidden views. Each retains at most 16 KiB submitted input, 16 KiB editable draft,
-8 KiB output and bounded identity/error metadata; capacity refusal occurs before
-draft retention or submission. Drafts remain in memory, keyed by authority,
+hidden views. Drafts and submitted questions each fit within the 1 MiB transport
+budget. The client checks the complete serialized request before dispatch.
+Each slot displays one bounded record of provisional text, an inline answer or
+a single temporary page with previous and next controls. Page reads replace the
+displayed text and report expiry without resubmitting. Drafts remain in memory, keyed by authority,
 Session and Conversation. Explicit release, deletion and authority/Conversation
 replacement retire drafts; transport loss does not. There is one observation
 owner and one sequential read in flight. First admission acknowledgement consumes
@@ -176,35 +190,37 @@ Those implementation-dependent costs must be measured when dependencies change.
 | Component | Per admitted Call / owner | Multiplicity and release |
 | --- | --- | --- |
 | Execution | Existing 3 general / 4 total per Conversation; 24 general / 32 total process | Physical adapter and writer join, including cancellation |
-| Selected history | 8192 items, 16 MiB total; 64-item/4 MiB read pages, 1 MiB item | Existing bounded Context reader; immutable roots may share, materialization allocates |
+| Selected history | 16 MiB resident body budget, excess bodies in temporary storage | Snapshot clones share the backing file until the last reader drops it. Materializing a body allocates separately. |
 | Invocation parameters | 128 KiB serialized before cloning | One admitted invocation plus adapter request copies |
 | Frozen request | 64 MiB counted neutral serialization; separate 64 MiB final provider-JSON count | Full real translation, including media and escaped tool parameters, is counted before CallStarted; frozen retries preserve that shape |
-| Required media snapshot | At most 32 × 256 KiB = 8 MiB; selected request at most 16 images = 4 MiB | Snapshot, materialized request, retry request and base64/provider value may coexist |
+| Required media snapshot | Per-route occurrence and base64 limits, plus at most one measured but omitted PNG per view | Snapshot, materialized request, retry request and base64/provider value may coexist |
 | Image decode | Existing 48 MiB decoder work budget | Serial capture per Call; concurrent Calls multiply this bound |
 | Upload materialization | Existing 16 MiB capture/render bounds | Frozen projection and materialized request coexist |
-| Raw provider response | 2 MiB cumulative HTTP body, including error bodies | Checked before SSE/JSON parsing in all three adapters; an unterminated frame cannot grow indefinitely |
-| Generation | 256 KiB normalized output; 8 KiB visible; existing 4096 content-block frontier | One sequential request per Call; at most 3 attempts |
+| Raw provider response | Frozen generation bytes and token framing allowance, clamped to 2–64 MiB | Checked before SSE/JSON parsing, including error bodies |
+| Generation | Invocation generation and reasoning budgets, existing 4096 content-block frontier | One sequential request per Call; at most 3 attempts |
 | Required persistence | Call start 8 KiB; Request start/terminal 16 KiB; audit record 12 KiB | Existing 32 process write scopes and bounded reaper pool |
-| Retained result | 16/128 slots, 1/8 MiB Conversation/process | Pending reserves maximum; completion shrinks bytes; TTL/discard releases |
+| Retained records | 16/128 slots, 1/8 MiB Conversation/process | Pending reserves maximum, completion shrinks bytes, TTL/discard releases |
+| Temporary answer files | At most one file per spilled result, each bounded by the frozen generation budget | Retained slots own files. An admitted copy can keep a file open until its page read finishes. |
 | Result response copies | Separate 16/128 slots, 1/8 MiB | DTO, encoding and transport acceptance buffers coexist until disposition |
 | Observer queue | 16 records × 16/128 observers; 1024-byte text chunks | Retired on first Full; existing physical outbox remains separately bounded |
 | Physical transport | 32 outbound records plus documented writer/encoding copies, 50 in-flight requests (32 attachment / 8 observation / 6 ordinary / 2 Session metadata / 2 control) | Existing transport budgets, with a 64 KiB auxiliary record ceiling |
-| Browser | 16 entries × (16+8+2) KiB logical UTF-8 payload | JS UTF-16 and transient concatenation/JSON copies are additional; one read owner |
+| Browser | 16 entries × (two 1 MiB input windows + one 64 KiB output window + bounded metadata) | JS UTF-16 and transient concatenation/JSON copies are additional; one read owner |
 
 For each active Call, account for all of the following together, even where
 particular phases make their maxima mutually exclusive:
 
 - Selected history `H <= 16 MiB`, a read page `h <= 4 MiB`, captured uploads
-  `U <= 16 MiB`, the media snapshot `S <= 8 MiB`, and decoder workspace
-  `D <= 48 MiB`. This consumer uses the same historical/complete view, so its
-  actual image snapshot selects at most 16 images (4 MiB); 8 MiB is the shared
-  Context component's conservative allowance.
+  `U <= 16 MiB` and decoder workspace `D <= 48 MiB`. For this consumer the
+  historical and complete views use the same images. The selected PNG bytes
+  `I` are bounded by the smaller of `max_images × 256 KiB` and
+  `floor(max_base64_bytes / 4) × 3`. The media snapshot `S` can also hold one
+  measured boundary PNG, so `S <= I + 256 KiB`.
 - Frozen request `F <= 64 MiB` (counted serialization, excluding image bytes)
-  plus `I <= 4 MiB` image bytes. A dispatched retry clone adds another `F + I`
-  allowance; immutable input roots share where possible, but image Vecs copy.
+  plus `I` image bytes. A dispatched retry clone shares the immutable PNG
+  owners. The conservative estimate below charges both copies in full.
 - Provider translation has separate typed values, detached JSON values and one
   serialized HTTP body. Count up to three copies of the translated payload `P`;
-  image encoding within each copy contributes `4 * ceil(I / 3)` bytes. Count
+  each occurrence contributes `4 * ceil(png_bytes / 3)` encoded bytes. Count
   escaping and protocol metadata in `P`, rather than adding only raw media.
   `validate_bounded_prepared_request` counts the actual final JSON through a
   bounded sink and enforces `P <= 64 MiB` before CallStarted on every protocol.
@@ -216,19 +232,18 @@ particular phases make their maxima mutually exclusive:
   async-openai 0.41.3 request factory serializes once into shared `Bytes`; its
   factory/request clones share that buffer. Anthropic uses one reqwest JSON
   body. Reevaluate this multiplicity when either implementation changes.
-- Raw parser input `B <= 2 MiB`, its SSE frame, parsed event and normalizer
+- Raw parser input `B`, its SSE frame, parsed event and normalizer
   state can overlap. Charge four `B` payload allowances plus two normalized
-  generation buffers `G <= 256 KiB`; JSON object/array and allocator overhead
+  generation buffers `G` from the frozen invocation. JSON object/array and allocator overhead
   is additional. Even an oversized individual network chunk is rejected before
   entering these accumulators. The already-received chunk and HTTP/TLS buffering
   remain transport-library allocations, not retained model output.
 
 Thus a conservative *payload ledger*, in MiB, is
-`H + h + U + S + D + 2(F + I) + 3P + 4B + 2G`, at most
-`236.5 + 3P <= 428.5 MiB` per admitted Call. This conservatively charges
-all phase-local payload copies together; it is not a reserved RSS quota.
-Multiplying by 3 gives `1285.5 MiB` per Conversation and by 24 gives
-`10284 MiB` per process for external execution payloads. Preflight rejection
+`H + h + U + S + D + 2(F + I) + 3P + 4B + 2G`. For the example with `B = 2 MiB`, `G = 256 KiB` and the default image limits,
+`I <= 12.5 MiB` and `S <= 12.75 MiB`, giving at most `450.25 MiB` per admitted
+Call, `1350.75 MiB` per Conversation and `10806 MiB` per process. Recompute
+these figures for routes with different limits. Preflight rejection
 still performs bounded local translation from the already bounded neutral input;
 its temporary tree/allocator overhead is part of the measured preparation work,
 not an admitted oversized wire buffer. An RSS claim must include those overheads
@@ -237,20 +252,20 @@ capacity. Retries multiply cumulative allocation and network traffic by at most
 three; sequential physical join prevents multiplying simultaneously live adapter
 copies by three again. Cancelled Calls retain this accounting until local exit.
 
-Delivery adds, independently of execution, at most 8 MiB retained payload and
-8 MiB counted response copies per process. Observer text payload is at most
+Delivery adds at most 8 MiB of retained records and 8 MiB of counted response
+copies per process, plus temporary file storage as listed above. Observer text payload is at most
 `128 * 16 * 1024 = 2 MiB`, plus fixed identities/frontiers and container overhead.
 With `C` admitted physical connections, auxiliary-only outbound encoding adds
 `C * ((32 + 5) * 64 KiB + 32 * 2 KiB + 1024 bytes)` using the existing queue,
 candidate, acceptance, frame and writer-buffer copy accounting. Mixed traffic
 keeps the existing 1 MiB general-record transport envelope. In-flight input
 records and manager/read owners retain their existing finite host budgets.
-Browser retention adds at most `16 * 42 KiB = 672 KiB` logical UTF-8 payload,
+Browser retention adds at most 33 MiB of logical UTF-8 text plus bounded metadata,
 up to twice that for UTF-16 strings, plus one response parse and transient
 concatenation; one observation owner prevents parallel unbounded read copies.
 
-The adapter maximum-media measurement uses 16 distinct PNG payloads
-(256 KiB each; each decodes to 16 MiB), three concurrent real HTTP requests held
+The adapter measurement fills the default pixel budget with 16 distinct
+2048 × 2048 PNGs (256 KiB each, decoding to 16 MiB each). It uses three concurrent real HTTP requests held
 at response gates, three successive physical phases, and cancellation with real
 join before reuse. It prints image Vec capacities, encoded request bytes and
 Linux VmRSS/VmHWM at each held phase. The fixture deliberately retains its HTTP
@@ -259,8 +274,8 @@ reported as native-client-only memory. This is an allocation experiment, not a
 wall-clock assertion.
 
 The separate native measurement enters the real BTW endpoint over the ordinary
-catalog/HTTP binding and SQLite store. Three Calls capture the same 16 sealed
-Artifacts through Context; two use all three real executor attempts, while the
+catalog/HTTP binding and SQLite store. Three Calls capture the same sealed
+Artifacts up to the default pixel budget. Two use all three real executor attempts, while the
 third is cancelled at its first response gate and joined. After capture, the
 fixture overwrites those Artifact files with different same-length bytes: all
 retry HTTP bodies must remain byte-identical, while a new capture must fail

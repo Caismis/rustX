@@ -53,17 +53,12 @@ export function AggregatePanel(props: PanelProps) {
               )}
               <ReferencePicker
                 token
-                disabled={group.variables.length >= 32}
                 addLabel={tx('workflows:aggregate.add-variable', { p0: node.grouped?group.name:'output' })}
                 address={at('groups', index, 'variables', group.variables.length)}
                 path={[]}
                 edit={props.edit}
                 onChoose={(choice) => {
-                  if (
-                    group.variables.length >= 32 ||
-                    group.variables.some((path) => JSON.stringify(path) === JSON.stringify(choice.path))
-                  )
-                    return;
+                  if (group.variables.some((path) => JSON.stringify(path) === JSON.stringify(choice.path))) return;
                   const output_type =
                     variableType(choice.schema as Record<string, unknown> | undefined) ?? group.output_type;
                   update(
@@ -162,7 +157,6 @@ export function AggregatePanel(props: PanelProps) {
           <button
             type="button"
             className={editorCss.promptAddMessage}
-            disabled={node.groups.length >= 32}
             onClick={() => {
               let n = 2;
               while (node.groups.some((group) => group.name === `Group${n}`)) n++;

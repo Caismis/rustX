@@ -1,23 +1,14 @@
-//! Native Glob tool.
-//!
-//! Glob's physical traversal lives on the Session's admitted Execution
-//! Client: the shared file universe is enumerated descriptor-relative
-//! on the Client, and the Server owns only admission, input
-//! validation, and the model-facing projection of the verified record
-//! page — the exact notices and no-results text the pre-migration
-//! contract produced.
+//! Native Glob over the admitted Execution Client's paged search.
 
 mod input;
 
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
-use crate::tools::native::search_failure::search_failure;
-use crate::tools::native::support::{
-    cancelled_result, failed_result, interpret_file_path, success_text,
-};
+use crate::tools::native::search_failure::{project_search, search_failure};
+use crate::tools::native::support::{cancelled_result, failed_result, interpret_file_path};
 use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{ToolExecutionResult, ToolInvocation, TruncationState};
+use crate::tools::types::{ToolExecutionResult, ToolInvocation};
 
 use input::GlobInput;
 
@@ -30,7 +21,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<GlobInput>(
         "tool-glob",
         NAME,
-        "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+        "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
         policy,
     )
 }
@@ -69,12 +60,10 @@ async fn run_glob(
         Err(error) => return failed_result(error),
     };
     let pattern = input.pattern.as_str();
-    // The shared wire bound runs before compilation: an over-cap pattern
-    // is refused cheaply, never compiled just to be rejected on the wire.
-    if pattern.len() > rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES {
+    if pattern.len() > rustx_execution_protocol::MAX_SEARCH_GLOB_BYTES {
         return failed_result(format!(
-            "glob pattern exceeds the {}-byte bound",
-            rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES
+            "glob pattern exceeds the {}-byte parser budget",
+            rustx_execution_protocol::MAX_SEARCH_GLOB_BYTES
         ));
     }
     // The pattern is compiled Server-side once: the diagnostic the model
@@ -107,11 +96,13 @@ async fn run_glob(
         return failed_result("Session execution unavailable: no admitted Execution Client");
     };
     let limit = input.limit();
+    let continuing = input.cursor.is_some();
     let result = match scope
         .search(
             &root,
             rustx_execution_protocol::SearchSpec::Glob {
                 pattern: input.pattern,
+                cursor: input.cursor,
                 limit: rustx_execution_protocol::DecimalU64::new(limit),
             },
             &context.cancellation,
@@ -124,35 +115,5 @@ async fn run_glob(
         }
         Err(error) => return failed_result(search_failure(&root, &error)),
     };
-    if result.body.is_empty() && !result.hit_limit && !result.byte_limit {
-        return success_text("No files found matching pattern", None);
-    }
-    let mut output = result.body;
-    let mut notices = Vec::new();
-    if result.hit_limit {
-        notices.push(format!(
-            "{} results limit reached. Use limit={} for more, or refine pattern",
-            limit,
-            limit.saturating_mul(2)
-        ));
-    }
-    if result.byte_limit {
-        notices.push("50KB limit reached".to_owned());
-    }
-    if !notices.is_empty() {
-        if !output.is_empty() {
-            output.push_str("\n\n");
-        }
-        output.push('[');
-        output.push_str(&notices.join(". "));
-        output.push(']');
-    }
-    let truncated = !notices.is_empty();
-    success_text(
-        output,
-        truncated.then_some(TruncationState {
-            truncated: true,
-            original_bytes: None,
-        }),
-    )
+    project_search(result, NAME, limit, continuing)
 }

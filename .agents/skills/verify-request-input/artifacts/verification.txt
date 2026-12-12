@@ -37,6 +37,7 @@ TLC rejected install failed candidate (Authorized) at Initial -> Freeze -> Fail
 TLC rejected drop concurrent tail (TailPreserved) at Initial -> Freeze -> AppendTail -> Accept -> Accept -> Grant -> Install
 TLC rejected use ready summary (StartedOnly) at Initial -> Freeze -> Accept -> Accept -> Start
 Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'Summary.coverage' depends on axioms: [propext, Quot.sound]
 'Summary.within_budget' depends on axioms: [propext, Quot.sound]
 'Summary.is_prefix' depends on axioms: [propext]
 'Summary.fits' depends on axioms: [propext, Quot.sound]
@@ -46,6 +47,7 @@ Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
 'Summary.marker_iff' depends on axioms: [propext, Quot.sound]
 'Summary.charged' depends on axioms: [propext]
 Lean rejected reset per block on concrete input
+Lean rejected lose tail on concrete input
 Lean rejected lose typed feedback on concrete input
 Lean rejected mark intact text on concrete input
 Lean rejected omit wrapper on concrete input

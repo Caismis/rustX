@@ -59,7 +59,6 @@ pub(crate) struct PythonToolPackage {
     name: String,
     root: PathBuf,
     files: Vec<PathBuf>,
-    watch_directories: Option<Vec<PathBuf>>,
     source: Arc<PythonSource>,
     pub(super) source_digest: String,
     requirements: Vec<String>,
@@ -81,14 +80,15 @@ struct SnapshotQuota {
 }
 
 impl SnapshotQuota {
+    const PER_SOURCE: u64 = 512 * 1024 * 1024;
+
     fn reserve(&mut self, length: u64) -> std::io::Result<()> {
-        const PER_SOURCE: u64 = 512 * 1024 * 1024;
         const PER_BINDING: u64 = 1024 * 1024 * 1024;
         let quota = || std::io::Error::from(std::io::ErrorKind::QuotaExceeded);
         let owned = self
             .owned
             .checked_add(length)
-            .filter(|value| *value <= PER_SOURCE)
+            .filter(|value| *value <= Self::PER_SOURCE)
             .ok_or_else(quota)?;
         self.bytes
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
@@ -150,13 +150,35 @@ impl PythonSource {
     }
 }
 
+struct ScannedPackage {
+    digest: String,
+    permissions: Option<Vec<u8>>,
+    watch_directories: Option<Vec<PathBuf>>,
+    frozen: Option<PythonToolPackage>,
+}
+
+#[cfg(test)]
 pub(super) fn discover_package(
     root: &Path,
     name: &str,
     cancellation: &ProcessSignal,
     quota: Arc<AtomicU64>,
-    #[cfg(test)] first_chunk: Option<crate::process::CaptureHold>,
+    first_chunk: Option<crate::process::CaptureHold>,
 ) -> Result<(PythonToolPackage, Option<Vec<u8>>), PythonToolError> {
+    let scan = scan_package(root, name, cancellation, Some(quota), first_chunk)?;
+    Ok((
+        scan.frozen.expect("requested source capture"),
+        scan.permissions,
+    ))
+}
+
+fn scan_package(
+    root: &Path,
+    name: &str,
+    cancellation: &ProcessSignal,
+    quota: Option<Arc<AtomicU64>>,
+    #[cfg(test)] first_chunk: Option<crate::process::CaptureHold>,
+) -> Result<ScannedPackage, PythonToolError> {
     let invalid = |message: String| {
         PythonToolError::InvalidPackage(format!("package {name:?} ({}): {message}", root.display()))
     };
@@ -219,31 +241,33 @@ pub(super) fn discover_package(
         #[cfg(test)]
         first_chunk,
     )?;
-    Ok((
-        PythonToolPackage {
-            name: name.to_owned(),
-            root: root.to_path_buf(),
-            files,
-            watch_directories,
-            source: Arc::new(source),
-            source_digest,
-            requirements,
-        },
+    let frozen = source.map(|source| PythonToolPackage {
+        name: name.to_owned(),
+        root: root.to_path_buf(),
+        files,
+        source: Arc::new(source),
+        source_digest: source_digest.clone(),
+        requirements,
+    });
+    Ok(ScannedPackage {
+        digest: source_digest,
         permissions,
-    ))
+        watch_directories,
+        frozen,
+    })
 }
 
-/// Captures package source bytes into an anonymous backing file and parses
-/// `requirements.txt` declarations from the same stream.
+/// Inspection streams the same digest and parses requirements, spooling only
+/// the declaration for the parser. Only activation retains package bytes.
 fn capture_package_source(
     root: &Path,
     files: &[PathBuf],
     cancellation: &ProcessSignal,
-    bytes: Arc<AtomicU64>,
+    bytes: Option<Arc<AtomicU64>>,
     requirements_error: impl Fn(PythonToolError) -> PythonToolError,
     #[cfg(test)] mut first_chunk: Option<crate::process::CaptureHold>,
-) -> Result<(PythonSource, String, Vec<String>), PythonToolError> {
-    let mut quota = SnapshotQuota { bytes, owned: 0 };
+) -> Result<(Option<PythonSource>, String, Vec<String>), PythonToolError> {
+    let mut quota = bytes.map(|bytes| SnapshotQuota { bytes, owned: 0 });
     let mut source_file = tempfile::tempfile().map_err(io_error)?;
     let directory = PackageDirectory::open(root).map_err(io_error)?;
     let mut hash = sha2::Sha256::new();
@@ -251,9 +275,10 @@ fn capture_package_source(
     let mut entries = BTreeMap::new();
     let mut offset = 0_u64;
     let mut requirements = requirements::Parser::default();
+    let mut declaration_bytes = 0_u64;
     for path in files {
         if path == Path::new(REQUIREMENTS_FILE) {
-            requirements = requirements::Parser::new(offset);
+            requirements = requirements::Parser::new(if quota.is_some() { offset } else { 0 });
         }
         let mut parsing_error = None;
         let name = path.as_os_str().as_encoded_bytes();
@@ -266,8 +291,21 @@ fn capture_package_source(
                 resume.recv().unwrap();
             }
             check_cancelled(cancellation)?;
-            quota.reserve(bytes.len() as u64)?;
-            source_file.write_all(bytes)?;
+            if let Some(quota) = &mut quota {
+                quota.reserve(bytes.len() as u64)?;
+                source_file.write_all(bytes)?;
+            } else if path == Path::new(REQUIREMENTS_FILE) {
+                // Inspection also spools this file. It cannot be larger than
+                // a source that could be captured for preparation.
+                declaration_bytes += bytes.len() as u64;
+                if declaration_bytes > SnapshotQuota::PER_SOURCE {
+                    parsing_error = Some(PythonToolError::InvalidPackage(
+                        "requirements exceed the capture budget".into(),
+                    ));
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
+                }
+                source_file.write_all(bytes)?;
+            }
             if path == Path::new(REQUIREMENTS_FILE)
                 && let Err(message) = requirements.push(bytes, &source_file)
             {
@@ -283,25 +321,25 @@ fn capture_package_source(
         hash.update(evidence.metadata.len().to_be_bytes());
         hash.update(evidence.digest);
         let metadata = evidence.metadata;
-        entries.insert(
-            path.clone(),
-            (offset, metadata.len(), metadata.permissions()),
-        );
+        if quota.is_some() {
+            entries.insert(
+                path.clone(),
+                (offset, metadata.len(), metadata.permissions()),
+            );
+        }
         offset = offset
             .checked_add(metadata.len())
             .ok_or_else(|| PythonToolError::Storage("captured package length overflow".into()))?;
     }
     let source_digest = format!("sha256:{}", hex_digest(&hash.finalize()));
-    let source = PythonSource {
+    let requirements = requirements
+        .finish(&source_file)
+        .map_err(requirements_error)?;
+    let source = quota.map(|quota| PythonSource {
         file: source_file,
         entries,
         _quota: quota,
-    };
-    // Only declarations require text parsing. Binary supporting assets are copied
-    // and hashed as bytes and are never held in the parsed package representation.
-    let requirements = requirements
-        .finish(&source.file)
-        .map_err(requirements_error)?;
+    });
     Ok((source, source_digest, requirements))
 }
 

@@ -222,21 +222,30 @@ impl ProjectionStore for SqliteConversationStore {
         }
         self.read_transaction(|transaction| {
             compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?;
-            let bytes:Option<u64>=transaction.query_row(
-                "SELECT octet_length(c.candidate_json)+octet_length(a.activation_json)+coalesce(octet_length(c.occupancy_json),0) FROM checkpoint_documents c JOIN checkpoint_heads a ON a.position=c.position AND a.checkpoint_id=c.checkpoint_id AND a.conversation_id=c.scope WHERE c.checkpoint_id=?1 AND a.activation<=?2 AND c.scope=?3",
-                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?,self.conversation_id.as_str()],|row|row.get(0),
+            // Reactivation preserves the immutable document but changes the exact
+            // occurrence that belongs to this frozen selection.
+            let sizes: Option<(usize, usize, usize, u64)> = transaction.query_row(
+                "SELECT c.control_bytes, octet_length(a.activation_json), c.candidate_bytes, a.activation
+                 FROM checkpoint_documents c JOIN checkpoint_heads a
+                   ON a.checkpoint_id=?1 AND a.conversation_id=c.scope
+                 WHERE c.checkpoint_id=?1 AND a.activation<=?2 AND c.scope=rustx_conversation_row()
+                 ORDER BY a.activation DESC LIMIT 1",
+                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
             ).optional().map_err(|e|storage(e.to_string()))?;
-            let bytes = bytes.ok_or_else(|| {
+            let (header, activation, body, selected) = sizes.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "checkpoint is absent at Resource Read Cut".into(),
                 )
             })?;
-            if bytes > limits.record_bytes as u64 || bytes > limits.page_bytes as u64 {
+            let largest = header.max(activation).max(super::pages::largest_page_bytes(body));
+            if largest > limits.record_bytes.min(limits.page_bytes)
+                || body.saturating_add(header).saturating_add(activation) > limits.total_bytes {
                 return Err(crate::context_resources::bound(
-                    "checkpoint record exceeds resource materialization bound",
+                    "checkpoint exceeds resource materialization bound",
                 ));
             }
-            projection::checkpoint(transaction, id)
+            projection::activated(transaction, selected)
         })
     }
     fn compaction_request(
@@ -276,7 +285,14 @@ impl ProjectionStore for SqliteConversationStore {
         &self,
         id: &rustx_types::runtime::identity::CheckpointId,
     ) -> Result<crate::projection::ProjectionCheckpoint, ConversationStoreError> {
-        projection::checkpoint(&*self.lock()?, id)
+        self.read_transaction(|transaction| projection::checkpoint(transaction, id))
+    }
+    fn projection_trace(
+        &self,
+        completed: &rustx_types::events::types::RuntimeEventEnvelope,
+    ) -> Result<(Vec<crate::observation::trace::TraceRequestMessage>, bool), ConversationStoreError>
+    {
+        self.read_transaction(|transaction| projection::trace(transaction, completed))
     }
     fn projection_timeline(
         &self,
@@ -306,7 +322,9 @@ impl ProjectionStore for SqliteConversationStore {
         operation: &rustx_types::runtime::identity::CompactionOperationId,
         fingerprint: &str,
     ) -> Result<Option<crate::projection::ProjectionCommitReceipt>, ConversationStoreError> {
-        projection::receipt(&*self.lock()?, operation, fingerprint)
+        self.read_transaction(|transaction| {
+            projection::receipt(transaction, operation, fingerprint)
+        })
     }
     fn compaction_restart_evidence(
         &self,

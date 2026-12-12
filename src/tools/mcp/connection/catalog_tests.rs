@@ -770,6 +770,79 @@ async fn invalidation_reopens_a_failed_generation_catalog_for_fresh_discovery() 
 }
 
 #[tokio::test]
+async fn invocation_validation_publishes_all_65_pages_to_management() {
+    use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication};
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    let mut control = HttpFixtureControl::default();
+    control.paginated_tools = Some(1025);
+    let fixture = HttpFixture::start(control).await;
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::tools::workspace::Workspace::new(root.path()).unwrap();
+    let id = McpServerId::new("large-live-catalog");
+    let binding = fixture.binding();
+    let key = CatalogKey::for_source(root.path(), &id, &binding, &workspace).unwrap();
+    let connection = McpConnection::lazy(
+        id,
+        binding,
+        workspace,
+        Arc::default(),
+        CancellationSignal::new(),
+    );
+    connection.configure_catalog_store(CatalogPublication::capture(key).unwrap());
+    let cancellation = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        crate::runtime::types::CancellationReason::UserRequested,
+    );
+    let discovery = connection
+        .discover_programmatic(&cancellation)
+        .await
+        .unwrap();
+    assert_eq!(discovery.tools.len(), 1025);
+    let snapshot = catalog_store::get(key).unwrap();
+    assert!(Arc::ptr_eq(&snapshot.discovery, &discovery));
+    let last = catalog_store::continuation(key, snapshot.version, 1024)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.tools[0].name, "tool_01024");
+    assert_eq!(fixture.control.catalog_reads(), 65);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    assert_eq!(connection.close().await, [] as [std::string::String; 0]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn invocation_deadline_settles_pending_list_without_poisoning_the_next_reader() {
+    let fixture = Fixture::new().await;
+    let connection = fixture.connection();
+    fixture.peer.release.send_replace(false);
+    let budget = std::time::Duration::from_secs(15);
+    let cancellation = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        crate::runtime::types::CancellationReason::UserRequested,
+    )
+    .with_hard_deadline(tokio::time::Instant::now() + budget);
+    let discovery = connection.discover_catalog_owned(Some(&cancellation));
+    tokio::pin!(discovery);
+    tokio::select! {
+        _ = &mut discovery => panic!("listing is held"),
+        () = fixture.wait_lists(1) => {},
+    }
+    tokio::time::pause();
+    tokio::time::advance(budget + std::time::Duration::from_secs(1)).await;
+    tokio::time::resume();
+    assert!(
+        matches!(tokio::time::timeout(budget, discovery).await.unwrap(), Err(McpError::Discovery(reason)) if reason.contains("deadline"))
+    );
+    assert!(connection.catalog_snapshot().is_none());
+    assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
+    fixture.peer.release.send_replace(true);
+    assert_eq!(connection.discover_catalog().await.unwrap().len(), 1);
+    assert_eq!(*fixture.peer.lists.borrow(), 2);
+    assert_eq!(connection.close().await, [] as [std::string::String; 0]);
+}
+
+#[tokio::test]
 async fn cancelled_validation_does_not_poison_the_same_connection_for_another_caller() {
     let fixture = Fixture::new().await;
     let connection = fixture.connection();

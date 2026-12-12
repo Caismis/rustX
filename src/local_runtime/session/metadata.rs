@@ -186,9 +186,9 @@ impl SessionCatalog {
         let store = self
             .inspect_store(&session.id, root.conversation_id.clone())
             .map_err(SessionError::Store)?;
-        let head = store.load_head().map_err(SessionError::Store)?;
+        let revision = store.validate_head().map_err(SessionError::Store)?;
         let page = store
-            .load_user_message_boundaries_page(head.revision, 0, 1)
+            .load_user_message_boundaries_page(revision, 0, 1)
             .map_err(SessionError::Store)?;
         Ok(match page.boundaries.first() {
             None => DisplayPreviewSubject::NoBoundary,

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { WorkflowListFilter, WorkflowListSort } from '../../../../../../../protocol/app-server/v89';
+import type { WorkflowListFilter, WorkflowListSort } from '../../../../../../../protocol/app-server/v90';
 import { useTranslation } from '../../../../../locale/react';
 import { IconCloseOutline16 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
@@ -217,21 +217,8 @@ export function ListPanel(props: PanelProps) {
         }
       >
         {node.limit != null && (
-          <div className={dataPanelsCss.limit}>
-            <input
-              className={dataPanelsCss.slider}
-              type="range"
-              min={1}
-              max={20}
-              step={1}
-              value={node.limit}
-              aria-label={tx('workflows:list.limit-slider')}
-              onChange={(event) =>
-                update((current) => ({ ...current, limit: Number(event.target.value) }), at('limit'))
-              }
-            />
-            <NumberField label={tx('workflows:data.take')} address={at('limit')} value={node.limit} min={1} max={20} />
-          </div>
+          <NumberField label={tx('workflows:data.take')} address={at('limit')} value={node.limit} max={4294967295}
+            hint={tx('workflows:list.limit-hint')} />
         )}
       </DataSection>
       <DataSection

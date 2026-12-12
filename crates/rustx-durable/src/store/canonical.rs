@@ -779,7 +779,15 @@ pub trait CanonicalStore: Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the native head is inconsistent or cannot be read.
-    fn validate_head(&self) -> Result<(), ConversationStoreError>;
+    fn validate_head(&self) -> Result<SurfaceRevision, ConversationStoreError>;
+    /// Order unresolved assistants by active Surface position, then retired identity.
+    ///
+    /// # Errors
+    /// Returns an error if the active head cannot be read consistently.
+    fn recovery_order(
+        &self,
+        unresolved: std::collections::BTreeSet<MessageId>,
+    ) -> Result<Vec<MessageId>, ConversationStoreError>;
     /// Prove that every exact Ledger identity is an ordinary human input.
     /// Reads authorship metadata only; content is not part of this projection.
     fn messages_are_human_inputs(&self, ids: &[MessageId]) -> Result<bool, ConversationStoreError>;
@@ -968,10 +976,10 @@ pub trait CanonicalStore: Send + Sync + 'static {
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>;
     /// Canonical physical Tool occurrences still lacking a committed result.
     /// Projection selection cannot settle or reopen these execution obligations.
-    /// Returns at most `limit` rows (1..=8192) from the existing occurrence index.
+    /// A probe supplies a row limit. Recovery reads every obligation within the byte budget.
     fn unsettled_canonical_tool_calls(
         &self,
-        limit: usize,
+        limit: Option<usize>,
     ) -> Result<
         Vec<(
             rustx_types::message::types::ToolCallOccurrenceRef,

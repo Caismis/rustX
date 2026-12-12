@@ -2,7 +2,7 @@
 //! and steer/guidance admission. Every decision is taken under the registry
 //! mutex shared with ownership commit and terminal settlement.
 
-use super::super::MAX_TASK_BYTES;
+use super::super::MAX_GUIDANCE_BYTES;
 use super::RegistryState;
 use super::SteerTicket;
 use super::SteerTicketPhase;
@@ -34,7 +34,7 @@ pub enum SubagentSteerError {
         /// The named child.
         subagent_id: SubagentId,
     },
-    /// The guidance input is empty or its text exceeds `MAX_TASK_BYTES`.
+    /// The guidance input is empty or its text exceeds `MAX_GUIDANCE_BYTES`.
     InvalidMessage {
         /// The offending byte length.
         bytes: usize,
@@ -86,7 +86,7 @@ impl core::fmt::Display for SubagentSteerError {
             }
             Self::InvalidMessage { bytes } => write!(
                 f,
-                "the guidance input must contain text or attachments and at most {MAX_TASK_BYTES} text bytes ({bytes} bytes given)"
+                "the guidance input must contain text or attachments and at most {MAX_GUIDANCE_BYTES} UTF-8 text bytes ({bytes} bytes given)"
             ),
             Self::CancellationCommitted { reason } => write!(
                 f,
@@ -278,9 +278,9 @@ impl SubagentRegistry {
         }
     }
 
-    /// Shared task/guidance content admission, before ownership or preparation.
-    pub(super) fn valid_input(message: &str, attachments: usize) -> bool {
-        (!message.trim().is_empty() || attachments > 0) && message.len() <= MAX_TASK_BYTES
+    /// Guidance has the same budget whether it steers or resumes an Agent.
+    pub(super) fn valid_guidance(message: &str, attachments: usize) -> bool {
+        (!message.trim().is_empty() || attachments > 0) && message.len() <= MAX_GUIDANCE_BYTES
     }
 
     /// Advances one ticket to

@@ -3,11 +3,33 @@ use super::AppServerConnection;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::domain;
 use base64::Engine as _;
-use rustx_execution_protocol::TreeMutation;
+use rustx_execution_protocol::{ReadError, TreeMutation, TreeProgress};
+use std::fmt::Write as _;
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Tree outcome unknown. Last reported changes {changes}, bytes staged {bytes}. Verify the source and destination before retrying."
+)]
+struct PartialTree {
+    changes: u64,
+    bytes: u64,
+    reason: Option<ReadError>,
+}
 
 type ExecutionEndpoint = crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 
 pub(in crate::app_server) fn error(error: std::io::Error) -> RpcError {
+    if let Some(partial) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<PartialTree>())
+    {
+        let mut rpc = domain(ErrorData::OutcomeUnknown);
+        rpc.message = partial.to_string();
+        if let Some(reason) = partial.reason {
+            write!(rpc.message, " Client reported {reason:?}.").expect("writing to a String");
+        }
+        return rpc;
+    }
     let kind = error.kind();
     if let Some(inner) = error.into_inner()
         && (inner.is::<rustx_execution_server::WriteOutcomeUnknown>()
@@ -193,11 +215,8 @@ impl AppServerConnection {
                 limit,
                 expected_revision,
             } => {
-                // Parameter gate before enqueue — the schema range and
-                // this bound are the same physical page limits.
-                if !(1..=rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES).contains(&limit)
-                    || offset > rustx_execution_protocol::MAX_DIRECTORY_NAMES
-                {
+                // Enforce the page budget and wire cursor width before enqueue.
+                if !(1..=rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES).contains(&limit) {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let (offset, limit) = (
@@ -279,6 +298,21 @@ impl AppServerConnection {
                 )
                 .await
             }
+            Method::FsMove {
+                session_id,
+                source_path,
+                destination_path,
+            } => {
+                self.execution_tree_mutation(
+                    session_id,
+                    owner,
+                    TreeMutation::Move {
+                        source: source_path.into(),
+                        destination: destination_path.into(),
+                    },
+                )
+                .await
+            }
             Method::FsCopy {
                 session_id,
                 source_path,
@@ -307,7 +341,31 @@ impl AppServerConnection {
         mutation: TreeMutation,
     ) -> Result<MethodResult, RpcError> {
         self.execution_file_mutation(session_id, owner, move |endpoint, authorize| {
-            endpoint.mutate_tree(mutation, authorize)?;
+            let mut last = None;
+            let result = endpoint.mutate_tree_observed(mutation, authorize, |progress, reason| {
+                last = Some((progress, reason));
+            });
+            if let Err(error) = result {
+                if let Some((
+                    TreeProgress {
+                        changes,
+                        staged_bytes,
+                        ..
+                    },
+                    reason,
+                )) = last
+                    && error.get_ref().is_some_and(|inner| {
+                        inner.is::<rustx_execution_server::WriteOutcomeUnknown>()
+                    })
+                {
+                    return Err(std::io::Error::other(PartialTree {
+                        changes: changes.get(),
+                        bytes: staged_bytes.get(),
+                        reason,
+                    }));
+                }
+                return Err(error);
+            }
             Ok(MethodResult::EnvironmentAccepted {})
         })
         .await

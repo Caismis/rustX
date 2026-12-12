@@ -1,24 +1,15 @@
-//! Native Grep tool.
-//!
-//! Grep's physical engine lives on the Session's admitted Execution
-//! Client: the shared file universe is enumerated descriptor-relative
-//! on the Client, each selected file is whole-source UTF-8
-//! validated and streamed through the bounded `grep-searcher` engine
-//! there, and the Server owns only admission, input validation, and the
-//! model-facing projection of the verified record page — the exact
-//! notices and no-results text the pre-migration contract produced.
+//! Native Grep over the admitted Execution Client's paged search.
 
+mod capture;
 mod input;
 
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
-use crate::tools::native::search_failure::search_failure;
-use crate::tools::native::support::{
-    cancelled_result, failed_result, interpret_file_path, success_text,
-};
+use crate::tools::native::search_failure::{project_search, search_failure};
+use crate::tools::native::support::{cancelled_result, failed_result, interpret_file_path};
 use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{ToolExecutionResult, ToolInvocation, TruncationState};
+use crate::tools::types::{ToolExecutionResult, ToolInvocation};
 
 use input::GrepInput;
 
@@ -31,7 +22,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<GrepInput>(
         "tool-grep",
         NAME,
-        "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+        "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
         policy,
     )
 }
@@ -61,23 +52,8 @@ impl ToolExecutor for GrepTool {
     }
 }
 
-async fn run_grep(
-    invocation: &ToolInvocation,
-    context: &ToolExecutionContext<'_>,
-) -> ToolExecutionResult {
-    let input = match GrepInput::parse(&invocation.arguments) {
-        Ok(input) => input,
-        Err(error) => return failed_result(error),
-    };
+fn validate_filters(input: &GrepInput) -> Result<(), String> {
     let pattern = input.pattern.as_str();
-    // The shared wire bound runs before compilation: an over-cap pattern
-    // is refused cheaply, never compiled just to be rejected on the wire.
-    if pattern.len() > rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES {
-        return failed_result(format!(
-            "grep pattern exceeds the {}-byte bound",
-            rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES
-        ));
-    }
     // The pattern and the file filter are compiled Server-side once —
     // under the wire's own regex budgets — so the diagnostic the model
     // sees for a malformed or oversized pattern is the Agent's own; the
@@ -90,15 +66,16 @@ async fn run_grep(
         .dfa_size_limit(rustx_execution_protocol::MAX_SEARCH_BUFFER_BYTES)
         .build(pattern)
     {
-        return failed_result(format!("invalid pattern {pattern:?}: {error}"));
+        return Err(format!("invalid pattern {pattern:?}: {error}"));
     }
-    // The shared wire bound runs before the filter's own compilation.
-    if let Some(glob) = input.glob.as_deref()
-        && glob.len() > rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES
+    if input
+        .glob
+        .as_deref()
+        .is_some_and(|glob| glob.len() > rustx_execution_protocol::MAX_SEARCH_GLOB_BYTES)
     {
-        return failed_result(format!(
-            "grep glob filter exceeds the {}-byte bound",
-            rustx_execution_protocol::MAX_SEARCH_PATTERN_BYTES
+        return Err(format!(
+            "grep glob filter exceeds the {}-byte parser budget",
+            rustx_execution_protocol::MAX_SEARCH_GLOB_BYTES
         ));
     }
     if let Some(glob) = input.glob.as_deref()
@@ -106,7 +83,21 @@ async fn run_grep(
             .literal_separator(true)
             .build()
     {
-        return failed_result(format!("invalid glob {glob:?}: {error}"));
+        return Err(format!("invalid glob {glob:?}: {error}"));
+    }
+    Ok(())
+}
+
+async fn run_grep(
+    invocation: &ToolInvocation,
+    context: &ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    let input = match GrepInput::parse(&invocation.arguments) {
+        Ok(input) => input,
+        Err(error) => return failed_result(error),
+    };
+    if let Err(error) = validate_filters(&input) {
+        return failed_result(error);
     }
     let root = match interpret_file_path(
         context.workspace.root(),
@@ -121,22 +112,33 @@ async fn run_grep(
     if context.cancellation.is_cancelled() {
         return cancelled_result(context.cancellation.reason());
     }
-    // There is no Server-local traversal: the Session's admitted
-    // Execution Client is the only physical searcher, reached through
-    // the non-owning route composition bound to this workspace. An
-    // unbound route is an honest refusal, never a fallback.
-    let Some(scope) = context.workspace.execution_scope().cloned() else {
-        return failed_result("Session execution unavailable: no admitted Execution Client");
-    };
     let limit = input.limit();
+    let continuing = input.cursor.is_some();
     let spec = rustx_execution_protocol::SearchSpec::Grep {
         literal: input.literal(),
         ignore_case: input.ignore_case(),
         context: input.context(),
         limit: rustx_execution_protocol::DecimalU64::new(limit),
         pattern: input.pattern,
+        cursor: input.cursor,
         glob: input.glob,
     };
+    let continuation = crate::tools::managed_import::locator_at(&root).is_some()
+        || crate::tools::native::bash_operation_at(&root).is_some();
+    if continuation {
+        match capture::search(context, &root, &spec).await {
+            Ok(Some(result)) => return project_search(result, NAME, limit, continuing),
+            Ok(None) => {}
+            Err(_) if context.cancellation.is_cancelled() => {
+                return cancelled_result(context.cancellation.reason());
+            }
+            Err(error) => return failed_result(search_failure(&root, &error)),
+        }
+    }
+    let Some(scope) = context.workspace.execution_scope().cloned() else {
+        return failed_result("Session execution unavailable: no admitted Execution Client");
+    };
+    let retry = continuation.then(|| spec.clone());
     let result = if let Some(locator) = crate::tools::managed_import::locator_at(&root) {
         let Some(conversation) =
             rustx_execution_protocol::save::ConversationId::parse(context.conversation_id.as_str())
@@ -173,49 +175,14 @@ async fn run_grep(
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
             return cancelled_result(context.cancellation.reason());
         }
-        Err(error) => return failed_result(search_failure(&root, &error)),
-    };
-    project_search(result, limit)
-}
-
-fn project_search(result: rustx_execution_server::SearchResult, limit: u64) -> ToolExecutionResult {
-    // A truly empty result — no records and no overflow — is the plain
-    // no-match text. A byte-limited page can hold context rows with zero
-    // selected matches, or overflow before the first record at all:
-    // neither is "no matches", so the notice still projects.
-    if result.body.is_empty() && !result.byte_limit {
-        return success_text("No matches found", None);
-    }
-    let mut output = result.body;
-    let mut notices = Vec::new();
-    if result.hit_limit {
-        notices.push(format!(
-            "{} matches limit reached. Use limit={} for more, or refine pattern",
-            limit,
-            limit.saturating_mul(2)
-        ));
-    }
-    if result.byte_limit {
-        notices.push("50KB limit reached".to_owned());
-    }
-    if result.short_lines {
-        notices
-            .push("Some lines truncated to 500 chars. Use read tool to see full lines".to_owned());
-    }
-    if !notices.is_empty() {
-        if !output.is_empty() {
-            output.push_str("\n\n");
+        Err(error) => {
+            if let Some(spec) = retry
+                && let Ok(Some(page)) = capture::search(context, &root, &spec).await
+            {
+                return project_search(page, NAME, limit, continuing);
+            }
+            return failed_result(search_failure(&root, &error));
         }
-        output.push('[');
-        output.push_str(&notices.join(". "));
-        output.push(']');
-    }
-    let truncated = !notices.is_empty();
-    success_text(
-        output,
-        truncated.then_some(TruncationState {
-            truncated: true,
-            original_bytes: None,
-        }),
-    )
+    };
+    project_search(result, NAME, limit, continuing)
 }

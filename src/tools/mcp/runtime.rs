@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use rmcp::model::ProtocolVersion;
 use rmcp::service::{RoleClient, RunningService};
 
-use crate::credentials::SourceCredentials;
+mod tool_catalog;
 use crate::runtime::identity::McpServerId;
 use rustx_process_supervisor::interactive_process::SupervisedInteractiveProcess;
 
@@ -45,74 +45,6 @@ pub struct McpDiscoveryOutcome {
     pub server: super::catalog::McpServerDisplay,
     /// Zero or more ordinary remote tools.
     pub tools: Vec<CanonicalMcpTool>,
-}
-
-// A peer can send more than one response frame per discovery. Bound the
-// aggregate before retaining a page, including empty pages with cursors.
-const MAX_TOOL_CATALOG_PAGES: usize = 64;
-const MAX_TOOL_CATALOG_ENTRIES: usize = 1024;
-const MAX_TOOL_CATALOG_BYTES: usize = 1024 * 1024;
-
-#[derive(Default)]
-struct CatalogPages {
-    tools: Vec<CanonicalMcpTool>,
-    known_cursors: std::collections::BTreeSet<String>,
-    bytes: usize,
-}
-
-impl CatalogPages {
-    fn push(
-        &mut self,
-        page: rmcp::model::ListToolsResult,
-        credentials: &SourceCredentials,
-    ) -> Result<Option<String>, McpError> {
-        if self.tools.len().saturating_add(page.tools.len()) > MAX_TOOL_CATALOG_ENTRIES {
-            return Err(McpError::Discovery(
-                "MCP tool catalog exceeds its entry limit".into(),
-            ));
-        }
-        for tool in page.tools {
-            let mut canonical = CanonicalMcpTool::try_from(tool)?;
-            super::catalog::omit_sensitive_display(
-                &mut canonical.title,
-                &mut canonical.icons,
-                credentials,
-            );
-            let bytes = serde_json::to_vec(&canonical)
-                .map_err(|_| McpError::Discovery("cannot encode MCP tool declaration".into()))?;
-            self.bytes = self.bytes.saturating_add(bytes.len());
-            if self.bytes > MAX_TOOL_CATALOG_BYTES {
-                return Err(McpError::Discovery(
-                    "MCP tool catalog exceeds its byte limit".into(),
-                ));
-            }
-            self.tools.push(canonical);
-        }
-        if let Some(cursor) = &page.next_cursor {
-            if self.known_cursors.len() + 1 == MAX_TOOL_CATALOG_PAGES {
-                return Err(McpError::Discovery(
-                    "MCP tool catalog exceeds its page limit".into(),
-                ));
-            }
-            self.bytes = self.bytes.saturating_add(cursor.len());
-            if self.bytes > MAX_TOOL_CATALOG_BYTES {
-                return Err(McpError::Discovery(
-                    "MCP tool catalog exceeds its byte limit".into(),
-                ));
-            }
-            if !self.known_cursors.insert(cursor.clone()) {
-                return Err(McpError::Discovery(
-                    "MCP tool catalog repeated a cursor".into(),
-                ));
-            }
-        }
-        Ok(page.next_cursor)
-    }
-
-    fn finish(mut self) -> Vec<CanonicalMcpTool> {
-        self.tools.sort_by(|left, right| left.name.cmp(&right.name));
-        self.tools
-    }
 }
 
 /// One shared runtime for every tool exposed by a configured server.
@@ -223,16 +155,6 @@ impl McpServerRuntime {
         })
     }
 
-    pub(crate) async fn discover_metadata(&self) -> Result<McpDiscoveryOutcome, McpError> {
-        let discovery = self.discover().await?;
-        if !super::connection::catalog::valid_catalog(&discovery.tools) {
-            return Err(McpError::Discovery(
-                "invalid or duplicate MCP catalog declarations".into(),
-            ));
-        }
-        Ok(discovery)
-    }
-
     /// The proven reason this transport generation can no longer serve MCP
     /// traffic, when one exists (Issue #205).
     ///
@@ -316,137 +238,6 @@ impl McpServerRuntime {
                 return;
             }
             notified.await;
-        }
-    }
-
-    /// Returns a complete, paginated remote catalog.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the remote catalog cannot be fetched or a tool
-    /// cannot be translated into rustX's canonical schema contract.
-    pub async fn list_tools(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
-        self.list_tools_admitted().await
-    }
-
-    /// First-use revalidation is owned by the `ToolInvocation`. Each page uses
-    /// the same cancellation and local-release proof as its eventual call.
-    pub(super) async fn list_tools_for_invocation(
-        &self,
-        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
-        generation: u64,
-    ) -> Result<Vec<CanonicalMcpTool>, McpError> {
-        self.list_tools_for_invocation_admitted(context, generation)
-            .await
-    }
-
-    async fn list_tools_for_invocation_admitted(
-        &self,
-        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
-        generation: u64,
-    ) -> Result<Vec<CanonicalMcpTool>, McpError> {
-        use super::outcome::{McpPhysicalOutcome, McpResponseOutcome};
-        use rmcp::model::{ClientRequest, ListToolsRequest, PaginatedRequestParams, ServerResult};
-        if !self.capabilities.tools {
-            if let Some(reason) = self.reject_unusable_transport().await {
-                return Err(McpError::Discovery(reason));
-            }
-            return Ok(Vec::new());
-        }
-        let mut cursor = None;
-        let mut catalog = CatalogPages::default();
-        loop {
-            let mut params = PaginatedRequestParams::default();
-            params.cursor = cursor;
-            let mut extensions = rmcp::model::Extensions::default();
-            extensions.insert(super::dispatch::InvocationCatalogRequest);
-            let outcome = self
-                .dispatch_owned_request(
-                    ClientRequest::ListToolsRequest(ListToolsRequest {
-                        method: rmcp::model::ListToolsRequestMethod,
-                        params: Some(params),
-                        extensions,
-                    }),
-                    super::request::McpRequestOwnership::control(),
-                    context,
-                    generation,
-                    std::time::Instant::now(),
-                )
-                .await;
-            let page = match outcome {
-                McpPhysicalOutcome::Observed {
-                    response: McpResponseOutcome::Answered(answered),
-                    ..
-                } => match *answered {
-                    Ok(ServerResult::ListToolsResult(page)) => page,
-                    Ok(_) => {
-                        return Err(McpError::Discovery("unexpected tools/list response".into()));
-                    }
-                    Err(error) => {
-                        return Err(McpError::Discovery(super::diagnostics::service_error(
-                            &error,
-                            &self.credentials,
-                        )));
-                    }
-                },
-                McpPhysicalOutcome::Refused { detail, .. } => {
-                    return Err(McpError::Discovery(detail));
-                }
-                _ => {
-                    return Err(McpError::Discovery(
-                        "MCP catalog validation cancelled or disconnected before tools/call".into(),
-                    ));
-                }
-            };
-            cursor = catalog.push(page, &self.credentials)?;
-            if cursor.is_none() {
-                return Ok(catalog.finish());
-            }
-        }
-    }
-
-    async fn list_tools_admitted(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
-        let _call_gate = self.call_gate.read().await;
-        // A generation that already violated the protocol never serves a
-        // healthy catalog, and the precise violation diagnostic outranks
-        // the generic closed state.
-        if let Some(violation) = self.protocol_violation.violation() {
-            self.poison_after_protocol_violation().await;
-            return Err(protocol_violation_error(&self.server_id, &violation));
-        }
-        if self.closed.load(Ordering::Acquire) {
-            return Err(McpError::Execution(
-                "the MCP server runtime is closed".to_owned(),
-            ));
-        }
-        if !self.capabilities.tools {
-            return Ok(Vec::new());
-        }
-        let mut cursor = None;
-        let mut catalog = CatalogPages::default();
-        loop {
-            let mut params = rmcp::model::PaginatedRequestParams::default();
-            params.cursor = cursor;
-            let page = self.peer.list_tools(Some(params)).await;
-            if let Some(violation) = self.protocol_violation.violation() {
-                self.poison_after_protocol_violation().await;
-                return Err(protocol_violation_error(&self.server_id, &violation));
-            }
-            let page = page.map_err(|error| {
-                let diagnostic = super::diagnostics::service_error(&error, &self.credentials);
-                if matches!(
-                    error,
-                    rmcp::service::ServiceError::TransportClosed
-                        | rmcp::service::ServiceError::TransportSend(_)
-                ) {
-                    self.note_transport_loss(&diagnostic);
-                }
-                McpError::Discovery(diagnostic)
-            })?;
-            cursor = catalog.push(page, &self.credentials)?;
-            if cursor.is_none() {
-                return Ok(catalog.finish());
-            }
         }
     }
 
@@ -645,56 +436,4 @@ fn protocol_violation_call_diagnostic(server_id: &McpServerId, violation: &str) 
         "MCP protocol violation: server '{server_id}' emitted a structurally invalid stdio \
          message ({violation}); this connection generation is poisoned and cannot serve calls"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::credentials::CredentialSnapshot;
-    use serde_json::json;
-
-    #[test]
-    fn live_tool_catalog_preserves_contract_fields_matching_client_grants() {
-        let mut credentials: SourceCredentials = serde_json::from_value(json!({
-            "clientOwned": true,
-            "headers": {"Authorization": "$HEADER_TOKEN"},
-            "templates": {"NUMBER_TOKEN": "$NUMBER_TOKEN", "BOOL_TOKEN": "$BOOL_TOKEN"}
-        }))
-        .unwrap();
-        credentials.capture(CredentialSnapshot::new([
-            ("HEADER_TOKEN".into(), "bEaReR protected-marker".into()),
-            ("NUMBER_TOKEN".into(), "10".into()),
-            ("BOOL_TOKEN".into(), "true".into()),
-        ]));
-        credentials.resolve().unwrap();
-        let declaration = json!({
-            "name": "protected-marker",
-            "title": "bEaReR protected-marker",
-            "description": "Header: bEaReR protected-marker",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "protected-marker": {"type": ["object", "null"]},
-                    "flag": {"const": true},
-                    "items": {"maxItems": 10, "uniqueItems": true},
-                },
-                "x-data": {"maxItems": 10},
-            },
-            "outputSchema": {"type": "object", "properties": {"count": {"const": 10}}},
-        });
-        let page = serde_json::from_value(json!({"tools": [declaration]})).unwrap();
-        let mut catalog = CatalogPages::default();
-        catalog.push(page, &credentials).unwrap();
-        let tools = catalog.finish();
-        assert_eq!(tools.len(), 1);
-        let tool = &tools[0];
-        assert_eq!(tool.name, declaration["name"]);
-        assert_eq!(tool.description, declaration["description"]);
-        assert_eq!(tool.input_schema, declaration["inputSchema"]);
-        assert_eq!(
-            tool.output_schema.as_ref(),
-            Some(&declaration["outputSchema"])
-        );
-        assert_eq!(tool.title, None);
-    }
 }

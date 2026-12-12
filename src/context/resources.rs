@@ -18,7 +18,6 @@ pub struct CompactionResources<'a> {
     store: &'a dyn ConversationStore,
     cut: ResourceReadCut,
     limits: ResourceLimits,
-    remaining_items: usize,
     remaining_bytes: usize,
 }
 
@@ -52,7 +51,6 @@ impl<'a> CompactionResources<'a> {
             store,
             cut,
             limits,
-            remaining_items: limits.total_items,
             remaining_bytes: limits.total_bytes,
         })
     }
@@ -63,11 +61,10 @@ impl<'a> CompactionResources<'a> {
     }
 
     fn allowance(&self) -> Result<ResourceLimits, ConversationStoreError> {
-        if self.remaining_items == 0 || self.remaining_bytes == 0 {
+        if self.remaining_bytes == 0 {
             return Err(bound("compaction cumulative materialization exhausted"));
         }
         Ok(ResourceLimits {
-            page_items: self.limits.page_items.min(self.remaining_items),
             page_bytes: self.limits.page_bytes.min(self.remaining_bytes),
             ..self.limits
         })
@@ -77,10 +74,6 @@ impl<'a> CompactionResources<'a> {
         &mut self,
         page: ResourcePage<T>,
     ) -> Result<ResourcePage<T>, ConversationStoreError> {
-        self.remaining_items = self
-            .remaining_items
-            .checked_sub(page.rows.len())
-            .ok_or_else(|| bound("compaction cumulative item bound exceeded"))?;
         self.remaining_bytes = self
             .remaining_bytes
             .checked_sub(page.bytes)
@@ -101,11 +94,13 @@ impl<'a> CompactionResources<'a> {
         self.charge(page)
     }
 
-    /// Resolve an immutable integrity header, materializing the body only when requested.
+    /// Resolve a single compiler dependency at the frozen cut. The compiler
+    /// consumes it immediately or moves the body into its bounded selection.
+    /// Detached page exports still share the cumulative materialization budget.
     /// # Errors
-    /// Missing, corrupt, foreign or oversized dependencies and exhausted budgets fail explicitly.
-    pub fn dependency(
-        &mut self,
+    /// Missing, corrupt, foreign or oversized dependencies fail explicitly.
+    pub(crate) fn dependency(
+        &self,
         source: &crate::model::projected::CanonicalMessageRef,
         body_required: bool,
     ) -> Result<crate::context::checkpoint::CanonicalDependency, ConversationStoreError> {
@@ -113,15 +108,7 @@ impl<'a> CompactionResources<'a> {
         let dependency =
             self.store
                 .compaction_dependency(&self.cut, source, body_required, allowance)?;
-        let bytes = bounded_encoded_len(&dependency, allowance.page_bytes)?;
-        self.remaining_items = self
-            .remaining_items
-            .checked_sub(1)
-            .ok_or_else(|| bound("dependency item budget exhausted"))?;
-        self.remaining_bytes = self
-            .remaining_bytes
-            .checked_sub(bytes)
-            .ok_or_else(|| bound("dependency byte budget exhausted"))?;
+        bounded_encoded_len(&dependency, allowance.page_bytes)?;
         Ok(dependency)
     }
 
@@ -135,21 +122,6 @@ impl<'a> CompactionResources<'a> {
         let page = self
             .store
             .compaction_trajectory_page(&self.cut, after, self.allowance()?)?;
-        // Nested physical occurrences and facts consume the same finite item budget.
-        let nested = page.rows.iter().try_fold(0_usize, |count, (_, row)| {
-            row.tools.iter().try_fold(
-                count + usize::from(row.committed.is_some()),
-                |count, tool| {
-                    count
-                        .checked_add(1 + tool.facts.len())
-                        .ok_or_else(|| bound("trajectory item count overflow"))
-                },
-            )
-        })?;
-        self.remaining_items = self
-            .remaining_items
-            .checked_sub(nested)
-            .ok_or_else(|| bound("trajectory cumulative item bound exceeded"))?;
         self.charge(page)
     }
 
@@ -230,7 +202,6 @@ impl<'a> CompactionResources<'a> {
             .finish_verification(verification)
             .map_err(|error| bound(&error.to_string()))?;
         self.remaining_bytes -= bytes.len();
-        self.remaining_items -= 1;
         Ok(bytes)
     }
 
@@ -265,10 +236,6 @@ impl<'a> CompactionResources<'a> {
             .store
             .compaction_checkpoint_at(&self.cut, id, self.allowance()?)?;
         let bytes = bounded_encoded_len(&checkpoint, self.remaining_bytes)?;
-        self.remaining_items = self
-            .remaining_items
-            .checked_sub(checkpoint.candidate.items.len())
-            .ok_or_else(|| bound("checkpoint cumulative item bound exceeded"))?;
         self.remaining_bytes = self
             .remaining_bytes
             .checked_sub(bytes)
@@ -286,10 +253,6 @@ impl<'a> CompactionResources<'a> {
             .store
             .compaction_request(&self.cut, id, self.allowance()?)?;
         let bytes = bounded_encoded_len(&snapshot, self.remaining_bytes)?;
-        self.remaining_items = self
-            .remaining_items
-            .checked_sub(snapshot.input.len())
-            .ok_or_else(|| bound("frozen request cumulative item bound exceeded"))?;
         self.remaining_bytes = self
             .remaining_bytes
             .checked_sub(bytes)

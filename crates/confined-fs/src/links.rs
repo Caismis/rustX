@@ -182,24 +182,28 @@ mod tests {
         std::fs::write(workspace.join("z.md"), b"visible").unwrap();
         let root = PackageDirectory::open(&workspace).unwrap();
         let (page, skipped) = root
-            .skill_directory_page(Path::new(""), 0, 2, None, 3, 2)
+            .skill_directory_page(Path::new(""), 0, 2, None, 2)
             .unwrap();
         assert_eq!(skipped, 2);
         assert_eq!(page.entries.len(), 0);
         assert_eq!(page.next_offset, Some(2));
         let (last, skipped) = root
-            .skill_directory_page(Path::new(""), 2, 2, Some(&page.revision), 3, 2)
+            .skill_directory_page(Path::new(""), 2, 2, Some(&page.revision), 2)
             .unwrap();
         assert_eq!(skipped, 0);
         assert_eq!(last.entries[0].file_name, "z.md");
         assert_eq!(last.next_offset, None);
-        assert!(
-            root.skill_directory_page(Path::new(""), 0, 1, None, 2, 2)
-                .is_err()
-        );
-        assert!(
-            root.directory_page(Path::new(""), 0, 2, None, 3, 2)
-                .is_err()
+        let (hidden, skipped) = root
+            .skill_directory_page(Path::new(""), 0, 1, None, 1)
+            .unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(hidden.entries.len(), 0);
+        assert_eq!(hidden.next_offset, Some(1));
+        assert_eq!(
+            root.directory_page(Path::new(""), 0, 2, None, 2)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 

@@ -1078,6 +1078,11 @@ async fn answer_subagent_delegation(peer: &mut tokio::net::UnixStream) {
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("the note says R1".to_owned()),
+            report: Some(rustx_types::runtime::subagent::ChildReportSource::new(
+                crate::runtime::identity::AttemptId::new("attempt"),
+                crate::runtime::identity::MessageId::new("assistant"),
+                "the note says R1",
+            )),
             diagnostic: None,
         }),
     )

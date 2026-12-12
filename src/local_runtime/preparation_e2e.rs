@@ -227,7 +227,7 @@ impl Lab {
             },
             admission: crate::runtime::subagent::ActivationAdmission {
                 attachments: Vec::new(),
-                task: "inspect the repository".to_owned(),
+                task: "inspect the repository".into(),
                 context: None,
                 origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                     tool_call_id: crate::runtime::identity::ToolCallId::new("call-1"),
@@ -583,7 +583,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
         },
         admission: crate::runtime::subagent::ActivationAdmission {
             attachments: Vec::new(),
-            task: "connect workspace HTTP MCP".to_owned(),
+            task: "connect workspace HTTP MCP".into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                 tool_call_id: crate::runtime::identity::ToolCallId::new("call-http-1"),

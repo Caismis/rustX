@@ -31,7 +31,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -46,11 +46,7 @@ pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Maximum names one directory may hold for paging — the listing cap
-/// `Directory` pages are paginated through.
-pub const MAX_DIRECTORY_NAMES: usize = 4096;
-
-/// Maximum entries one `Directory` page reply may carry.
+/// Maximum raw names consumed by one directory page, including skipped names.
 pub const MAX_DIRECTORY_PAGE_ENTRIES: usize = 128;
 
 /// Maximum contained link hops in one resource observation.
@@ -80,34 +76,27 @@ pub const MAX_DOCUMENT_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 /// of the compressed source's byte length.
 pub const MAX_DOCUMENT_LOGICAL_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Maximum bytes of one `Search` pattern or file-filter glob — the wire
-/// policy, enforced before any traversal starts.
-pub const MAX_SEARCH_PATTERN_BYTES: usize = 8 * 1024;
-
-/// Maximum surrounding context lines one `Search` grep may select.
-pub const MAX_SEARCH_CONTEXT_LINES: u32 = 20;
+/// Bound glob parser input before expanding nested alternatives. Grep regexes
+/// have their own compiled-size and determinization budgets.
+pub const MAX_SEARCH_GLOB_BYTES: usize = 8 * 1024;
 
 /// The grep record preview: at most this many Unicode scalars per line
 /// before the `... [truncated]` marker, which `short_lines` reports.
 pub const SEARCH_PREVIEW_SCALARS: usize = 500;
 
-/// The bounded traversal's maximum directory depth below the search root.
-pub const MAX_SEARCH_DEPTH: u32 = 64;
-
-/// The bounded traversal's total retained relative-path bytes.
-pub const MAX_SEARCH_PATH_BYTES: usize = 8 * 1024 * 1024;
-
-/// The bounded traversal's total visited directory entries.
-pub const MAX_SEARCH_ENTRIES: u64 = 65_536;
+/// Search cursors contain two fixed-width u64 positions and a SHA-256 digest.
+/// Only the Client interprets them. They never grant access to a path.
+#[must_use]
+pub fn valid_search_cursor(cursor: &str) -> bool {
+    cursor.len() == 96
+        && cursor
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// The bounded grep working buffer per file — the searcher's heap limit
 /// and the regex compiled/determinization budgets share this wire policy.
 pub const MAX_SEARCH_BUFFER_BYTES: usize = 8 * 1024 * 1024;
-
-/// The byte cap on both the conditional-edit input and its produced
-/// output — the kernel enforces the same constant, so a `PrepareEdit`
-/// can never stage over it.
-pub const MAX_EDIT_FILE_BYTES: usize = 2 * 1024 * 1024;
 
 /// The aggregate old+new byte cap of one `PrepareEdit`'s replacements.
 pub const MAX_EDIT_REQUEST_BYTES: usize = 64 * 1024;
@@ -959,6 +948,9 @@ pub enum CancelDisposition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProcessCancelDisposition {
+    /// A cold identity is fenced while the Client checks its terminal evidence.
+    /// Repeat the same cancellation under the original deadline.
+    Pending,
     /// The signal arrived before physical START: zero spawn admitted,
     /// the registration tombstoned `Cancelled`.
     CancelledBeforeStart,
@@ -1043,6 +1035,39 @@ pub struct ControlTurn {
     pub request: Option<ControlRequest>,
 }
 
+/// Progress on the single tree operation occupying the data lane. Counts
+/// describe observed work, never a guarantee that the changes are durable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TreeProgress {
+    /// Monotonic work checkpoints, including scans and chunk transfers.
+    pub steps: DecimalU64,
+    /// Named changes that crossed the grant gate.
+    pub changes: DecimalU64,
+    /// Bytes written to copy staging, including an unfinished file.
+    pub staged_bytes: DecimalU64,
+}
+
+impl TreeProgress {
+    /// No work has crossed yet.
+    pub const ZERO: Self = Self {
+        steps: DecimalU64::new(0),
+        changes: DecimalU64::new(0),
+        staged_bytes: DecimalU64::new(0),
+    };
+}
+
+/// The only valid response to an intermediate tree receipt. No paths or
+/// arguments can be supplied or changed while the Client holds the walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TreeControl {
+    /// Echo the exact work checkpoint on this data lane.
+    pub steps: DecimalU64,
+    /// False ends the walk and requests its terminal receipt.
+    pub proceed: bool,
+}
+
 /// A filesystem mutation with all paths relative to one admitted workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -1080,6 +1105,11 @@ pub enum TreeMutation {
         /// Descendant paths relative to the stage, children before parents.
         modes: Vec<(PathBuf, u32)>,
     },
+    /// Rename a file or directory on the same filesystem without replacing an entry.
+    Move {
+        source: PathBuf,
+        destination: PathBuf,
+    },
     /// Copy a file or directory without overwriting an existing entry.
     Copy {
         source: PathBuf,
@@ -1091,7 +1121,9 @@ pub enum TreeMutation {
 /// The Server's one typed request on a live execution connection.
 ///
 /// The Server is the only initiator; the Client answers every request with
-/// exactly one [`ClientReply`]. `Ping`/`Pong` is the liveness control flow;
+/// exactly one terminal [`ClientReply`]. Tree operations can first exchange
+/// [`ClientReply::TreeProgress`] and [`TreeControl`] on that same lane.
+/// `Ping`/`Pong` is the liveness control flow;
 /// `ReadRange`, `GetMetadata`, `ReadDirectory`, and the ticketed
 /// `PrepareWrite`/`CommitWrite`/`AbortWrite` sequence are the implemented
 /// physical operations — there is no raw or arbitrary message path.
@@ -1130,6 +1162,15 @@ pub enum ClientRequest {
         offset: DecimalU64,
         /// Optional positive line limit.
         limit: Option<DecimalU64>,
+    },
+    /// Transfer one page of a physically settled, sealed Bash text capture.
+    ReadBashOutputRange {
+        /// Exact operation under this binding.
+        key: crate::process::ProcessOperationKey,
+        /// Conversation owning the capture.
+        conversation: String,
+        /// Zero-based byte position in the decoded text.
+        offset: DecimalU64,
     },
     /// Search one Client-owned Bash continuation.
     SearchBashOutput {
@@ -1204,12 +1245,26 @@ pub enum ClientRequest {
     },
     /// Get the stable opaque authority of the admitted Workspace plugin collection.
     PluginSourceAuthority,
+    /// Sorted UTF-8 children of .agents/plugins. A full page resumes after
+    /// the last returned name under the same directory revision.
+    ReadPluginDirectory {
+        after: Option<String>,
+        expected_revision: Option<String>,
+    },
+    /// Sorted resource names after an exclusive key, fenced by directory revision.
+    ReadResourceDirectory {
+        relative_path: PathBuf,
+        /// A definition extension, or absent for visible Skill children.
+        extension: Option<String>,
+        after: Option<String>,
+        expected_revision: Option<String>,
+    },
     /// One bounded page of a directory under the binding workspace.
     ReadDirectory {
         /// The workspace-relative directory path: normal components only,
         /// or empty for the workspace root itself.
         relative_path: PathBuf,
-        /// The entry index the page starts at.
+        /// Zero-based index in raw sorted name order, including skipped names.
         offset: u32,
         /// At most [`MAX_DIRECTORY_PAGE_ENTRIES`] entries.
         limit: u32,
@@ -1268,8 +1323,7 @@ pub enum ClientRequest {
         /// The chunk, base64-encoded; never staged raw.
         data_base64: String,
     },
-    /// Second phase: publish the staged payload of the one live
-    /// `WritePrepared` ticket on this connection. The publish crossing is
+    /// Publish the staged payload of a live write or edit ticket. The crossing is
     /// irreversible; a consumed ticket can never commit again.
     CommitWrite {
         /// The exact ticket returned by the live `WritePrepared` reply.
@@ -1285,7 +1339,7 @@ pub enum ClientRequest {
     /// original, verify the required revision, apply the bounded
     /// text-edit algorithm to it, and stage the result privately.
     /// Nothing named by `relative_path` mutates until the matching
-    /// `CommitWrite`; the same one-live-ticket budget as `PrepareWrite`
+    /// `CommitWrite`; the same live-ticket budget as `PrepareWrite`
     /// applies and a semantic failure is `EditRefused`, never a stage.
     PrepareEdit {
         /// A normalized Client absolute or workspace-relative file path.
@@ -1351,33 +1405,83 @@ pub enum ClientRequest {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SearchSpec {
     /// Select the universe files whose root-relative path matches
-    /// `pattern`, in global bytewise lexical order. The root must be a
+    /// `pattern`, in depth-first, component-wise byte order. The root must be a
     /// directory — a file root is [`ReadError::SearchNeedsDirectory`].
     Glob {
-        /// The glob, at most [`MAX_SEARCH_PATTERN_BYTES`] bytes.
+        /// The glob, at most [`MAX_SEARCH_GLOB_BYTES`] bytes.
         pattern: String,
         /// The selected-record bound; never zero.
         limit: DecimalU64,
+        /// Resume the same query at the first omitted record.
+        cursor: Option<String>,
     },
     /// Select the matching lines of every universe file — narrowed by
     /// `glob`, when present — with `context` lines on each side. The root
     /// may name one file, which is then the whole universe.
     Grep {
-        /// The regex — or literal text when `literal` — at most
-        /// [`MAX_SEARCH_PATTERN_BYTES`] bytes.
+        /// The regex or literal text, subject to the regex working budget.
         pattern: String,
-        /// The file filter, at most [`MAX_SEARCH_PATTERN_BYTES`] bytes.
+        /// The file filter, at most [`MAX_SEARCH_GLOB_BYTES`] bytes.
         glob: Option<String>,
         /// Match `pattern` literally rather than as a regex.
         literal: bool,
         /// Match without regard to case.
         ignore_case: bool,
-        /// Surrounding lines on each side, at most
-        /// [`MAX_SEARCH_CONTEXT_LINES`].
+        /// Surrounding lines on each side, paged with the matching lines.
         context: u32,
         /// The selected-match bound; never zero.
         limit: DecimalU64,
+        /// Resume the same query, including context rows.
+        cursor: Option<String>,
     },
+}
+
+impl SearchSpec {
+    /// The opaque continuation supplied by the caller.
+    #[must_use]
+    pub fn cursor(&self) -> Option<&str> {
+        match self {
+            Self::Glob { cursor, .. } | Self::Grep { cursor, .. } => cursor.as_deref(),
+        }
+    }
+
+    /// Validate on both sides of every search exchange, including saved outputs.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let (glob, limit) = match self {
+            Self::Glob { pattern, limit, .. } => (Some(pattern), limit),
+            Self::Grep { glob, limit, .. } => (glob.as_ref(), limit),
+        };
+        limit.get() != 0
+            && glob.is_none_or(|g| g.len() <= MAX_SEARCH_GLOB_BYTES)
+            && self.cursor().is_none_or(valid_search_cursor)
+    }
+}
+
+/// Why search coverage ended before the requested scope was exhausted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SearchStop {
+    /// The work deadline elapsed.
+    Deadline,
+    /// A selected directory or file could not be read.
+    Unavailable,
+    /// Access to a selected path was refused.
+    Denied,
+    /// A selected path disappeared or changed revision.
+    Changed,
+    /// A record or the matcher exceeded its working budget.
+    WorkingBudget,
+}
+
+/// Coverage of an interrupted page. Only fully verified files are counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchIncomplete {
+    /// The physical reason traversal stopped.
+    pub reason: SearchStop,
+    /// Completed selected files on this page, excluding replay.
+    pub files: DecimalU64,
 }
 
 impl std::fmt::Display for EditRefusal {
@@ -1399,7 +1503,10 @@ impl std::fmt::Display for EditRefusal {
                 write!(f, "unsafe fuzzy normalization at index {index}")
             }
             Self::NoChange => f.write_str("edits produced identical content"),
-            Self::TooLarge => f.write_str("edit exceeds a bounded resource"),
+            Self::RequestTooLarge => {
+                f.write_str("edit exceeds the replacement count or byte budget")
+            }
+            Self::FuzzyCapacity => f.write_str("fuzzy edit projection exhausted its scalar budget"),
         }
     }
 }
@@ -1414,6 +1521,31 @@ pub struct TextReplacement {
     pub old_text: String,
     /// The replacement text.
     pub new_text: String,
+}
+
+/// Validate the unnormalized replacement list before copying or scanning.
+///
+/// # Errors
+/// Returns the malformed anchor or request budget violation.
+pub fn validate_edit_request(edits: &[TextReplacement]) -> Result<(), EditRefusal> {
+    if edits.is_empty() {
+        return Err(EditRefusal::EmptyEdits);
+    }
+    if edits.len() > MAX_EDIT_REPLACEMENTS
+        || edits.iter().fold(0_usize, |bytes, edit| {
+            bytes
+                .saturating_add(edit.old_text.len())
+                .saturating_add(edit.new_text.len())
+        }) > MAX_EDIT_REQUEST_BYTES
+    {
+        return Err(EditRefusal::RequestTooLarge);
+    }
+    if let Some(at) = edits.iter().position(|edit| edit.old_text.is_empty()) {
+        return Err(EditRefusal::EmptyAnchor {
+            index: u32::try_from(at).unwrap_or(u32::MAX),
+        });
+    }
+    Ok(())
 }
 
 /// The stable typed reason an edit failed — the `PrepareEdit` refusal
@@ -1431,7 +1563,7 @@ pub enum EditRefusal {
     /// `replacements[index]`'s anchor matched nowhere in the original.
     Missing { index: u32 },
     /// `replacements[index]`'s anchor matched `occurrences` places.
-    Ambiguous { index: u32, occurrences: u32 },
+    Ambiguous { index: u32, occurrences: DecimalU64 },
     /// The planned ranges of `first` and `second` overlap in the
     /// original snapshot.
     Overlap { first: u32, second: u32 },
@@ -1440,10 +1572,10 @@ pub enum EditRefusal {
     UnsafeNormalization { index: u32 },
     /// The edits produced byte-identical content.
     NoChange,
-    /// A bounded resource was exceeded: source or output over
-    /// `MAX_EDIT_FILE_BYTES`, a request over its count or byte cap, or
-    /// a fuzzy projection over its provenance bound.
-    TooLarge,
+    /// The replacement count or aggregate old + new request bytes exceeded policy.
+    RequestTooLarge,
+    /// An exact miss required more fuzzy provenance entries than permitted.
+    FuzzyCapacity,
 }
 
 /// The Client's one typed reply to a [`ClientRequest`].
@@ -1529,8 +1661,10 @@ pub enum ClientReply {
         /// The number of hidden names consumed by the page.
         skipped: u32,
     },
+    /// The Client awaits a matching control before continuing its frozen walk.
+    TreeProgress(TreeProgress),
     /// The requested tree mutation finished.
-    TreeMutated,
+    TreeMutated(TreeProgress),
     /// Session upload cleanup skipped a different directory at the recorded Workspace path.
     UploadCleanupWorkspaceReplaced,
     /// Reply from the Client-owned Workspace observation service.
@@ -1540,7 +1674,10 @@ pub enum ClientReply {
     /// Current physical readiness, independent of authentication.
     WorkspacePythonStatus(WorkspacePythonStatus),
     /// A change crossed and the tree operation could not settle successfully.
-    TreeOutcomeUnknown,
+    TreeOutcomeUnknown {
+        progress: TreeProgress,
+        kind: ReadError,
+    },
     /// Registration receipt or coalesced hints from one native observer.
     Watch(crate::watch::WatchReply),
     /// The verified logical-text page the Client physically scanned.
@@ -1589,8 +1726,8 @@ pub enum ClientReply {
     /// Client-assigned nonzero scalar unique to this connection,
     /// `original` is the retained source's verified stamp (an edit always
     /// names an existing file), and `published_size` is the exact byte
-    /// length the later `Written` must report. At most one ticket is live
-    /// per connection at a time.
+    /// length the later `Written` must report. Edits share the live ticket
+    /// budget with writes.
     EditPrepared {
         ticket: DecimalU64,
         original: FileStamp,
@@ -1643,6 +1780,10 @@ pub enum ClientReply {
         byte_limit: bool,
         /// At least one record preview was shortened — grep only.
         short_lines: bool,
+        /// Opaque position for the next page of this same search.
+        next_cursor: Option<String>,
+        /// An interrupted traversal, including when no match was verified.
+        incomplete: Option<SearchIncomplete>,
     },
     /// The request failed; `kind` carries only the stable reason.
     Error {
@@ -1767,15 +1908,12 @@ pub enum ReadError {
     /// The document decoded but has no extractable text layer — OCR and
     /// image inference never substitute for one.
     NoTextLayer,
-    /// A `Search` exhausted one of its wire traversal or working budgets —
-    /// depth, entries, retained paths, directory names, or the grep
-    /// buffer — and fails closed rather than publishing a partial
-    /// universe.
+    /// A record or the grep engine exceeded the search working budget.
     SearchBudgetExceeded,
     /// A `Search` glob root named a file — its universe is directories
     /// only.
     SearchNeedsDirectory,
-    /// A directory listing has more than [`MAX_DIRECTORY_NAMES`] entries.
+    /// The requested page cannot be accounted for by the u32 directory cursor.
     DirectoryEntryLimit,
     /// A User Skill transfer or its retained cache exceeds a stated bound.
     SkillTooLarge,

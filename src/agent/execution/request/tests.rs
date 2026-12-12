@@ -197,24 +197,35 @@ async fn failed_summary_attempt_with_feedback(
     (audit, adapter, summarizer, invocations)
 }
 
-const PROVENANCE_CEILING_DIAGNOSTIC: &str =
-    "compaction provenance exceeds inline budget before summary invocation";
-
-struct ProvenanceCeilingRun {
-    outcome: AttemptOutcome,
-    requests: Vec<crate::model::ModelRequest>,
-    summary_calls: usize,
-    events: Vec<crate::events::types::RuntimeEvent>,
-    hard_input_limit: u64,
-    has_projection: bool,
+fn provenance_tools() -> ToolRegistry {
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(
+            InstantTool::definition("tool-alpha", "alpha"),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    tools
 }
 
-async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
+fn provenance_history() -> Vec<MessageBlock> {
+    (0..1_500)
+        .map(|index| {
+            MessageBlock::User(inbound_message(
+                &format!("provenance-history-{index}"),
+                "old history",
+                UserSource::Human,
+            ))
+        })
+        .collect()
+}
+
+async fn assert_large_provenance_compacts(mandatory: bool) {
     use crate::context::{
         CompactionBudgets, ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator,
     };
     use crate::runtime::identity::{ToolCallId, ToolId};
-    use crate::scripted_suites::support::context::FakeContextSummarizer;
+    use crate::scripted_suites::support::context::{FakeContextSummarizer, FakeSummaryStep};
     use crate::tools::types::ToolCall;
 
     let call = ToolCall {
@@ -228,22 +239,8 @@ async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
         tool_call_script(&call),
         workflow_output_turn(&[], Some("answer")),
     ]));
-    let mut tools = ToolRegistry::new();
-    tools
-        .register(
-            InstantTool::definition("tool-alpha", "alpha"),
-            Arc::new(InstantTool),
-        )
-        .unwrap();
-    let history: Vec<_> = (0..1_500)
-        .map(|index| {
-            MessageBlock::User(inbound_message(
-                &format!("provenance-history-{index}"),
-                "old history",
-                UserSource::Human,
-            ))
-        })
-        .collect();
+    let tools = provenance_tools();
+    let history = provenance_history();
     let selected: Vec<_> = history.iter().cloned().map(Into::into).collect();
     let estimated_input =
         DefaultTokenEstimator.estimate_input(&selected, "", &tools.model_definitions());
@@ -264,7 +261,9 @@ async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
         Arc::new(DefaultTokenEstimator),
     )
     .unwrap();
-    let summarizer = Arc::new(FakeContextSummarizer::new(Vec::new()));
+    let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
+        "short summary".into(),
+    )]));
     let runtime = ContextRuntime::with_scripted_summarizer(
         engine,
         summarizer.clone(),
@@ -274,7 +273,7 @@ async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
     let mut request = request(&adapter);
     request.model = crate::scripted_suites::support::attempt_model_with_window(
         adapter.clone(),
-        "provenance-ceiling-test",
+        "large-provenance-test",
         hard_input_limit + 1,
         1,
     );
@@ -295,97 +294,37 @@ async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
     .run()
     .await;
     let store = tool_runtime.durable_store();
-    ProvenanceCeilingRun {
-        outcome: result.outcome,
-        requests: adapter.requests(),
-        summary_calls: summarizer.requests().len(),
-        events: event_history(store.as_ref()),
-        hard_input_limit,
-        has_projection: store.projection_head().unwrap().is_some(),
-    }
-}
-
-#[tokio::test]
-async fn optional_provenance_ceiling_defers_and_suppresses_retries_for_the_attempt() {
-    use crate::context::{DefaultTokenEstimator, TokenEstimator};
-    use crate::events::types::RuntimeEvent;
-
-    let run = provenance_ceiling_attempt(false).await;
-    assert!(matches!(run.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(run.requests.len(), 2);
-    assert_eq!(run.summary_calls, 0);
-    assert!(!run.has_projection);
-    for request in &run.requests {
-        let estimate = DefaultTokenEstimator.estimate_frozen_request(request);
-        assert!(estimate >= run.hard_input_limit * 9 / 10);
-        assert!(estimate <= run.hard_input_limit);
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "{:?}",
+        result.outcome
+    );
+    let requests = adapter.requests();
+    assert_eq!(requests.len(), 2);
+    let summaries = summarizer.requests();
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].fragment.as_ref().unwrap().ranges.len() > 1024);
+    assert!(store.projection_head().unwrap().is_some());
+    for request in &requests {
+        assert!(DefaultTokenEstimator.estimate_frozen_request(request) <= hard_input_limit);
     }
     assert_eq!(
-        run.events
+        event_history(store.as_ref())
             .iter()
-            .filter(|event| matches!(event, RuntimeEvent::CompactionStarted { .. }))
-            .count(),
-        1,
-        "the second pressured step must not retry optional compaction"
-    );
-    let failure = run
-        .events
-        .iter()
-        .position(|event| matches!(event, RuntimeEvent::CompactionFailed { error, .. } if error == PROVENANCE_CEILING_DIAGNOSTIC))
-        .expect("the real provenance ceiling was reported");
-    let starts: Vec<_> = run
-        .events
-        .iter()
-        .enumerate()
-        .filter_map(|(index, event)| {
-            matches!(
+            .filter(|event| matches!(
                 event,
-                RuntimeEvent::ModelRequestStarted {
-                    owner: crate::model::ModelRequestOwner::Agent { .. },
-                    ..
-                }
-            )
-            .then_some(index)
-        })
-        .collect();
-    assert_eq!(starts.len(), 2);
-    assert!(
-        failure < starts[0],
-        "both requests use the normal start gate after deferral"
-    );
-    assert!(
-        !run.events
-            .iter()
-            .any(|event| matches!(event, RuntimeEvent::CompactionCompleted { .. }))
+                crate::events::types::RuntimeEvent::CompactionCompleted { .. }
+            ))
+            .count(),
+        1
     );
 }
 
 #[tokio::test]
-async fn mandatory_provenance_ceiling_fails_without_starting_the_primary() {
-    use crate::events::types::{AttemptFailure, RuntimeEvent};
-    use crate::runtime::types::RuntimeError;
-
-    let run = provenance_ceiling_attempt(true).await;
-    assert!(matches!(
-        run.outcome,
-        AttemptOutcome::Failed {
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::ContextCompactionFailed { message }
-            }
-        } if message == PROVENANCE_CEILING_DIAGNOSTIC
-    ));
-    assert_eq!(run.requests, [] as [crate::model::ModelRequest; 0]);
-    assert_eq!(run.summary_calls, 0);
-    assert!(!run.has_projection);
-    assert!(run.events.iter().any(|event| matches!(
-        event,
-        RuntimeEvent::CompactionFailed { error, .. } if error == PROVENANCE_CEILING_DIAGNOSTIC
-    )));
-    assert!(
-        !run.events
-            .iter()
-            .any(|event| matches!(event, RuntimeEvent::ModelRequestStarted { .. }))
-    );
+async fn large_provenance_compacts_before_mandatory_and_optional_primary_requests() {
+    for mandatory in [true, false] {
+        assert_large_provenance_compacts(mandatory).await;
+    }
 }
 
 #[tokio::test]

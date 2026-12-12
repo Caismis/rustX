@@ -84,7 +84,7 @@ import type { PresentationState } from "../presentation/state.ts";
 import { AppServerClient, isResyncRequired, isUncertainOutcome } from "./client.ts";
 import { requestEffect } from "../../../protocol/app-server/method-policy.ts";
 import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts";
-import type { Request1 } from "../../../protocol/app-server/v89.ts";
+import type { Request1 } from "../../../protocol/app-server/v90.ts";
 import { SessionReaders, TRANSCRIPT_PROJECTION_PAGE_LIMIT } from "./session-readers.ts";
 
 interface SkillOriginsRead {
@@ -124,7 +124,7 @@ export class AppServerSession {
   /** Serializes repairs so two resyncs cannot interleave their installs. */
   #repair: Promise<void> | undefined;
   readonly #observation = new ObservationChain<Parameters<typeof reduce>[1]['event']>();
-  #checkpoint?: import('../../../protocol/app-server/v89.ts').RuntimeClientCheckpoint;
+  #checkpoint?: import('../../../protocol/app-server/v90.ts').RuntimeClientCheckpoint;
   get observationPhase() { return this.#observation.phase; }
   /** Cancellation needs the live attachment, not an observed execution baseline. */
   get cancellationReady() { return !this.#released && !this.#serverClosed; }
@@ -182,6 +182,7 @@ export class AppServerSession {
   deliveryCollection(...args: Parameters<SessionReaders['deliveryCollection']>) { return this.#reads.deliveryCollection(...args); }
   deliveryMetadata(...args: Parameters<SessionReaders['deliveryMetadata']>) { return this.#reads.deliveryMetadata(...args); }
   readDelivery(...args: Parameters<SessionReaders['readDelivery']>) { return this.#reads.readDelivery(...args); }
+  deliveryRanges(...args: Parameters<SessionReaders['deliveryRanges']>) { return this.#reads.deliveryRanges(...args); }
   locateDelivery(...args: Parameters<SessionReaders['locateDelivery']>) { return this.#reads.locateDelivery(...args); }
   observeAgent(...args: Parameters<SessionReaders['observeAgent']>) { return this.#reads.observeAgent(...args); }
   readOccupancyModel(...args: Parameters<SessionReaders['readOccupancyModel']>) { return this.#reads.readOccupancyModel(...args); }
@@ -247,7 +248,7 @@ export class AppServerSession {
         threadId = selected.active_conversation_id; nodeId = selected.active_node;
       }
     }
-    let attached: Extract<import('../../../protocol/app-server/v89.ts').MethodResult,{type:'attached'}>;
+    let attached: Extract<import('../../../protocol/app-server/v90.ts').MethodResult,{type:'attached'}>;
     try {
       attached = await client.call('thread/resume', {threadId}, 'attached');
     } catch (error) {
@@ -589,7 +590,7 @@ export class AppServerSession {
     if (!deferred.length) return undefined;
     return `Binding ${this.#state.modelStatus?.binding_revision ?? 'unavailable'}: deferred model/profile choices at native positions ${deferred.map(item => item.offset).join(', ')}. Read /observation model_catalog.models; /model-position selects native defaults at the displayed binding revision.`;
   }
-  #modelCatalogPage?: import('../../../protocol/app-server/v89.ts').CheckpointPage;
+  #modelCatalogPage?: import('../../../protocol/app-server/v90.ts').CheckpointPage;
   get nextModelOffset() { return this.#modelCatalogPage?.next_offset == null ? undefined : Number(this.#modelCatalogPage.next_offset); }
   /** Runs one manual idle compaction to its committed or skipped result. */
   async compactContext(instructions?: string): Promise<NonNullable<ResultOf<'context_compacted'>['compaction']> | undefined> {
@@ -612,12 +613,12 @@ export class AppServerSession {
     return domainValue<RuntimeClientGoalView>(page,this.#reads.domainReader());
   }
 
-  #configurationCut?:import('../../../protocol/app-server/v89.ts').BoundedSessionApplication;
+  #configurationCut?:import('../../../protocol/app-server/v90.ts').BoundedSessionApplication;
   #configurationRead?:Promise<void>;
   #configurationObservationError?:string;
   get configurationObservationError(){return this.#configurationObservationError;}
   get deferredConfiguration(){return this.#configurationRead?this.#configurationCut:undefined;}
-  #observeConfiguration(cut:import('../../../protocol/app-server/v89.ts').BoundedSessionApplication) {
+  #observeConfiguration(cut:import('../../../protocol/app-server/v90.ts').BoundedSessionApplication) {
     if(this.#configurationCut && BigInt(cut.version)<=BigInt(this.#configurationCut.version))return;
     this.#configurationCut=cut;
     if(cut.inline){this.#configurationObservationError=undefined;this.#installConfiguration(cut.inline);return;}
@@ -697,7 +698,7 @@ export class AppServerSession {
    * a NoOp acknowledgement cannot settle an earlier unanswered request.
    */
   /** Selects native catalog defaults by finite ordinals at the displayed source revision. */
-  async modelSelect(choice:import('../../../protocol/app-server/v89.ts').CatalogModelSelection) {
+  async modelSelect(choice:import('../../../protocol/app-server/v90.ts').CatalogModelSelection) {
     if(!Number.isSafeInteger(choice.model_position)||choice.model_position<0 ||choice.profile_position!=null&&(!Number.isSafeInteger(choice.profile_position)||choice.profile_position<0))throw new Error('Invalid native model selection ordinal.');
     if(this.#released||this.#serverClosed)throw new Error('Session attachment is unavailable.');
     if(this.#modelMutationInFlight)throw new Error('A model selection request is still in flight; wait for its response or connection recovery.');
@@ -769,10 +770,11 @@ export class AppServerSession {
     return domainValue<RuntimeClientJob>(page,this.#reads.domainReader());
   }
 
-  async listJobs() {
-    const {page}=await this.#call('job/list',{target:this.#target},'domain_page');
-    const jobs=await domainItems<RuntimeClientJob>(page,this.#reads.domainReader());
-    return {jobs,matched:Number(page.total),returned:jobs.length,limit:32,truncated:page.next_offset!=null};
+  async listJobs(activeOnly = false, cursor?: string) {
+    const epoch = this.#epoch;
+    const { page } = await this.#call('job/list', { target: this.#target, active_only: activeOnly, ...(cursor ? { cursor } : {}) }, 'job_page');
+    if (this.#released || this.#serverClosed || epoch !== this.#epoch) throw new Error('Job listing was replaced.');
+    return page;
   }
 
   async waitJob(jobId: ToolExecutionId): Promise<RuntimeClientJob> {
@@ -781,7 +783,7 @@ export class AppServerSession {
   }
 
   /** One native bounded Agent viewport; continuations retain its exact cut. */
-  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v89.ts').CheckpointPage) {
+  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v90.ts').CheckpointPage) {
     const epoch=this.#epoch;
     const page=previous
       ? await this.#reads.domainReader().page(previous,offset)
@@ -797,7 +799,7 @@ export class AppServerSession {
     return domainValue<RuntimeClientAgent>(page,this.#reads.domainReader());
   }
 
-  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v89.js").UploadReceipt[] = []) {
+  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v90.js").UploadReceipt[] = []) {
     return this.#call("agent/sendMessage", { target: this.#target, agent_id: agentId, message, attachments }, "agent_message");
   }
 

@@ -14,8 +14,8 @@ use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId};
 
 /// The only type tag this contract defines: one UTF-8 text item.
 pub const TYPE_TAG_INPUT_TEXT: u16 = 0x0001;
-/// At most this many items per result. Each item is one `HostToolContent`.
-pub const MAX_ITEMS: usize = 1024;
+/// Item window for the Hosted result preview. The descriptor list is frame-bounded.
+pub(crate) const PREVIEW_ITEMS: usize = 1024;
 /// At most this many raw bytes in one chunk.
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
 /// At most this many raw bytes across all items of one result.
@@ -224,8 +224,7 @@ pub struct HostUploadBeginParams {
     pub candidate: HostUploadCandidate,
     /// The tool result's success flag, fixed at begin.
     pub success: bool,
-    /// The ordered item descriptors, at most [`MAX_ITEMS`].
-    #[schemars(length(max = 1024))]
+    /// The ordered item descriptors.
     pub items: Vec<HostUploadItem>,
 }
 
@@ -263,7 +262,6 @@ pub struct HostUploadEndParams {
     /// The success flag, which must equal the begin's.
     pub success: bool,
     /// The item descriptors, which must equal the begin's.
-    #[schemars(length(max = 1024))]
     pub items: Vec<HostUploadItem>,
     /// The declared total length, which must equal the sum of the items.
     #[schemars(with = "String")]
@@ -348,8 +346,6 @@ pub enum HostUploadRefusal {
     UnknownTag,
     /// A type tag is reserved and never valid.
     ReservedTag,
-    /// More than [`MAX_ITEMS`] descriptors.
-    TooManyItems,
     /// The declared total exceeds [`MAX_TOTAL_BYTES`] or overflows.
     TotalTooLarge,
     /// A chunk is empty, oversize, or not canonical padded base64.
@@ -645,7 +641,6 @@ struct LastChunk {
 pub struct HostUploadVerifier {
     success: bool,
     items: Vec<HostUploadItem>,
-    lengths: Vec<u64>,
     total: u64,
     index: usize,
     offset: u64,
@@ -666,10 +661,7 @@ impl HostUploadVerifier {
     ///
     /// The first descriptor or budget refusal, in order.
     pub fn begin(success: bool, items: &[HostUploadItem]) -> Result<Self, HostUploadRefusal> {
-        if items.len() > MAX_ITEMS {
-            return Err(HostUploadRefusal::TooManyItems);
-        }
-        let mut lengths = Vec::with_capacity(items.len());
+        let count = u32::try_from(items.len()).map_err(|_| HostUploadRefusal::InvalidEncoding)?;
         let mut total: u64 = 0;
         for item in items {
             match item.type_tag {
@@ -682,14 +674,12 @@ impl HostUploadVerifier {
                 .checked_add(length)
                 .filter(|total| *total <= MAX_TOTAL_BYTES)
                 .ok_or(HostUploadRefusal::TotalTooLarge)?;
-            lengths.push(length);
         }
         let mut digest = Sha256::new();
-        digest.update(u32::try_from(items.len()).unwrap_or(u32::MAX).to_le_bytes());
+        digest.update(count.to_le_bytes());
         let mut verifier = Self {
             success,
             items: items.to_vec(),
-            lengths,
             total,
             index: 0,
             offset: 0,
@@ -709,7 +699,7 @@ impl HostUploadVerifier {
     /// Advances the cursor past every zero-length item, so empty items carry
     /// headers but never bytes, and the cursor always names a non-empty item.
     fn skip_empty_items(&mut self) {
-        while self.index < self.lengths.len() && self.lengths[self.index] == 0 {
+        while self.index < self.items.len() && self.items[self.index].length.get() == 0 {
             self.index += 1;
         }
     }
@@ -760,13 +750,13 @@ impl HostUploadVerifier {
         if sequence > self.next_sequence {
             return Err(HostUploadRefusal::Gap);
         }
-        if item >= self.lengths.len() {
+        if item >= self.items.len() {
             return Err(HostUploadRefusal::Foreign);
         }
         if item != self.index || offset != self.offset {
             return Err(HostUploadRefusal::OutOfOrder);
         }
-        let remaining = self.lengths[item] - self.offset;
+        let remaining = self.items[item].length.get() - self.offset;
         if length > remaining {
             return Err(HostUploadRefusal::Conflict);
         }
@@ -815,15 +805,15 @@ impl HostUploadVerifier {
         if success != self.success || items != self.items.as_slice() || total != self.total {
             return Err(HostUploadRefusal::MetadataMismatch);
         }
-        if self.index != self.lengths.len() || self.received != self.total {
+        if self.index != self.items.len() || self.received != self.total {
             return Err(HostUploadRefusal::Incomplete);
         }
         // Finish on a copy: a digest mismatch must leave the verifier unchanged.
         let mut finished = self.digest.clone();
         let mut headers = self.headers;
-        while headers < self.lengths.len() {
+        while headers < self.items.len() {
             finished.update(self.items[headers].type_tag.to_le_bytes());
-            finished.update(self.lengths[headers].to_le_bytes());
+            finished.update(self.items[headers].length.get().to_le_bytes());
             headers += 1;
         }
         finished.update(total.to_le_bytes());
@@ -857,10 +847,10 @@ impl HostUploadVerifier {
     /// Hashes the canonical headers of every item up to and including `through`,
     /// in order, so each header precedes its own bytes.
     fn write_headers_through(&mut self, through: usize) {
-        while self.headers <= through && self.headers < self.lengths.len() {
+        while self.headers <= through && self.headers < self.items.len() {
             let header = self.items[self.headers];
             self.digest.update(header.type_tag.to_le_bytes());
-            self.digest.update(self.lengths[self.headers].to_le_bytes());
+            self.digest.update(header.length.get().to_le_bytes());
             self.headers += 1;
         }
     }
@@ -1119,11 +1109,15 @@ mod tests {
             Some(HostUploadRefusal::ReservedTag)
         );
         assert_eq!(
-            HostUploadVerifier::begin(true, &vec![item(1); MAX_ITEMS + 1]).err(),
-            Some(HostUploadRefusal::TooManyItems)
-        );
-        assert_eq!(
             HostUploadVerifier::begin(true, &[item(MAX_TOTAL_BYTES + 1)]).err(),
+            Some(HostUploadRefusal::TotalTooLarge)
+        );
+        let mut many = vec![item(0); PREVIEW_ITEMS + 1];
+        many.push(item(MAX_TOTAL_BYTES));
+        assert!(HostUploadVerifier::begin(true, &many).is_ok());
+        many.push(item(1));
+        assert_eq!(
+            HostUploadVerifier::begin(true, &many).err(),
             Some(HostUploadRefusal::TotalTooLarge)
         );
         let mut verifier = HostUploadVerifier::begin(true, &[item(2)]).unwrap();

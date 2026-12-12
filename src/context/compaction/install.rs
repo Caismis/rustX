@@ -129,7 +129,7 @@ pub(crate) fn preview_generated(
         summary_metadata: generated.captured_candidate.summary_metadata.clone(),
         summary_generation: generated.summary.generation.clone(),
     };
-    let mut resources = CompactionResources::at_cut(store, cut, ResourceLimits::default())
+    let resources = CompactionResources::at_cut(store, cut, ResourceLimits::default())
         .map_err(resource_failure)?;
     let compiled =
         match super::super::checkpoint::compile_checkpoint(&candidate, |source, body_required| {
@@ -145,12 +145,12 @@ pub(crate) fn preview_generated(
             }
             Err(error) => return Err(error),
         };
-    let retained: crate::model::SelectedModelInput = compiled.messages.into();
+    let retained = compiled.messages;
     let count_original = |input: &crate::model::SelectedModelInput,
                           id: &crate::runtime::identity::MessageId| {
         input
-            .iter()
-            .filter(|message| message.canonical_id() == Some(id))
+            .canonical_ids()
+            .filter(|candidate| *candidate == Some(id))
             .count()
     };
     if current.constraints.fresh_inbound.is_some_and(|fresh| {

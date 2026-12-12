@@ -691,74 +691,71 @@ fn retention_keeps_the_newest_completions_inside_one_millisecond() {
     assert!(store.schedule_get(&ids[200]).unwrap().is_none());
 }
 #[test]
-fn simultaneous_disabled_and_enabled_quota_is_independent_of_historical_creation() {
+fn disabled_definitions_do_not_limit_creation_or_ordinal_pagination() {
     let (store, binding, clock) = fixture();
-    let mut first = None;
-    for index in 0..256 {
+    let control = ScheduleCommandAuthority::RuntimeControl;
+    for ordinal in 1..=257 {
         let snapshot = create(
             &store,
             &binding,
             &clock,
-            &format!("create-{index}"),
+            &format!("create-{ordinal}"),
             after(),
         );
-        if index == 0 {
-            first = Some(snapshot.clone());
-        }
-        if index % 2 == 0 {
-            store
-                .schedule_command(
-                    &binding,
-                    &command(
-                        &format!("off-{index}"),
-                        ScheduleMutation::SetEnabled {
-                            id: snapshot.id,
-                            expected_revision: 1,
-                            enabled: false,
-                        },
-                    ),
-                    &clock,
-                    &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
-                )
-                .unwrap();
+        let disable = command(
+            &format!("off-{ordinal}"),
+            ScheduleMutation::SetEnabled {
+                id: snapshot.id,
+                expected_revision: 1,
+                enabled: false,
+            },
+        );
+        assert!(
+            matches!(store.schedule_command(&binding, &disable, &clock, &control).unwrap(),
+            ScheduleCommandResult::Applied { receipt } if receipt.state == ScheduleState::Disabled)
+        );
+    }
+    let next = create(&store, &binding, &clock, "next", after());
+    assert_eq!(next.id.ordinal, 258);
+    let summary = store.schedule_summary().unwrap();
+    assert_eq!(summary.enabled, 1);
+    assert_eq!(summary.pending.len(), 0);
+    let mut cursor = 0;
+    for count in [100, 100, 58] {
+        let page = store.schedule_list(cursor, 100).unwrap();
+        assert_eq!(page.len(), count);
+        for snapshot in page {
+            cursor += 1;
+            assert_eq!(snapshot.id.ordinal, cursor);
+            assert_eq!(
+                snapshot.state,
+                if cursor == next.id.ordinal {
+                    ScheduleState::Enabled
+                } else {
+                    ScheduleState::Disabled
+                }
+            );
         }
     }
-    let next = command(
-        "overflow",
-        ScheduleMutation::Create {
-            title: "one".into(),
-            text: "one".into(),
-            timing: after(),
+    assert_eq!(store.schedule_list(cursor, 100).unwrap().len(), 0);
+    let delete = command(
+        "delete",
+        ScheduleMutation::Delete {
+            id: next.id,
+            expected_revision: 1,
         },
     );
-    assert_eq!(
+    assert!(matches!(
         store
-            .schedule_command(
-                &binding,
-                &next,
-                &clock,
-                &crate::scheduler::ScheduleCommandAuthority::RuntimeControl
-            )
+            .schedule_command(&binding, &delete, &clock, &control)
             .unwrap(),
-        ScheduleCommandResult::Capacity
-    );
-    let first = first.unwrap();
-    store
-        .schedule_command(
-            &binding,
-            &command(
-                "delete",
-                ScheduleMutation::Delete {
-                    id: first.id,
-                    expected_revision: 2,
-                },
-            ),
-            &clock,
-            &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
-        )
-        .unwrap();
-    assert!(
-        matches!(store.schedule_command(&binding,&next,&clock, &crate::scheduler::ScheduleCommandAuthority::RuntimeControl).unwrap(),ScheduleCommandResult::Applied{receipt} if receipt.id.ordinal==257)
+        ScheduleCommandResult::Deleted { .. }
+    ));
+    assert_eq!(
+        create(&store, &binding, &clock, "after-delete", after())
+            .id
+            .ordinal,
+        259
     );
 }
 #[test]
@@ -823,6 +820,53 @@ fn human_request(message: &str, attempt: &str) -> crate::scheduler::ScheduleComm
         message_id: rustx_types::runtime::identity::MessageId::new(message),
         original_attempt_id: rustx_types::runtime::identity::AttemptId::new(attempt),
     }
+}
+#[test]
+fn human_request_budget_survives_split_batches_pagination_and_reopen() {
+    let (_, binding, clock) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedule.sqlite");
+    let authority = human_request("human-1", "attempt-1");
+    let make = |index| {
+        command(
+            &format!("create-{index}"),
+            ScheduleMutation::Create {
+                title: "Reminder".into(),
+                text: "check result".into(),
+                timing: after(),
+            },
+        )
+    };
+    for first in [1, 5] {
+        let store = SqliteConversationStore::open(binding.conversation_id.clone(), &path).unwrap();
+        for index in first..first + 4 {
+            let ScheduleCommandResult::Applied { receipt } = store
+                .schedule_command(&binding, &make(index), &clock, &authority)
+                .unwrap()
+            else {
+                panic!("authorized change")
+            };
+            assert_eq!(receipt.request_budget.unwrap().mutations_used, index);
+        }
+        assert_eq!(store.schedule_list(0, 2).unwrap().len(), 2);
+        assert_eq!(store.schedule_list(2, 2).unwrap().len(), 2);
+    }
+    let store = SqliteConversationStore::open(binding.conversation_id.clone(), &path).unwrap();
+    let before = store.schedule_summary().unwrap();
+    assert_eq!(
+        store
+            .schedule_command(&binding, &make(9), &clock, &authority)
+            .unwrap(),
+        ScheduleCommandResult::MutationBudgetExhausted
+    );
+    assert_eq!(store.schedule_summary().unwrap(), before);
+    assert_eq!(store.schedule_list(0, 100).unwrap().len(), 8);
+    assert_eq!(
+        create(&store, &binding, &clock, "control", after())
+            .id
+            .ordinal,
+        9
+    );
 }
 #[test]
 fn human_request_budget_is_atomic_and_exact_retries_do_not_charge_twice() {

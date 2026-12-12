@@ -6,9 +6,9 @@
  * these functions with an explicit destination or an explicit open request.
  *
  * ```text
- * Save   native delivery/read (authorized, ≤ 512 KiB, cancellable) -> bounded decode
- *        -> exclusive staged file beside the destination, written through its handle
- *        -> sync -> link(staged, destination): atomic, never replaces an entry
+ * Save   authorized, cancellable reads -> exclusive staged file beside destination
+ *        -> bounded writes through its handle -> sync -> final source validation
+ *        -> link(staged, destination): atomic, never replaces an entry
  *        -> published only if the destination then names that very file
  * Open   native delivery/locate (authorized, verified leaf identity)
  *        -> this TUI spawned the server  AND  local lstat(dev, ino) matches
@@ -36,10 +36,15 @@ import { dirname, isAbsolute, sep } from "node:path";
 import type { DeliveryLocation } from "../presentation/deliveries.ts";
 import { isRenderableField } from "../sanitize.ts";
 
-/** The native Session-file read limit, inclusive. */
-export const DELIVERY_MAX_BYTES = 512 * 1024;
-/** The base64 length of {@link DELIVERY_MAX_BYTES}. Checked before decoding. */
-export const DELIVERY_MAX_BASE64 = 699_052;
+/** One sequential read and write at a time. */
+export const SAVE_CHUNK_BYTES = 64 * 1024;
+export type DeliveryRangeReader = (offset: number, length: number, signal: AbortSignal) => Promise<{
+  version: string;
+  bytes: number;
+  offset: number;
+  eof: boolean;
+  data: string;
+}>;
 
 /** A typed local failure; native failures arrive as AppServerRequestError. */
 export class DeliveryActionError extends Error {
@@ -73,14 +78,36 @@ function childPath(directory: string, name: string): string {
   return directory.endsWith(sep) ? directory + name : directory + sep + name;
 }
 
-/** Strict, bounded base64 decoding of one native delivery body. */
-export function decodeDelivery(data: string): Uint8Array {
-  if (data.length > DELIVERY_MAX_BASE64 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
-    throw new DeliveryActionError("Delivery body is not a bounded base64 payload");
+/** The first range binds the source. Later ranges and the closing probe must agree. */
+async function readRange(
+  read: DeliveryRangeReader, offset: number, length: number, signal: AbortSignal,
+  bound?: { version: string; bytes: number },
+) {
+  signal.throwIfAborted();
+  const page = await read(offset, length, signal);
+  signal.throwIfAborted();
+  const { bytes, version, data } = page;
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || typeof version !== "string" || !version) {
+    throw new DeliveryActionError("Invalid delivery length or version");
   }
-  const bytes = Buffer.from(data, "base64");
-  if (bytes.length > DELIVERY_MAX_BYTES) throw new DeliveryActionError("Delivered file exceeds 512 KiB");
-  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (bound && (version !== bound.version || bytes !== bound.bytes)) {
+    throw new DeliveryActionError("The delivered file changed during Save. Try again.");
+  }
+  const expected = Math.min(length, bytes - offset);
+  if (page.offset !== offset || expected < 0 || page.eof !== (offset + expected === bytes)) {
+    throw new DeliveryActionError("Invalid or incomplete delivery range");
+  }
+  // Node's base64 decoder accepts malformed padding and ignores invalid characters.
+  // Bound the encoded and decoded size before allocation, then require canonical bytes.
+  if (typeof data !== "string" || data.length !== 4 * Math.ceil(expected / 3) ||
+      data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0) !== expected) {
+    throw new DeliveryActionError("Invalid or incomplete delivery range base64");
+  }
+  const chunk = Buffer.from(data, "base64");
+  if (chunk.length !== expected || chunk.toString("base64") !== data) {
+    throw new DeliveryActionError("Invalid delivery range base64");
+  }
+  return { bytes, version, chunk };
 }
 
 /**
@@ -201,9 +228,6 @@ function linkFailure(error: unknown): string {
   return UNSUPPORTED_LINK.has(code) ? `${code}; this filesystem may not support the hard link Save publishes with` : code;
 }
 
-/** Bytes per write; cancellation is observed between chunks. */
-export const SAVE_CHUNK_BYTES = 64 * 1024;
-
 /** The filesystem operations of {@link saveDelivery}; tests interpose on them. */
 export interface SaveFiles {
   open: (path: string, flags: number, mode?: number) => Promise<FileHandle>;
@@ -234,7 +258,7 @@ const { O_WRONLY, O_CREAT, O_EXCL } = constants;
  * ```text
  * read (cancellable on the server) -> abort?
  *   -> open <parent>/.rustx-save-<random>  O_CREAT|O_EXCL      held: F
- *   -> chunked writes through F, abort? between chunks -> fsync F
+ *   -> write each authorized range through F -> fsync F -> recheck source at offset 0
  *   -> lstat(destination) not absent?  refused (exists / uninspectable), no link
  *   -> abort?   <- publication admission: the last cancellation point
  *   -> link(staged name, destination)   <- publication commit (atomic, no clobber)
@@ -273,15 +297,16 @@ const { O_WRONLY, O_CREAT, O_EXCL } = constants;
  * reports it as unsaved. `effect` records the dispatch and any residue.
  */
 export async function saveDelivery(
-  read: () => Promise<{ data: string }>,
+  read: DeliveryRangeReader,
   destination: string,
-  signal?: AbortSignal,
+  signal: AbortSignal = new AbortController().signal,
   files: SaveFiles = SAVE_FILES,
   effect: LocalEffect = localEffect(),
 ): Promise<SavedDelivery> {
-  signal?.throwIfAborted();
-  const bytes = decodeDelivery((await read()).data);
-  signal?.throwIfAborted();
+  let page = await readRange(read, 0, SAVE_CHUNK_BYTES, signal);
+  const bound = { version: page.version, bytes: page.bytes };
+  const firstByte = page.chunk[0];
+  signal.throwIfAborted();
   // Beside the destination, so the link stays on one filesystem. The random
   // name only avoids collisions; O_EXCL is what makes the file this Save's.
   // 0600 at creation: no umask can set a group or other bit, and the
@@ -294,7 +319,20 @@ export async function saveDelivery(
   let identity: BigIntStats | undefined;
   try {
     identity = await file.stat({ bigint: true });
-    await writeStaged(file, bytes, signal);
+    let offset = 0;
+    while (offset < bound.bytes) {
+      await writeStaged(file, page.chunk, signal);
+      offset += page.chunk.length;
+      if (offset < bound.bytes) {
+        page = await readRange(read, offset, Math.min(SAVE_CHUNK_BYTES, bound.bytes - offset), signal, bound);
+      }
+    }
+    signal.throwIfAborted();
+    await file.sync();
+    // Each RPC settles independently. Reauthorize the same source after the last write.
+    const final = await readRange(read, 0, 1, signal, bound);
+    if (final.chunk[0] !== firstByte) throw new DeliveryActionError("The delivered file changed during Save. Try again.");
+    signal.throwIfAborted();
     publication = await publish(files, staged, destination, identity, effect, signal);
   } catch (error) {
     publication = { kind: "refused", error };
@@ -321,16 +359,14 @@ export async function saveDelivery(
   }
 }
 
-/** Writes every byte through the staged file's own handle, then syncs it. */
-async function writeStaged(file: FileHandle, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+/** Finish this chunk, including short writes, before requesting the next. */
+async function writeStaged(file: FileHandle, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
   for (let offset = 0; offset < bytes.length;) {
-    signal?.throwIfAborted();
-    const length = Math.min(SAVE_CHUNK_BYTES, bytes.length - offset);
-    const { bytesWritten } = await file.write(bytes, offset, length);
+    signal.throwIfAborted();
+    const { bytesWritten } = await file.write(bytes, offset, bytes.length - offset);
     if (bytesWritten === 0) throw new DeliveryActionError("Save staging stopped accepting bytes");
     offset += bytesWritten;
   }
-  await file.sync();
 }
 
 /**

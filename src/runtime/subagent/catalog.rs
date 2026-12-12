@@ -32,13 +32,6 @@ use sha2::{Digest, Sha256};
 
 use crate::model::session::SessionModelConfig;
 
-/// The maximum number of named agents one catalog may admit.
-///
-/// The catalog is rendered into the model-facing `subagent` Tool
-/// description, so its size is a bounded model-input contract rather than an
-/// arbitrary configuration limit.
-pub const MAX_SUBAGENT_DEFINITIONS: usize = 32;
-
 /// The maximum byte length of one agent routing description.
 pub const MAX_SUBAGENT_DESCRIPTION_BYTES: usize = 512;
 
@@ -376,11 +369,7 @@ pub enum NamedAgentDefinitionError {
         /// The offending agent.
         agent: SubagentName,
     },
-    /// The catalog exceeds [`MAX_SUBAGENT_DEFINITIONS`].
-    TooManyDefinitions {
-        /// The offending count.
-        count: usize,
-    },
+
     /// Two definitions use one canonical name.
     DuplicateDefinition {
         /// The repeated name.
@@ -404,10 +393,7 @@ impl core::fmt::Display for NamedAgentDefinitionError {
             Self::EmptySkillSelector { agent } => {
                 write!(formatter, "subagent {agent:?} names an empty Skill")
             }
-            Self::TooManyDefinitions { count } => write!(
-                formatter,
-                "{count} subagent definitions exceed the {MAX_SUBAGENT_DEFINITIONS} bound"
-            ),
+
             Self::DuplicateDefinition { name } => {
                 write!(formatter, "duplicate subagent definition {name:?}")
             }
@@ -471,8 +457,7 @@ impl AgentCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`NamedAgentDefinitionError::TooManyDefinitions`] when the set
-    /// exceeds [`MAX_SUBAGENT_DEFINITIONS`].
+    /// Rejects duplicate canonical names.
     pub fn new(
         definitions: impl IntoIterator<Item = NamedAgentDefinition>,
     ) -> Result<Self, NamedAgentDefinitionError> {
@@ -483,11 +468,7 @@ impl AgentCatalog {
                 return Err(NamedAgentDefinitionError::DuplicateDefinition { name });
             }
         }
-        if agents.len() > MAX_SUBAGENT_DEFINITIONS {
-            return Err(NamedAgentDefinitionError::TooManyDefinitions {
-                count: agents.len(),
-            });
-        }
+
         Ok(Self {
             agents,
             invalid: BTreeMap::new(),
@@ -1044,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_is_keyed_and_bounded() {
+    fn the_catalog_rejects_duplicate_keys_and_accepts_large_sets() {
         let catalog = AgentCatalog::new([
             definition("research", Vec::new(), Vec::new()).expect("definition"),
             definition("explore", Vec::new(), Vec::new()).expect("definition"),
@@ -1070,13 +1051,15 @@ mod tests {
                 .is_none()
         );
 
-        let too_many = (0..=super::MAX_SUBAGENT_DEFINITIONS)
+        let duplicate = definition("research", Vec::new(), Vec::new()).unwrap();
+        assert!(matches!(
+            AgentCatalog::new([duplicate.clone(), duplicate]),
+            Err(NamedAgentDefinitionError::DuplicateDefinition { .. })
+        ));
+        let definitions = (0..33)
             .map(|index| definition(&format!("agent-{index}"), Vec::new(), Vec::new()))
             .collect::<Result<Vec<_>, _>>()
             .expect("definitions");
-        assert!(matches!(
-            AgentCatalog::new(too_many),
-            Err(NamedAgentDefinitionError::TooManyDefinitions { .. })
-        ));
+        assert_eq!(AgentCatalog::new(definitions).unwrap().names().len(), 33);
     }
 }

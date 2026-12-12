@@ -219,6 +219,11 @@ impl Execution {
                 "Summary strategy evidence disagrees with its frozen request",
             ));
         }
+        request.response_byte_limit =
+            Some(crate::model::adapter::response_budget::auxiliary_limit(
+                self.generation_safety.max_generated_bytes,
+                self.invocation.max_output_tokens(),
+            ));
         super::output::authorize_prepared(&mut request, &self.start.business_source)
             .map_err(|error| not_started(&error.message))?;
         if request.response_schema.is_some() {

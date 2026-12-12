@@ -1,5 +1,6 @@
 /** Browser HTTP adapter. Never imported by the Node Product Host. */
 import { carrierFetch } from '../carrier/http.ts';
+import { writeWorkspaceSettings } from '../../shared/workspaces/settings-upload.ts';
 import { randomUuid } from '../../../protocol/app-server/random';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
@@ -9,7 +10,7 @@ import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
   constructor(private readonly base = '/product-host') {}
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v89.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v90.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
     return this.observeFile(scope, { read, file }, changed, signal);
   }
   observeWorkspaceFile(scope: WorkspaceAuthorityScope, call: import('../../shared/workspaces/workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal) {
@@ -144,6 +145,15 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     };
   }
   configureWorkspace = async (id: string, endpoint: string, operation: WorkspaceConfigurationOperation) => {
+    if (operation.kind === 'write') {
+      const commit = await writeWorkspaceSettings({
+        begin: body => this.call('configuration-begin', body),
+        write: body => this.call('configuration-write', body),
+        commit: body => this.call('configuration-commit', body),
+        abort: body => this.call('configuration-abort', body),
+      }, id, endpoint, operation);
+      return { kind: 'write' as const, commit };
+    }
     try { return await this.call<WorkspaceConfigurationResult>('configuration', { id, endpoint, operation }); }
     catch (cause) {
       if (cause instanceof WorkspaceHostError || operation.kind !== 'transfer') throw cause;
@@ -199,7 +209,7 @@ async function responseFailure(response: Response) {
   return hostFailure(await response.json());
 }
 
-interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v89.ts').ErrorData } }
+interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v90.ts').ErrorData } }
 function hostFailure(failure: HostFailure) {
   if (failure.kind === 'registered-elsewhere' && typeof failure.registeredPath === 'string') return new WorkspaceRegisteredElsewhere(failure.registeredPath);
   const nativeError = failure.nativeError ?? (() => {

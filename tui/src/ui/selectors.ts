@@ -384,7 +384,7 @@ export class SelectorSurfaces {
         if(record.file == null) throw new Error("Read original delivery metadata first.");
         if (action === "save") {
           const saved = await saveDelivery(
-            () => session.readDelivery(record, signal),
+            session.deliveryRanges(record),
             deliveryDestination(destination ?? ""),
             signal,
             undefined,
@@ -443,7 +443,7 @@ function deliveryFailure(error: unknown, signal: AbortSignal, effect: LocalEffec
       unavailable: "its original Session or root is unavailable",
       not_regular: "it is no longer a regular file",
       replaced: "it was replaced during the operation; try again",
-      too_large: "it exceeds the 512 KiB transfer limit",
+      too_large: "the App Server refused this read because of its size",
       capacity: "the App Server is busy with other file reads; try again",
       read_failed: "the App Server could not read it",
     };

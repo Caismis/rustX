@@ -13,13 +13,13 @@ test('Dogfood teardown drains an intercepted Host request before closing its own
       before: async () => { routeEntries++; enter(); await release; },
       observed: async () => {},
     }, (request, response) => {
-      if (request.url().endsWith('/configuration')) responseStatus = response.status;
+      if (request.url().endsWith('/configuration-commit')) responseStatus = response.status;
     });
     await page.goto('/');
-    const request = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: { kind: 'write' } }) };
+    const request = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_id: 'invalid' }) };
     // Invalid configuration is intentional: only the Host response, rather
     // than a native configuration mutation, is needed to exercise the proxy.
-    await page.evaluate(request => { void fetch('/product-host/configuration', request); }, request);
+    await page.evaluate(request => { void fetch('/product-host/configuration-commit', request); }, request);
     await entered;
     stopping = stopDogfoodPage(page, { stop: async check => {
       try {
@@ -31,7 +31,7 @@ test('Dogfood teardown drains an intercepted Host request before closing its own
       }
     } }, false);
     // Retirement fences new Host work while the admitted callback drains.
-    expect(await page.evaluate(request => fetch('/product-host/configuration', request).then(response => response.status), request)).toBe(503);
+    expect(await page.evaluate(request => fetch('/product-host/configuration-commit', request).then(response => response.status), request)).toBe(503);
     expect(routeEntries).toBe(1);
     expect(responseStatus).toBeUndefined();
     expect(page.isClosed()).toBe(false);
@@ -60,8 +60,8 @@ test('Dogfood teardown drains staggered Host callbacks before removing intercept
     await page.goto('/');
     await page.evaluate(() => {
       Object.assign(window, { proxyResponses: 0 });
-      for (let index = 0; index < 2; index++) void fetch('/product-host/configuration', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: { kind: 'write' } }),
+      for (let index = 0; index < 2; index++) void fetch('/product-host/configuration-commit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upload_id: 'invalid' }),
       }).then(() => { (window as unknown as { proxyResponses: number }).proxyResponses++; });
     });
     await entered;

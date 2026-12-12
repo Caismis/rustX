@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v89';
+import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v90';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -102,7 +102,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const boundKey = JSON.stringify([browserKey, catalogRefresh]);
   const activeBoundKey = useRef(boundKey);
   activeBoundKey.current = boundKey;
-  const [boundObservation, setBoundObservation] = useState<{ key: string; authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp']; plugins?: ResourceDefinition[]; pluginsTruncated?: boolean; error?: string }>();
+  const [boundObservation, setBoundObservation] = useState<{ key: string; authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp']; plugins?: ResourceDefinition[]; loadPlugins?: () => void; error?: string }>();
   const [boundSkillObservation, setBoundSkillObservation] = useState<{ key: string; status: 'loading' | 'ready' | 'failed'; authority?: WorkspaceCatalogAuthority; clientAuthority?: boolean }>();
   const boundSource = sessionCandidate && module === 'mcp' && boundObservation?.key === boundKey ? boundObservation : undefined;
   const workspaceSkills = showingWorkspace && module === 'skills';
@@ -168,13 +168,26 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         && live.endpoint === before.endpoint && live.authorityRevision === before.authorityRevision;
     };
     const controller = new AbortController();
-    void client.request({ method: 'mcp/sourceRead', params: {
-      target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId,
-    } }, 'mcp_source', undefined, current, controller.signal).then(({ authority: resolvedAuthority, source, plugins, plugins_truncated }) => {
-      if (current()) setBoundObservation({ key: boundKey, authority: resolvedAuthority, source: source ?? undefined, plugins, pluginsTruncated: plugins_truncated });
-    }, error => {
-      if (current()) setBoundObservation({ key: boundKey, error: String(error) });
-    });
+    let loading = false;
+    const read = async (cursor?: string, previous: ResourceDefinition[] = []) => {
+      if (loading || !current()) return;
+      loading = true;
+      try {
+        const page = await client.request({ method: 'mcp/sourceRead', params: {
+          target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId, cursor,
+        } }, 'mcp_source', undefined, current, controller.signal);
+        if (!current()) return;
+        const plugins = previous.concat(page.plugins ?? []);
+        const next = page.next_cursor;
+        setBoundObservation({ key: boundKey, authority: page.authority, source: page.source ?? undefined, plugins,
+          loadPlugins: next ? () => void read(next, plugins) : undefined });
+      } catch (error) {
+        if (current()) setBoundObservation({ key: boundKey, error: String(error) });
+      } finally {
+        loading = false;
+      }
+    };
+    void read();
     return () => { currentRead = false; controller.abort(); };
   }, [associations, authority, boundKey, candidateId, candidateCwd, client, module, transport.connection, visible, workspaceId]);
   const probes = useMcpProbes(client, host, target, observation, visible && available && module === 'mcp' && !mcpFocus,
@@ -449,7 +462,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
                 onCatalogState={observeSkills} onFocusChange={setSkillFocused} bodyDisabled={authoringConfirmed && !!source && !editable} />
             </SourceContext>
           </SettingsActorContext> : sessionCandidate && !authoringConfirmed && module === 'mcp' ? (
-            boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} pluginDefinitions={boundSource.plugins} pluginsTruncated={boundSource.pluginsTruncated} openPlugin={openPlugin} scope="workspace" query={query} view={view}
+            boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} pluginDefinitions={boundSource.plugins} loadPlugins={boundSource.loadPlugins} openPlugin={openPlugin} scope="workspace" query={query} view={view}
               probeStates={probes.states} testConnection={probes.testConnection} probeAvailable={probes.available} />
               : boundSource?.error ? <p className={catalogCss.banner} role="alert">{boundSource.error}</p>
                 : <CatalogListSkeleton label={tx('resources:loading')} />

@@ -111,15 +111,10 @@ pub(super) fn source(
     catalog: &SessionCatalog,
     artifact: bool,
 ) -> (SqliteConversationStore, LineageReadCut) {
-    let (conversation, session, _) = append_history(catalog, &[]);
-    let store = store_for(catalog, &session, &conversation);
-    let mut content = vec![text("First prompt")];
-    if artifact {
-        let artifacts = ArtifactStore::new(
-            conversation.clone(),
-            ArtifactStore::session_root(&catalog.database_path(&session)),
-        )
-        .unwrap();
+    source_with_files(catalog, |artifacts, content| {
+        if !artifact {
+            return;
+        }
         artifacts.put_bounded(b"unused object").unwrap();
         let id = artifacts
             .put_bounded(b"immutable artifact evidence")
@@ -131,7 +126,22 @@ pub(super) fn source(
             mime_type: Some("text/plain".into()),
             description: None,
         }));
-    }
+    })
+}
+
+fn source_with_files(
+    catalog: &SessionCatalog,
+    populate: impl FnOnce(&ArtifactStore, &mut Vec<UserContentBlock>),
+) -> (SqliteConversationStore, LineageReadCut) {
+    let (conversation, session, _) = append_history(catalog, &[]);
+    let store = store_for(catalog, &session, &conversation);
+    let mut content = vec![text("First prompt")];
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
+    populate(&artifacts, &mut content);
     let accepted = store
         .accept_inbound(InboundDraft {
             message_id: Some(MessageId::new("prompt-1")),
@@ -513,19 +523,18 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
                 b"immutable artifact evidence"
             );
             assert_eq!(
-                ArtifactStore::archive_lengths(owner.root(), || Ok(()))
-                    .unwrap()
-                    .len(),
+                ArtifactStore::visit_archive(owner.root(), || Ok(()), |_, _| Ok(())).unwrap(),
                 1
             );
         } else {
-            assert!(
-                ArtifactStore::archive_lengths(
+            assert_eq!(
+                ArtifactStore::visit_archive(
                     &ArtifactStore::session_root(&copy.database_path),
-                    || Ok(())
+                    || Ok(()),
+                    |_, _| Ok(())
                 )
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+                0
             );
         }
         assert_eq!(inherited.canonical, canonical);
@@ -592,6 +601,71 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             assert!(process.event_id.is_none());
             assert_eq!(process.ended_at, expected.turns()[index].ended_at);
         }
+    }
+}
+
+#[test]
+fn artifact_fork_remaps_more_than_256_distinct_files_and_over_64_mib_once() {
+    let (_root, catalog, _) = open_catalog();
+    let (_store, cut) = source_with_files(&catalog, |artifacts, content| {
+        artifacts.put_bounded(b"skip unreferenced").unwrap();
+        for i in 0..257u16 {
+            let bytes = i.to_le_bytes().repeat(128 * 1024);
+            let reference = UserContentBlock::File(FileReference {
+                artifact_id: artifacts.put_bounded(&bytes).unwrap(),
+                name: None,
+                mime_type: None,
+                description: None,
+            });
+            if i == 0 {
+                content.push(reference.clone());
+            }
+            content.push(reference);
+        }
+    });
+    let (copy, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &cut,
+            &MessageId::new("prompt-2"),
+            super::super::LineageSide::Before,
+        )
+        .unwrap();
+    let root = ArtifactStore::session_root(&copy.database_path);
+    assert_eq!(
+        ArtifactStore::visit_archive(
+            &root,
+            || Ok(()),
+            |_, seal| {
+                assert_eq!(seal.unwrap().length, 256 * 1024);
+                Ok(())
+            }
+        )
+        .unwrap(),
+        257
+    );
+    let destination =
+        SqliteConversationStore::open_existing(copy.conversation_id.clone(), &copy.database_path)
+            .unwrap();
+    let inherited = destination
+        .read_lineage_cut(destination.load_head().unwrap().revision)
+        .unwrap();
+    let MessageBlock::User(user) = &inherited.canonical[0] else {
+        panic!("first prompt");
+    };
+    assert_eq!(user.content.len(), 259);
+    assert_eq!(user.content[1], user.content[2]);
+    for (i, block) in user.content[2..].iter().enumerate() {
+        let UserContentBlock::File(file) = block else {
+            panic!("managed reference");
+        };
+        let handle =
+            ArtifactStore::open_owned_reader(&root, &copy.conversation_id, &file.artifact_id)
+                .unwrap();
+        assert_eq!(
+            handle.read_range(0, 2).unwrap(),
+            u16::try_from(i).unwrap().to_le_bytes()
+        );
     }
 }
 
@@ -721,12 +795,12 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
                 format!("Response {count}")
             );
             assert_eq!(
-                ArtifactStore::archive_lengths(
+                ArtifactStore::visit_archive(
                     &ArtifactStore::session_root(&copy.database_path),
-                    || Ok(())
+                    || Ok(()),
+                    |_, _| Ok(())
                 )
-                .unwrap()
-                .len(),
+                .unwrap(),
                 if artifact { 2 } else { 0 }
             );
         }

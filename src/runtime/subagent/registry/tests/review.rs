@@ -91,7 +91,7 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
         let ParentFrame::Delegate(delegate) = child.read_frame().await else {
             panic!("delegate");
         };
-        assert_eq!(delegate.task, "resume input");
+        assert_eq!(delegate.task, WireText::Inline("resume input".into()));
         assert!(
             futures_util::poll!(&mut send).is_pending(),
             "ownership and Delegate write are not input acceptance"
@@ -210,47 +210,208 @@ async fn seal_open_restores_same_activation_before_admitting_another_message() {
     assert_eq!(settled.activation_id, Some(first.subagent_id));
 }
 
+async fn create_listed_agent(plane: &TestPlane) -> AgentId {
+    let child = stage_exit0(plane);
+    let accepted = start(plane, &start_spec("listed Agent")).await;
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    plane
+        .registry
+        .wait_until_settled(&accepted.subagent_id)
+        .await
+        .unwrap();
+    accepted.child_agent_id
+}
+
+fn list_page(registry: &SubagentRegistry, input: &serde_json::Value) -> serde_json::Value {
+    use crate::tools::types::{ToolExecutionStatus, ToolResultContent};
+    let mut result = crate::tools::native::agents::list_agents(registry, input);
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Success),
+        "{:?}",
+        result.status
+    );
+    let Some(ToolResultContent::Json { value }) = result.content.pop() else {
+        panic!("expected a JSON Agent page");
+    };
+    assert_eq!(value["returned"], value["agents"].as_array().unwrap().len());
+    assert_eq!(value["truncated"], value["next_cursor"].is_string());
+    value
+}
+
+fn assert_listed_ids(pages: &[&serde_json::Value], ids: &[AgentId]) {
+    let actual: Vec<_> = pages
+        .iter()
+        .flat_map(|page| {
+            assert_eq!(page["matched"], ids.len());
+            assert_eq!(page["limit"], MAX_AGENT_LIST_LIMIT);
+            page["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["agent_id"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        ids.iter().rev().map(AgentId::as_str).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        pages.last().unwrap().get("next_cursor"),
+        Some(&serde_json::Value::Null)
+    );
+}
+
 #[tokio::test]
-async fn agent_listing_is_newest_admission_first_and_reports_more_than_sixty_four() {
+async fn list_agents_pages_freeze_membership_and_observe_current_activations() {
+    use serde_json::json;
     let plane = plane(4);
-    let mut identities = Vec::new();
-    for _ in 0..70 {
-        let child = stage_exit0(&plane);
-        let accepted = start(&plane, &start_spec("listed Agent")).await;
-        child
-            .complete(ChildResultStatus::Succeeded, Some("done"))
-            .await;
-        plane
-            .registry
-            .wait_until_settled(&accepted.subagent_id)
-            .await
-            .unwrap();
-        identities.push(accepted.child_agent_id);
+    let registry = &plane.registry;
+    let mut ids = Vec::new();
+    assert_listed_ids(&[&list_page(registry, &json!({}))], &ids);
+    for count in 1..=129 {
+        ids.push(create_listed_agent(&plane).await);
+        match count {
+            64 => assert_listed_ids(&[&list_page(registry, &json!({}))], &ids),
+            65 | 128 => {
+                let first = list_page(registry, &json!({}));
+                assert_eq!(first["returned"], 64);
+                let last = list_page(registry, &json!({"cursor": first["next_cursor"]}));
+                assert_listed_ids(&[&first, &last], &ids);
+            }
+            _ => {}
+        }
     }
-    let listing = plane.registry.list_agents(usize::MAX);
-    assert_eq!(listing.matched, 70);
-    assert_eq!(listing.agents.len(), 64);
-    assert_eq!(
-        listing
-            .agents
-            .into_iter()
-            .map(|(agent, activation)| {
-                assert_eq!(agent.latest_activation, activation.subagent_id);
-                assert_eq!(agent.agent_id, activation.child_agent_id);
-                agent.agent_id
-            })
-            .collect::<Vec<_>>(),
-        identities.into_iter().rev().take(64).collect::<Vec<_>>()
+    let first = plane.registry.list_agents(usize::MAX);
+    assert_eq!(first.matched, 129);
+    assert_eq!(first.agents.len(), MAX_AGENT_LIST_LIMIT);
+    let first = list_page(registry, &json!({}));
+    let newest = create_listed_agent(&plane).await;
+    let second = list_page(registry, &json!({"cursor": first["next_cursor"]}));
+    assert_eq!(second["returned"], 64);
+    let last_input = json!({"cursor": second["next_cursor"]});
+    let before = list_page(registry, &last_input);
+    assert_eq!(before["agents"][0]["state"], "inactive");
+
+    let mut child = stage_exit0(&plane);
+    let (resumed, _) = tokio::join!(
+        registry.send_message(
+            &ids[0],
+            "resume during pagination",
+            AgentActivationOrigin::ClientControl,
+            crate::runtime::types::ApprovalMode::FullAccess,
+            CancellationSignal::new(),
+        ),
+        child.accept_delegate(),
     );
-    let empty = plane.registry.list_agents(0);
-    assert_eq!(empty.matched, 70);
-    assert_eq!(
-        empty.agents,
-        [] as [(
-            crate::runtime::subagent::registry::agents::AgentSnapshot,
-            crate::runtime::subagent::registry::observation::SubagentSnapshot
-        ); 0]
+    let resumed = resumed.unwrap();
+    assert!(resumed.resumed);
+    let last = list_page(registry, &last_input);
+    assert_listed_ids(&[&first, &second, &last], &ids);
+    let row = &last["agents"][0];
+    assert_eq!(row["state"], "active");
+    assert_eq!(row["latest_activation"], resumed.activation_id.as_str());
+    assert_ne!(
+        row["latest_activation"],
+        before["agents"][0]["latest_activation"]
     );
+    assert!(row["observation"]["revision"].is_u64());
+    let refreshed = list_page(registry, &json!({"limit": 1}));
+    assert_eq!(refreshed["matched"], 130);
+    assert_eq!(refreshed["returned"], 1);
+    assert_eq!(refreshed["limit"], 1);
+    assert_eq!(refreshed["agents"][0]["agent_id"], newest.as_str());
+    child
+        .send_result(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    drop(child);
+    registry
+        .wait_until_settled(&resumed.activation_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn list_agents_rejects_invalid_foreign_and_expired_cursors() {
+    use crate::tools::types::ToolExecutionStatus;
+    use serde_json::json;
+    let plane = plane(4);
+    let oldest = create_listed_agent(&plane).await;
+    let newest = create_listed_agent(&plane).await;
+    let first = plane.registry.list_agents(1);
+    let cursor = first.next_cursor.unwrap();
+    assert_eq!(first.agents[0].0.agent_id, newest);
+    let mut foreign = plane.registry.clone();
+    foreign.config.conversation_id =
+        ConversationId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe1");
+    let restored = recovered_registry(&plane);
+    for (registry, input) in [
+        (&foreign, json!({"cursor": cursor})),
+        (&restored, json!({"cursor": cursor})),
+        (&plane.registry, json!({"cursor": "invalid"})),
+        (&plane.registry, json!({"cursor": "x".repeat(1024)})),
+        (&plane.registry, json!({"limit": 0})),
+        (&plane.registry, json!({"limit": 65})),
+    ] {
+        let result = crate::tools::native::agents::list_agents(registry, &input);
+        assert!(
+            matches!(result.status, ToolExecutionStatus::Failed { .. }),
+            "{input}"
+        );
+    }
+    let second = list_page(&plane.registry, &json!({"cursor": cursor, "limit": 2}));
+    assert_eq!(second["agents"][0]["agent_id"], oldest.as_str());
+    assert_eq!(second["limit"], 2);
+    assert_eq!(second["truncated"], false);
+    let recovered_first = restored.list_agents(1);
+    assert_eq!(recovered_first.agents[0].0.agent_id, newest);
+    let recovered_last = restored
+        .list_agents_page(64, recovered_first.next_cursor.as_deref())
+        .unwrap();
+    assert_eq!(recovered_last.matched, 2);
+    assert!(recovered_last.next_cursor.is_none());
+    let [(agent, activation)] = &recovered_last.agents[..] else {
+        panic!("one remaining Agent")
+    };
+    assert_eq!(agent.agent_id, oldest);
+    assert_eq!(agent.agent_id, activation.child_agent_id);
+    assert_eq!(agent.latest_activation, activation.subagent_id);
+}
+
+#[tokio::test]
+async fn list_agents_breaks_sequence_ties_and_excludes_late_older_commits() {
+    use std::cmp::Reverse;
+    let plane = plane(4);
+    let mut ids = [
+        create_listed_agent(&plane).await,
+        create_listed_agent(&plane).await,
+    ];
+    ids.sort();
+    // Force a tie at the page boundary, then model an older commit acquiring
+    // the registry lock after the cut. Membership follows registration order.
+    {
+        let mut state = plane.registry.state.lock().unwrap();
+        state.agent_creation_order = ids.iter().map(|id| (Reverse(10), id.clone())).collect();
+    }
+    let first = plane.registry.list_agents(1);
+    assert_eq!(first.agents[0].0.agent_id, ids[0]);
+    let late = create_listed_agent(&plane).await;
+    {
+        let mut state = plane.registry.state.lock().unwrap();
+        state.agent_creation_order.retain(|(_, id)| id != &late);
+        state.agent_creation_order.insert((Reverse(1), late));
+    }
+    let last = plane
+        .registry
+        .list_agents_page(64, first.next_cursor.as_deref())
+        .unwrap();
+    assert_eq!(last.matched, 2);
+    assert_eq!(last.agents.len(), 1);
+    assert_eq!(last.agents[0].0.agent_id, ids[1]);
+    assert!(last.next_cursor.is_none());
+    assert_eq!(plane.registry.list_agents(usize::MAX).matched, 3);
+    assert_eq!(plane.registry.list_agents(0).agents.len(), 0);
 }
 
 #[tokio::test]
@@ -619,6 +780,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             .gate_child_turns();
         runtime.activate();
         let stop = Arc::new(tokio::sync::Notify::new());
+        let input_root = plane.runtime_root.join(format!("test-child-{}", child.pid));
         let serve = tokio::spawn(GUIDANCE_ACK_LOSS.scope(lose_ack, {
             let runtime = runtime.clone();
             let stop = stop.clone();
@@ -628,7 +790,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
                 let handle = dispatcher.handle();
                 tokio::select! {
                     result = serve_child_delegation(&mut dispatcher, &handle, AgentId::new("agent-parent"),
-                        runtime, None) => {
+                        &input_root, runtime, None) => {
                         assert!(lose_ack, "unexpected child result: {result:?}");
                         assert!(result.is_err());
                     }

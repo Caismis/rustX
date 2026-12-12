@@ -572,14 +572,22 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         let mut f=Fixture::with_session_count(if kind==ScheduledEffectKind::Agent {Some("review")} else {None},1).await;
         f.gates[0].release();
         let empty=serde_json::json!({"type":"object","properties":{},"additionalProperties":false});
+        // The default is small enough for the schema. Rendering the references
+        // yields a task larger than the inline threshold on the scheduled path.
+        let part = format!("{}\"🦀\n", "t".repeat(4096));
+        let input = if kind == ScheduledEffectKind::Agent {
+            serde_json::json!({"type":"object","properties":{"part":{"type":"string","default":part}},"additionalProperties":false})
+        } else {
+            empty.clone()
+        };
         let (node,_)=match kind {
             ScheduledEffectKind::Tool=>(serde_json::json!({"type":"tool","selector":{"origin":"builtin","name":"read"},"arguments":{"type":"literal","value":{"path":"rustx.toml"}},"result":{"type":"text"}}),serde_json::json!({"type":"string"})),
             ScheduledEffectKind::Model=>(serde_json::json!({"type":"model","model":{"mode":"session"},"messages":[{"role":"system","content":[{"type":"literal","value":"Return done"}]},{"role":"user","content":[{"type":"literal","value":"Go."}]}],"output":{"type":"text"}}),serde_json::json!({"type":"string"})),
-            ScheduledEffectKind::Agent=>(serde_json::json!({"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Return the Workflow output"}],"output":{"type":"json_schema","schema":empty}}),empty.clone()),
+            ScheduledEffectKind::Agent=>(serde_json::json!({"type":"agent","profile":"reviewer","task":vec![serde_json::json!({"type":"reference","path":["args","part"]}); 9],"output":{"type":"json_schema","schema":empty}}),empty.clone()),
             ScheduledEffectKind::Review=>unreachable!("Review has dedicated response/cancel/deadline tests"),
         };
         let returned=if kind==ScheduledEffectKind::Agent {serde_json::json!([])} else {serde_json::json!([{"variable":"value","value_selector":["work","text"]}])};
-        f.install_scheduled_workflow_definition(&serde_json::json!({"description":"Native scheduled effect","block":{"input":empty,"nodes": {"workflow_start":{"type":"start"},"work":node,"done":{"type":"return","outputs":returned}},"edges": [{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}],}}));
+        f.install_scheduled_workflow_definition(&serde_json::json!({"description":"Native scheduled effect","block":{"input":input,"nodes": {"workflow_start":{"type":"start"},"work":node,"done":{"type":"return","outputs":returned}},"edges": [{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}],}}));
         if kind==ScheduledEffectKind::Agent {
             let path=f.workspaces[0].join(".agents/agents/reviewer.toml");std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,"description='Review'\ninstructions='Return the Workflow output'\n").unwrap();
             let path=f.workspaces[0].join("rustx.toml");let mut config:toml::Value=toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();config["agent"].as_table_mut().unwrap().insert("agents".into(),vec![toml::Value::from("reviewer")].into());std::fs::write(path,toml::to_string(&config).unwrap()).unwrap();
@@ -595,6 +603,18 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         match (kind,&view.effects[0].owner) {(ScheduledEffectKind::Tool,ScheduledEffectOwner::Tool{..})|(ScheduledEffectKind::Model,ScheduledEffectOwner::Model{..})|(ScheduledEffectKind::Agent,ScheduledEffectOwner::Agent{..})=>{},_=>panic!("missing exact native effect owner")}
         match kind {ScheduledEffectKind::Tool=>assert!(view.result.unwrap()["value"].as_str().unwrap().contains("RESIDENCY_SESSION")),ScheduledEffectKind::Model=>assert_eq!(view.result,Some(serde_json::json!({"value":"done"}))),ScheduledEffectKind::Agent=>assert_eq!(view.result,Some(serde_json::json!({}))),ScheduledEffectKind::Review=>unreachable!()}
         assert!(events(&runtime).iter().all(|event|!matches!(event,RuntimeEvent::AttemptStarted{..})));
+        if kind == ScheduledEffectKind::Agent {
+            let request: serde_json::Value = serde_json::from_str(&f.provider.request_body(0)).unwrap();
+            let expected = part.repeat(9);
+            let actual = request["messages"].as_array().unwrap().iter()
+                .filter(|message| message["role"] == "user")
+                .find_map(|message| {
+                    let content = &message["content"];
+                    content.as_str().or_else(|| content.as_array()?.iter().find_map(|item| item["text"].as_str()))
+                }).expect("scheduled child received task text");
+            assert_eq!(sha2::Sha256::digest(actual.as_bytes()), sha2::Sha256::digest(expected.as_bytes()));
+            assert_eq!(actual, expected);
+        }
         f.close().await;
         if let Some(execution)=execution.as_mut() {assert!(execution.wait().await.unwrap().success());}
     }).await;

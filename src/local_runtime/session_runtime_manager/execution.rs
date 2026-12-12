@@ -778,6 +778,7 @@ impl LocalExecutionEndpoint {
         matches!(
             request,
             ProcessRequest::Start { .. }
+                | ProcessRequest::StageStdin { .. }
                 | ProcessRequest::Query { .. }
                 | ProcessRequest::OutputPage { .. }
                 | ProcessRequest::BashCapture { .. }
@@ -1419,8 +1420,20 @@ impl LocalExecutionEndpoint {
 
     pub(crate) fn mutate_tree(
         &self,
+        mutation: TreeMutation,
+        authorize: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.mutate_tree_observed(mutation, authorize, |_, _| {})
+    }
+
+    pub(crate) fn mutate_tree_observed(
+        &self,
         mut mutation: TreeMutation,
-        authorize: impl FnOnce() -> io::Result<()>,
+        authorize: impl Fn() -> io::Result<()>,
+        report: impl FnMut(
+            rustx_execution_protocol::TreeProgress,
+            Option<rustx_execution_protocol::ReadError>,
+        ),
     ) -> io::Result<()> {
         self.with_connection(None, false, |connection| {
             let workspace = self.workspace();
@@ -1437,6 +1450,10 @@ impl LocalExecutionEndpoint {
                     destination,
                     ..
                 }
+                | TreeMutation::Move {
+                    source,
+                    destination,
+                }
                 | TreeMutation::Copy {
                     source,
                     destination,
@@ -1446,7 +1463,7 @@ impl LocalExecutionEndpoint {
                     *destination = confined_relative(workspace, destination, |byte| *byte == 0)?;
                 }
             }
-            connection.mutate_tree(mutation, authorize)
+            connection.mutate_tree_observed(mutation, authorize, report)
         })
     }
 
@@ -1739,7 +1756,7 @@ impl LocalExecutionEndpoint {
             connection
                 .read_bounded_file(
                     &relative,
-                    crate::tools::artifacts::ARTIFACT_TRANSFER_MAX as u64,
+                    crate::model::images::MAX_IMAGE_SOURCE_BYTES as u64,
                     deadline,
                     || {
                         cancellation
@@ -3215,6 +3232,39 @@ impl SessionExecutionScope {
         .await
     }
 
+    pub(crate) async fn read_workspace_text_range(
+        &self,
+        path: &Path,
+        offset: u64,
+        cancellation: &ExecutionCancellation,
+    ) -> io::Result<RangeRead> {
+        let path = path.to_owned();
+        self.dispatch_data(
+            cancellation,
+            DataCapacity::Immediate,
+            move |endpoint, data, _writer, deadline, signal| {
+                let relative = workspace_relative(endpoint.workspace(), &path)?;
+                endpoint.with_connection(Some(data), true, |connection| {
+                    connection.read_range_admitted(
+                        &relative,
+                        offset,
+                        u32::try_from(rustx_execution_protocol::MAX_TEXT_BYTES)
+                            .expect("bounded workspace text page"),
+                        None,
+                        deadline,
+                        || {
+                            signal
+                                .with_active(|| ())
+                                .ok_or_else(cancelled_before_dispatch)
+                        },
+                        || (),
+                    )
+                })
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn prepare_workspace_python(
         &self,
         cancellation: &ExecutionCancellation,
@@ -3277,14 +3327,10 @@ impl SessionExecutionScope {
     }
 
     /// The Session's bounded whole-file bytes for `path` — the physical
-    /// backing of native `read_image`, assembled from at most four
+    /// backing of native `read_image`, assembled from pinned, bounded
     /// [`ReadRange`](rustx_execution_protocol::ClientRequest::ReadRange)
-    /// exchanges on the one admitted connection under the shared
-    /// [`ARTIFACT_TRANSFER_MAX`](crate::tools::artifacts::ARTIFACT_TRANSFER_MAX)
-    /// budget. The stamp, size, and contradiction policy are the
-    /// connection's [`LocalConnection::read_image`] contract; PNG
-    /// validity itself stays an Agent-side concern — the wire carries
-    /// only bytes.
+    /// exchanges under the image source budget. The connection checks the
+    /// stamp and size via `read_bounded_file`. The Agent validates the image.
     ///
     /// # Errors
     ///
@@ -4688,6 +4734,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_inventory_failure_blocks_context_and_removal_until_retry() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let session = &sessions[0];
+        let workspace = manager.execution_session_workspace(session).await.unwrap();
+        let registration = manager
+            .register_workspace(workspace, None, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        let pending = manager
+            .configuration
+            .runtime_root()
+            .join("execution-pending");
+        let broken = pending.join("broken.json");
+        std::fs::write(&broken, b"{").unwrap();
+        assert!(
+            manager
+                .workspace_observation(registration.id)
+                .await
+                .is_err()
+        );
+        assert!(manager.session_file_endpoint(session).await.is_err());
+        assert!(manager.execution_endpoint(session).is_err());
+        std::fs::remove_file(&broken).unwrap();
+        manager.session_file_endpoint(session).await.unwrap();
+
+        std::fs::write(&broken, b"{").unwrap();
+        assert!(manager.remove_workspace(registration.id).await.is_err());
+        assert_eq!(std::fs::read(&broken).unwrap(), b"{");
+        std::fs::remove_file(&broken).unwrap();
+        manager.remove_workspace(registration.id).await.unwrap();
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_dropped_caller_never_strands_the_claim() {
         let (_root, manager, sessions) = fixture(1).await;
         let workspace = manager
@@ -4709,7 +4789,7 @@ mod tests {
                 entered.send(()).unwrap();
                 parked.recv().unwrap();
                 manager
-                    .open_registered_session(&machine, session, &registration, &slot)
+                    .open_registered_session(&machine, session, &registration, &slot, || false)
                     .unwrap()
             }
         });
@@ -6171,13 +6251,16 @@ mod tests {
                         metadata.stamp.revision = revision.clone();
                         ClientReply::Metadata { metadata }
                     }
-                    ClientRequest::ReadDirectory {
+                    ClientRequest::ReadResourceDirectory {
                         relative_path,
-                        offset,
-                        ..
+                        extension,
+                        after,
+                        expected_revision,
                     } => {
                         assert_eq!(relative_path, Path::new(".agents/hooks"));
-                        assert_eq!(offset, 0);
+                        assert_eq!(extension.as_deref(), Some("toml"));
+                        assert!(after.is_none());
+                        assert_eq!(expected_revision.as_ref(), Some(&revision));
                         ClientReply::Directory {
                             skipped: 0,
                             revision,
@@ -6452,11 +6535,11 @@ mod tests {
                             },
                         }
                     }
-                    ClientRequest::GetMetadata { .. } | ClientRequest::ReadDirectory { .. } => {
-                        ClientReply::Error {
-                            kind: ReadError::NotFound,
-                        }
-                    }
+                    ClientRequest::GetMetadata { .. }
+                    | ClientRequest::ReadDirectory { .. }
+                    | ClientRequest::ReadPluginDirectory { .. } => ClientReply::Error {
+                        kind: ReadError::NotFound,
+                    },
                     ClientRequest::McpEnvironment(request) => {
                         requested_for_peer
                             .lock()
@@ -7314,14 +7397,14 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         (client, request)
     }
 
-    /// A source whose stamped size exceeds the artifact transfer bound
+    /// A source whose stamped size exceeds the image source budget
     /// is refused after exactly one `ReadRange` — `FileTooLarge`, no
     /// follow-up request, and the honest refusal never retires the
     /// connection: the next dispatch is served normally.
     #[tokio::test]
     async fn an_oversized_image_source_reads_one_range_and_stays_live() {
         let (registry, session, endpoint, mut client, workspace, _dir) = admitted_ranges_endpoint();
-        let oversized = crate::tools::artifacts::ARTIFACT_TRANSFER_MAX as u64 + 1;
+        let oversized = crate::model::images::MAX_IMAGE_SOURCE_BYTES as u64 + 1;
         let peer = std::thread::spawn(move || {
             let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {
@@ -7519,6 +7602,8 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 &mut client,
                 &ClientReply::SearchPage {
                     body: "a.txt".to_owned(),
+                    next_cursor: None,
+                    incomplete: None,
                     matches: DecimalU64::new(1),
                     hit_limit: false,
                     byte_limit: false,
@@ -7534,6 +7619,8 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 &mut client,
                 &ClientReply::SearchPage {
                     body: "x".to_owned(),
+                    next_cursor: None,
+                    incomplete: None,
                     matches: DecimalU64::new(5),
                     hit_limit: false,
                     byte_limit: false,
@@ -7545,6 +7632,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         });
         let scope = scope_for(&registry, &session);
         let spec = |limit| rustx_execution_protocol::SearchSpec::Glob {
+            cursor: None,
             pattern: "*.txt".to_owned(),
             limit: DecimalU64::new(limit),
         };
@@ -7606,13 +7694,14 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         drop(registry);
     }
 
-    /// A scripted `SearchPage` reply matrix: the one honest zero-match
-    /// body — before-context rows that filled the projection before the
-    /// match record fit — is accepted; every impossible accounting
-    /// combination retires the connection rather than reach the tool.
+    /// Scripted replies cover context-only pages, interrupted scans and
+    /// invalid continuation accounting that must retire the connection.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn search_reply_accounting_is_verified_before_trust() {
+        use rustx_execution_protocol::{SearchIncomplete, SearchStop};
+
         let grep = |context: u32| rustx_execution_protocol::SearchSpec::Grep {
+            cursor: None,
             pattern: "needle".to_owned(),
             glob: None,
             literal: false,
@@ -7627,13 +7716,15 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 hit_limit: hit,
                 byte_limit: byte,
                 short_lines: short,
+                next_cursor: (hit || byte).then(|| "1".repeat(96)),
+                incomplete: None,
             }
         };
         let cases: &[(u32, ClientReply, bool)] = &[
             // Honest before-context overflow: context rows, zero matches.
             (20, page("d-1- ctx", 0, false, true, false), true),
-            // The same overflow landing before the first record.
-            (20, page("", 0, false, true, false), true),
+            // An empty byte-limited page cannot make progress.
+            (20, page("", 0, false, true, false), false),
             // A nonempty body without a match is impossible for context=0.
             (0, page("d-1- ctx", 0, false, true, false), false),
             // Glob has no context rows at all.
@@ -7646,9 +7737,58 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         for (context, reply, accepted) in cases {
             search_case(grep(*context), reply.clone(), *accepted).await;
         }
+        for (reason, files, resume, accepted) in [
+            (SearchStop::Deadline, 0, false, true),
+            (SearchStop::Deadline, 1, true, true),
+            (SearchStop::Deadline, 1, false, false),
+            (SearchStop::Deadline, 0, true, false),
+            (SearchStop::Changed, 1, false, true),
+            (SearchStop::Denied, 1, true, false),
+        ] {
+            let mut reply = page("", 0, false, false, false);
+            let ClientReply::SearchPage {
+                next_cursor,
+                incomplete,
+                ..
+            } = &mut reply
+            else {
+                unreachable!()
+            };
+            *incomplete = Some(SearchIncomplete {
+                reason,
+                files: DecimalU64::new(files),
+            });
+            *next_cursor = resume.then(|| "1".repeat(96));
+            search_case(grep(0), reply, accepted).await;
+        }
+        let mut continuation = grep(1);
+        let rustx_execution_protocol::SearchSpec::Grep { cursor, .. } = &mut continuation else {
+            unreachable!()
+        };
+        *cursor = Some("1".repeat(96));
+        search_case(
+            continuation,
+            page("d-2- after", 0, false, false, false),
+            true,
+        )
+        .await;
+        for token in [None, Some("bad".into()), Some("1".repeat(96))] {
+            let mut spec = grep(0);
+            let rustx_execution_protocol::SearchSpec::Grep { cursor, .. } = &mut spec else {
+                unreachable!()
+            };
+            *cursor = Some("1".repeat(96));
+            let mut reply = page("d:1: hit", 1, false, true, false);
+            let ClientReply::SearchPage { next_cursor, .. } = &mut reply else {
+                unreachable!()
+            };
+            *next_cursor = token;
+            search_case(spec, reply, false).await;
+        }
         // A Glob `short_lines` flag is impossible on its own request.
         search_case(
             rustx_execution_protocol::SearchSpec::Glob {
+                cursor: None,
                 pattern: "*.txt".to_owned(),
                 limit: DecimalU64::new(10),
             },

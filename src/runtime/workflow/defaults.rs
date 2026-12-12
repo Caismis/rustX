@@ -56,6 +56,27 @@ impl Write for Budget {
     }
 }
 
+/// Count compact JSON using the same escaping and byte ceiling as normalization.
+pub(super) fn serialized_bytes(value: &impl serde::Serialize) -> Result<usize, WorkflowRunError> {
+    let mut budget = Budget::default();
+    budget.serialized(value).map_err(|_| {
+        WorkflowRunError::InvalidValue("constructed value byte bound exceeded".into())
+    })?;
+    Ok(budget.bytes)
+}
+
+/// Keep admission and settlement on the same Model fallback representation.
+pub(super) fn model_value(text: &str, structured_output: Option<&Value>) -> Value {
+    let mut value = serde_json::json!({
+        "text": text, "reasoning_content": "",
+        "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    });
+    if let Some(structured) = structured_output {
+        value["structured_output"] = structured.clone();
+    }
+    value
+}
+
 fn normalize(
     schema: Option<&Value>,
     value: &Value,
@@ -136,7 +157,7 @@ mod tests {
 
     #[test]
     fn expansion_stops_during_construction_with_one_budget_for_every_descendant() {
-        for depth in [5, 7, 10] {
+        for depth in [6, 7, 10] {
             let schema = fanout_schema(depth);
             let mut budget = Budget::default();
             assert!(matches!(
@@ -145,7 +166,7 @@ mod tests {
             ));
             assert!(budget.bytes <= MAX_VALUE_BYTES);
             assert!(budget.work <= MAX_NORMALIZATION_WORK);
-            assert!(budget.bytes > MAX_VALUE_BYTES / 2);
+            assert_eq!(budget.work, MAX_NORMALIZATION_WORK);
             let mut input = json!({});
             assert!(apply_schema_defaults(&schema, &mut input).is_err());
             assert_eq!(input, json!({}));

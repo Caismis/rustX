@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { MoreHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
-import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v89';
+import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v90';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,7 +72,7 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
   </SettingsPageShell>;
 }
 
-export function McpPage({ source, workspaceDocument, scope, revision, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, pluginDefinitions, pluginsTruncated, openPlugin, mcpCatalog, listingAuthority }: {
+export function McpPage({ source, workspaceDocument, scope, revision, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, pluginDefinitions, loadPlugins, openPlugin, mcpCatalog, listingAuthority }: {
   probeStates?: Record<string, ProbeState>;
   testConnection?: (id: string) => void; probeAvailable?: boolean;
   source?: SourceSettings; workspaceDocument?: SourceSettings['user_mcp']; scope: SourceScope; revision?: string;
@@ -80,7 +80,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   onTransfer?: (scope: SourceScope, name: string, revision: string, operation: TransferOperation) => void;
   canOverride?: (name: string) => boolean; onOverride?: (name: string) => void;
   workspaceAvailability?: (name: string, valid?: boolean) => ReactNode;
-  transferDisabled?: boolean; pluginDefinitions?: readonly ResourceDefinition[]; pluginsTruncated?: boolean;
+  transferDisabled?: boolean; pluginDefinitions?: readonly ResourceDefinition[]; loadPlugins?: () => void;
   openPlugin?: (focus: PluginFocus) => void;
   mcpCatalog?: McpCatalog; listingAuthority?: string;
 }) {
@@ -129,7 +129,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
 
   if (group && needle && !matches.length) return null;
   return <div data-mcp-page="">
-    {pluginsTruncated && <p className={catalogCss.banner} role="status">{tx('resources:plugins.mcp-truncated')}</p>}
+    {loadPlugins && <Button type="button" size="coss-sm" variant="outline" onClick={loadPlugins}>{tx('resources:plugins.mcp-more')}</Button>}
     {document.state !== 'structured' && <p className={catalogCss.banner} role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>}
     <ResourceGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
       empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>

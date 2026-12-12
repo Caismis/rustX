@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 const [endpoint, tokenFile, sessionId] = process.argv.slice(2);
 if (!endpoint || !tokenFile) throw Error('Usage: node examples/app-server/connect.mjs ws://127.0.0.1:8787/ /absolute/token-file [session-id]');
 const token = (await readFile(tokenFile, 'utf8')).replace(/\n$/, '');
-const protocolVersion = 89;
+const protocolVersion = 90;
 const socket = new WebSocket(endpoint, [`rustx.app-server.v${protocolVersion}`, `rustx-token.${Buffer.from(token).toString('base64url')}`]);
 const timeout = setTimeout(() => { socket.close(); process.exitCode = 1; }, 10_000);
 await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(Error('WebSocket admission failed')); });

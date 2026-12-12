@@ -58,37 +58,32 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
             canonical(UserSource::Extension {
                 contributor: CertifiedExtensionIdentity::new("example.extension").unwrap(),
             }),
-            "Extension",
-            "example.extension",
+            "Extension example.extension".to_owned(),
         ),
         (
             canonical(UserSource::Extension {
                 contributor: CertifiedExtensionIdentity::new(long_extension.clone()).unwrap(),
             }),
-            "Extension",
-            long_extension.as_str(),
+            format!("Extension {long_extension}"),
         ),
-        (canonical(UserSource::Runtime), "Runtime", "Message"),
+        (canonical(UserSource::Runtime), "Runtime".into()),
         (
             canonical(UserSource::Agent {
                 agent_id: AgentId::new("agent-123"),
             }),
-            "Agent",
-            "agent-123",
+            "Agent agent-123".into(),
         ),
         (
             canonical(UserSource::ExternalSystem),
-            "ExternalSystem",
-            "Message",
+            "External system".into(),
         ),
         (
             extension_context(),
-            "extension.context",
-            "ExtensionEnvironment",
+            "Extension extension.context ExtensionEnvironment".into(),
         ),
-        (earlier_summary(), "Earlier summary", "CompactionContext"),
+        (earlier_summary(), "Earlier summary".into()),
     ];
-    for (source, source_label, kind_label) in cases {
+    for (source, label) in cases {
         let mut plan = crate::context::chunks::ChunkPlan::new(&vec![source].into(), 1).unwrap();
         let mut previous = None;
         let mut count = 0;
@@ -122,14 +117,16 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
                 unreachable!()
             };
             let rendered = &text.text;
+            let expected = if count == 0 {
+                format!("[{label}]:")
+            } else {
+                format!("[{label} continued]")
+            };
             assert!(
-                rendered.contains(source_label),
-                "missing {source_label}: {rendered}"
+                rendered.contains(&expected),
+                "missing {expected}: {rendered}"
             );
-            assert!(
-                rendered.contains(kind_label),
-                "missing {kind_label}: {rendered}"
-            );
+            assert!(!rendered.contains("rendered UTF-8 bytes"));
             plan.accept(&request).unwrap();
             previous = Some(SummaryGeneration {
                 text: "accepted summary omits provenance".into(),

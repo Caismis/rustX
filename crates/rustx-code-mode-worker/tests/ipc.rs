@@ -254,6 +254,46 @@ async fn discovery_calls_and_selected_outputs_are_lossless() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn referenced_result_pages_round_trip_byte_offsets() {
+    let mut host = Host::start(
+        r"
+        const result = await tools.call({source:'docs',tool:'lookup/raw'}, {});
+        const artifact_id = result.original.artifact_id;
+        const first = await tools.readResult({artifact_id});
+        const last = await tools.readResult({artifact_id, byte_offset:first.next_byte_offset});
+        if (last.next_byte_offset !== null) throw Error('missing EOF');
+        return JSON.parse(first.text + last.text);
+    ",
+        5000,
+        MAX_OUTPUT_BYTES,
+    )
+    .await;
+    let (id, _) = host.request().await;
+    host.resolve(
+        id,
+        json!({"projection":"referenced","original":{"artifact_id":"artifact_3"}}),
+    )
+    .await;
+    for (offset, text, next) in [(0, "[\"尾\",", Some(7)), (7, "null]", None)] {
+        let (id, request) = host.request().await;
+        assert_eq!(
+            request,
+            Request::ReadResult {
+                artifact_id: "artifact_3".into(),
+                byte_offset: offset
+            }
+        );
+        host.resolve(id, json!({"text":text, "next_byte_offset":next}))
+            .await;
+    }
+    host.output(Output::Return {
+        value: json!(["尾", null]),
+    })
+    .await;
+    assert_eq!(host.finish().await, RunResult::Succeeded {});
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn replies_are_correlated_and_only_admission_failures_reject() {
     let mut host = Host::start(
         r"

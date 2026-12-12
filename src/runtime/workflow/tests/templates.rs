@@ -99,7 +99,7 @@ fn cfg237_loop_and_control_failures_keep_authored_paths() {
     for (pointer, value, expected) in [
         (
             "/block/nodes/revise/loop_count",
-            json!(LOOP_NODE_MAX_COUNT + 1),
+            json!(0),
             "block.nodes.revise.loop_count",
         ),
         (

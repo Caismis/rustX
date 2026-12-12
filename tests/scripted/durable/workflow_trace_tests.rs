@@ -63,6 +63,7 @@ mod tests {
             outcome: Outcome::Completed,
         });
         let mut second = first.clone();
+        second.block.definition.blocks = vec!["loop".into(), "body".into()];
         second.block.invocations.push(2);
         append(E::WorkflowNodeStarted {
             instance: second.clone(),

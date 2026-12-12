@@ -23,6 +23,11 @@ pub(super) fn validate_request(request: &ProcessRequest) -> Result<(), &'static 
                 Err("output page bound is outside the process data limit")
             }
         }
+        ProcessRequest::StageStdin {
+            offset,
+            delta_base64,
+            ..
+        } => staged_end(*offset, delta_base64).map(drop),
         ProcessRequest::WriteStdin { delta_base64, .. } => {
             canonical_len(delta_base64, MAX_PROCESS_DATA_BYTES).map(drop)
         }
@@ -39,6 +44,10 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
     if matches!(request, ProcessRequest::InspectHookCommand { .. }) {
         return hook_target_reply(reply);
     }
+    validate_answer(request, reply)
+}
+
+fn validate_answer(request: &ProcessRequest, reply: &ProcessReply) -> Result<(), &'static str> {
     match (request, reply) {
         (
             ProcessRequest::Register { .. } | ProcessRequest::RegisterAgentBash { .. },
@@ -56,7 +65,8 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
             ProcessReply::State { .. } | ProcessReply::Unknown { .. },
         )
         | (
-            ProcessRequest::CloseStdin { .. }
+            ProcessRequest::StageStdin { .. }
+            | ProcessRequest::CloseStdin { .. }
             | ProcessRequest::WriteStdin { .. }
             | ProcessRequest::Resize { .. }
             | ProcessRequest::InputReceipt { .. },
@@ -79,6 +89,14 @@ pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result
             ProcessRequest::BashCapture { .. },
             ProcessReply::Unknown { .. } | ProcessReply::Conflict { .. },
         ) => Ok(()),
+        (
+            ProcessRequest::StageStdin {
+                offset,
+                delta_base64,
+                ..
+            },
+            ProcessReply::StdinStaged { next_offset, .. },
+        ) if *next_offset == staged_end(*offset, delta_base64)? => Ok(()),
         (ProcessRequest::BashOutputTail { .. }, ProcessReply::BashOutputTail { text, .. })
             if text.len() <= rustx_execution_protocol::process::BASH_PREVIEW_BYTES =>
         {
@@ -174,6 +192,16 @@ fn validate_bash_capture(
     {
         return Err("Bash preview exceeds its bound");
     }
+    if capture.text_seal.is_some_and(|seal| {
+        !matches!(
+            capture.output,
+            BashCaptureState::Complete | BashCaptureState::Partial
+        ) || seal.length.get() > rustx_execution_protocol::process::MAX_BASH_CAPTURE_BYTES
+            || capture.total.is_some_and(|total| total != seal.length)
+    }) || capture.output == BashCaptureState::Complete && capture.text_seal.is_none()
+    {
+        return Err("Bash text seal contradicts the capture");
+    }
     if capture.total.is_none()
         != matches!(
             capture.output,
@@ -223,6 +251,17 @@ fn output(
         return Err("output stream offset overflows");
     }
     Ok(())
+}
+
+fn staged_end(offset: u32, encoded: &str) -> Result<u32, &'static str> {
+    let length = canonical_len(encoded, MAX_PROCESS_DATA_BYTES)?;
+    let end = (offset as usize)
+        .checked_add(length)
+        .ok_or("invalid immutable stdin offset")?;
+    if length == 0 || end > rustx_execution_protocol::process::MAX_IMMUTABLE_STDIN_BYTES {
+        return Err("invalid immutable stdin range");
+    }
+    u32::try_from(end).map_err(|_| "invalid immutable stdin offset")
 }
 
 /// Decodes a canonical base64 payload no larger than `bound` raw bytes. The
@@ -314,6 +353,40 @@ mod tests {
             validate(&request, &reply),
             Err("process reply echoes a foreign key")
         );
+    }
+
+    #[test]
+    fn staging_checks_raw_range_canonical_encoding_and_exact_acknowledgement() {
+        let id = key();
+        let request = |offset, delta_base64| ProcessRequest::StageStdin {
+            key: id.clone(),
+            offset,
+            delta_base64,
+        };
+        let limit =
+            u32::try_from(rustx_execution_protocol::process::MAX_IMMUTABLE_STDIN_BYTES).unwrap();
+        let page =
+            base64::engine::general_purpose::STANDARD.encode(vec![0; MAX_PROCESS_DATA_BYTES]);
+        let start = limit - u32::try_from(MAX_PROCESS_DATA_BYTES).unwrap();
+        let valid = request(start, page.clone());
+        assert_eq!(validate_request(&valid), Ok(()));
+        let ack = |key, next_offset| ProcessReply::StdinStaged { key, next_offset };
+        assert_eq!(validate(&valid, &ack(id.clone(), limit)), Ok(()));
+        assert!(validate(&valid, &ack(id.clone(), limit - 1)).is_err());
+        assert!(validate(&valid, &ack(key(), limit)).is_err());
+        for bad in [
+            request(start + 1, page),
+            request(u32::MAX, "YQ==".into()),
+            request(0, String::new()),
+            request(0, "YR==".into()),
+            request(
+                0,
+                base64::engine::general_purpose::STANDARD
+                    .encode(vec![0; MAX_PROCESS_DATA_BYTES + 1]),
+            ),
+        ] {
+            assert!(validate_request(&bad).is_err());
+        }
     }
 
     #[test]

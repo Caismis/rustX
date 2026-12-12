@@ -128,7 +128,10 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
         // object properties, and a root `additionalProperties: false` there
         // would forbid every property rather than the unknown ones. The
         // invariant is the strictness, not where it is written.
-        if let Some(branches) = schema["oneOf"].as_array() {
+        if schema["additionalProperties"] == false {
+            assert!(schema["properties"].is_object(), "{name}: root properties");
+        } else {
+            let branches = schema["oneOf"].as_array().expect("closed object branches");
             assert!(!branches.is_empty(), "{name}: an empty union");
             for branch in branches {
                 assert_eq!(branch["type"], "object", "{name}: union branch");
@@ -137,8 +140,6 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
                     "{name}: every union branch rejects unknown fields"
                 );
             }
-        } else {
-            assert_eq!(schema["additionalProperties"], false);
         }
         assert!(!schema.to_string().contains("$ref"));
         assert!(!schema.to_string().contains("file_path"));
@@ -149,10 +150,17 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
 fn read_write_edit_schemas_are_path_oriented_and_read_accepts_zero_offset() {
     let fixture = common::native_fixture();
     let read = definition(&fixture, "read").input_schema;
-    assert_eq!(required(&read), ["path"]);
+    assert!(read.get("required").is_none());
     assert_eq!(
         properties(&read),
-        ["byte_offset", "limit", "offset", "path"]
+        [
+            "artifact_id",
+            "artifact_version",
+            "byte_offset",
+            "limit",
+            "offset",
+            "path"
+        ]
     );
     assert_eq!(read["properties"]["byte_offset"]["type"], "integer");
     assert_eq!(read["properties"]["byte_offset"]["minimum"], 0);
@@ -181,7 +189,8 @@ fn grep_and_glob_expose_unbounded_model_configurable_limits() {
     assert_eq!(grep["properties"]["limit"]["minimum"], 1);
     assert!(grep["properties"]["limit"]["maximum"].is_null());
     let glob = definition(&fixture, "glob").input_schema;
-    assert_eq!(properties(&glob), ["limit", "path", "pattern"]);
+    assert_eq!(properties(&glob), ["cursor", "limit", "path", "pattern"]);
+    assert!(properties(&grep).iter().any(|name| name == "cursor"));
     assert_eq!(glob["properties"]["limit"]["minimum"], 1);
     assert!(glob["properties"]["limit"]["maximum"].is_null());
 }
@@ -201,6 +210,8 @@ fn old_file_path_and_invalid_business_arguments_are_rejected() {
         );
     }
     for (name, arguments) in [
+        ("read", serde_json::json!({})),
+        ("read", serde_json::json!({"path": "a", "artifact_id": "b"})),
         ("read", serde_json::json!({"path": "/tmp/file", "limit": 0})),
         ("write", serde_json::json!({"path": "/tmp/file"})),
         ("edit", serde_json::json!({"path": "/tmp/file", "edits": 7})),
@@ -1385,7 +1396,12 @@ async fn workspace_changes_follow_native_write_and_edit_without_model_context() 
             message,
             MessageBlock::Tool(tool) if tool.result.status == ToolExecutionStatus::Success
         )));
-        let changes = fixture.runtime.workspace_changes.summary(&attempt).unwrap();
+        let changes = fixture
+            .runtime
+            .workspace_changes
+            .page(&attempt, 0)
+            .await
+            .unwrap();
         assert_eq!((changes.total, changes.added, changes.deleted), (1, 1, 1));
         assert_eq!(changes.files[0].display, "changed.txt");
         let comparison = fixture

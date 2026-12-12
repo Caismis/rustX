@@ -76,6 +76,11 @@ pub enum Request {
     DescribeTool {
         reference: ToolRef,
     },
+    ReadResult {
+        artifact_id: String,
+        #[serde(default)]
+        byte_offset: u64,
+    },
     Call {
         reference: ToolRef,
         arguments: Map<String, Value>,

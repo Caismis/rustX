@@ -377,11 +377,7 @@ impl RuntimeInner {
         }
         context.engine.set_image_projection(
             self.tool_runtime.artifacts().clone(),
-            model
-                .primary()
-                .capabilities()
-                .input_modalities
-                .contains(&crate::model::catalog::Modality::Image),
+            model.primary().capabilities().request_image_budget(),
         );
         Ok(context)
     }
@@ -921,7 +917,7 @@ impl RuntimeInner {
         // the active conversation is at a safe boundary (no incomplete tool
         // call without its committed ToolResult sibling). This closes the
         // window a failed tool-result batch would otherwise leave open.
-        match self.store.unsettled_canonical_tool_calls(1) {
+        match self.store.unsettled_canonical_tool_calls(Some(1)) {
             Ok(calls) if !calls.is_empty() => {
                 self.record_durability_failure(
                     state,

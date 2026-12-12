@@ -532,7 +532,7 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
     assert!(matches!(result, std::task::Poll::Ready(Ok(AgentWaitResult {
         activation_id: Some(ref id), ..
     })) if id == &accepted.subagent_id));
-    assert_eq!(delegate.task, "second activation");
+    assert_eq!(delegate.task, WireText::Inline("second activation".into()));
     second
         .send_result(ChildResultStatus::Succeeded, Some("second report"))
         .await;

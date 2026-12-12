@@ -189,6 +189,7 @@ async fn drain_completes_while_other_owners_still_hold_senders() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("answer".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source("answer")),
                 diagnostic: None,
             },
         ))
@@ -231,7 +232,7 @@ async fn semantic_frames_become_control_events() {
         &mut parent,
         &ParentFrame::Delegate(DelegationFrame {
             attachments: Vec::new(),
-            task: "inspect".to_owned(),
+            task: crate::runtime::subagent::ipc::WireText::Inline("inspect".to_owned()),
             context: None,
             interaction_provider_available: false,
         }),
@@ -446,6 +447,9 @@ async fn stalled_observation_transport_never_delays_the_terminal_result() {
     let result = crate::runtime::subagent::ipc::ResultFrame {
         status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
         content: Some("the terminal answer".to_owned()),
+        report: Some(crate::runtime::subagent::report::fixture_source(
+            "the terminal answer",
+        )),
         diagnostic: None,
     };
     handle
@@ -793,6 +797,9 @@ async fn observation_transport_loss_is_diagnostics_only() {
             crate::runtime::subagent::ipc::ResultFrame {
                 status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
                 content: Some("the terminal answer".to_owned()),
+                report: Some(crate::runtime::subagent::report::fixture_source(
+                    "the terminal answer",
+                )),
                 diagnostic: None,
             },
         ))

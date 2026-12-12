@@ -128,8 +128,7 @@ derived step/Agent/Model/retained-output/time bounds, native Agent profile v4,
 provider endpoint and selected source materialization identities, authorized
 environment, effective extensions and inherited execution/approval policies.
 Same-provider credential rotation and unrelated resource revisions are allowed;
-semantic dependency changes refuse reconstruction. Descriptor and argument bounds
-are 64 KiB and 16 KiB. Provider/HTTP source endpoints must be HTTP(S), without
+semantic dependency changes refuse reconstruction. The descriptor has a 64 KiB budget. Arguments and Return each have a 1 MiB compact JSON budget, including any content reference. Provider/HTTP source endpoints must be HTTP(S), without
 embedded user information, query or fragment. No credential values are persisted.
 
 Preparation may construct native model adapters off-side, but starts no requests,
@@ -207,8 +206,9 @@ Receipts contain no reminder payload and survive deletion/pruning. Reusing a key
 with different input is refused. Semantic no-ops preserve revision/generation and
 write no receipt. The backend also accepts trusted native Human-request authority,
 scoped by Human MessageId and original AttemptId. Up to eight successful mutations
-share a persisted transactional budget; concurrent commands cannot exceed it.
-Retries return the original receipt and usage. Validation errors, no-ops and
+share a persisted transactional budget. Concurrent commands, separate batches,
+page reads and reopening the store cannot renew it. A ninth change rolls back
+with `MutationBudgetExhausted`. Retries return the original receipt and usage. Validation errors, no-ops and
 stale CAS do not spend budget, while deletion/pruning never refunds it. Runtime
 controls use a separate namespace. The authority is not a serializable model
 argument.
@@ -271,7 +271,8 @@ unproven writer. An unreadable store is never interpreted as empty.
 ## Capacity, retention, and lineage
 
 Titles contain at most 120 Unicode scalar values, and reminder text at most
-16 KiB. Each conversation has at most 256 Enabled plus Disabled definitions.
+16 KiB. Enabled and Disabled definitions have no count quota. List them in
+ordinal order, passing the last ordinal to read the next page of up to 100 rows.
 Successful writes and authoritative reconciliation prune Completed display rows
 to at most 200 entries and remove rows older than 30 days. The monotonically allocated ordinal is never reused.
 
@@ -284,14 +285,14 @@ retention do not. Workflow bodies/effects/results use the same 30-day/200-row
 display retention, while compact start identities survive for deduplication. Ordinary pending
 Human/other-producer messages do not consume this Scheduler-specific quota.
 
-Schedule state has no tables of its own. Each definition is one `schedule`
-task (id = its zero-padded ordinal, `pending`/`waiting`/`terminal` by state,
-next or completion instant in `due_at`, the whole snapshot as its record); the
-ordinal and generation counters are one `schedule-control` document; committed
-commands are `done` submissions in the `schedule:<scope>` channel keyed by
-command id; a Workflow start is one `scheduled_start` task (the bounded head)
-plus one `scheduled-payload` document (contract, arguments, and the Return as an
-append); and each effect is one `scheduled_effect` task whose id is
+Each definition is one current `schedule` document keyed by its zero-padded
+ordinal. The `due_at` column holds the next due instant for Enabled schedules,
+the completion instant for Completed schedules and null for Disabled schedules.
+The `schedule-control` document stores the ordinal and generation counters.
+Committed commands are `done` submissions in the `schedule:<scope>` channel
+keyed by command id. A Workflow start is one `scheduled_start` task (the bounded
+head) plus one `scheduled-payload` document (contract, arguments, and the Return
+as an append). Each effect is one `scheduled_effect` task whose id is
 `<start>/<ordinal>/<node-key>`.
 
 Enabled schedules and nonterminal Workflow starts block Session deletion, even

@@ -44,8 +44,8 @@ async function carrier() {
   };
   return { url, login, directory, restart: () => { auth = browserAuth(config); } };
 }
-it('resource-free exchange mints fresh separated proofs and replaces the credential URL; bootstrap stays narrow', async () => {
-  const c = await carrier(), proof = await c.login(); expect(await c.login()).not.toBe(proof);
+it('resource-free exchange reuses an authority-bound proof and replaces the credential URL; bootstrap stays narrow', async () => {
+  const c = await carrier(), proof = await c.login(); expect(await c.login()).toBe(proof);
   const response = await fetch(`${c.url}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: proof } });
   expect(response.status).toBe(200); expect(response.headers.get('cache-control')).toBe('no-store');
   expect(await response.json()).toEqual({ connectionMode: 'local', appServerEndpoint: 'ws://127.0.0.1:3456/', appServerTransportToken: transport });
@@ -155,9 +155,8 @@ it('even a shared validator instance rejects its other-port proof', async () => 
   const address = shared.address(); if (!address || typeof address === 'string') throw Error('No address');
   expect((await fetch(`http://127.0.0.1:${address.port}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: proof } })).status).toBe(401);
 });
-it('session capacity fails closed without evicting an existing tab', async () => {
+it('reopening the launch URL beyond 128 exchanges preserves the original tab', async () => {
   const c = await carrier(), proof = await c.login();
-  for (let index = 1; index < 128; index++) expect((await fetch(`${c.url}/?token=${launch}`)).status).toBe(200);
-  expect((await fetch(`${c.url}/?token=${launch}`)).status).toBe(429);
+  for (let index = 1; index <= 129; index++) expect(await c.login()).toBe(proof);
   expect((await fetch(`${c.url}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: proof } })).status).toBe(200);
 });

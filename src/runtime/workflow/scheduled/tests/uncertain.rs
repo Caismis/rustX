@@ -43,7 +43,7 @@ impl crate::runtime::types::RuntimeClock for WallClock {
     }
 }
 
-fn native_context(
+pub(super) fn native_context(
     current: &ScheduledWorkflowPreparation,
     start: &ScheduledWorkflowHead,
     clock: Arc<crate::runtime::ManualMonotonicClock>,
@@ -95,6 +95,44 @@ fn native_context(
         descendants: crate::tools::invocation::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
+}
+
+pub(super) fn native_runtime(
+    current: &ScheduledWorkflowPreparation,
+    store: &Arc<crate::durable::SqliteConversationStore>,
+    clock: Arc<crate::runtime::ManualMonotonicClock>,
+) -> crate::runtime::workflow::WorkflowRuntime {
+    let workspace = current
+        .resources
+        .capability()
+        .workspace_root()
+        .to_path_buf();
+    let registry = crate::runtime::subagent::SubagentRegistry::new(
+        crate::runtime::subagent::SubagentRegistryConfig {
+            conversation_id: current.binding.conversation_id.clone(),
+            agent_id: crate::runtime::identity::AgentId::new("scheduled-parent"),
+            mailbox: crate::runtime::inbound::ConversationInboundMailbox::over_store(store.clone()),
+            clock: Arc::new(crate::runtime::types::SystemClock),
+            monotonic_clock: clock,
+            spawn: crate::runtime::subagent::SubagentSpawnPlan {
+                session_id: current.binding.session_id.clone(),
+                program: "/not-invoked/rustx".into(),
+                product_root: crate::runtime::local_storage::ProductRoot::create(
+                    &workspace.parent().unwrap().join("children"),
+                )
+                .unwrap(),
+            },
+            workspace,
+            max_active: 1,
+        },
+    );
+    crate::runtime::workflow::WorkflowRuntime::new(
+        registry,
+        store.clone(),
+        crate::runtime::workflow::read_model::WorkflowReadModel::new(
+            current.binding.conversation_id.clone(),
+        ),
+    )
 }
 
 async fn assert_uncertain_capacity(guard_expiry: bool) {
@@ -158,32 +196,7 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
         .unwrap();
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     let context = native_context(&current, &start, clock.clone());
-    let registry = crate::runtime::subagent::SubagentRegistry::new(
-        crate::runtime::subagent::SubagentRegistryConfig {
-            conversation_id: current.binding.conversation_id.clone(),
-            agent_id: crate::runtime::identity::AgentId::new("scheduled-parent"),
-            mailbox: crate::runtime::inbound::ConversationInboundMailbox::over_store(store.clone()),
-            clock: Arc::new(crate::runtime::types::SystemClock),
-            monotonic_clock: clock.clone(),
-            spawn: crate::runtime::subagent::SubagentSpawnPlan {
-                session_id: current.binding.session_id.clone(),
-                program: "/not-invoked/rustx".into(),
-                product_root: crate::runtime::local_storage::ProductRoot::create(
-                    &root.path().join("children"),
-                )
-                .unwrap(),
-            },
-            workspace,
-            max_active: 1,
-        },
-    );
-    let runtime = crate::runtime::workflow::WorkflowRuntime::new(
-        registry,
-        store.clone(),
-        crate::runtime::workflow::read_model::WorkflowReadModel::new(
-            current.binding.conversation_id.clone(),
-        ),
-    );
+    let runtime = native_runtime(&current, &store, clock.clone());
     let signal = crate::runtime::cancellation::CancellationSignal::new();
     let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),

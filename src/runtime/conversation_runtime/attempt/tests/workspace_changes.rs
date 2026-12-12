@@ -169,7 +169,8 @@ async fn cancelled_attempt_does_not_start_a_final_workspace_observation() {
         runtime
             .tool_runtime()
             .workspace_changes
-            .summary(&attempt)
+            .page(&attempt, 0)
+            .await
             .is_none()
     );
     runtime
@@ -227,7 +228,8 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
         runtime
             .tool_runtime()
             .workspace_changes
-            .summary(&attempt)
+            .page(&attempt, 0)
+            .await
             .is_none()
     );
     // A new task completes while the old observation is still held.
@@ -242,7 +244,8 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
         runtime
             .tool_runtime()
             .workspace_changes
-            .summary(&attempt)
+            .page(&attempt, 0)
+            .await
             .is_none(),
         "a cancelled recorder cannot publish late"
     );

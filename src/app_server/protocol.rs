@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v89 envelope and method vocabulary.
+//! Rust authority for the App Server v90 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 89;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -217,6 +217,15 @@ pub enum Method {
         recursive: bool,
         force: bool,
     },
+    #[serde(rename = "fs/move")]
+    FsMove {
+        #[serde(rename = "sessionId")]
+        session_id: SessionId,
+        #[serde(rename = "sourcePath")]
+        source_path: String,
+        #[serde(rename = "destinationPath")]
+        destination_path: String,
+    },
     #[serde(rename = "fs/copy")]
     FsCopy {
         #[serde(rename = "sessionId")]
@@ -289,6 +298,8 @@ pub enum Method {
     AuxiliaryResult {
         target: AttachmentTarget,
         call_id: crate::runtime::identity::AuxiliaryCallId,
+        /// Zero for inline results and the first temporary answer page.
+        page: u32,
     },
     #[serde(rename = "auxiliary/cancel")]
     AuxiliaryCancel {
@@ -313,6 +324,8 @@ pub enum Method {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
         artifact_id: crate::runtime::identity::ArtifactId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continuation: Option<ArtifactContinuation>,
     },
     #[serde(rename = "agent/deliveryRead")]
     AgentDeliveryRead {
@@ -334,6 +347,21 @@ pub enum Method {
     ArtifactRead {
         target: AttachmentTarget,
         artifact_id: crate::runtime::identity::ArtifactId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continuation: Option<ArtifactContinuation>,
+    },
+    /// One independently authorized delivery page. Compare the source version across reads.
+    #[serde(rename = "delivery/range")]
+    DeliveryRange {
+        target: AttachmentTarget,
+        agent_id: Option<crate::runtime::identity::AgentId>,
+        locator: crate::observation::content::CanonicalContentLocator,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        delivery_index: usize,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        #[schemars(range(min = 1, max = 65536))]
+        length: usize,
     },
     /// Original bytes (at most 512 KiB) of one committed `present` delivery.
     ///
@@ -550,7 +578,12 @@ pub enum Method {
         job_id: crate::runtime::identity::ToolExecutionId,
     },
     #[serde(rename = "job/list")]
-    JobList { target: AttachmentTarget },
+    JobList {
+        target: AttachmentTarget,
+        #[serde(default)]
+        active_only: bool,
+        cursor: Option<String>,
+    },
     #[serde(rename = "job/wait")]
     JobWait {
         target: AttachmentTarget,
@@ -930,13 +963,13 @@ pub enum Method {
     #[serde(rename = "conversation/changes")]
     ConversationChanges {
         target: AttachmentTarget,
+        offset: usize,
         attempt_id: crate::runtime::identity::AttemptId,
     },
     #[serde(rename = "conversation/changeDiff")]
     ConversationChangeDiff {
         target: AttachmentTarget,
         attempt_id: crate::runtime::identity::AttemptId,
-        #[schemars(range(max = 499))]
         index: usize,
     },
     #[serde(rename = "conversation/contentRead")]
@@ -1116,6 +1149,8 @@ pub enum Method {
     },
     #[serde(rename = "mcp/sourceRead")]
     McpSourceRead {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
         target: crate::local_runtime::configuration::settings::SourceTarget,
         execution_session: crate::local_runtime::session::SessionId,
     },
@@ -1344,6 +1379,7 @@ impl Method {
             | Self::AgentDeliveryRead { .. }
             | Self::AgentDeliveryLocate { .. }
             | Self::ArtifactRead { .. }
+            | Self::DeliveryRange { .. }
             | Self::DeliveryRead { .. }
             | Self::DeliveryLocate { .. }
             | Self::SessionUploadStatus { .. }
@@ -1445,6 +1481,7 @@ impl Method {
             | Self::FsCreateDirectory { .. }
             | Self::FsRemove { .. }
             | Self::FsCopy { .. }
+            | Self::FsMove { .. }
             | Self::FsWatch { .. }
             | Self::FsUnwatch { .. }
             | Self::ThreadName { .. }
@@ -1778,6 +1815,23 @@ pub struct Failure {
     pub error: RpcError,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactContinuation {
+    pub version: String,
+    pub offset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactPage {
+    pub version: String,
+    pub offset: String,
+    pub bytes: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MethodResult {
@@ -1822,6 +1876,16 @@ pub enum MethodResult {
     AuxiliaryCancelled { accepted: bool },
     AuxiliaryDiscarded { discarded: bool },
 
+    SessionFileRange {
+        file: crate::tools::session_files::SessionFileReference,
+        version: String,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        bytes: u64,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        eof: bool,
+        data: String,
+    },
     SessionFileBytes {
         file: crate::tools::session_files::SessionFileReference,
         data: String,
@@ -1845,6 +1909,11 @@ pub enum MethodResult {
     },
     ArtifactBytes {
         data: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<ArtifactPage>,
+    },
+    ArtifactDownload {
+        download: super::archive_download::ArchiveDownloadDescriptor,
     },
     UploadPrepared {
         transfer: super::upload_transfer::UploadDescriptor,
@@ -1906,6 +1975,7 @@ pub enum MethodResult {
         reference: Option<crate::goal::GoalRef>,
     },
     JobOutput { text: String, truncated: bool },
+    JobPage { page: crate::runtime_client::snapshot::RuntimeClientJobPage },
     JobCancellationAccepted { job_id: crate::runtime::identity::ToolExecutionId },
     AgentInterruptionAccepted { agent_id: crate::runtime::identity::AgentId, activation_id: Option<crate::runtime::identity::SubagentId> },
     JobOutcome {
@@ -2068,8 +2138,8 @@ pub enum MethodResult {
         authority: WorkspaceCatalogAuthority,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         plugins: Vec<crate::runtime::capability_inspection::ResourceDefinition>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        plugins_truncated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<
             crate::local_runtime::configuration::settings::SourceView<

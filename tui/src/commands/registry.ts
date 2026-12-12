@@ -93,7 +93,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "/context",
-    description: "View frozen request input or projection history: input [history] | history [activation].",
+    argumentHint: "input [history | trace:<id>] | history [activation]",
+    description: "View frozen input or projection history.",
   },
   {
     name: "/compact",
@@ -130,7 +131,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "/send-message", description: "Send to an Agent; the runtime delivers or resumes atomically.", argumentHint: "<agent-id> <message>" },
   { name: "/wait-agent", description: "Wait for the Agent activation observed by the runtime.", argumentHint: "<agent-id>" },
   { name: "/interrupt-agent", description: "Interrupt the current activation; keep the Agent resumable.", argumentHint: "<agent-id>" },
-  { name: "/jobs", description: "List finite background Jobs." },
+  { name: "/jobs", description: "List background Jobs. /jobs active starts an active-only list, /jobs next continues either list." },
   { name: "/job-status", description: "Read one Job without waiting.", argumentHint: "<job-id>" },
   { name: "/job-wait", description: "Wait for one exact Job to physically settle.", argumentHint: "<job-id>" },
   { name: "/job-cancel", description: "Cancel one finite Job through runtime settlement.", argumentHint: "<job-id>" },

@@ -251,9 +251,8 @@ mod unix_tests {
 
     /// The real rmcp stdio boundary feeds complete MCP text into the shared
     /// Tool Plane normalizer. Exact-boundary output remains direct JSON-like
-    /// text, while boundary-plus-one and collectively oversized blocks settle
-    /// a typed `Unavailable` continuation — foreground MCP output has no
-    /// eligible Execution Client save binding, so nothing is spilled.
+    /// text. Overflow is published directly in Session storage, including
+    /// when the aggregate crosses the threshold between blocks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::too_many_lines)]
     async fn foreground_mcp_result_normalization_is_collective_and_complete() {
@@ -393,19 +392,19 @@ mod unix_tests {
             over.status,
             rustx::tools::types::ToolExecutionStatus::Success
         );
-        // No eligible Execution Client save binding exists for foreground
-        // MCP output: the overflow honestly settles `Unavailable` — never
-        // a locator, never a Read/Grep promise, never a local file.
-        let Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { diagnostic }) =
+        // The Session original remains readable alongside the normalized text copy.
+        assert_eq!(over.artifacts.len(), 1);
+        assert!(
+            over.model_facing_projection()
+                .as_text()
+                .contains(over.artifacts[0].artifact_id.as_str())
+        );
+        let Some(rustx::tools::types::ManagedOutputContinuation::Complete { locator }) =
             over.managed_output.as_deref()
         else {
-            panic!("boundary-plus-one MCP result must be Unavailable: {over:?}");
+            panic!("boundary-plus-one MCP result must have a continuation: {over:?}");
         };
-        assert_eq!(
-            diagnostic,
-            "Full output was not saved: no eligible Execution Client save binding at the \
-             preview threshold."
-        );
+        assert!(locator.starts_with("/.rustx-output/import"));
         assert_eq!(
             over.truncation.as_ref().and_then(|t| t.original_bytes),
             Some((rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1) as u64)
@@ -433,16 +432,12 @@ mod unix_tests {
             "no save attempt may leave a managed-output file: {artifacts_files:?}"
         );
         assert!(
-            !over
-                .model_facing_projection()
+            over.model_facing_projection()
                 .as_text()
                 .contains("Read or Grep")
         );
 
-        // Each block is below 16 KiB, but the deterministic newline-joined
-        // aggregate is above it. Per-block truncation would incorrectly
-        // classify this as a direct result; the shared capture normalizes
-        // the crossing once and reports it as `Unavailable`.
+        // The separating newline puts the collective result over the bound.
         let first = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
         let second = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first;
         let (_aggregate_directory, _aggregate_artifacts, aggregate) = Box::pin(invoke(
@@ -457,7 +452,7 @@ mod unix_tests {
         );
         assert!(matches!(
             aggregate.managed_output.as_deref(),
-            Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { .. })
+            Some(rustx::tools::types::ManagedOutputContinuation::Complete { .. })
         ));
         assert_eq!(
             aggregate.truncation.as_ref().and_then(|t| t.original_bytes),

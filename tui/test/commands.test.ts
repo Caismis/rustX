@@ -61,7 +61,7 @@ function deferred<T>(): {
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v89.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v90.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -86,20 +86,23 @@ it("T19 bounded binary content remains exact bytes with an explicit Base64 view"
 });
 
 describe("Goal commands", () => {
-  it("creates through the typed control without an inbound turn", async () => {
-    const h = await harness();
-    const creating = h.dispatcher.submit("/goal create finish delivery");
-    const control = await nextRequest(h, "goal/control");
-    assert.deepEqual(paramsOf(control, "goal/control"), {
-      target: h.target,
-      control: { action: "create", objective: "finish delivery", budget: 10 },
-    });
-    const view = {
+  for (const budget of [undefined, 200, 4294967295]) {
+    it(`creates with ${budget ?? "the native default"} rounds without an inbound turn`, async () => {
+      const h = await harness();
+      const creating = h.dispatcher.submit(budget === undefined
+        ? "/goal create finish delivery"
+        : `/goal create --budget ${budget} finish delivery`);
+      const control = await nextRequest(h, "goal/control");
+      assert.deepEqual(paramsOf(control, "goal/control"), {
+        target: h.target,
+        control: { action: "create", objective: "finish delivery", ...(budget === undefined ? {} : { budget }) },
+      });
+      const view = {
         current: {
           reference: { id: "goal-1", revision: "1" },
           objective: "finish delivery",
           phase: "active" as const,
-          autonomous_round_budget: 10,
+          autonomous_round_budget: budget ?? 10,
           autonomous_rounds_consumed: 0,
           blocked_reason: null,
           origin: { kind: "runtime_control" as const },
@@ -107,20 +110,31 @@ describe("Goal commands", () => {
           objective_deferred:false,blocked_reason_deferred:false,last_round_message_id_deferred:false,fields:[],
         },
       };
-    h.transport.respond(control.id, goalReceipt(view));
-    const show = await nextRequest(h, "goal/control");
-    h.transport.respond(show.id, domainReceipt("goal", [view]));
-    const created = await creating;
-    if (created.kind !== "inspect") throw new Error(`expected an inspect outcome, got ${created.kind}`);
-    // Issue #351: the surface is derived from durable GoalPhase alone. An
-    // Active Goal continues on its own; there is no arm/play/start step to
-    // report and no second control to send.
-    assert.match(created.body, /Status: Active/);
-    assert.match(created.body, /Progress: 0\/10 autonomous rounds/);
-    assert.doesNotMatch(created.body, /\barm|disarm|Inactive/i);
-    // Creating a Goal is a typed control, never a conversation message.
-    assert.equal(h.transport.log.count("inbound/queue"), 0);
-    assert.equal(h.transport.log.count("goal/control"), 2);
+      h.transport.respond(control.id, goalReceipt(view));
+      const show = await nextRequest(h, "goal/control");
+      h.transport.respond(show.id, domainReceipt("goal", [view]));
+      const created = await creating;
+      if (created.kind !== "inspect") throw new Error(`expected an inspect outcome, got ${created.kind}`);
+      // Issue #351: the surface is derived from durable GoalPhase alone. An
+      // Active Goal continues on its own; there is no arm/play/start step to
+      // report and no second control to send.
+      assert.match(created.body, /Status: Active/);
+      assert.ok(created.body.includes(`Progress: 0/${budget ?? 10} autonomous rounds`));
+      assert.doesNotMatch(created.body, /\barm|disarm|Inactive/i);
+      // Creating a Goal is a typed control, never a conversation message.
+      assert.equal(h.transport.log.count("inbound/queue"), 0);
+      assert.equal(h.transport.log.count("goal/control"), 2);
+    });
+  }
+
+  it("rejects invalid budgets before sending a Goal control", async () => {
+    const h = await harness();
+    for (const value of ["0", "-1", "1.5", "4294967296", "9".repeat(400)]) {
+      for (const command of [`/goal create --budget ${value} deliver`, `/goal budget ${value}`]) {
+        assert.equal((await h.dispatcher.submit(command)).kind, "transient");
+      }
+    }
+    assert.equal(h.transport.log.count("goal/control"), 0);
   });
 
   it("uses the observed revision for pause and never retries stale state", async () => {

@@ -613,12 +613,8 @@ fn inherit_projections(
             })
             .transpose()?;
         checkpoint.candidate.read_cut.conversation_id = destination.clone();
-        checkpoint.candidate.read_cut.ledger =
-            crate::context::resources::LedgerFrontier(mapped.len() as u64);
         checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
         checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-        checkpoint.candidate.read_cut.projection_activation =
-            source.candidate.read_cut.projection_activation;
         for item in &mut checkpoint.candidate.items {
             match &mut item.message {
                 CheckpointMessage::Original(reference) => remap_ref(reference)?,

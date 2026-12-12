@@ -1,5 +1,6 @@
 /** Host-owned workspace browsing and PTYs. Never imported into the browser. */
-import { constants, openSync, closeSync, fstatSync, readSync, existsSync } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { terminalProcess, type TerminalProcess } from './terminal-process.ts';
 import type { ClientWorkspace } from './workspace-picker.ts';
@@ -7,12 +8,14 @@ import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import type { WorkbenchRequest, WorkbenchResult, WorkbenchTarget } from '../shared/workspaces/workbench.ts';
 export const workspaceDescriptors = createRequire(import.meta.url)('./workspace-fs/build/Release/workspace_fs.node') as {
   openChild(fd: number, name: string, directory: boolean): number;
-  entries(fd: number): { name: Buffer; directory: boolean; link: boolean }[];
+  openDirectory(fd: number): object;
+  closeDirectory(stream: object): void;
+  entries(stream: object): { entries: { name: Buffer; directory: boolean; link: boolean }[]; more: boolean };
 };
 const MAX_OUTPUT = 256 * 1024;
 type TerminalOwner = WorkbenchTarget & { generation?: bigint };
 type TerminalRead = () => Promise<{ cwd: string; ownershipGeneration?: string }>;
-type TerminalRequest = Exclude<WorkbenchRequest, { kind: 'applications' | 'open' | 'office' | 'preview' | 'resolve' | 'files' | 'read' | 'bytes' }>;
+type TerminalRequest = Exclude<WorkbenchRequest, { kind: 'applications' | 'open' | 'office' | 'preview' | 'resolve' | 'files' }>;
 function sameTarget(a: WorkbenchTarget, b: WorkbenchTarget) {
   return 'workspace_id' in a ? 'workspace_id' in b && a.workspace_id === b.workspace_id
     : 'session_id' in b && a.session_id === b.session_id && a.active_node === b.active_node;
@@ -47,22 +50,71 @@ export function withWorkspacePath<T>(cwd: WorkspaceRoot, path: string, directory
   const fd = openWorkspacePath(cwd, path, directory);
   try { return action(fd); } finally { closeSync(fd); }
 }
-export function workspaceFile(root: WorkspaceRoot, path: string, read: boolean, binary = false): WorkbenchResult {
-  const cwd = typeof root === 'string' ? root : root.cwd;
-  return withWorkspacePath(root, path, !read, fd => {
-    if (!read) {
-      const entries = workspaceDescriptors.entries(fd).map(entry => ({ ...entry, name: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(entry.name) }));
-      return { cwd, entries: entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)) };
+type DirectoryRoot = Exclude<WorkspaceRoot, string> & { workspaceId: string; ownershipGeneration?: string };
+interface DirectoryCursor {
+  stream: object;
+  target: WorkbenchTarget;
+  workspaceId: string;
+  generation?: string;
+  path: string;
+  revision: string;
+  expiry: NodeJS.Timeout;
+}
+function directoryRevision(fd: number) {
+  const { dev, ino, mtimeNs, ctimeNs } = fstatSync(fd, { bigint: true });
+  return [dev, ino, mtimeNs, ctimeNs].join(':');
+}
+function staleDirectory() {
+  return new WorkspaceHostError('Directory changed or listing expired', 'source_changed');
+}
+
+/** A continuation identifies one position, never authority. Reopen the entire
+ * authorized path on every page and verify it again before publication. */
+export class WorkspaceDirectories {
+  private readonly cursors = new Map<string, DirectoryCursor>();
+  private discard(token: string) {
+    const cursor = this.cursors.get(token);
+    if (!cursor) return;
+    this.cursors.delete(token);
+    clearTimeout(cursor.expiry);
+    workspaceDescriptors.closeDirectory(cursor.stream);
+  }
+  close(workspaceId?: string) {
+    for (const [token, cursor] of this.cursors) {
+      if (workspaceId === undefined || cursor.workspaceId === workspaceId) this.discard(token);
     }
-    const limit = binary ? 16 * 1024 * 1024 : 1024 * 1024;
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) throw new Error(binary ? 'Preview supports regular files up to 16 MiB' : 'Preview supports regular text files up to 1 MiB');
-    const bytes = Buffer.alloc(limit + 1); let size = 0;
-    while (size < bytes.length) { const count = readSync(fd, bytes, size, bytes.length - size, null); if (!count) break; size += count; }
-    if (size > limit || (!binary && bytes.subarray(0, size).includes(0))) throw new Error(binary ? 'Preview supports files up to 16 MiB' : 'Preview supports text files up to 1 MiB');
-    if (binary) return { cwd, base64: bytes.subarray(0, size).toString('base64') };
-    return { cwd, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size)) };
-  });
+  }
+  page(root: DirectoryRoot, target: WorkbenchTarget, { path, continuation }: Extract<WorkbenchRequest, { kind: 'files' }>): WorkbenchResult {
+    const cursor = continuation === undefined ? undefined : this.cursors.get(continuation);
+    if (continuation !== undefined) {
+      if (!cursor || !sameTarget(target, cursor.target) || cursor.path !== path || root.workspaceId !== cursor.workspaceId
+        || root.ownershipGeneration !== cursor.generation) throw staleDirectory();
+      this.cursors.delete(continuation);
+      clearTimeout(cursor.expiry);
+    }
+    let stream = cursor?.stream;
+    try {
+      const revision = withWorkspacePath(root, path, true, fd => {
+        const current = directoryRevision(fd);
+        if (cursor && cursor.revision !== current) throw staleDirectory();
+        stream ??= workspaceDescriptors.openDirectory(fd);
+        return current;
+      });
+      const page = workspaceDescriptors.entries(stream!);
+      if (withWorkspacePath(root, path, true, directoryRevision) !== revision) throw staleDirectory();
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      const entries = page.entries.map(entry => ({ ...entry, name: decoder.decode(entry.name) }));
+      if (!page.more) return { cwd: root.cwd, entries };
+      // Evict idle listings, never grow a directory-sized snapshot or cursor history.
+      if (this.cursors.size >= 32) this.discard(this.cursors.keys().next().value!);
+      const nextDirectoryPage = randomUUID();
+      const expiry = setTimeout(() => this.discard(nextDirectoryPage), 5 * 60_000).unref();
+      this.cursors.set(nextDirectoryPage, { stream: stream!, workspaceId: root.workspaceId, generation: root.ownershipGeneration,
+        target: { ...target }, path, revision, expiry });
+      stream = undefined;
+      return { cwd: root.cwd, entries, nextDirectoryPage };
+    } finally { if (stream) workspaceDescriptors.closeDirectory(stream); }
+  }
 }
 
 export class WorkspaceTerminals {

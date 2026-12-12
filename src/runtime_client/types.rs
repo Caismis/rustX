@@ -69,7 +69,7 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
 /// Version 92 removes the itemized historical projection detail read.
 /// Version 93 carries model retry recovery and Code Mode child observations.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 93;
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 94;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -362,6 +362,9 @@ pub enum RuntimeClientRequest {
     },
     JobList {
         id: RequestId,
+        #[serde(default)]
+        active_only: bool,
+        cursor: Option<String>,
     },
     JobWait {
         id: RequestId,
@@ -777,6 +780,9 @@ pub enum RuntimeClientResult {
     /// This finite receipt confirms commitment. Read the current model through
     /// its bounded domain; an admitted attempt retains its frozen model.
     ModelSet,
+    JobPage {
+        page: super::snapshot::RuntimeClientJobPage,
+    },
     JobCancellationAccepted {
         job_id: crate::runtime::identity::ToolExecutionId,
     },
@@ -1194,7 +1200,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 93);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 94);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

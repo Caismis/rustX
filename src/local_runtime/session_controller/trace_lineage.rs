@@ -1,17 +1,8 @@
-//! Composed immutable lineage Trace reads.
-//!
-//! A Session version tree shares one canonical Ledger coordinate space: a
-//! forked node seeds the source prefix and commits only its own suffix. This
-//! module walks that Fork chain and serves one bounded page that joins each
-//! ancestor's source-owned prefix records with the selected node's own
-//! suffix, without attaching, switching or starting any earlier node.
-//!
-//! Composed cursors are `slot * 2^48 + local journal sequence`. Journal
-//! sequences never approach the slot base, so `trace:N >= 2^48` unambiguously
-//! names a lineage-owned record while smaller identities stay node-local and
-//! keep their original detail routing. Prefix records carry rewritten stable
-//! identities only; every field, collection, request and content authority
-//! still resolves inside the owning node's store under its own bounded cut.
+//! Composed immutable lineage Trace reads. A fork freezes its parent identity,
+//! canonical prefix and journal frontier. Replaying those edges from the exact
+//! selected node authorizes every page, detail and source without retaining a
+//! chain of open stores. Catalog publication ordinals are unique across Sessions
+//! and strictly decrease towards the root, so deletion cannot renumber a cursor.
 
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
 use crate::durable::observation::ObservationReadCut;
@@ -23,31 +14,52 @@ use crate::observation::trace::{TraceCursor, TracePage};
 use crate::runtime::identity::ConversationId;
 use crate::runtime_client::RuntimeClientError;
 use crate::runtime_client::trace::TraceProjection;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// Composed cursor slot base. Real journal sequences stay far below it.
-const SLOT_BASE: u64 = 1 << 48;
-/// Defensive bound on Fork-chain depth; real version trees are far smaller.
-const MAX_LINKS: usize = 256;
+const LINKS_PER_PAGE: usize = 256;
 
-/// One node on the selected node's immutable Fork ancestry.
-struct Link {
-    session: SessionId,
-    node: SessionNodeId,
-    /// Canonical positions at or below this count were seeded into this node,
-    /// so it owns no journal facts for them.
-    retained: u64,
-    source_journal_through: Option<u64>,
+// The high word is the immutable source ordinal, the low word the local
+// journal position. Zero in the low word continues *after* an exhausted node.
+// Native cursors have no high word. Decimal strings stay exact on the wire.
+fn composed(ordinal: u64, sequence: u64) -> TraceCursor {
+    TraceCursor(format!(
+        "trace:{}",
+        (u128::from(ordinal) << 64) | u128::from(sequence)
+    ))
 }
 
-/// One source-owned read segment, oldest ancestor first, selected node last.
-struct Segment {
+fn decode(cursor: &str) -> Result<(u64, u64), SessionError> {
+    let value = cursor
+        .strip_prefix("trace:")
+        .and_then(|s| s.parse::<u128>().ok())
+        .ok_or_else(invalid_cursor)?;
+    let local = u64::try_from(value & u128::from(u64::MAX)).expect("low word");
+    if local > i64::MAX as u64 {
+        return Err(invalid_cursor());
+    }
+    Ok((u64::try_from(value >> 64).expect("high word"), local))
+}
+
+#[derive(Clone)]
+struct Ancestor {
     session: SessionId,
     node: SessionNodeId,
+    child_ordinal: u64,
+    retained: u64,
+    journal: u64,
+    bound: u64,
+}
+
+struct Link {
+    ordinal: u64,
+    conversation: ConversationId,
+    // Only a terminal (new or cloned) node needs a store read for its seed.
+    retained: Option<u64>,
+    earlier: Option<Ancestor>,
+}
+
+struct Segment {
     access: SessionReadAccess,
-    /// Inclusive upper canonical position this node contributes to the viewed
-    /// prefix; `u64::MAX` marks the selected node's own unbounded suffix.
     bound: u64,
     journal_through: u64,
 }
@@ -63,45 +75,58 @@ fn open_store(
     .with_lifecycle(access.allocation.clone()))
 }
 
-fn preceding_request(segments: &[Segment]) -> Result<Option<Arc<LineageRequest>>, SessionError> {
-    let mut permission_continuous = true;
-    for segment in segments.iter().rev() {
-        let store = open_store(&segment.access)?;
-        let cut = store
-            .observation_fork_cut(segment.bound, segment.journal_through)
-            .map_err(SessionError::Store)?;
-        let through = cut.read.journal;
-        let activation_at = |journal| {
-            store
-                .projection_at_journal_cut(journal)
-                .map(|head| head.map_or_default(|head| head.activation.activation))
-                .map_err(SessionError::Store)
-        };
-        let active = activation_at(through)?;
-        if let Some(header) = store
-            .lineage_previous_request(through)
-            .map_err(SessionError::Store)?
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, SessionError> + Send + 'static,
+) -> Result<T, SessionError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| SessionError::Catalog {
+            detail: error.to_string(),
+        })?
+}
+
+impl Ancestor {
+    async fn segment(
+        &self,
+        controller: &SessionController,
+        retained: Option<u64>,
+    ) -> Result<Option<Segment>, SessionError> {
+        if retained
+            .is_some_and(|seed| self.bound < seed || (self.bound == seed && self.journal == 0))
         {
-            let permission_mode = if let Some(id) = &header.request_id
-                && permission_continuous
-            {
-                let state = store
-                    .load_request_permission_state(id)
-                    .map_err(SessionError::Store)?;
-                (state.projection_activation == active).then_some(state.permission_mode)
-            } else {
-                None
-            };
-            return Ok(Some(Arc::new(LineageRequest {
-                store: Arc::new(store),
-                header,
-                through,
-                permission_mode,
-            })));
+            return Ok(None);
         }
-        permission_continuous &= active == activation_at(0)?;
+        let access = controller
+            .acquire_read(&self.session, Some(&self.node))
+            .await?;
+        let mut bound = self.bound;
+        let mut journal_through = self.journal;
+        let narrow = bound < self.retained;
+        blocking(move || {
+            let seed = match retained {
+                Some(seed) => seed,
+                None => open_store(&access)?
+                    .lineage_seed_count()
+                    .map_err(SessionError::Store)?,
+            };
+            if bound < seed {
+                return Ok(None);
+            }
+            if narrow {
+                let cut = open_store(&access)?
+                    .observation_prefix_cut(bound)
+                    .map_err(SessionError::Store)?;
+                bound = cut.ledger_through;
+                journal_through = journal_through.min(cut.read.journal);
+            }
+            Ok((bound > seed || journal_through > 0).then_some(Segment {
+                access,
+                bound,
+                journal_through,
+            }))
+        })
+        .await
     }
-    Ok(None)
 }
 
 fn history_cut(native: &ObservationReadCut) -> CheckpointReadCut {
@@ -138,165 +163,130 @@ fn invalid_cursor() -> SessionError {
     }
 }
 
-/// Decode a composed cursor into `(slot, local)`. Node-local cursors below the
-/// slot base address the selected node's own segment.
-fn decode_cursor(
-    cursor: Option<&TraceCursor>,
-    segments: usize,
-) -> Result<(usize, Option<u64>), SessionError> {
-    let Some(cursor) = cursor else {
-        return Ok((segments, None));
-    };
-    let sequence = cursor.sequence().map_err(|_| invalid_cursor())?;
-    if sequence >= SLOT_BASE {
-        let slot = sequence / SLOT_BASE;
-        let local = sequence % SLOT_BASE;
-        if slot == 0 || slot as usize > segments || local == 0 {
-            return Err(invalid_cursor());
-        }
-        Ok((slot as usize, Some(local)))
-    } else {
-        Ok((segments, Some(sequence)))
-    }
-}
-
 impl SessionController {
-    /// The immutable Fork ancestry of `node`, selected node first.
-    async fn lineage_links(
+    // Each edge is immutable. A missing separately owned source ends the walk,
+    // and no other node can ever answer for its publication ordinal.
+    async fn trace_link(
         &self,
-        session: &SessionId,
+        id: &SessionId,
         node: &SessionNodeId,
-    ) -> Result<Vec<Link>, SessionError> {
-        let mut links = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut current = (session.clone(), node.clone());
-        loop {
-            if links.len() >= MAX_LINKS || !seen.insert(current.clone()) {
-                return Err(SessionError::Catalog {
-                    detail: "Session lineage exceeds the bounded Trace chain".into(),
-                });
+        child: Option<&Ancestor>,
+    ) -> Result<Option<Link>, SessionError> {
+        let catalog = self.catalog.lock().await;
+        let observed = match catalog.observe_node(id, node) {
+            Ok(observed) => observed,
+            Err(SessionError::UnknownSession { .. } | SessionError::UnknownNode { .. })
+                if child.is_some() =>
+            {
+                return Ok(None);
             }
-            let catalog = self.catalog.lock().await;
-            let observed = match catalog.observe_node(&current.0, &current.1) {
-                Ok(observed) => observed,
-                Err(SessionError::UnknownSession { .. } | SessionError::UnknownNode { .. })
-                    if current.0 != *session && !links.is_empty() =>
-                {
-                    // A separately owned source can be deleted. Its composed cursors
-                    // expire together so no surviving slot can alias a different node.
-                    links.truncate(1);
-                    break;
-                }
-                Err(error) => return Err(error),
-            };
-            let fork = matches!(
-                observed.origin,
-                crate::local_runtime::session::observation::SessionNodeOriginObservation::Fork {
-                    ref source_session, ref source_node, ..
-                } if (*source_session == current.0 && observed.parent.as_ref() == Some(source_node))
-                    || (*source_session != current.0 && observed.parent.is_none())
-            );
-            let (retained, source_journal_through, parent) = if fork {
-                let read = catalog.read_origin(&current.0, &current.1)?;
-                (
-                    read.source_retained,
-                    Some(read.source_journal_through),
-                    Some((read.source_session, read.source_node)),
-                )
-            } else {
-                // New and Clone nodes own every position past their committed
-                // bootstrap seed; only Fork parents continue the walk.
-                let access = catalog.acquire_read(&current.0, Some(&current.1))?;
-                drop(catalog);
-                let retained = tokio::task::spawn_blocking(move || -> Result<u64, SessionError> {
-                    open_store(&access)?
-                        .lineage_seed_count()
-                        .map_err(SessionError::Store)
-                })
-                .await
-                .map_err(|error| SessionError::Catalog {
-                    detail: error.to_string(),
-                })??;
-                (retained, None, None)
-            };
-            links.push(Link {
-                session: current.0.clone(),
-                node: current.1.clone(),
-                retained,
-                source_journal_through,
+            Err(error) => return Err(error),
+        };
+        if child.is_some_and(|edge| observed.ordinal >= edge.child_ordinal) {
+            return Err(SessionError::Catalog {
+                detail: "Cycle or reversed publication order in Trace lineage".into(),
             });
-            match parent {
-                Some(parent) => current = parent,
-                None => break,
-            }
         }
-        Ok(links)
+        let fork = matches!(observed.origin,
+            crate::local_runtime::session::observation::SessionNodeOriginObservation::Fork { ref source_session, ref source_node, .. }
+            if (source_session == id && observed.parent.as_ref() == Some(source_node)) || (source_session != id && observed.parent.is_none()));
+        let earlier = if fork {
+            let read = catalog.read_origin(id, node)?;
+            Some(Ancestor {
+                session: read.source_session,
+                node: read.source_node,
+                child_ordinal: observed.ordinal,
+                retained: read.source_retained,
+                journal: read.source_journal_through,
+                bound: child.map_or(read.source_retained, |edge| {
+                    edge.bound.min(read.source_retained)
+                }),
+            })
+        } else {
+            None
+        };
+        Ok(Some(Link {
+            ordinal: observed.ordinal,
+            conversation: observed.conversation_id,
+            retained: earlier.as_ref().map(|edge| edge.retained),
+            earlier,
+        }))
     }
 
-    /// Ordered source-owned segments for `node`'s committed lineage, oldest
-    /// ancestor first and the selected node last. Ancestors contribute exactly
-    /// the canonical range `(retained, bound]` they own inside the viewed
-    /// prefix, where `bound` is the smallest retained frontier below them on
-    /// the chain; empty ranges and non-Fork sources are omitted.
-    async fn lineage_segments(
+    async fn selected_link(
         &self,
-        session: &SessionId,
+        id: &SessionId,
         node: &SessionNodeId,
-    ) -> Result<Vec<Segment>, SessionError> {
-        let links = self.lineage_links(session, node).await?;
-        // Walk order is selected-first; bounds propagate upward as the running
-        // minimum of descendant retained frontiers.
-        let mut bounds = vec![u64::MAX; links.len()];
-        let mut running = links[0].retained;
-        for index in 1..links.len() {
-            bounds[index] = running;
-            running = running.min(links[index].retained);
-        }
-        let mut segments = Vec::with_capacity(links.len());
-        for index in (1..links.len()).rev() {
-            let link = &links[index];
-            let mut bound = bounds[index];
-            if bound < link.retained {
-                continue;
-            }
-            let child = &links[index - 1];
-            let mut journal_through = child.source_journal_through.expect("fork edge");
-            let access = self.acquire_read(&link.session, Some(&link.node)).await?;
-            let access = if bound < child.retained {
-                let (access, retained_bound, historical) = tokio::task::spawn_blocking(move || {
-                    let cut = open_store(&access)?
-                        .observation_prefix_cut(bound)
-                        .map_err(SessionError::Store)?;
-                    Ok::<_, SessionError>((access, cut.ledger_through, cut.read.journal))
-                })
-                .await
-                .map_err(|error| SessionError::Catalog {
-                    detail: error.to_string(),
-                })??;
-                bound = retained_bound;
-                journal_through = journal_through.min(historical);
-                access
-            } else {
-                access
+    ) -> Result<Link, SessionError> {
+        self.trace_link(id, node, None)
+            .await?
+            .ok_or_else(invalid_cursor)
+    }
+
+    async fn preceding_request(
+        &self,
+        mut earlier: Option<Ancestor>,
+    ) -> Result<Option<Arc<LineageRequest>>, SessionError> {
+        let mut continuous = true;
+        while let Some(edge) = earlier {
+            let Some(link) = self
+                .trace_link(&edge.session, &edge.node, Some(&edge))
+                .await?
+            else {
+                break;
             };
-            if bound > link.retained || journal_through > 0 {
-                segments.push(Segment {
-                    session: link.session.clone(),
-                    node: link.node.clone(),
-                    access,
-                    bound,
-                    journal_through,
-                });
+            earlier = link.earlier;
+            let Some(segment) = edge.segment(self, link.retained).await? else {
+                continue;
+            };
+            let (request, still_continuous) = blocking(move || {
+                let store = open_store(&segment.access)?;
+                let cut = store
+                    .observation_fork_cut(segment.bound, segment.journal_through)
+                    .map_err(SessionError::Store)?;
+                let through = cut.read.journal;
+                let activation_at = |journal| {
+                    store
+                        .projection_at_journal_cut(journal)
+                        .map(|head| {
+                            head.map_or_else(Default::default, |head| head.activation.activation)
+                        })
+                        .map_err(SessionError::Store)
+                };
+                let active = activation_at(through)?;
+                let Some(header) = store
+                    .lineage_previous_request(through)
+                    .map_err(SessionError::Store)?
+                else {
+                    return Ok((None, continuous && active == activation_at(0)?));
+                };
+                let permission_mode = if let Some(id) = &header.request_id
+                    && continuous
+                {
+                    let state = store
+                        .load_request_permission_state(id)
+                        .map_err(SessionError::Store)?;
+                    (state.projection_activation == active).then_some(state.permission_mode)
+                } else {
+                    None
+                };
+                Ok((
+                    Some(Arc::new(LineageRequest {
+                        store: Arc::new(store),
+                        header,
+                        through,
+                        permission_mode,
+                    })),
+                    continuous,
+                ))
+            })
+            .await?;
+            if request.is_some() {
+                return Ok(request);
             }
+            continuous = still_continuous;
         }
-        segments.push(Segment {
-            session: session.clone(),
-            node: node.clone(),
-            access: self.acquire_read(session, Some(node)).await?,
-            bound: u64::MAX,
-            journal_through: u64::MAX,
-        });
-        Ok(segments)
+        Ok(None)
     }
 
     pub(crate) async fn lineage_request(
@@ -305,12 +295,8 @@ impl SessionController {
         node: &SessionNodeId,
     ) -> Option<Arc<LineageRequest>> {
         let request = async {
-            let segments = self.lineage_segments(id, node).await?;
-            tokio::task::spawn_blocking(move || preceding_request(&segments[..segments.len() - 1]))
-                .await
-                .map_err(|error| SessionError::Catalog {
-                    detail: error.to_string(),
-                })?
+            let selected = self.selected_link(id, node).await?;
+            self.preceding_request(selected.earlier).await
         };
         // Lineage evidence only enriches presentation; it never gates execution.
         request.await.unwrap_or_else(|error| {
@@ -319,14 +305,29 @@ impl SessionController {
         })
     }
 
-    /// One bounded composed page: source-owned ancestor prefix records under
-    /// rewritten stable identities, then the selected node's own suffix under
-    /// its original identities. The returned conversation is always the
-    /// selected node's; each record's detail still resolves inside its owning
-    /// store through the explicit `(node, cut)` readers.
-    /// # Errors
-    /// Unknown identities, invalid cursors and storage failures are explicit.
-    #[allow(clippy::too_many_lines)] // One bounded page across every owning segment.
+    // Seeking replays only catalog metadata. No allocations or databases for
+    // skipped nodes survive the step; the same proof routes details and fields.
+    async fn find_ancestor(
+        &self,
+        mut earlier: Option<Ancestor>,
+        matches: impl Fn(&Link) -> bool,
+    ) -> Result<Option<(Ancestor, Link)>, SessionError> {
+        while let Some(edge) = earlier {
+            let Some(link) = self
+                .trace_link(&edge.session, &edge.node, Some(&edge))
+                .await?
+            else {
+                break;
+            };
+            if matches(&link) {
+                return Ok(Some((edge, link)));
+            }
+            earlier = link.earlier;
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn read_lineage_trace(
         &self,
         id: &SessionId,
@@ -335,120 +336,139 @@ impl SessionController {
         limit: usize,
         query: Option<String>,
     ) -> Result<(ConversationId, TracePage), SessionError> {
-        let selected = {
-            let catalog = self.catalog.lock().await;
-            catalog.lineage(id, node)?.0
-        };
-        let segments = if matches!(
-            selected.origin,
-            super::super::session::SessionNodeOrigin::Fork { .. }
-        ) {
-            self.lineage_segments(id, &selected.id).await?
-        } else {
-            Vec::new()
-        };
+        let node = self.catalog.lock().await.lineage(id, node)?.0.id;
+        let selected = self.selected_link(id, &node).await?;
         let read =
             move |projection: &TraceProjection<'_>, before: Option<&TraceCursor>| match &query {
                 Some(query) => projection.search(query, before, limit),
                 None => projection.page(before, limit),
             };
-        if segments.len() <= 1 {
+        let Some(first) = selected.earlier else {
             return self
-                .read_trace(id, Some(&selected.id), move |projection| {
+                .read_trace(id, Some(&node), move |projection| {
                     read(&projection, before.as_ref())
                 })
                 .await;
+        };
+        let (ordinal, mut local) = before
+            .as_ref()
+            .map(|cursor| decode(&cursor.0))
+            .transpose()?
+            .unwrap_or_default();
+        let access = self.acquire_read(id, Some(&node)).await?;
+        let selected_position = ordinal == selected.ordinal;
+        let read_selected = ordinal == 0 || (selected_position && local != 0);
+        let before = if selected_position {
+            Some(TraceCursor::at(local))
+        } else {
+            before
+        };
+        let previous = if read_selected {
+            self.preceding_request(Some(first.clone())).await?
+        } else {
+            None
+        };
+        let local_read = read.clone();
+        let (cut, page) = blocking(move || {
+            let store = open_store(&access)?.with_lineage_request(previous);
+            let projection = TraceProjection::new(&store).map_err(SessionError::Store)?;
+            let cut = projection.history_cut().map_err(SessionError::Store)?;
+            let page = read_selected
+                .then(|| local_read(&projection, before.as_ref()))
+                .transpose()
+                .map_err(SessionError::Store)?;
+            Ok((cut, page))
+        })
+        .await?;
+        if let Some(mut page) = page
+            && !page.records.is_empty()
+        {
+            // Keep native IDs for live detail ownership but order the selected
+            // suffix after every ancestor in the composed history.
+            for record in &mut page.records {
+                record.position = composed(
+                    selected.ordinal,
+                    record.position.sequence().map_err(|_| invalid_cursor())?,
+                );
+            }
+            let next = page
+                .next_cursor
+                .as_ref()
+                .map(TraceCursor::sequence)
+                .transpose()
+                .map_err(|_| invalid_cursor())?
+                .unwrap_or(0);
+            page.next_cursor = Some(composed(selected.ordinal, next));
+            crate::runtime_client::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
+            return Ok((selected.conversation, page));
         }
-        let (start_slot, local_before) = decode_cursor(before.as_ref(), segments.len())?;
-        let count = segments.len();
-        let result = tokio::task::spawn_blocking(
-            move || -> Result<(ConversationId, TracePage), SessionError> {
-                // One native head read fixes both the selected records and the
-                // cut every composed page carries.
-                let selected = open_store(&segments[count - 1].access)?
-                    .with_lineage_request(preceding_request(&segments[..count - 1])?);
-                let selected_projection =
-                    TraceProjection::new(&selected).map_err(SessionError::Store)?;
-                let selected_cut = selected_projection
-                    .history_cut()
+        let mut earlier = if ordinal == 0 || selected_position {
+            local = 0;
+            Some(first)
+        } else {
+            let (edge, link) = self
+                .find_ancestor(Some(first), |link| link.ordinal == ordinal)
+                .await?
+                .ok_or_else(invalid_cursor)?;
+            if local == 0 { link.earlier } else { Some(edge) }
+        };
+        let mut empty = TracePage {
+            read_cut: Some(cut.clone()),
+            ..TracePage::default()
+        };
+        for _ in 0..LINKS_PER_PAGE {
+            let Some(edge) = earlier else { break };
+            let Some(link) = self
+                .trace_link(&edge.session, &edge.node, Some(&edge))
+                .await?
+            else {
+                empty.next_cursor = None;
+                break;
+            };
+            earlier = link.earlier;
+            empty.next_cursor = earlier.as_ref().map(|_| composed(link.ordinal, 0));
+            let before = (local != 0).then(|| TraceCursor::at(local));
+            local = 0;
+            let Some(segment) = edge.segment(self, link.retained).await? else {
+                continue;
+            };
+            let previous = self.preceding_request(earlier.clone()).await?;
+            let read = read.clone();
+            let (mut page, mut owner) = blocking(move || {
+                let store = open_store(&segment.access)?.with_lineage_request(previous);
+                let native = store
+                    .observation_fork_cut(segment.bound, segment.journal_through)
                     .map_err(SessionError::Store)?;
-                let selected_conversation = selected_cut.conversation_id.clone();
-                for slot in (1..=start_slot).rev() {
-                    let segment = &segments[slot - 1];
-                    let local = (slot == start_slot)
-                        .then_some(local_before)
-                        .flatten()
-                        .map(TraceCursor::at);
-                    let ancestor;
-                    let ancestor_projection;
-                    let (projection, segment_cut) = if slot == count {
-                        (&selected_projection, selected_cut.clone())
-                    } else {
-                        ancestor = open_store(&segment.access)?
-                            .with_lineage_request(preceding_request(&segments[..slot - 1])?);
-                        let native = ancestor
-                            .observation_fork_cut(segment.bound, segment.journal_through)
-                            .map_err(SessionError::Store)?;
-                        ancestor_projection = TraceProjection::at_cut(&ancestor, &native)
-                            .map_err(SessionError::Store)?;
-                        // Records from an ancestor slot resolve their fields and
-                        // content inside that slot's own store, so the page cut
-                        // must name it. The selected conversation stays the
-                        // outer owner and the physical source travels in
-                        // `source_cut`.
-                        let mut cut = presented_prefix_cut(&native);
-                        cut.conversation_id = selected_conversation.clone();
-                        (&ancestor_projection, cut)
-                    };
-                    let mut page = read(projection, local.as_ref()).map_err(SessionError::Store)?;
-                    if page.records.is_empty() {
-                        continue;
-                    }
-                    let mut record_cuts = std::collections::BTreeMap::new();
-                    let composed = |cursor: &TraceCursor| -> Result<u64, SessionError> {
-                        let local = cursor.sequence().map_err(|_| invalid_cursor())?;
-                        if local >= SLOT_BASE {
-                            return Err(invalid_cursor());
-                        }
-                        Ok(slot as u64 * SLOT_BASE + local)
-                    };
-                    let earlier = page
-                        .next_cursor
-                        .as_ref()
-                        .or_else(|| (slot > 1).then(|| &page.records[0].position));
-                    let next = earlier.map(composed).transpose()?;
-                    for record in &mut page.records {
-                        let sequence = composed(&record.position)?;
-                        if slot < count {
-                            record.id = format!("trace:{sequence}");
-                            record_cuts.insert(record.id.clone(), segment_cut.clone());
-                        }
-                        record.position = TraceCursor::at(sequence);
-                    }
-                    page.record_cuts = record_cuts;
-                    page.read_cut = Some(selected_cut.clone());
-                    page.next_cursor = next.map(TraceCursor::at);
-                    crate::runtime_client::trace::ensure_page_bound(&page)
-                        .map_err(SessionError::Store)?;
-                    return Ok((segments[count - 1].access.conversation_id.clone(), page));
-                }
-                Ok((
-                    segments[count - 1].access.conversation_id.clone(),
-                    TracePage {
-                        read_cut: Some(selected_cut),
-                        records: Vec::new(),
-                        updates: Vec::new(),
-                        record_cuts: std::collections::BTreeMap::new(),
-                        next_cursor: None,
-                    },
-                ))
-            },
-        )
-        .await
-        .map_err(|error| SessionError::Catalog {
-            detail: error.to_string(),
-        })??;
-        Ok(result)
+                let projection =
+                    TraceProjection::at_cut(&store, &native).map_err(SessionError::Store)?;
+                let page = read(&projection, before.as_ref()).map_err(SessionError::Store)?;
+                Ok((page, presented_prefix_cut(&native)))
+            })
+            .await?;
+            if page.records.is_empty() {
+                continue;
+            }
+            owner.conversation_id = selected.conversation.clone();
+            page.read_cut = Some(cut);
+            page.next_cursor = match page.next_cursor {
+                Some(next) => Some(composed(
+                    link.ordinal,
+                    next.sequence().map_err(|_| invalid_cursor())?,
+                )),
+                None => empty.next_cursor,
+            };
+            for record in &mut page.records {
+                record.position = composed(
+                    link.ordinal,
+                    record.position.sequence().map_err(|_| invalid_cursor())?,
+                );
+                record.id.clone_from(&record.position.0);
+                page.record_cuts.insert(record.id.clone(), owner.clone());
+            }
+            crate::runtime_client::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
+            return Ok((selected.conversation, page));
+        }
+        Ok((selected.conversation, empty))
     }
 
     pub(crate) fn read_at_lineage_prefix<T>(
@@ -474,13 +494,7 @@ impl SessionController {
         }
     }
 
-    /// Detail page for one composed record identity (`trace:N`, `N >= 2^48`).
-    /// Returns `None` for ordinary node-local identities so callers keep the
-    /// existing single-node path. The returned page presents the selected
-    /// node's conversation as read owner while its `source_cut` retains the
-    /// owning node's immutable bounded cut.
-    /// # Errors
-    /// Unknown identities, foreign cursors and storage failures are explicit.
+    /// A composed identity is valid only on the selected immutable fork chain.
     pub(crate) async fn read_lineage_trace_detail(
         &self,
         id: &SessionId,
@@ -493,52 +507,43 @@ impl SessionController {
         )>,
         SessionError,
     > {
-        let Some(sequence) = record_id
-            .strip_prefix("trace:")
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value >= SLOT_BASE)
-        else {
+        let (ordinal, local) = decode(record_id)?;
+        if ordinal == 0 {
             return Ok(None);
-        };
-        let node_id = {
-            let catalog = self.catalog.lock().await;
-            catalog.lineage(id, node)?.0.id
-        };
-        let segments = self.lineage_segments(id, &node_id).await?;
-        let slot = (sequence / SLOT_BASE) as usize;
-        let local = sequence % SLOT_BASE;
-        if slot == 0 || slot >= segments.len() || local == 0 {
-            return Err(SessionError::Catalog {
-                detail: "invalid lineage Trace record identity".into(),
-            });
         }
-        let self_conversation = segments[segments.len() - 1].access.conversation_id.clone();
-        let local_id = format!("trace:{local}");
-        let page = tokio::task::spawn_blocking(
-            move || -> Result<
-                Result<
-                    crate::runtime_client::checkpoint::CheckpointPage,
-                    RuntimeClientError,
-                >,
-                SessionError,
-            > {
-                let segment = &segments[slot - 1];
-                let store = open_store(&segment.access)?
-                    .with_lineage_request(preceding_request(&segments[..slot - 1])?);
-                let native = store
-                    .observation_fork_cut(segment.bound, segment.journal_through)
-                    .map_err(SessionError::Store)?;
-                let cut = history_cut(&native);
-                Ok(Self::read_at_lineage_prefix(&store, &cut, |cut| {
-                    crate::runtime_client::trace_observation::history_detail(&store, cut, &local_id)
-                }))
-            },
-        )
-        .await
-        .map_err(|error| SessionError::Catalog {
-            detail: error.to_string(),
-        })?;
-        let page = page?;
+        if local == 0 {
+            return Err(invalid_cursor());
+        }
+        let node_id = self.catalog.lock().await.lineage(id, node)?.0.id;
+        let selected = self.selected_link(id, &node_id).await?;
+        let (edge, link) = self
+            .find_ancestor(selected.earlier, |link| link.ordinal == ordinal)
+            .await?
+            .ok_or_else(invalid_cursor)?;
+        let segment = edge
+            .segment(self, link.retained)
+            .await?
+            .ok_or_else(invalid_cursor)?;
+        let previous = self.preceding_request(link.earlier).await?;
+        let self_conversation = selected.conversation;
+        let page = blocking(move || {
+            let store = open_store(&segment.access)?.with_lineage_request(previous);
+            let native = store
+                .observation_fork_cut(segment.bound, segment.journal_through)
+                .map_err(SessionError::Store)?;
+            Ok(Self::read_at_lineage_prefix(
+                &store,
+                &history_cut(&native),
+                |cut| {
+                    crate::runtime_client::trace_observation::history_detail(
+                        &store,
+                        cut,
+                        &format!("trace:{local}"),
+                    )
+                },
+            ))
+        })
+        .await?;
         let page = match page {
             Ok(mut page) => {
                 // Present the selected node's conversation as the read owner;
@@ -570,27 +575,32 @@ impl SessionController {
             let catalog = self.catalog.lock().await;
             catalog.lineage(id, node)?.0.id
         };
-        let segments = self.lineage_segments(id, &node_id).await?;
-        let Some(segment) = segments.into_iter().find(|segment| {
-            segment.bound != u64::MAX
-                && segment.access.conversation_id == source.read.conversation_id
-        }) else {
+        let selected = self.selected_link(id, &node_id).await?;
+        let Some((edge, link)) = self
+            .find_ancestor(selected.earlier, |link| {
+                link.conversation == source.read.conversation_id
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(segment) = edge.segment(self, link.retained).await? else {
             return Ok(None);
         };
         let requested = source.clone();
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let store = open_store(&segment.access)?;
             let upper = store
                 .observation_fork_cut(segment.bound, segment.journal_through)
                 .map_err(SessionError::Store)?;
-            // The mutable epoch is refreshed per read and is never part of the
-            // stable prefix identity; every data frontier must match exactly.
-            let matched = presented_prefix(&requested) == presented_prefix(&upper);
-            Ok(matched.then_some((segment.session, segment.node, upper)))
+            Ok(
+                (presented_prefix(&requested) == presented_prefix(&upper)).then_some((
+                    edge.session,
+                    edge.node,
+                    upper,
+                )),
+            )
         })
         .await
-        .map_err(|error| SessionError::Catalog {
-            detail: error.to_string(),
-        })?
     }
 }

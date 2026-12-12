@@ -2,10 +2,9 @@
 //! No executor, runtime owner, discovery service, or authority is accepted here.
 
 use super::{
-    BTreeMap, BTreeSet, LOOP_NODE_MAX_COUNT, MAX_BLOCK_DEPTH, MAX_LOCAL_BYTES, MAX_VALUE_BYTES,
-    MAX_WORKFLOW_AGENTS, MAX_WORKFLOW_MODEL_CALLS, MAX_WORKFLOW_NODES, MAX_WORKFLOW_STEPS,
-    Serialize, SubagentName, Value, WorkflowBlockProgram, WorkflowNodeProgram, WorkflowPort,
-    WorkflowPredicate, WorkflowProgram, WorkflowToolIdentity, WorkflowValue,
+    BTreeMap, BTreeSet, MAX_LOCAL_BYTES, MAX_VALUE_BYTES, Serialize, SubagentName, Value,
+    WorkflowBlockProgram, WorkflowNodeProgram, WorkflowPort, WorkflowPredicate, WorkflowProgram,
+    WorkflowToolIdentity, WorkflowValue,
 };
 use serde_json::json;
 use std::borrow::Cow;
@@ -23,6 +22,7 @@ impl WorkflowNodeProgram {
             Self::Agent(agent) => Some(agent.value_schema()),
             Self::Tool { result, .. } => Some(result.schema()),
             Self::Review { actions, .. } => Some(super::review::result_schema(actions)),
+            Self::ReadContent { .. } => Some(super::content::page_schema()),
             Self::Template { .. } => Some(super::transform::text_schema()),
             Self::List { output_schema, .. }
             | Self::Aggregate { output_schema, .. }
@@ -112,6 +112,8 @@ pub struct WorkflowInspection {
     pub runtime_requirements: BTreeSet<&'static str>,
     pub identity: WorkflowToolIdentity,
     pub stage: Cow<'static, str>,
+    /// Origin of the compile and execution limits reported in caps.
+    pub policy_source: Cow<'static, str>,
     pub input_schema: Value,
     pub output_schema: Value,
     pub configured_timeout_ms: u64,
@@ -160,13 +162,15 @@ pub enum ModelPolicyInspection {
 
 impl WorkflowProgram {
     /// Project only compiled facts, in authored identity order. Conservative
-    /// maxima are reservations, never predictions of decisions or requests.
+    /// maxima account for the frozen policy. Actual costs accrue at admission.
     #[must_use]
     pub fn inspect(&self) -> WorkflowInspection {
+        let policy = self.policy();
         let mut result = WorkflowInspection {
             runtime_requirements: BTreeSet::from(["invoking_attempt_frozen_admission"]),
             identity: self.tool_identity(),
             stage: "statically_compiled_online_admission_unresolved".into(),
+            policy_source: "frozen_deployment_policy".into(),
             input_schema: schema(&self.block.input_schema),
             output_schema: schema(&self.block.output_schema),
             configured_timeout_ms: self.timeout_ms,
@@ -175,15 +179,17 @@ impl WorkflowProgram {
             conservative_model_calls: self.model_call_bound,
             conservative_retained_bytes: self.retained_bound,
             caps: BTreeMap::from([
-                ("steps".into(), MAX_WORKFLOW_STEPS),
-                ("agent_runs".into(), MAX_WORKFLOW_AGENTS),
-                ("model_calls".into(), MAX_WORKFLOW_MODEL_CALLS),
-                ("model_messages".into(), super::MAX_MODEL_MESSAGES),
-                ("model_message_bytes".into(), super::MAX_MODEL_MESSAGE_BYTES),
-                ("model_message_parts".into(), super::MAX_MODEL_MESSAGE_PARTS),
-                ("nodes".into(), MAX_WORKFLOW_NODES),
-                ("loop_count".into(), LOOP_NODE_MAX_COUNT as usize),
-                ("block_depth".into(), MAX_BLOCK_DEPTH),
+                ("steps".into(), policy.run.steps as usize),
+                ("agent_runs".into(), policy.run.agent_runs as usize),
+                ("model_calls".into(), policy.run.model_calls as usize),
+                (
+                    "rendered_prompt_bytes".into(),
+                    policy.run.rendered_prompt_bytes as usize,
+                ),
+                ("parallel".into(), policy.run.parallel as usize),
+                ("nodes".into(), policy.compile.nodes),
+                ("activation_nodes".into(), policy.compile.activation_nodes),
+                ("block_depth".into(), policy.compile.block_depth),
                 ("value_bytes".into(), MAX_VALUE_BYTES),
                 ("retained_bytes".into(), MAX_LOCAL_BYTES),
                 ("program_bytes".into(), super::MAX_WORKFLOW_BYTES),
@@ -327,6 +333,16 @@ fn block(program: &WorkflowBlockProgram, path: &str, result: &mut WorkflowInspec
             loop_count: None,
         };
         match node {
+            WorkflowNodeProgram::ReadContent {
+                source,
+                offset,
+                limit,
+            } => {
+                view.kind = "read_content".into();
+                view.bindings.insert("source".into(), binding(source));
+                view.bindings.insert("offset".into(), binding(offset));
+                view.bindings.insert("limit".into(), json!(limit));
+            }
             WorkflowNodeProgram::Template { variables, .. } => {
                 view.kind = "template".into();
                 view.bindings.extend(
@@ -506,12 +522,14 @@ fn block(program: &WorkflowBlockProgram, path: &str, result: &mut WorkflowInspec
             WorkflowNodeProgram::Iteration {
                 iterator,
                 output,
+                parallel,
                 body,
                 ..
             } => {
                 result.runtime_requirements.insert("actual_loop_iterations");
                 view.kind = "iteration".into();
                 view.bindings.extend([
+                    ("parallel_max".into(), json!(parallel)),
                     ("iterator".into(), binding(iterator)),
                     ("output".into(), binding(output)),
                 ]);

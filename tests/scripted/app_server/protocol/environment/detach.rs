@@ -1279,6 +1279,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                     assert_eq!(capture.output, BashCaptureState::Complete);
                     // The Client's own regression injects the append/rollback fault.
                     capture.output = BashCaptureState::Unavailable;
+                    capture.text_seal = None;
                     capture.total = None;
                     capture.truncated = true;
                     trace.push("capture");

@@ -33,6 +33,16 @@ pub fn inspection_request_snapshot(
     retry: u32,
     description: &str,
 ) -> RequestSnapshot {
+    let mut request = inspection_request_header(store, retry, description);
+    freeze_test_input(store, &mut request, &[]);
+    request
+}
+
+pub fn inspection_request_header(
+    store: &SqliteConversationStore,
+    retry: u32,
+    description: &str,
+) -> RequestSnapshot {
     let mut request = progress_request_snapshot(
         "inspection-original-owner",
         "1",
@@ -60,7 +70,6 @@ pub fn inspection_request_snapshot(
             input_schema: serde_json::json!({"duplicate":true}).into(),
         },
     ];
-    freeze_test_input(store, &mut request, &[]);
     request
 }
 pub fn inspection_assistant(

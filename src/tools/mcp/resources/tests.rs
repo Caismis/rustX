@@ -12,6 +12,18 @@ use crate::tools::mcp::{McpInvalidationState, McpServerBinding, McpTransportConf
 
 use super::*;
 
+fn translate_resource_contents(
+    contents: Vec<ResourceContents>,
+    context: &ToolExecutionContext<'_>,
+    started: Instant,
+) -> Result<ToolExecutionResult, String> {
+    translate_resource_page(
+        &rmcp::model::ReadResourceResult::new(contents),
+        context,
+        started,
+    )
+}
+
 struct HttpPeer {
     fixture: FixtureServer,
     resources_enabled: Arc<AtomicBool>,
@@ -311,10 +323,10 @@ async fn resource_http_pages_templates_direct_uris_blobs_and_errors_are_bounded(
         )
         .await;
     assert_eq!(large.status, ToolExecutionStatus::Success);
-    assert!(matches!(
-        large.managed_output.as_deref(),
-        Some(crate::tools::types::ManagedOutputContinuation::Unavailable { .. })
-    ));
+    assert_eq!(
+        large.artifacts[0].name.as_deref(),
+        Some("mcp-resource.json")
+    );
     assert!(large.truncation.is_some());
     for uri in ["fixture://invalid-blob", "fixture://error"] {
         let result = connection
@@ -575,11 +587,37 @@ fn resource_decoding_and_metadata_limits_reject_excess_without_allocating_decode
             .unwrap_err()
             .contains("decoded byte limit")
     );
-    let too_many = vec![ResourceContents::text("a", "fixture://text"); MAX_RESOURCE_BLOCKS + 1];
+    let mut contents = vec![ResourceContents::text("a", "fixture://text"); RESOURCE_PREVIEW_BLOCKS];
+    contents.push(ResourceContents::blob("YQ==", "fixture://last-blob"));
+    contents.push(ResourceContents::text("尾", "fixture://last-text"));
+    let page = rmcp::model::ReadResourceResult::new(contents).with_ttl_ms(1234);
+    let expected = serde_json::to_value(&page).unwrap();
+    let result = translate_resource_page(&page, &context, Instant::now()).unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    assert_eq!(
+        json(&result)["contents"].as_array().unwrap().len(),
+        RESOURCE_PREVIEW_BLOCKS
+    );
+    assert!(result.truncation.as_ref().unwrap().truncated);
+    assert_eq!(result.artifacts.len(), 1);
+    let bytes = tools
+        .artifacts()
+        .read_bounded(&result.artifacts[0].artifact_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        expected
+    );
+    let mut excess = vec![ResourceContents::text("", "fixture://text"); RESOURCE_PREVIEW_BLOCKS];
+    excess.push(ResourceContents::text(
+        "a".repeat(MAX_RESOURCE_BYTES),
+        "fixture://full",
+    ));
+    excess.push(ResourceContents::blob("YQ==", "fixture://over"));
     assert!(
-        translate_resource_contents(too_many, &context, Instant::now())
+        translate_resource_contents(excess, &context, Instant::now())
             .unwrap_err()
-            .contains("64 content block")
+            .contains("aggregate byte limit")
     );
 }
 
@@ -1129,6 +1167,42 @@ async fn resource_error_redaction_survives_named_helpers_and_aggregate_overflow(
 }
 
 #[test]
+fn one_mib_resource_artifact_reopens_and_streams_the_original_digest() {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+    let (_directory, tools) = runtime("conv_35b88810-b47f-733a-8000-000000000005");
+    let progress = NoProgress;
+    let context = context(&tools, None, &progress);
+    let original: Vec<_> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&original);
+    let result = translate_resource_contents(
+        vec![ResourceContents::blob(encoded, "fixture://one-mib")],
+        &context,
+        Instant::now(),
+    )
+    .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    let reference = &result.artifacts[0];
+    let file = crate::tools::ArtifactStore::open_owned_reader(
+        tools.artifacts().root(),
+        tools.conversation_id(),
+        &reference.artifact_id,
+    )
+    .unwrap();
+    let mut digest = Sha256::new();
+    let mut total = 0;
+    file.stream_verified(|chunk| {
+        assert!(chunk.len() <= 65_536);
+        total += chunk.len();
+        digest.update(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(total, original.len());
+    assert_eq!(digest.finalize(), Sha256::digest(&original));
+}
+
+#[test]
 fn malformed_late_resource_blob_consumes_no_artifact_identities() {
     let (_directory, tools) = runtime("conv_35b88810-b47f-733a-8000-000000000003");
     let progress = NoProgress;
@@ -1141,7 +1215,8 @@ fn malformed_late_resource_blob_consumes_no_artifact_identities() {
     };
     let initial_entries = entries();
     for _ in 0..5 {
-        let mut contents = vec![ResourceContents::blob("YQ==", "fixture://good"); 63];
+        let mut contents =
+            vec![ResourceContents::blob("YQ==", "fixture://good"); RESOURCE_PREVIEW_BLOCKS + 1];
         contents.push(ResourceContents::blob("%%%", "fixture://bad"));
         let error = translate_resource_contents(contents, &context, Instant::now()).unwrap_err();
         assert!(error.contains("invalid MCP resource blob"));
@@ -1253,9 +1328,10 @@ async fn management_catalog_reads_bounded_pages_without_business_calls() {
     let transport = connection.acquire().await.unwrap();
     let page = transport
         .runtime()
-        .catalog_inventory(crate::tools::mcp::catalog::CatalogKind::Resources)
+        .catalog_inventory(crate::tools::mcp::catalog::CatalogKind::Resources, None)
         .await
-        .unwrap();
+        .unwrap()
+        .first;
     assert!(page.capabilities.resources);
     assert_ne!(
         page.resources,
@@ -1266,9 +1342,10 @@ async fn management_catalog_reads_bounded_pages_without_business_calls() {
     assert_eq!(peer.fixture.resource_state.reads.load(Ordering::SeqCst), 0);
     let templates = transport
         .runtime()
-        .catalog_inventory(crate::tools::mcp::catalog::CatalogKind::Templates)
+        .catalog_inventory(crate::tools::mcp::catalog::CatalogKind::Templates, None)
         .await
-        .unwrap();
+        .unwrap()
+        .first;
     assert_eq!(templates.templates[0].uri_template, "fixture://{name}");
     assert_eq!(
         peer.fixture.resource_state.templates.load(Ordering::SeqCst),

@@ -54,7 +54,7 @@ fn candidate(store: &SqliteConversationStore, record: &PrefixCoverage) -> Checkp
             },
             sources: history
                 .messages
-                .iter()
+                .shared_iter()
                 .take(count)
                 .map(|source| {
                     CanonicalMessageRef::of(store.conversation_id(), source.as_canonical().unwrap())
@@ -109,6 +109,135 @@ fn captured_prefix_requires_exact_cut_digest_and_frontier() {
     let mut out_of_range = record;
     out_of_range.captured_prefix_items = 4;
     assert!(captured_history(&connection, store.conversation_id(), &out_of_range).is_err());
+}
+
+#[test]
+fn coverage_replays_a_spilled_prefix_at_its_frozen_cut_and_keeps_the_new_tail() {
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    store.initialize(&[]).unwrap();
+    for n in 1..=33 {
+        let mut large = message(n);
+        let MessageBlock::User(user) = &mut large else {
+            unreachable!()
+        };
+        user.content = vec![UserContentBlock::Text(TextBlock {
+            text: format!("{n}:{}", "x".repeat(512 * 1024)),
+        })];
+        store.append_canonical(&large).unwrap();
+    }
+    let record = record(&store, 33);
+    store.append_canonical(&message(34)).unwrap();
+    let candidate = candidate(&store, &record);
+    let connection = store.lock().unwrap();
+    let history = captured_history(&connection, store.conversation_id(), &record).unwrap();
+    assert_eq!(history.messages.len(), 33);
+    assert_eq!(history.cut.ledger, record.capture_cut.ledger);
+    assert!(history.messages.visible_bytes(0..33).unwrap() > 16 * 1024 * 1024);
+    assert_eq!(
+        history.messages.try_shared(32).unwrap().canonical_id(),
+        Some(message(33).id())
+    );
+    drop(history);
+    validate_current_suffix(
+        &connection,
+        store.conversation_id(),
+        &candidate,
+        &record,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut missing = candidate;
+    missing.items.pop();
+    assert!(
+        validate_current_suffix(
+            &connection,
+            store.conversation_id(),
+            &missing,
+            &record,
+            None,
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
+    use crate::compaction_coverage::VerifiedPrefixCoverage;
+    use rustx_types::runtime::cancellation::CancellationSignal;
+    use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("large-summary.sqlite");
+    let scope = ConversationId::generate();
+    let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    store.initialize(&[message(1)]).unwrap();
+    let record = record(&store, 1);
+    let history = store.projected_history().unwrap();
+    let mut value = candidate(&store, &record);
+    let CheckpointMessage::Derived(summary) = &mut value.items[0].message else {
+        unreachable!()
+    };
+    let ProjectedMessage::User { content, .. } = &mut summary.message else {
+        unreachable!()
+    };
+    *content = vec![UserContentBlock::Text(TextBlock {
+        text: "a".repeat(16 * 1024 * 1024 + 1),
+    })];
+    let proof = VerifiedPrefixCoverage::seal(
+        record.clone(),
+        &history.messages,
+        None,
+        summary,
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(proof.authorizes(&record, summary, None));
+    let replace_last = |summary: &mut DerivedModelMessage, before, after| {
+        let ProjectedMessage::User { content, .. } = &mut summary.message else {
+            unreachable!()
+        };
+        let UserContentBlock::Text(text) = &mut content[0] else {
+            unreachable!()
+        };
+        assert_eq!(text.text.pop(), Some(before));
+        text.text.push(after);
+    };
+    replace_last(summary, 'a', 'b');
+    assert!(!proof.authorizes(&record, summary, None));
+    replace_last(summary, 'b', 'a');
+    let operation_id = CompactionOperationId::new("large-summary");
+    let receipt = store
+        .commit_projection(ProjectionCommitInput {
+            grant: CancellationSignal::new()
+                .authorize_compaction_commit(operation_id.clone())
+                .unwrap(),
+            operation_id,
+            candidate: value,
+            prefix_proof: Some(proof),
+            owner: store.projection_owner(None).unwrap(),
+            tokens_before: TokenMeasurement {
+                input_tokens: 100,
+                source: TokenMeasurementSource::Estimated,
+            },
+            estimated_tokens_after: 10,
+            occupancy: None,
+            turn_id: None,
+            timestamp: chrono::Utc::now(),
+        })
+        .unwrap();
+    let fingerprint = receipt.checkpoint.fingerprint.clone();
+    drop(receipt);
+    drop(store);
+    let store = SqliteConversationStore::open(scope, &path).unwrap();
+    let reopened = store.projected_history().unwrap();
+    assert_eq!(
+        reopened.checkpoint_fingerprint.as_deref(),
+        Some(fingerprint.as_str())
+    );
+    assert_eq!(reopened.messages.len(), 1);
+    assert!(reopened.messages.visible_bytes(0..1).unwrap() > 16 * 1024 * 1024);
 }
 
 #[test]
@@ -361,7 +490,7 @@ fn restart_evidence_refuses_missing_or_corrupted_atomic_commit_parts() {
         match damage {
             "head" => connection.execute("UPDATE entries SET context=0,head=NULL WHERE event_operation_id=?1 AND context=3", [operation.as_str()]),
             "activation_digest" => connection.execute("UPDATE entries SET record=json_set(record,'$.activation_digest',?1) WHERE event_operation_id=?2 AND context=3", rusqlite::params!["0".repeat(64), operation.as_str()]),
-            "checkpoint" => connection.execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='coverage-new'", ["0".repeat(64)]),
+            "checkpoint" => connection.execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='coverage-new'", ["0".repeat(64)]),
             _ => unreachable!(),
         }.unwrap();
         drop(connection);

@@ -96,8 +96,9 @@ ConversationId order. Every legitimate writer, including another process, crosse
 SQLite's writer lock. Contention fails immediately; cancellation is checked around
 each acquisition. Failure drops every acquired connection and lifetime pin.
 Previously acquired barriers remain held until all members have been captured.
-It also captures each store's bounded artifact identity/settled-length inventory
-(at most 256 native identities per Conversation), without reading artifact bodies.
+Capture enumerates the Session store one entry at a time and records each
+settled identity, length and seal digest in a private temporary SQLite database.
+No artifact body is read during capture.
 Artifact writers acquire exclusive ownership on the existing `artifact_N.reserved`
 file **before** creating/publishing `artifact_N.bin`, and retain it through their
 whole lifetime. An archive reader first opens the already-published byte file,
@@ -124,8 +125,9 @@ not exported.
 All SQLite read barriers and the ownership freeze are released before archive
 serialization or ZIP work. Subsequent reads select only immutable rows through
 the captured frontiers. Artifact references are a function of those immutable
-prefixes, so their finite domain cannot grow. Required artifact handles and
-lengths are preflighted before the descriptor is returned. A slow consumer cannot
+prefixes, so their finite domain cannot grow. Preflight opens one required
+artifact at a time and compares its length and digest to the captured seal.
+Streaming repeats this check before reading the body. A slow consumer cannot
 include later messages, requests, evidence or descendants. Allocation lifetime
 pins prevent deletion while an archive owns the historical readers; these are
 not execution locks. Capture can briefly delay durable commits while establishing
@@ -142,9 +144,9 @@ the stream rather than exporting replacement bytes under the recorded identity.
 No artifact body scan is added to the capture barrier. ZIP CRC32 still describes
 container integrity, not native source authentication.
 The producer's bounded channel holds two chunks, each at most 64 KiB, with at most
-one additional writer chunk waiting for capacity. ZIP metadata and manifest
-identity metadata scale with included entries; serialization memory scales with
-one native logical record, not the complete Session or archive. There is no full
+one additional writer chunk waiting for capacity. Artifact manifest rows stream
+from the temporary index in conversation and identity order. The ZIP writer
+retains central directory metadata proportional to the number of entries. There is no full
 ZIP allocation or server-side output file.
 
 Dropping the consumer closes the bounded channel and cancels the producer.

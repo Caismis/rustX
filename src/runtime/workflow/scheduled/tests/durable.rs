@@ -24,13 +24,21 @@ fn create(
     current: &ScheduledWorkflowPreparation,
     key: &str,
 ) -> crate::scheduler::ScheduleSnapshot {
-    let prepared = current.prepare(&id(), &args()).unwrap();
+    create_with_arguments(store, current, key, args())
+}
+fn create_with_arguments(
+    store: &crate::durable::SqliteConversationStore,
+    current: &ScheduledWorkflowPreparation,
+    key: &str,
+    arguments: Value,
+) -> crate::scheduler::ScheduleSnapshot {
+    let prepared = current.prepare(&id(), &arguments).unwrap();
     let command = ScheduleCommand {
         command_id: key.into(),
         mutation: ScheduleMutation::CreateWorkflow {
             title: "Scheduled native work".into(),
             workflow_id: id(),
-            arguments: args(),
+            arguments,
             timing: ScheduleTiming::After { seconds: 1 },
         },
     };
@@ -61,6 +69,126 @@ fn admit(
     };
     *start
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
+    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use sha2::{Digest as _, Sha256};
+    use std::io::Write as _;
+    for kind in [NodeKind::PureReturn, NodeKind::Report] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let current = fixture(
+            &workspace,
+            &Inputs {
+                kind,
+                ..Inputs::default()
+            },
+        );
+        let conversation = current.binding.conversation_id.clone();
+        let path = root.path().join("values.sqlite");
+        let open = || {
+            Arc::new(
+                crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
+            )
+        };
+        let (arguments, expected) = if matches!(kind, NodeKind::Report) {
+            let store = crate::tools::ArtifactStore::new(
+                conversation.clone(),
+                root.path().join("artifacts"),
+            )
+            .unwrap();
+            let bytes = vec![b'Z'; MAX_SCHEDULED_WORKFLOW_VALUE_BYTES + 1];
+            let artifact = store.create_artifact().unwrap();
+            let mut writer = store.open_writer(&artifact).unwrap();
+            writer.write_all(&bytes).unwrap();
+            writer.finish().unwrap();
+            let report = json!({"type":"artifact", "artifact_id":artifact, "bytes":bytes.len(),
+                "sha256":format!("{:x}",Sha256::digest(&bytes))});
+            let mut malformed = report.clone();
+            malformed["sha256"] = json!("truncated");
+            assert_eq!(
+                current
+                    .prepare(&id(), &json!({"task":malformed}))
+                    .unwrap_err(),
+                Error::InvalidArguments
+            );
+            (
+                json!({"task":report}),
+                json!({"answer":report,"tail":"Wg=="}),
+            )
+        } else {
+            let max = MAX_SCHEDULED_WORKFLOW_VALUE_BYTES;
+            let overhead = serde_json::to_vec(&json!({"task":""})).unwrap().len();
+            current
+                .prepare(&id(), &json!({"task":"x".repeat(max-overhead)}))
+                .unwrap();
+            assert_eq!(
+                current
+                    .prepare(&id(), &json!({"task":"x".repeat(max-overhead+1)}))
+                    .unwrap_err(),
+                Error::InvalidArguments
+            );
+            let text = "x".repeat(max - serde_json::to_vec(&json!({"answer":""})).unwrap().len());
+            (json!({"task":text}), json!({"answer":text}))
+        };
+        let store = open();
+        let schedule = create_with_arguments(&store, &current, "value", arguments.clone());
+        drop(store);
+        let store = open();
+        let start = admit(&store, &schedule);
+        drop(store);
+        let store = open();
+        let saved = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
+        assert_eq!(saved.arguments.as_ref(), Some(&arguments));
+        let prepared = current
+            .reconstruct(saved.contract.as_ref().unwrap(), &arguments)
+            .unwrap();
+        let claim = store
+            .scheduled_workflow_claim(&start.id, prepared.contract(), "test-owner", clock().0)
+            .unwrap()
+            .unwrap();
+        let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let context = super::uncertain::native_context(&current, &start, monotonic.clone());
+        let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
+        let cancellation = ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            crate::runtime::types::CancellationReason::UserRequested,
+        );
+        let returned = runtime
+            .run_scheduled(store.clone(), claim, prepared, context, cancellation)
+            .await
+            .unwrap();
+        assert_eq!(returned, expected);
+        assert_eq!(
+            store
+                .scheduled_workflow_settle(
+                    &start.id,
+                    ScheduledWorkflowOutcome::Completed,
+                    ScheduledWorkflowQuiescence {
+                        source: QuiescenceSource::NativeExecutor
+                    },
+                    Some(&returned),
+                    clock().0
+                )
+                .unwrap(),
+            ScheduledWorkflowSettlement::Settled
+        );
+        drop(runtime);
+        drop(store);
+        let reopened = open();
+        assert_eq!(
+            reopened
+                .scheduled_workflow_recovery(&start.id, 0, 1)
+                .unwrap()
+                .unwrap()
+                .result,
+            Some(expected)
+        );
+    }
+}
+
 #[test]
 fn scheduler85_workflow_admission_is_atomic_and_survives_definition_deletion() {
     let root = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import type { Request } from '../../../protocol/app-server/v89';
+import type { Request } from '../../../protocol/app-server/v90';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 for (const width of [1440, 390]) test(`short Chat and Trace load automatically while Goal context stays diagnostic (${width})`, async ({page}) => {
  const errors: string[] = [];page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text())});

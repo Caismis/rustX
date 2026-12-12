@@ -5,6 +5,7 @@ const boundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('node:worker_threads', () => ({ Worker: class { constructor(...args: unknown[]) { return boundary.create(...args); } } }));
 vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = async () => {}; render = vi.fn(); dispose = async () => {}; } }));
 import { OfficeDocuments } from '../host/documents/operation';
+import { FILE_PREVIEW_LIMITS } from '../shared/file-preview.ts';
 import type { DocumentRequest } from '../shared/documents.ts';
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 afterEach(() => { boundary.create.mockReset(); vi.useRealTimers(); });
@@ -31,7 +32,7 @@ it.each(['cancel', 'timeout', 'failure'] as const)('parser %s retains settlement
 it('authorization and source budget are checked before any parser worker exists', async () => {
   const request: DocumentRequest = { extension: 'docx', target: { session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: '1' }, source: { kind: 'artifact', artifact_id: 'id' } };
   await expect(documents.deriveDocument(request, async () => { throw new Error('revoked'); }, new AbortController().signal)).rejects.toThrow('revoked');
-  await expect(documents.deriveDocument(request, async () => ({ data: new Uint8Array(256 * 1024 + 1) }), new AbortController().signal)).rejects.toThrow('too_large');
+  await expect(documents.deriveDocument(request, async () => ({ data: new Uint8Array(FILE_PREVIEW_LIMITS.officeBytes + 1) }), new AbortController().signal)).rejects.toThrow('too_large');
   expect(boundary.create).not.toHaveBeenCalled();
 });
 

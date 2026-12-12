@@ -3,11 +3,12 @@ import { analysisMatches } from '../../protocol/app-server/workflow-analysis.ts'
 /** Local trusted Product Host. This module runs in Node, never in the browser. */
 import { OfficeDocuments } from './documents/operation.ts';
 import { observeTerminalOwnership } from './terminal-ownership.ts';
-import { WorkspaceTerminals, workspaceFile, withWorkspacePath, type WorkspaceRoot } from './workbench.ts';
+import { WorkspaceTerminals, WorkspaceDirectories, withWorkspacePath, type WorkspaceRoot } from './workbench.ts';
 import { OfficeSettlementError } from './documents/office-cgroup.ts';
 import { readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { writeWorkspaceSettings, type SettingsUpload } from '../shared/workspaces/settings-upload.ts';
 import { sameEndpoint } from '../shared/workspaces/endpoint.ts';
 import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../shared/workspaces/host.ts';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
@@ -55,6 +56,7 @@ type WorkspacePreference = { id: string; displayName?: string; selected?: true }
 type Registration = WorkspacePreference & Pick<ClientWorkspace, 'path' | 'identity' | 'removing'> & { displayName: string; location: string };
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
+  private readonly directories = new WorkspaceDirectories();
   private terminalObserver?: Promise<() => Promise<void>>;
   private terminalFailure?: unknown;
   private terminalObserverEnded = false;
@@ -176,6 +178,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   close(): Promise<void> {
     this.closed = true;
     this.workspaceLifetime.abort();
+    this.directories.close();
     for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations, ...this.previewOwners.keys()]) read.abort();
     return this.closing ??= (async () => {
       const result = await Promise.allSettled([this.documents.dispose(), this.terminals.close(), this.terminalObserver?.then(close => close()), this.fileOwnership?.then(close => close()), ...this.fileObservationTasks, ...this.previewRetirements]);
@@ -327,7 +330,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v89.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v90.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -577,7 +580,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         return {};
       } finally { this.desktopPending = false; }
     }
-    return workspaceFile(authorized, request.path, request.kind !== 'files', request.kind === 'bytes');
+    if (request.kind === 'files') return this.directories.page(authorized, target, request);
+    throw new Error('Invalid workbench request');
   }
   async desktopCatalog(scope: WorkspaceAuthorityScope, refresh = false): Promise<DesktopCatalog> {
     this.mutationScope(scope);
@@ -680,6 +684,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       for (const [owner, workspace] of this.previewOwners) {
         if (workspace === id) owner.abort();
       }
+      this.directories.close(id);
       await this.terminals.retireWorkspace(id);
     });
   }
@@ -763,29 +768,47 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     }, plugin.native);
   }
 
-  async configureWorkspace(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult> {
-    const readSource = () => this.requestWorkspace<import('../../protocol/app-server/v89.ts').SourceSettings>({
+  private readSettings(id: string) {
+    return this.requestWorkspace<import('../../protocol/app-server/v90.ts').SourceSettings>({
       operation: 'read-settings', workspace_id: id,
     });
-    if (operation.kind === 'read' || operation.kind === 'write') return this.lane(id, async () => {
-      const cwd = await this.resolveExpectedDirectory(id, endpoint, operation.expected_directory);
-      if (operation.kind === 'read') return { kind: 'read', projection: await readSource() };
+  }
+
+  readonly settingsUpload: SettingsUpload = {
+    begin: ({ id, endpoint, expected_directory, expected_revision, byte_length, sha256 }) => this.lane(id, async () => {
+      const directory = await this.resolveExpectedDirectory(id, endpoint, expected_directory);
+      const { upload_id } = await this.requestWorkspace<{ upload_id: string }>({
+        operation: 'begin-settings', workspace_id: id, expected_revision, byte_length, sha256,
+      });
+      return { upload_id, directory };
+    }),
+    write: ({ upload_id, offset, data }) => this.requestWorkspace<void>({ operation: 'write-settings-chunk', upload_id, offset, data }),
+    abort: ({ upload_id }) => this.requestWorkspace<void>({ operation: 'abort-settings', upload_id }),
+    commit: ({ id, endpoint, expected_directory, upload_id }) => this.lane(id, async () => {
+      const cwd = await this.resolveExpectedDirectory(id, endpoint, expected_directory);
       const target = { kind: 'workspace' as const, directory: cwd };
-      if (operation.mutation.kind === 'resource_transfer') throw new WorkspaceHostError('Transfer requires Workspace authority');
-      // The native write is the linearization point. Once it acknowledges,
-      // the mutation is committed and nothing below may turn it into a
-      // rejection; the authoritative reread is a separate, independent fact.
+      // Commit is the linearization point. A failed reread cannot undo it.
       const acknowledgement = await this.requestWorkspace<{ revision: string }>({
-        operation: 'write-settings', workspace_id: id, expected_revision: operation.expected_revision, mutation: operation.mutation,
+        operation: 'commit-settings', workspace_id: id, upload_id, resource_transfer: false,
       });
       let reread: WorkspaceConfigurationReread;
       try {
-        const projection = await readSource();
+        const projection = await this.readSettings(id);
         reread = await this.resolveExpectedDirectory(id, endpoint, cwd) === cwd
           ? { status: 'observed', projection }
           : { status: 'failed', error: 'Workspace authority changed during the authoritative reread' };
       } catch (error) { reread = { status: 'failed', error: error instanceof Error ? error.message : String(error) }; }
-      return { kind: 'write', commit: { acknowledgement: {target, revision:acknowledgement.revision}, reread } };
+      return { acknowledgement: { target, revision: acknowledgement.revision }, reread };
+    }),
+  };
+
+  async configureWorkspace(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult> {
+    if (operation.kind === 'write') {
+      return { kind: 'write', commit: await writeWorkspaceSettings(this.settingsUpload, id, endpoint, operation) };
+    }
+    if (operation.kind === 'read') return this.lane(id, async () => {
+      await this.resolveExpectedDirectory(id, endpoint, operation.expected_directory);
+      return { kind: 'read', projection: await this.readSettings(id) };
     });
     const transfer = operation.kind === 'transfer' ? operation : undefined;
     if (transfer && (typeof transfer.native !== 'string' || !transfer.native || !transfer.expected_directory
@@ -819,7 +842,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       }
       if (operation.kind === 'reconcile') await client.call('configuration/reconcile', { target }, 'configuration_receipt');
       else throw new Error('Unknown configuration operation');
-      const projection = await readSource();
+      const projection = await this.readSettings(id);
       if (!await current()) throw new Error('Workspace authority changed');
       return { kind: operation.kind, projection };
     }, transfer?.native);
@@ -895,7 +918,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         case 'write': {
           // The native write is the linearization point; its reread is a
           // separate fact that can fail without undoing the commit.
-          const commit = (edit: import('../../protocol/app-server/v89.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
+          const commit = (edit: import('../../protocol/app-server/v90.ts').WorkflowEdit) => client.call('configuration/sourceWrite', { target, expected_revision: operation.expected_revision, mutation: { kind: 'workflow', id: operation.id, edit } }, 'sources_written');
           const acknowledgement = operation.edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, operation.edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(operation.edit);
           let reread: WorkflowReread;
           try {

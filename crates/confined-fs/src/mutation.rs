@@ -16,7 +16,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 
 use rustix::fs::{AtFlags, RenameFlags, mkdirat, renameat_with, unlinkat};
@@ -543,49 +543,57 @@ impl WriteTarget {
         }
     }
 
-    /// Reads the whole retained original descriptor, bounded at `max`
-    /// bytes and at the stamped `before.size` — never the leaf reopened
-    /// by name. The retained parent and the named leaf's identity are
-    /// re-verified after the read, so a replaced ancestor, a swapped
-    /// leaf, or a source whose observed bytes contradict its stamp is a
-    /// conflict, not content.
+    /// Read a bounded document for consumers that require complete bytes,
+    /// such as the plugin refresh state decoder.
     ///
     /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::FileTooLarge`] when the stamped source
-    /// exceeds `max`, [`io::ErrorKind::InvalidInput`] when no original
-    /// was retained, [`io::ErrorKind::AlreadyExists`] when the source or
-    /// its name binding changed mid-read, and the underlying I/O errors
-    /// otherwise.
+    /// Returns a size refusal above the caller's parser budget, or the
+    /// retained descriptor's read or identity error.
     pub fn read_original_bounded(&self, max: u64) -> io::Result<Vec<u8>> {
+        use std::io::{Read as _, Seek as _};
+        self.with_original(|mut file, size| {
+            if size > max {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "document exceeds parser budget",
+                ));
+            }
+            file.rewind()?;
+            let mut bytes = Vec::new();
+            file.take(size).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != size {
+                return Err(conflict());
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// Stream from the retained read-only descriptor, never a reopened name.
+    /// The consumer may rewind for multiple passes over the stamped length.
+    /// Recheck the ancestor chain, descriptor and leaf even after a failed
+    /// pass so a concurrent change cannot masquerade as a semantic refusal.
+    ///
+    /// # Errors
+    /// Returns an invalid-input error for an absent original, a conflict
+    /// for a changed source, or the verification or consumer error.
+    pub fn with_original<T, E: From<io::Error>>(
+        &self,
+        consume: impl FnOnce(&File, u64) -> Result<T, E>,
+    ) -> Result<T, E> {
         let Some((file, before)) = &self.original else {
-            return Err(invalid(
-                "read_original_bounded requires a retained original",
-            ));
+            return Err(invalid("a retained original is required").into());
         };
-        if before.size > max {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                format!(
-                    "the source is {} bytes, above the {max}-byte cap",
-                    before.size
-                ),
-            ));
-        }
-        self.parent.verify()?;
-        io::Seek::seek(&mut &*file, io::SeekFrom::Start(0))?;
-        let mut bytes = Vec::with_capacity(usize::try_from(before.size).unwrap_or(0));
-        let observed = io::Read::take(file, before.size).read_to_end(&mut bytes)?;
-        if u64::try_from(observed).unwrap_or(u64::MAX) != before.size {
-            return Err(conflict());
-        }
-        // The retained descriptor must still be the stamped source and
-        // the leaf must still name it — the read may have raced a swap.
-        if FileMetadata::of(file)? != *before {
-            return Err(conflict());
-        }
-        recheck(&self.parent, &self.leaf, self.original())?;
-        Ok(bytes)
+        let verify = || -> io::Result<()> {
+            self.parent.verify()?;
+            if FileMetadata::of(file)? != *before {
+                return Err(conflict());
+            }
+            recheck(&self.parent, &self.leaf, Some(before))
+        };
+        verify()?;
+        let result = consume(file, before.size);
+        verify()?;
+        result
     }
 }
 
@@ -942,6 +950,37 @@ mod tests {
 
     fn revision(directory: &PackageDirectory, leaf: &str) -> String {
         directory.entry_metadata(Path::new(leaf)).unwrap().revision
+    }
+
+    #[test]
+    fn streaming_original_is_pinned_and_revalidated_even_on_consumer_error() {
+        use std::io::Read as _;
+        for swap in [false, true] {
+            let (temporary, directory) = root();
+            let path = temporary.path().join("file");
+            std::fs::write(&path, b"source").unwrap();
+            let target =
+                WriteTarget::prepare(directory, OsStr::new("file"), vec![], Expectation::Current)
+                    .unwrap();
+            let result = target.with_original(|mut file, size| -> io::Result<()> {
+                assert_eq!(size, 6);
+                let mut prefix = [0; 3];
+                file.read_exact(&mut prefix)?;
+                assert_eq!(&prefix, b"sou");
+                if swap {
+                    std::fs::rename(&path, temporary.path().join("held"))?;
+                }
+                std::fs::write(&path, b"changed")?;
+                if swap {
+                    file.read_exact(&mut prefix)?;
+                    assert_eq!(&prefix, b"rce");
+                    return Err(io::Error::other("consumer failed"));
+                }
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), b"changed");
+        }
     }
 
     #[test]

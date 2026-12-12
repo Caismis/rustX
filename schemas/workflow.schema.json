@@ -703,6 +703,34 @@
         },
         {
           "additionalProperties": false,
+          "description": "Read an exact byte range from a declared content value or native Bash stdout.",
+          "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "$ref": "#/$defs/WorkflowValue"
+            },
+            "source": {
+              "$ref": "#/$defs/WorkflowValue"
+            },
+            "type": {
+              "const": "read_content",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source",
+            "offset",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Jinja-style text transformation with explicit lexical inputs.",
           "properties": {
             "template": {
@@ -1013,7 +1041,7 @@
             },
             "parallel_nums": {
               "default": 10,
-              "description": "Rounds run at once in parallel mode.",
+              "description": "Requested maximum rounds, subject to the run policy and live working set.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"

@@ -144,9 +144,10 @@ cross-turn pursuit, including ordinary natural-language requests such as “keep
 working until …”. Complexity, length, many Tools, Workflow or Subagent use alone
 do not justify it. This semantic boundary is explicit in the Tool description;
 there is no keyword classifier or evaluator model. Runtime supplies the actual
-Human MessageId and AttemptId through
-`AgentExecution::goal_creation_authorization`: the current Human request owns one
-consumable model Goal-creation authorization. Immediately after validating
+Human MessageId and AttemptId and freezes the default budget of 10 autonomous
+rounds in `AgentExecution::goal_creation_authorization`. Each Human request owns
+one consumable authorization. The only `create_goal` argument is `objective`.
+Supplying a budget fails validation and leaves the authorization available. Immediately after validating
 `pending_fresh_inbound`, `prepare_model_turn` selects the most recent Human ordinary
 `Message` in that batch's native order and replaces any previous authorization.
 A batch containing only Runtime/background input leaves the current Human
@@ -169,8 +170,18 @@ in subsequent steps, including in an attempt that started from non-Human continu
 History outside that exact fresh batch is never searched for authorization, and
 Tool execution never rediscovers an origin from history. Model arguments cannot
 supply or rebind that correlation. Explicit client creation is
-identified as RuntimeControl. Both paths enforce one unfinished Goal and native
-bounds (objective/reason at most 8192 UTF-8 bytes; budget 1–100, default 10).
+identified as RuntimeControl. Both paths allow one unfinished Goal and require a
+nonblank objective and, when blocked, a nonblank reason. Each field fits in
+8192 UTF-8 bytes.
+
+Users can set a positive `u32` budget at creation with `GoalControl::Create`,
+for example `/goal create --budget 200 Verify the release`. Omitting the budget
+uses 10. After creation, only a user control with the current GoalRef can change
+it. The budget counts driver-admitted autonomous rounds. The initiating Human
+attempt, model retries and Tool calls spend no rounds. Admission checks remaining
+budget and increments both the count and revision with checked arithmetic before
+inserting the trigger in the same transaction. A duplicate trigger, pause,
+resume or reopen never resets consumption.
 
 Authorization is process-local execution context. Recovery of ordinary Pending
 Human Inbound adopts a fresh batch and installs its trusted identity as usual.

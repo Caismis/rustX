@@ -82,6 +82,8 @@ CREATE VIEW IF NOT EXISTS ledger_message_headers AS
     WHERE conversation_id=rustx_conversation_row();
 CREATE UNIQUE INDEX IF NOT EXISTS entries_checkpoint_activation
     ON entries(conversation_id,CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
+CREATE INDEX IF NOT EXISTS entries_checkpoint_identity
+    ON entries(conversation_id,record->>'$.activation.checkpoint_id',CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
 CREATE INDEX IF NOT EXISTS entries_checkpoint_ledger
     ON entries(conversation_id,CAST(record->>'$.activation.ledger' AS INTEGER), CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
 CREATE VIEW IF NOT EXISTS checkpoint_heads AS
@@ -218,9 +220,16 @@ CREATE VIEW IF NOT EXISTS addressed_revisions AS
     FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id
     WHERE d.scope_kind='conversation' AND d.family=0;
 CREATE VIEW IF NOT EXISTS checkpoint_documents AS
-    SELECT scope, position, key AS checkpoint_id, content->'$.candidate' AS candidate_json,
-           content->>'$.fingerprint' AS candidate_fingerprint, content->'$.occupancy' AS occupancy_json
-    FROM addressed_revisions WHERE scope=rustx_conversation_row() AND kind='checkpoint' AND seq=1;
+    SELECT d.owner_id AS scope, r.position, d.key_value AS checkpoint_id, d.id AS document_id,
+           octet_length(r.content) AS control_bytes,
+           r.content->'$.candidate' AS candidate_json,
+           r.content->>'$.candidate.bytes' AS candidate_bytes,
+           r.content->>'$.fingerprint' AS candidate_fingerprint, r.content->'$.occupancy' AS occupancy_json,
+           d.record->>'$.revision' AS last_revision
+    FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id AND r.seq=1
+    WHERE d.scope_kind='conversation' AND d.owner_id=rustx_conversation_row() AND d.family=0
+      AND d.kind='checkpoint' AND d.retired_at IS NULL AND r.form='base' AND r.version=1
+      AND r.scope=d.owner_id AND r.kind=d.kind AND r.key=d.key_value;
 -- Start from the journal key so both request ID and wire sequence lookups can seek.
 CREATE VIEW IF NOT EXISTS request_documents AS
     SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence

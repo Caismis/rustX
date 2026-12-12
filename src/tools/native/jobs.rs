@@ -12,7 +12,6 @@ use serde::Deserialize;
 use crate::runtime::identity::{ToolExecutionId, ToolId};
 use crate::tools::background::{
     BackgroundExecutionSnapshot, BackgroundWaitError, ConversationBackgroundRegistry,
-    MAX_JOB_LIST_LIMIT,
 };
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
@@ -32,6 +31,8 @@ pub(crate) const NAMES: [&str; 4] = ["job_list", "job_status", "job_wait", "job_
 struct ListInput {
     #[serde(default)]
     active_only: bool,
+    /// Pass the previous `next_cursor` unchanged, keeping `active_only` the same.
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -42,7 +43,7 @@ struct TargetInput {
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List this conversation's finite background Tool jobs, newest first. Reports the domain limit and truncation; excludes Agent conversations and ordinary foreground calls.", input_schema::<ListInput>()),
+        (NAMES[0], "List this conversation's finite background Tool jobs newest first. Pass next_cursor as cursor with the same active_only until next_cursor is null. Membership is fixed at the first page. Each page shows current states. Omit cursor to refresh. Excludes Agent conversations and foreground calls.", input_schema::<ListInput>()),
         (NAMES[1], "Read the authoritative current snapshot of one background Tool job without waiting. Completion is delivered proactively in this conversation.", input_schema::<TargetInput>()),
         (NAMES[2], "Wait for this exact finite background Tool job to reach terminal physical settlement or report typed publication failure. A terminal job never resumes. Does not consume or suppress its completion notification.", input_schema::<TargetInput>()),
         (NAMES[3], "Cancel this exact background Tool job and wait for its terminal physical settlement or typed publication failure. Already-terminal jobs stay terminal. Does not suppress completion notification.", input_schema::<TargetInput>()),
@@ -88,7 +89,13 @@ impl ToolExecutor for JobExecutor {
                         Ok(input) => input,
                         Err(error) => return failed_result(error),
                     };
-                    let listing = self.0.listing(input.active_only, MAX_JOB_LIST_LIMIT);
+                    let listing = match self
+                        .0
+                        .listing_page(input.active_only, input.cursor.as_deref())
+                    {
+                        Ok(page) => page,
+                        Err(error) => return failed_result(error),
+                    };
                     let jobs: Vec<_> = listing
                         .snapshots
                         .iter()
@@ -103,6 +110,7 @@ impl ToolExecutor for JobExecutor {
                     return success_json(serde_json::json!({
                         "returned": listing.returned, "matched": listing.matched,
                         "truncated": listing.truncated, "limit": listing.limit,
+                        "next_cursor": listing.next_cursor,
                         "jobs": jobs,
                     }));
                 }

@@ -7,6 +7,57 @@ use crate::runtime::subagent::process::PhysicalOutcome;
 use crate::runtime::subagent::process::PhysicalSettlement;
 
 #[tokio::test]
+async fn workflow_json_is_committed_whole_or_rejected_before_publication() {
+    let limit = crate::runtime::workflow::MAX_VALUE_BYTES;
+    for size in [limit - 1, limit, limit + 1] {
+        let plane = plane(1);
+        let mut child = stage_exit0(&plane);
+        let accepted = start(
+            &plane,
+            &workflow_spec(&plane.conversation_id, "produce JSON"),
+        )
+        .await;
+        let value = serde_json::json!({"summary": "x".repeat(size - r#"{"summary":""}"#.len())});
+        let json = value.to_string();
+        assert_eq!(json.len(), size);
+        assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
+        let result = crate::runtime::subagent::ipc::write_child_frame(
+            &mut child.peer,
+            &ChildFrame::Result(ResultFrame {
+                status: ChildResultStatus::Succeeded,
+                content: Some(json),
+                report: None,
+                diagnostic: None,
+            }),
+        )
+        .await;
+        if size > limit {
+            assert!(matches!(
+                result,
+                Err(crate::runtime::subagent::ipc::ProtocolError::OversizedFrame { .. })
+            ));
+            child.send_result(ChildResultStatus::Failed, None).await;
+        } else {
+            result.unwrap();
+        }
+        drop(child);
+        let settled = plane
+            .registry
+            .wait_until_settled(&accepted.subagent_id)
+            .await
+            .unwrap();
+        let committed = plane.registry.workflow_agent_output(&accepted.subagent_id);
+        if size <= limit {
+            assert_eq!(settled.state, SubagentState::Succeeded);
+            assert_eq!(committed, Some(value));
+        } else {
+            assert_eq!(settled.state, SubagentState::Failed);
+            assert_eq!(committed, None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_successful_child_settles_through_the_durable_inbound() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
@@ -283,6 +334,7 @@ async fn semantic_success_with_unresolved_nested_containment_is_failed() {
         outcome: PhysicalOutcome::Completed(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("child success must not leak".to_owned()),
+            report: None,
             diagnostic: None,
         }),
         nested: super::super::super::anchors::NestedUnitSettlement {
@@ -767,6 +819,10 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
                 text: "the answer".to_owned(),
             },
         )],
+        Some(rustx_types::runtime::subagent::ChildReport {
+            source: crate::runtime::subagent::report::fixture_source("the answer"),
+            artifact_id: None,
+        }),
         true,
         committed_at,
     );
@@ -774,6 +830,7 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         &accepted.child_agent_id,
         &accepted.subagent_id,
         &SubagentName::parse("explore").expect("canonical name"),
+        None,
         committed_at,
     );
     plane

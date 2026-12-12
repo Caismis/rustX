@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { SETTINGS_CHUNK_BODY } from '../shared/workspaces/settings-upload';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +61,87 @@ it('selection commits before Send and a delayed older choice cannot overwrite it
   await f.host.removeWorkspace(scope, b.id);
   expect((await f.host.listWorkspaces()).preferredWorkspace).toBeUndefined();
   await f.host.close();
+});
+
+it('streams escaped workspace mutations to the picker and keeps ordinary HTTP controls at 64 KiB', async () => {
+  const f = fixture(), server = createServer(workspaceHandler(f.host));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing Host address');
+  const origin = `http://127.0.0.1:${address.port}`;
+  vi.stubGlobal('location', { href: origin, origin });
+  const upload_id = randomUUID(), chunks: Buffer[] = [];
+  const registrations = vi.mocked(workspaceRequest).getMockImplementation()!;
+  let begin: Record<string, unknown> | undefined;
+  let commits = 0, aborts = 0, failChunk = false;
+  vi.mocked(workspaceRequest).mockImplementation(async (...args) => {
+    const request = args[2];
+    switch (request.operation) {
+      case 'begin-settings': begin = request; return { upload_id };
+      case 'write-settings-chunk': {
+        if (failChunk) throw new WorkspaceHostError('Rejected chunk', 'invalid');
+        expect(request.upload_id).toBe(upload_id);
+        expect(request.offset).toBe(Buffer.concat(chunks).length);
+        chunks.push(Buffer.from(String(request.data), 'base64'));
+        return null;
+      }
+      case 'commit-settings':
+        expect(request).toMatchObject({ upload_id, workspace_id: 'a', resource_transfer: false });
+        commits++; return { revision: 'committed' };
+      case 'abort-settings': aborts++; return null;
+      case 'read-settings': return { workspace: { revision: 'committed' } };
+      default: return registrations(...args);
+    }
+  });
+  const post = (method: string, body: string) => fetch(`${origin}/product-host/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+  });
+  try {
+    const browser = new HttpWorkspaceHost(), endpoint = f.config.endpoint;
+    const mutation = { kind: 'agent' as const, name: 'boundary', authored: { instructions: '\u0001'.repeat(65_536) } };
+    const operation = { kind: 'write' as const, expected_revision: 'before', mutation };
+    await expect(browser.configureWorkspace('a', endpoint, operation)).resolves.toMatchObject({
+      kind: 'write', commit: { acknowledgement: { revision: 'committed' }, reread: { status: 'observed' } },
+    });
+    const bytes = Buffer.concat(chunks);
+    expect(begin).toMatchObject({ workspace_id: 'a', expected_revision: 'before', byte_length: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex') });
+    expect(JSON.parse(bytes.toString())).toEqual(mutation);
+    expect(chunks.map(chunk => chunk.length)).toEqual([...Array(6).fill(65_536), bytes.length % 65_536]);
+    expect(aborts).toBe(0);
+    failChunk = true;
+    await expect(browser.configureWorkspace('a', endpoint, operation)).rejects.toMatchObject({ kind: 'invalid', uncertain: false });
+    expect(aborts).toBe(1);
+    expect(commits).toBe(1);
+    const read = JSON.stringify({ id: 'a', endpoint, operation: { kind: 'read' } }).padEnd(65_536);
+    expect((await post('configuration', read)).status).toBe(200);
+    expect((await post('configuration', `${read} `)).status).toBe(400);
+    const chunk = JSON.stringify({ upload_id, offset: Number.MAX_SAFE_INTEGER, data: Buffer.alloc(65_536).toString('base64') });
+    expect(chunk.length).toBe(SETTINGS_CHUNK_BODY);
+    expect((await (await post('configuration-write', chunk)).json()).message).toContain('Rejected chunk');
+    expect((await (await post('configuration-write', `${chunk} `)).json()).message).toContain('Host request too large');
+    expect((await post('configuration', JSON.stringify({ id: 'a', endpoint, operation: { ...operation, mutation: { kind: 'skill_delete', name: 'small' } } }))).status).toBe(400);
+  } finally {
+    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    await f.host.close();
+  }
+});
+
+it('reports a lost HTTP commit acknowledgement without replaying the upload', async () => {
+  const origin = 'http://localhost';
+  vi.stubGlobal('location', { href: origin, origin });
+  const operations: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    const method = new URL(url).pathname.split('/').pop()!;
+    operations.push(method);
+    if (method === 'configuration-begin') return Response.json({ upload_id: randomUUID(), directory: '/a' });
+    if (method === 'configuration-commit') throw new TypeError('connection lost');
+    return Response.json(null);
+  });
+  await expect(new HttpWorkspaceHost().configureWorkspace('a', 'ws://localhost', {
+    kind: 'write', expected_revision: 'before', mutation: { kind: 'skill_delete', name: 'old' },
+  })).rejects.toMatchObject({ uncertain: true });
+  expect(operations).toEqual(['configuration-begin', 'configuration-write', 'configuration-commit', 'configuration-abort']);
 });
 
 it('the HTTP selection carrier persists the preference and stays alive during page unload', async () => {

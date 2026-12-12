@@ -773,7 +773,7 @@ async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutati
         &history,
         &fixture.frozen.request.messages,
         Some(&artifacts),
-        Some(true),
+        Some(invocation.capabilities().request_image_budget()),
         None,
         &CancellationSignal::new(),
     )
@@ -802,7 +802,7 @@ async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutati
             &history,
             &history,
             Some(&artifacts),
-            Some(true),
+            Some(invocation.capabilities().request_image_budget()),
             None,
             &CancellationSignal::new()
         )

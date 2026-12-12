@@ -18,6 +18,12 @@ use crate::{
     SessionId,
 };
 
+/// Maximum simultaneous captures. Settled receipts do not consume slots.
+pub const MAX_ACTIVE_SAVES: usize = 16;
+
+/// Budget for one normalized result, including its formatting overhead.
+pub const MAX_SAVE_BYTES: u64 = 17 * 1024 * 1024;
+
 /// The longest opaque conversation identifier the owner binding carries.
 pub const MAX_CONVERSATION_ID_BYTES: usize = 128;
 

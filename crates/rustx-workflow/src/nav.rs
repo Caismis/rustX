@@ -35,6 +35,8 @@ pub enum WorkflowConsumerField {
         name: String,
     },
     TransformInput,
+    /// Byte offset for a `read_content` page, including a previous page's `next_offset`.
+    ContentOffset,
     ListFilterValue,
     ListExtract,
     ClassifierInstruction,
@@ -188,9 +190,7 @@ fn nav_valid_key(key: &str) -> bool {
 }
 const MAX_ANALYSIS_CHOICES: usize = 256;
 fn nav_valid_address(address: &WorkflowNodeAddress) -> bool {
-    address.block.len() <= rustx_types::runtime::workflow::MAX_BLOCK_DEPTH
-        && nav_valid_key(&address.node)
-        && address.block.iter().all(|step| nav_valid_key(&step.node))
+    nav_valid_key(&address.node) && address.block.iter().all(|step| nav_valid_key(&step.node))
 }
 impl WorkflowAnalysisQuery {
     /// # Errors

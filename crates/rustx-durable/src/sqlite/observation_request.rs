@@ -174,8 +174,13 @@ impl serde::Serialize for FrozenMessages<'_> {
             if crate::observation::trace::identity_fits(occurrence.request_id.as_str()) {
                 view.request_occurrence = Some(occurrence.clone());
             }
-            let value =
-                message_value_capture(header.as_ref(), &view, ordinal).map_err(S::Error::custom)?;
+            let retained = if ordinal == 0 && view.compaction_summary {
+                retained_count(self.connection, self.snapshot, self.sequence)
+            } else {
+                None
+            };
+            let value = message_value_capture(header.as_ref(), &view, ordinal, retained)
+                .map_err(S::Error::custom)?;
             let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
                 .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
             (self.capture_header)(ordinal as u64, &bytes).map_err(S::Error::custom)?;
@@ -474,10 +479,93 @@ fn bounded_message_descriptor(
     };
     Ok(value)
 }
+// The selected suffix is in canonical order. Probe only the transition from
+// installed history to new input, including when compaction ran after inbound
+// adoption. Never fold a request-only insertion into an unproven prefix.
+fn retained_count(
+    connection: &Connection,
+    snapshot: &crate::model::snapshot::RequestSnapshot,
+    sequence: u64,
+) -> Option<u32> {
+    use rustx_types::model::projected::FrozenModelInput;
+    use rustx_types::runtime::identity::MessageId;
+
+    let activation =
+        super::projection::eligibility_header(connection, snapshot.history_cut.activation.0)
+            .ok()?;
+    if activation.checkpoint != snapshot.history_cut.checkpoint_id.as_ref()?.as_str()
+        || activation.journal >= sequence
+    {
+        return None;
+    }
+    let previous_start = connection.query_row_cached(
+        "SELECT coalesce(max(wire_sequence),0) FROM entries INDEXED BY entries_journal_primary_request_kind_idx
+         WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent'
+           AND event_kind='model_request_started' AND wire_sequence<?1",
+        [sequence], |row| row.get::<_, u64>(0),
+    ).ok()?;
+    if previous_start > activation.journal {
+        return None;
+    }
+    let installed_through = activation.ledger;
+    let first_inbound: Option<u64> = connection
+        .query_row_cached(
+            "SELECT (SELECT message_ordinal FROM conversation_entries
+                      WHERE message_id=json_extract(e.event_json,'$.event.message_ids[0]'))
+             FROM entries e INDEXED BY entries_journal_kind_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_kind_key=x'0001'
+               AND wire_sequence>?1 AND wire_sequence<?2 ORDER BY wire_sequence LIMIT 1",
+            [previous_start, sequence],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()?;
+    let mut through = first_inbound.map_or(installed_through, |first| {
+        installed_through.min(first.saturating_sub(1))
+    });
+    let position = |id: &MessageId| -> Option<u64> {
+        connection
+            .query_row_cached(
+                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .ok()
+    };
+    if let Some(rustx_types::model::input::RequestOnlyInsertionAnchor::BeforeMessage(id)) =
+        &snapshot.unresolved_output_carryover_anchor
+        && snapshot.unresolved_output_carryover.is_some()
+    {
+        through = through.min(position(id)?.checked_sub(1)?);
+    }
+    let mut start = 1;
+    let mut end = snapshot.input.len();
+    while start < end {
+        let mid = start + (end - start) / 2;
+        let retained = match snapshot.input.get(mid)? {
+            FrozenModelInput::Original(source) => position(&source.message_id)? <= through,
+            FrozenModelInput::Derived(value) => {
+                let [source] = value.sources.as_slice() else {
+                    return None;
+                };
+                position(&source.message_id)? <= through
+            }
+            FrozenModelInput::RequestOnly(_) => false,
+        };
+        if retained {
+            start = mid + 1;
+        } else {
+            end = mid;
+        }
+    }
+    u32::try_from(start - 1).ok()
+}
+
 fn message_value_capture(
     header: Option<&crate::observation::MessageHeader>,
     message: &crate::observation::trace::TraceRequestMessage,
     ordinal: usize,
+    retained: Option<u32>,
 ) -> Result<serde_json::Value, ConversationStoreError> {
     let canonical = header.filter(|header| header.role != "tool");
     let initial = if canonical.is_some_and(|header| header.display.is_none()) {
@@ -506,6 +594,10 @@ fn message_value_capture(
         loaded,
         next_offset: (loaded < total).then_some(loaded),
     }];
+    // Inspection metadata only, outside the exact serialized model input.
+    if let Some(count) = retained {
+        value["retained_count"] = serde_json::Value::from(count);
+    }
     value["content"] = typed_value(&content)?;
     value["collections"] = typed_value(&collections)?;
     value["deferred"] = serde_json::Value::Bool(deferred || pretrimmed);

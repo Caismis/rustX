@@ -867,6 +867,15 @@ fn run_inner() -> i32 {
             return INNER_EXIT_NORMAL;
         }
     };
+    let private_stdin = if std::env::var_os(crate::invocation::private_stdin::ENV).is_some() {
+        let Ok(input) = crate::invocation::private_stdin::receive(std::io::stdin()) else {
+            let _ = stream.write_preownership_failure("cannot receive private stdin");
+            return INNER_EXIT_NORMAL;
+        };
+        Some(input)
+    } else {
+        None
+    };
     let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
     if stream
         .write_frame(MSG_ANCHOR_READY, &self_pid.to_le_bytes())
@@ -919,6 +928,9 @@ fn run_inner() -> i32 {
             return INNER_EXIT_NORMAL;
         }
     };
+    if let Some(input) = private_stdin {
+        invocation.0.stdin(Stdio::from(input));
+    }
     let bash = match invocation.0.env_clear().envs(command_environment).spawn() {
         Ok(child) => child,
         Err(error) => {

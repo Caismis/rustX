@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import clsx from 'clsx';
-import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v89';
+import type { WorkflowToolChoice, WorkflowToolSource } from '../../../../../../protocol/app-server/v90';
 import { CatalogIcon } from '../../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../../locale/react';
 import type { Translate } from '../../../../locale/translation';
@@ -27,7 +27,7 @@ type Row = { kind: 'heading'; key: string; label: string } | { kind: 'note'; key
 const GROUPS: readonly { group?: 'logic' | 'transform'; kinds: readonly Exclude<NodeKind, 'tool'>[] }[] = [
   { kinds: ['agent', 'model', 'return'] },
   { group: 'logic', kinds: ['classifier', 'branch', 'iteration', 'loop', 'loop_end', 'review'] },
-  { group: 'transform', kinds: ['code', 'template', 'list', 'aggregate', 'assigner'] },
+  { group: 'transform', kinds: ['code', 'template', 'read_content', 'list', 'aggregate', 'assigner'] },
 ];
 
 /** A Tool's description up to its first sentence, as a node description. */

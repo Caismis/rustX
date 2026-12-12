@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type UIEvent } from 'react';
-import type { FileComparison } from '../../../../protocol/app-server/v89';
+import type { FileComparison } from '../../../../protocol/app-server/v90';
 import type { ChangesReviewRequest } from '../changes-review';
 import { useTranslation } from '../../locale/react';
 import { diffCopyText, localDiffHunks } from '../../presentation/primitives/DiffBlock';
@@ -233,7 +233,8 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
 }) {
   const tx = useTranslation();
   const current = useSyncExternalStore(request.client.subscribe, request.owned, request.owned);
-  const identity = JSON.stringify([request.target, request.attemptId, index]);
+  const absoluteIndex = request.summary.offset + index;
+  const identity = JSON.stringify([request.target, request.attemptId, absoluteIndex]);
   const [read, setRead] = useState<{ identity: string; comparison?: FileComparison | null; error?: boolean }>();
   const [retry, setRetry] = useState(0);
   const fetched = useRef<{ key: string; owned: () => boolean } | undefined>(undefined);
@@ -247,7 +248,7 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
     let live = true, settled = false;
     const owned = () => live && request.owned();
     setRead({ identity });
-    void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index } }, 'workspace_change_diff', undefined, owned)
+    void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index: absoluteIndex } }, 'workspace_change_diff', undefined, owned)
       .then(value => { settled = true; if (owned()) setRead({ identity, comparison: value.comparison }); }, () => { settled = true; if (owned()) setRead({ identity, error: true }); });
     return () => {
       live = false;
@@ -279,6 +280,41 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   </div>;
 }
 
+/** Keep only the currently displayed page. The native manifest supplies both
+ * boundaries because the encoded byte budget can shorten any page. */
+export function useChangePage(request: ChangesReviewRequest) {
+  const tx = useTranslation();
+  const { client, target, attemptId, owned, summary: initial } = request;
+  const current = useSyncExternalStore(client.subscribe, owned, owned);
+  const [result, setResult] = useState<{ initial: typeof initial; summary: typeof initial }>();
+  const [pending, setPending] = useState<number>();
+  const [failed, setFailed] = useState(false);
+  const summary = result?.initial === initial ? result.summary : initial;
+  useLayoutEffect(() => { setResult(undefined); setPending(undefined); setFailed(false); }, [initial, owned, attemptId, client]);
+  useEffect(() => {
+    if (!current || pending == null) return;
+    let live = true;
+    const valid = () => live && owned();
+    void client.request({ method: 'conversation/changes', params: { target, attempt_id: attemptId, offset: pending } }, 'workspace_changes', undefined, valid)
+      .then(({ summary: page }) => {
+        if (!valid()) return;
+        if (!page || page.offset !== pending || page.total !== initial.total || !page.files.length) setFailed(true);
+        else setResult({ initial, summary: page });
+        setPending(undefined);
+      }, () => { if (valid()) { setFailed(true); setPending(undefined); } });
+    return () => { live = false; };
+  }, [client, current, owned, target, attemptId, initial, pending]);
+  const move = (offset: number) => { setFailed(false); setPending(offset); };
+  const previous = summary.previous_offset, next = summary.next_offset;
+  const controls = (previous != null || next != null) && <div className="flex items-center gap-2 text-xs">
+    <Button size="sm" disabled={!current || pending != null || previous == null} onClick={() => previous != null && move(previous)}>{tx('playground:previousPage')}</Button>
+    <span role="status">{pending != null ? tx('artifacts:changes.loading') : `${summary.offset + 1}–${summary.offset + summary.files.length} / ${summary.total}`}</span>
+    <Button size="sm" disabled={!current || pending != null || next == null} onClick={() => next != null && move(next)}>{tx('playground:nextPage')}</Button>
+    {(failed || !current) && <span role="alert">{tx('artifacts:changes.missing')}</span>}
+  </div>;
+  return { summary, controls };
+}
+
 export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
   request: ChangesReviewRequest;
   visible: boolean;
@@ -286,12 +322,14 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
   fileActions?: (path: string) => ReactNode;
 }) {
   const tx = useTranslation();
-  const [index, setIndex] = useState(request.index);
+  const [selection, setSelection] = useState<{summary: ChangesReviewRequest['summary']; index: number}>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useState(false);
-  useLayoutEffect(() => setIndex(request.index), [request]);
-  const files = request.summary.files;
+  const { summary, controls } = useChangePage(request);
+  useLayoutEffect(() => { setSelection(undefined); setMenuOpen(false); }, [request, summary]);
+  const index = selection?.summary === summary ? selection.index : summary === request.summary ? request.index : 0;
+  const files = summary.files;
   const safeIndex = files[index] !== undefined ? index : 0;
   const file = files[safeIndex];
   return <section className={css.root} aria-label={tx('artifacts:changes.open-review')} data-changes-review>
@@ -313,7 +351,7 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
             </span>,
           }))}
           selectedId={String(safeIndex)}
-          onSelect={id => { setIndex(Number(id)); setMenuOpen(false); }}/>}
+          onSelect={id => { setSelection({summary, index:Number(id)}); setMenuOpen(false); }}/>}
       {file !== undefined && <span className={css.counts}><FileCounts file={file}/></span>}
       <span className={css.tools}>
         <Tooltip label={tx(split ? 'artifacts:changes.unified' : 'artifacts:changes.split')} side="bottom" delayMs={500}>
@@ -337,6 +375,7 @@ export function ChangesReview({ request, visible, onOpenFile, fileActions }: {
         {file !== undefined && fileActions?.(file.path)}
       </span>
     </div>
-    <ChangeComparison request={request} index={safeIndex} visible={visible} split={split} wrap={wrap}/>
+    {controls}
+    <ChangeComparison request={{...request, summary}} index={safeIndex} visible={visible} split={split} wrap={wrap}/>
   </section>;
 }

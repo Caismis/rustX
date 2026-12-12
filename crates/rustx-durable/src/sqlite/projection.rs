@@ -1,6 +1,7 @@
 //! The checkpoint transaction is the sole historical projection mutation boundary.
 
 mod coverage;
+mod pages;
 mod store;
 use super::{
     Connection, ConversationStoreError, OptionalExtension, Transaction, decode, encode,
@@ -118,49 +119,12 @@ fn admitted_fingerprint(
     Ok(value)
 }
 
-fn candidate(
-    connection: &Connection,
-    id: &CheckpointId,
-) -> Result<
-    (
-        CheckpointCandidate,
-        String,
-        Option<rustx_types::context::occupancy::ContextOccupancy>,
-    ),
-    ConversationStoreError,
-> {
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = connection.query_row(
-        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,CASE WHEN octet_length(occupancy_json)<=1048576 THEN occupancy_json END FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [id.as_str()], |row| {
-            let fingerprint = admitted_fingerprint(row, 0)?;
-            Ok((fingerprint, row.get(1)?, row.get(2)?))
-        })
-        .optional().map_err(|e| storage(e.to_string()))?;
-    let (fingerprint, json, occupancy) =
-        row.ok_or_else(|| invalid(format!("missing checkpoint {id}")))?;
-    let fingerprint =
-        fingerprint.ok_or_else(|| invalid("invalid checkpoint fingerprint encoding"))?;
-    let json = json.ok_or_else(|| invalid("oversized checkpoint"))?;
-    let occupancy = occupancy.ok_or_else(|| invalid("oversized checkpoint occupancy"))?;
-    #[cfg(any(test, feature = "test-hooks"))]
-    CANDIDATE_DECODES.with(|n| n.set(n.get() + 1));
-    let value: CheckpointCandidate = decode(&json, "checkpoint content")?;
-    value.validate_budget()?;
-    if value.checkpoint_id != *id || value.fingerprint() != fingerprint {
-        return Err(invalid("corrupted checkpoint content"));
-    }
-    Ok((
-        value,
-        fingerprint,
-        decode(&occupancy, "checkpoint occupancy")?,
-    ))
-}
-
 /// Small immutable publication coordinates, committed with the activation.
 /// Integrity covers these coordinates independently of activation payload bytes.
 pub struct EligibilityHeader {
     id: u64,
     pub(super) checkpoint: String,
-    ledger: u64,
+    pub(super) ledger: u64,
     pub journal: u64,
     pub installation: Option<String>,
 }
@@ -234,6 +198,8 @@ struct HeadRecord<'a> {
     header_digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     operation_fingerprint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_fingerprint: Option<&'a str>,
 }
 
 pub(super) fn encode_head(
@@ -276,6 +242,7 @@ fn head_record(
         activation_digest: digest(&json),
         header_digest: header_digest(&header)?,
         operation_fingerprint: None,
+        installed_fingerprint: None,
     })
 }
 
@@ -295,42 +262,6 @@ fn covered_position(
         .map_err(|error| sqlite_error(&error, error.to_string()))
 }
 
-fn store_checkpoint(
-    transaction: &Transaction<'_>,
-    scope: &ConversationId,
-    candidate: &CheckpointCandidate,
-    fingerprint: &str,
-    occupancy: Option<&rustx_types::context::occupancy::ContextOccupancy>,
-) -> Result<(), ConversationStoreError> {
-    #[derive(serde::Serialize)]
-    struct Content<'a> {
-        candidate: &'a CheckpointCandidate,
-        fingerprint: &'a str,
-        occupancy: Option<&'a rustx_types::context::occupancy::ContextOccupancy>,
-    }
-    let document = encode(
-        &Content {
-            candidate,
-            fingerprint,
-            occupancy,
-        },
-        "checkpoint",
-    )?;
-    let position = transaction
-        .query_row_cached("SELECT coalesce(max(id),0)+1 FROM entries", [], |row| {
-            row.get(0)
-        })
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    crate::records::documents::create_document_base(
-        transaction,
-        scope.as_str(),
-        "checkpoint",
-        candidate.checkpoint_id.as_str(),
-        Some(position),
-        &document,
-    )?;
-    Ok(())
-}
 fn inherited_count_digest(history: &str, count: u64) -> String {
     digest(&format!(
         "rustx-installed-projection-prefix\n{history}\n{count}"
@@ -578,7 +509,8 @@ fn activation_content(
             .map(ToString::to_string)
             != header.installation
         || (header.installation.is_none()
-            && activation.origin.completed_journal.0 != header.journal)
+            && (activation.origin.completed_journal.0 != header.journal
+                || activation.origin.activation != id))
     {
         return Err(invalid("corrupted projection activation coordinates"));
     }
@@ -613,7 +545,28 @@ fn activated(
     activation: u64,
 ) -> Result<ProjectionCheckpoint, ConversationStoreError> {
     let activation = activation_at(connection, ProjectionActivationId(activation))?;
-    let (candidate, fingerprint, occupancy) = candidate(connection, &activation.checkpoint_id)?;
+    let stored = pages::open(connection, &activation.checkpoint_id)?;
+    let candidate = stored.candidate(connection)?;
+    validate_position(
+        connection,
+        &activation,
+        &candidate.read_cut,
+        candidate.base_frontier,
+    )?;
+    Ok(ProjectionCheckpoint {
+        candidate,
+        fingerprint: stored.fingerprint,
+        activation,
+        occupancy: stored.occupancy,
+    })
+}
+
+fn validate_position(
+    connection: &Connection,
+    activation: &ProjectionActivation,
+    cut: &rustx_types::context::resources::ResourceReadCut,
+    base: LedgerFrontier,
+) -> Result<(), ConversationStoreError> {
     let (position, covered, document): (u64, u64, u64) = connection
         .query_row_cached(
             "SELECT a.position,a.head,d.position FROM checkpoint_heads a JOIN checkpoint_documents d ON d.scope=a.conversation_id AND d.checkpoint_id=a.checkpoint_id WHERE a.activation=?1",
@@ -624,21 +577,100 @@ fn activated(
     // The resource API still pages by message ordinal in this slice. Message
     // ordinals preserve entry order, so translating the covered position gives
     // the same exclusive lower bound without walking intervening Journal facts.
-    if document > position
+    if cut.ledger > activation.ledger
+        || cut.projection_activation >= activation.activation
+        || (document == position
+            && cut.projection_activation.0.checked_add(1) != Some(activation.activation.0))
+        || (activation.destination_installation.is_none()
+            && cut.journal >= activation.origin.completed_journal)
+        || document > position
         || covered >= position
-        || covered != covered_position(connection, candidate.base_frontier)?
+        || covered != covered_position(connection, base)?
     {
         return Err(invalid(
             "checkpoint head disagrees with its covered position",
         ));
     }
-    Ok(ProjectionCheckpoint {
-        candidate,
-        fingerprint,
-        activation,
-        occupancy,
-    })
+    Ok(())
 }
+
+fn validate_completion(
+    activation: &ProjectionActivation,
+    completed: &RuntimeEventEnvelope,
+) -> Result<(), ConversationStoreError> {
+    if activation.destination_installation.is_some()
+        || activation.origin.completed_journal.0 != completed.sequence
+        || activation.origin.conversation_id != completed.conversation_id
+        || !matches!(&completed.event, RuntimeEvent::CompactionCompleted { checkpoint_id, activation_id, generation, .. }
+            if checkpoint_id == &activation.checkpoint_id && activation_id == &activation.activation && *generation == activation_id.0)
+    {
+        return Err(invalid(
+            "completion does not identify this checkpoint activation",
+        ));
+    }
+    Ok(())
+}
+
+fn trace(
+    connection: &Connection,
+    completed: &RuntimeEventEnvelope,
+) -> Result<(Vec<crate::observation::trace::TraceRequestMessage>, bool), ConversationStoreError> {
+    use crate::observation::trace::{bounds::TRACE_DETAIL_BLOCKS, request::request_message};
+    use rustx_types::model::input::ModelInputMessage;
+    let RuntimeEvent::CompactionCompleted {
+        activation_id,
+        operation_id,
+        ..
+    } = &completed.event
+    else {
+        return Err(invalid("Trace requires a compaction completion"));
+    };
+    let activation = activation_at(connection, *activation_id)?;
+    validate_completion(&activation, completed)?;
+    let matches: bool = connection.query_row_cached(
+        "SELECT event_operation_id=?1 FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2 AND context=3",
+        params![operation_id.as_str(), completed.sequence], |row| row.get(0),
+    ).map_err(|error| sqlite_error(&error, error.to_string()))?;
+    if !matches {
+        return Err(invalid("Trace completion belongs to another operation"));
+    }
+    let prefix = pages::open(connection, &activation.checkpoint_id)?
+        .inspect::<TRACE_DETAIL_BLOCKS>(connection)?;
+    validate_position(
+        connection,
+        &activation,
+        &prefix.read_cut,
+        prefix.base_frontier,
+    )?;
+    let scope = &prefix.read_cut.conversation_id;
+    let mut messages = Vec::new();
+    for item in prefix.items.items {
+        let input = match item.message {
+            CheckpointMessage::Original(source) => {
+                let dependency = super::compaction_resources::dependency(
+                    connection,
+                    scope,
+                    &prefix.read_cut,
+                    &source,
+                    true,
+                    ResourceLimits::default(),
+                )?;
+                if dependency.reference != source || dependency.frontier > prefix.base_frontier {
+                    return Err(invalid("Trace Original differs from its checkpoint source"));
+                }
+                ModelInputMessage::Canonical(
+                    dependency
+                        .body
+                        .ok_or_else(|| invalid("missing Trace Original"))?,
+                )
+            }
+            CheckpointMessage::Derived(derived) => ModelInputMessage::Derived(*derived),
+        };
+        messages.push(request_message(&input, scope));
+    }
+    Ok((messages, prefix.items.total > TRACE_DETAIL_BLOCKS))
+}
+
 fn first_activation(
     connection: &Connection,
     id: &CheckpointId,
@@ -772,7 +804,7 @@ pub fn timeline_prefix(
         // Count the complete persisted record encoding, including field names,
         // punctuation and the quoted fingerprint. The writer stores compact
         // serde JSON; no body or second encoded copy is needed for admission.
-        let (columns, first): (usize, bool) = connection.query_row("SELECT octet_length(candidate_json)+octet_length(candidate_fingerprint)+octet_length(activation_json)+octet_length(occupancy_json), a.position=p.position FROM checkpoint_heads a JOIN checkpoint_documents p ON a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE activation=?1",[seq_to_i64(id)?],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|storage(e.to_string()))?;
+        let (columns, first): (usize, bool) = connection.query_row("SELECT candidate_bytes+octet_length(candidate_fingerprint)+octet_length(activation_json)+octet_length(occupancy_json), a.position=p.position FROM checkpoint_heads a JOIN checkpoint_documents p ON a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE activation=?1",[seq_to_i64(id)?],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|storage(e.to_string()))?;
         let bytes = columns
             .checked_add(ENVELOPE_BYTES)
             .ok_or_else(|| invalid("projection record byte overflow"))?;
@@ -859,6 +891,7 @@ pub fn receipt(
         ));
     }
     let checkpoint = activated(connection, activation_id.0)?;
+    validate_completion(&checkpoint.activation, &completed)?;
     completed.observation =
         super::projection_publication::read(connection, fingerprint, &completed)
             .ok()
@@ -892,9 +925,8 @@ pub(super) fn restart_evidence(
     let committed =
         if let Some((completed, activation, _)) = completed_operation(connection, operation)? {
             let checkpoint = activated(connection, activation.0)?;
-            if completed.conversation_id != *scope
-                || checkpoint.activation.origin.completed_journal.0 != completed.sequence
-            {
+            validate_completion(&checkpoint.activation, &completed)?;
+            if completed.conversation_id != *scope {
                 return Err(invalid(
                     "compaction completion disagrees with its checkpoint",
                 ));
@@ -957,11 +989,28 @@ fn validate_summary_metadata(
     metadata: &rustx_types::message::types::CompactionSummaryMetadata,
 ) -> Result<(), ConversationStoreError> {
     let mut original_sources = std::collections::BTreeMap::new();
-    let mut inherited = Vec::new();
+    let mut missing_reads: std::collections::BTreeSet<_> = metadata.read_files().iter().collect();
+    let mut missing_writes: std::collections::BTreeSet<_> =
+        metadata.modified_files().iter().collect();
+    let mut observe = |physical: &rustx_types::message::types::CompactionSummaryMetadata| {
+        for path in physical.read_files() {
+            if metadata.modified_files().binary_search(path).is_err() {
+                if metadata.read_files().binary_search(path).is_err() {
+                    return Err(invalid("missing cumulative read path"));
+                }
+                missing_reads.remove(path);
+            }
+        }
+        for path in physical.modified_files() {
+            if metadata.modified_files().binary_search(path).is_err() {
+                return Err(invalid("missing cumulative modified path"));
+            }
+            missing_writes.remove(path);
+        }
+        Ok(())
+    };
     let mut parent_ids = std::collections::BTreeSet::new();
     let limits = ResourceLimits::default();
-    let mut remaining_bytes = limits.total_bytes;
-    let mut remaining_items = limits.total_items;
     for item in &value.items {
         if let CheckpointMessage::Derived(derived) = &item.message
             && derived
@@ -975,34 +1024,16 @@ fn validate_summary_metadata(
                 if !parent_ids.insert(source.checkpoint_id.clone()) {
                     continue;
                 }
-                let bytes: usize = connection.query_row("SELECT octet_length(candidate_json) FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
-                remaining_bytes = remaining_bytes
-                    .checked_sub(bytes)
-                    .ok_or_else(|| invalid("trusted metadata cumulative byte budget exceeded"))?;
-                remaining_items = remaining_items
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid("trusted metadata cumulative item budget exceeded"))?;
-                // The immutable content digest was checked above. Read only
-                // its trusted metadata, not retired Derived bodies or occupancy.
-                let json: Option<String> = connection.query_row("SELECT json_extract(candidate_json,'$.summary_metadata') FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
-                if let Some(json) = json {
+                let parent = pages::open(connection, &source.checkpoint_id)?;
+                if let Some(metadata) = parent.inspect::<0>(connection)?.summary_metadata {
                     #[cfg(any(test, feature = "test-hooks"))]
                     METADATA_DECODES.with(|n| n.set(n.get() + 1));
-                    inherited.push(decode::<
-                        rustx_types::message::types::CompactionSummaryMetadata,
-                    >(&json, "trusted inherited metadata")?);
+                    observe(&metadata)?;
                 }
             }
         }
     }
-    let mut read_files = Vec::new();
-    let mut modified_files = Vec::new();
     for source in original_sources.into_values() {
-        if remaining_bytes == 0 || remaining_items == 0 {
-            return Err(invalid(
-                "trusted metadata cumulative resource budget exceeded",
-            ));
-        }
         let page = super::compaction_resources::messages(
             connection,
             scope,
@@ -1010,13 +1041,10 @@ fn validate_summary_metadata(
             LedgerFrontier(0),
             Some(std::slice::from_ref(&source.message_id)),
             ResourceLimits {
-                page_bytes: limits.page_bytes.min(remaining_bytes),
                 page_items: 1,
                 ..limits
             },
         )?;
-        remaining_bytes -= page.bytes;
-        remaining_items -= page.rows.len();
         let (_, message) = page
             .rows
             .into_iter()
@@ -1025,15 +1053,9 @@ fn validate_summary_metadata(
         let physical = rustx_types::context::compaction_metadata::retired_span_metadata(
             std::slice::from_ref(&message),
         );
-        read_files.extend_from_slice(physical.read_files());
-        modified_files.extend_from_slice(physical.modified_files());
+        observe(&physical)?;
     }
-    let expected = rustx_types::message::types::CompactionSummaryMetadata::accumulate(
-        inherited.iter(),
-        read_files,
-        modified_files,
-    );
-    if metadata != &expected {
+    if !missing_reads.is_empty() || !missing_writes.is_empty() {
         return Err(invalid("untrusted cumulative file-operation metadata"));
     }
     Ok(())
@@ -1072,7 +1094,7 @@ pub fn commit(
         return Err(invalid("foreign compaction commit grant"));
     }
     input.candidate.validate_budget()?;
-    let fingerprint = input.candidate.fingerprint();
+    let (bytes, fingerprint) = input.candidate.encoded_identity();
     if let Some(receipt) = receipt(transaction, &input.operation_id, &fingerprint)? {
         return Ok(receipt);
     }
@@ -1100,6 +1122,13 @@ pub fn commit(
         let cut = super::compaction_resources::cut(transaction, scope)?;
         compile_history(transaction, scope, &cut, Some(existing))?;
     } else {
+        // Reusing a checkpoint ID after reactivation must not admit a stale
+        // build. Future cuts still go through the normal resource validator.
+        if actual.as_ref().is_some_and(|p| {
+            p.activation.activation > input.candidate.read_cut.projection_activation
+        }) {
+            return Err(ConversationStoreError::ProjectionHeadChanged);
+        }
         crate::sqlite::auxiliary_lineage::validate_local_reference(
             transaction,
             scope,
@@ -1111,10 +1140,11 @@ pub fn commit(
     }
     stage(super::CompactionFaultOperation::BeforeContentInsert)?;
     if reactivated.is_none() {
-        store_checkpoint(
+        pages::store(
             transaction,
             scope,
             &input.candidate,
+            bytes,
             &fingerprint,
             input.occupancy.as_ref(),
         )?;
@@ -1235,7 +1265,7 @@ pub fn auxiliary_history(
 > {
     let mut cut = super::compaction_resources::cut(connection, scope)?;
     let base = head(connection)?.map_or(LedgerFrontier(0), |p| p.candidate.base_frontier);
-    let pending = super::canonical::tools::pending(connection, base.0, cut.ledger.0, 1)?
+    let pending = super::canonical::tools::pending(connection, base.0, cut.ledger.0, Some(1))?
         .first()
         .map(|(position, _, _)| *position);
     if let Some(pending) = pending {
@@ -1319,19 +1349,17 @@ fn append_history_message(
     use rustx_types::model::projected::FrozenModelInput;
     let index = u32::try_from(history.input_manifest.len())
         .map_err(|_| invalid("request occurrence overflow"))?;
-    history.input_manifest = history
+    let value = bodies.share(message);
+    history
         .input_manifest
-        .append_shared(scope, bodies.share(message));
+        .append_history(scope, value.clone())
+        .map_err(|error| storage(error.to_string()))?;
     let FrozenModelInput::Original(reference) = history.input_manifest.get(index as usize).unwrap()
     else {
         unreachable!()
     };
     let reference = reference.clone();
-    let selected_messages = history
-        .input_manifest
-        .messages_with_preparation(&history.messages);
-    let value = &selected_messages[index as usize];
-    let rustx_types::model::input::ModelInputMessage::Canonical(message) = value else {
+    let rustx_types::model::input::ModelInputMessage::Canonical(message) = value.as_ref() else {
         unreachable!()
     };
     match message {
@@ -1411,16 +1439,10 @@ fn append_history_delta(
         if page.rows.is_empty() {
             break;
         }
-        history.materialized_bytes = history
-            .materialized_bytes
-            .checked_add(page.bytes)
-            .ok_or_else(|| invalid("historical Tail byte overflow"))?;
-        if history.materialized_bytes > ResourceLimits::default().total_bytes
-            || history.messages.len() + page.rows.len() > ResourceLimits::default().total_items
-        {
-            return Err(invalid("historical Tail materialization exceeds bound"));
-        }
         for (position, message) in page.rows {
+            if after.0.checked_add(1) != Some(position) {
+                return Err(invalid("noncontiguous historical Tail"));
+            }
             if !message.is_aborted_assistant() {
                 append_history_message(scope, history, &mut pending, bodies, message)?;
             }
@@ -1432,7 +1454,10 @@ fn append_history_delta(
             "canonical Tail ends inside an incomplete Tool batch",
         ));
     }
-    history.cut.ledger = cut.ledger;
+    if after != cut.ledger {
+        return Err(invalid("incomplete historical Tail at frozen cut"));
+    }
+    history.cut.ledger = after;
     history.messages = history
         .input_manifest
         .messages_with_preparation(&history.messages);
@@ -1487,9 +1512,12 @@ fn compile_history_with_bodies(
     bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     use crate::projection::{HistoricalModelInput, RequestHistoryCut};
-    let mut messages = Vec::new();
-    let mut tool_associations = Vec::new();
-    let mut pending_tail = std::collections::BTreeMap::new();
+    let mut input_manifest =
+        rustx_types::model::selected_input::SelectedInputManifest::from_messages(
+            scope,
+            std::iter::empty(),
+        );
+    let mut tool_associations = crate::model::occurrence::ToolAssociationHistory::default();
     let base = checkpoint
         .as_ref()
         .map_or(LedgerFrontier(0), |p| p.candidate.base_frontier);
@@ -1518,8 +1546,16 @@ fn compile_history_with_bodies(
                     .assistant
                     .clone(),
             };
-            tool_associations.push(crate::model::occurrence::HistoricalToolAssociation {
-                call_message: tool.call.message.item_index,
+            let call_index = tool.call.message.item_index;
+            if let std::collections::hash_map::Entry::Vacant(entry) = origins.entry(call_index) {
+                let message = compiled
+                    .messages
+                    .try_shared(call_index as usize)
+                    .map_err(|e| storage(e.to_string()))?;
+                entry.insert(crate::model::occurrence::native_origins(&message.view()));
+            }
+            tool_associations.push_back(crate::model::occurrence::HistoricalToolAssociation {
+                call_message: call_index,
                 call_block: tool.call.block.0,
                 result_message: tool.result.item_index,
                 source: crate::model::occurrence::CanonicalCallSource {
@@ -1529,136 +1565,15 @@ fn compile_history_with_bodies(
                 wire_id: Some(crate::model::occurrence::ProviderWireCorrelationId(
                     tool.wire_id.to_string(),
                 )),
-                native_origins: Arc::clone(
-                    origins
-                        .entry(tool.call.message.item_index)
-                        .or_insert_with(|| {
-                            crate::model::occurrence::native_origins(
-                                &compiled.messages[tool.call.message.item_index as usize].view(),
-                            )
-                        }),
-                ),
+                native_origins: Arc::clone(&origins[&call_index]),
             });
         }
-        messages = compiled.messages;
+        input_manifest = compiled.messages.into_manifest();
     }
-    let mut after = base;
-    let mut bytes = crate::context_resources::bounded_encoded_len(
-        &messages,
-        ResourceLimits::default().total_bytes,
-    )?;
-    loop {
-        let page = super::compaction_resources::messages(
-            connection,
-            scope,
-            read_cut,
-            after,
-            None,
-            ResourceLimits::default(),
-        )?;
-        if page.rows.is_empty() {
-            break;
-        }
-        bytes = bytes
-            .checked_add(page.bytes)
-            .ok_or_else(|| invalid("historical Tail byte overflow"))?;
-        if bytes > ResourceLimits::default().total_bytes
-            || messages.len() + page.rows.len() > ResourceLimits::default().total_items
-        {
-            return Err(invalid("historical Tail materialization exceeds bound"));
-        }
-        for (position, message) in page.rows {
-            if message.is_aborted_assistant() {
-                after = LedgerFrontier(position);
-                continue;
-            }
-            let index = u32::try_from(messages.len())
-                .map_err(|_| invalid("request occurrence overflow"))?;
-            match &message {
-                rustx_types::message::types::MessageBlock::Assistant(assistant) => {
-                    let origins = crate::model::occurrence::native_origins(
-                        &rustx_types::model::projected::ModelMessageView::from(&message),
-                    );
-                    for (block, content) in assistant.content.iter().enumerate() {
-                        if let rustx_types::message::types::AssistantContentBlock::ToolCall(call) =
-                            content
-                        {
-                            let block = u32::try_from(block)
-                                .map_err(|_| invalid("canonical call block overflow"))?;
-                            let occurrence =
-                                rustx_types::message::types::ToolCallOccurrenceRef::new(
-                                    assistant.id.clone(),
-                                    rustx_types::message::types::ContentBlockIndex::new(block),
-                                );
-                            pending_tail.insert(
-                                occurrence,
-                                (
-                                    index,
-                                    block,
-                                    rustx_types::model::projected::CanonicalMessageRef::of(
-                                        scope, &message,
-                                    ),
-                                    call.id.clone(),
-                                    call.tool_id.clone(),
-                                    Arc::clone(&origins),
-                                ),
-                            );
-                        }
-                    }
-                }
-                rustx_types::message::types::MessageBlock::Tool(result) => {
-                    let (call_message, call_block, assistant, wire_id, tool_id, native_origins) =
-                        pending_tail
-                            .remove(&result.occurrence)
-                            .ok_or_else(|| invalid("orphan canonical Tail ToolResult"))?;
-                    if result.tool_call_id != wire_id || result.tool_id != tool_id {
-                        return Err(invalid(
-                            "Tail ToolResult disagrees with physical call occurrence",
-                        ));
-                    }
-                    tool_associations.push(crate::model::occurrence::HistoricalToolAssociation {
-                        call_message,
-                        call_block,
-                        result_message: index,
-                        source: crate::model::occurrence::CanonicalCallSource {
-                            assistant,
-                            block: result.occurrence.block_index,
-                        },
-                        wire_id: Some(crate::model::occurrence::ProviderWireCorrelationId(
-                            wire_id.to_string(),
-                        )),
-                        native_origins,
-                    });
-                }
-                rustx_types::message::types::MessageBlock::User(_) => {}
-            }
-            after = LedgerFrontier(position);
-            messages.push(message.into());
-        }
-    }
-    if !pending_tail.is_empty() {
-        return Err(invalid(
-            "canonical Tail ends inside an incomplete Tool batch",
-        ));
-    }
-    let mut input_manifest =
-        rustx_types::model::selected_input::SelectedInputManifest::from_messages(
-            scope,
-            std::iter::empty(),
-        );
-    for message in messages {
-        let actual = match (message, bodies) {
-            (rustx_types::model::input::ModelInputMessage::Canonical(message), Some(bodies)) => {
-                bodies.share(message)
-            }
-            (message, _) => Arc::new(message),
-        };
-        input_manifest = input_manifest.append_shared(scope, actual);
-    }
-    Ok(HistoricalModelInput {
-        tool_associations: tool_associations.into_iter().collect(),
+    let mut history = HistoricalModelInput {
+        tool_associations,
         cut: RequestHistoryCut {
-            ledger: read_cut.ledger,
+            ledger: base,
             checkpoint_id: checkpoint
                 .as_ref()
                 .map(|p| p.candidate.checkpoint_id.clone()),
@@ -1670,8 +1585,16 @@ fn compile_history_with_bodies(
         messages: input_manifest.messages(),
         input_manifest,
         checkpoint_fingerprint: checkpoint.map(|p| Arc::from(p.fingerprint.as_str())),
-        materialized_bytes: bytes,
-    })
+    };
+    let local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
+    append_history_delta(
+        connection,
+        scope,
+        read_cut,
+        &mut history,
+        bodies.unwrap_or(&local_bodies),
+    )?;
+    Ok(history)
 }
 
 pub fn install_lineage(
@@ -1698,9 +1621,10 @@ pub fn install_lineage(
     let mut previous_ledger = LedgerFrontier(0);
     for checkpoint in checkpoints {
         let candidate = &checkpoint.candidate;
+        let (bytes, fingerprint) = candidate.encoded_identity();
         if candidate.read_cut.conversation_id != *scope
             || checkpoint.activation.destination_installation.is_none()
-            || candidate.fingerprint() != checkpoint.fingerprint
+            || fingerprint != checkpoint.fingerprint
         {
             return Err(invalid("inherited projection scope or integrity mismatch"));
         }
@@ -1717,7 +1641,7 @@ pub fn install_lineage(
             || checkpoint.activation.ledger < previous_ledger
             || candidate.base_frontier > checkpoint.activation.ledger
             || checkpoint.activation.ledger > actual_cut.ledger
-            || candidate.read_cut.ledger > actual_cut.ledger
+            || candidate.read_cut.ledger > checkpoint.activation.ledger
             || candidate.read_cut.projection_activation > last.unwrap_or_default()
             || (first.is_none() && candidate.expected_head.as_ref() != previous_checkpoint.as_ref())
         {
@@ -1732,15 +1656,18 @@ pub fn install_lineage(
             }
         } else {
             validate_dependencies(transaction, scope, candidate)?;
-            store_checkpoint(
+            pages::store(
                 transaction,
                 scope,
                 candidate,
+                bytes,
                 &checkpoint.fingerprint,
                 checkpoint.occupancy.as_ref(),
             )?;
         }
         let activation = &checkpoint.activation;
+        let mut record = head_record(activation)?;
+        record.installed_fingerprint = Some(&checkpoint.fingerprint);
         crate::records::entries::append_entry(
             transaction,
             scope,
@@ -1748,7 +1675,7 @@ pub fn install_lineage(
             "checkpoint_installed",
             Some(covered_position(transaction, candidate.base_frontier)?),
             0,
-            &head_record(activation)?,
+            &record,
         )?;
         transaction
             .execute(
@@ -1784,39 +1711,49 @@ pub fn verify_lineage(
 /// immutable provenance dependency, not an instruction to replay its historical
 /// selection or hydrate its retired Originals. Lineage installation validates
 /// each retained historical checkpoint independently for subsequent forks.
-type ProvenanceHeader = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<u64>,
-    u64,
-);
 pub fn validate_current_dependencies(
     connection: &Connection,
     scope: &ConversationId,
     value: &CheckpointCandidate,
 ) -> Result<(), ConversationStoreError> {
     crate::sqlite::auxiliary_lineage::validate_installed_reference(connection, scope, value)?;
+    let mut verified = std::collections::BTreeMap::new();
     for item in &value.items {
         if let CheckpointMessage::Derived(derived) = &item.message {
             for source in &derived.checkpoint_sources {
                 if source.conversation_id != *scope {
                     return Err(invalid("foreign checkpoint provenance"));
                 }
-                let row:Option<ProvenanceHeader> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN rustx_content_digest(candidate_json) END,CASE WHEN octet_length(json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id'))<=1024 THEN json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id') END,json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.base_frontier'),a.activation FROM checkpoint_documents p JOIN checkpoint_heads a ON a.position=p.position AND a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE p.checkpoint_id=?1 AND p.scope=rustx_conversation_row()",[source.checkpoint_id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|storage(e.to_string()))?;
-                let Some((fingerprint, digest, parent_scope, base, activation)) = row else {
-                    return Err(invalid("missing immutable checkpoint provenance"));
-                };
-                if fingerprint.as_deref() != Some(source.content_digest.as_str())
-                    || digest != fingerprint
-                    || parent_scope.as_deref() != Some(scope.as_str())
-                    || base.is_none_or(|base| base > value.base_frontier.0)
+                if let Some(digest) = verified.get(&source.checkpoint_id) {
+                    if *digest != &source.content_digest {
+                        return Err(invalid("conflicting checkpoint provenance digests"));
+                    }
+                    continue;
+                }
+                let activation = first_activation(connection, &source.checkpoint_id)?
+                    .ok_or_else(|| invalid("missing immutable checkpoint provenance"))?;
+                let parent = pages::open(connection, &source.checkpoint_id)?;
+                if parent.fingerprint != source.content_digest
                     || activation > value.read_cut.projection_activation.0
                 {
+                    return Err(invalid("corrupted or future checkpoint provenance"));
+                }
+                let published = activation_at(connection, ProjectionActivationId(activation))?;
+                let inspected = parent.inspect::<0>(connection)?;
+                if published.checkpoint_id != source.checkpoint_id
+                    || inspected.base_frontier > value.base_frontier
+                {
                     return Err(invalid(
-                        "corrupted, oversized or future checkpoint provenance",
+                        "checkpoint provenance disagrees with its publication",
                     ));
                 }
+                validate_position(
+                    connection,
+                    &published,
+                    &inspected.read_cut,
+                    inspected.base_frontier,
+                )?;
+                verified.insert(&source.checkpoint_id, &source.content_digest);
             }
         }
     }
@@ -1947,7 +1884,7 @@ pub fn validate_request_selection(
     use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
     let history = history_at(connection, scope, Some(&snapshot.history_cut))?;
     let historical_len = history.messages.len();
-    let mut expected = history.messages.to_vec();
+    let mut expected = history.messages;
     let mut core_ids = Vec::new();
     for id in snapshot
         .contributions
@@ -1960,7 +1897,7 @@ pub fn validate_request_selection(
         }
     }
     for id in core_ids {
-        if expected.iter().any(|m| m.canonical_id() == Some(&id)) {
+        if expected.canonical_position(&id).is_some() {
             continue;
         }
         let message = super::canonical::ledger::load_message(connection, &id)?;
@@ -1976,8 +1913,7 @@ pub fn validate_request_selection(
         let at = match &snapshot.unresolved_output_carryover_anchor {
             Some(rustx_types::model::input::RequestOnlyInsertionAnchor::BeforeMessage(id)) => {
                 expected
-                    .iter()
-                    .position(|m| m.canonical_id() == Some(id))
+                    .canonical_position(id)
                     .ok_or_else(|| invalid("missing core carryover anchor"))?
             }
             Some(rustx_types::model::input::RequestOnlyInsertionAnchor::AfterCanonical) => {
@@ -2007,20 +1943,20 @@ pub fn validate_request_selection(
             "frozen request selection omits or adds historical/core items",
         ));
     }
-    for (actual, expected) in snapshot.input.iter().zip(expected) {
-        let valid = match (actual, expected) {
+    for (actual, expected) in snapshot.input.iter().zip(expected.try_shared_iter()) {
+        let expected = expected.map_err(|e| storage(e.to_string()))?;
+        let valid = match (actual, expected.as_ref()) {
             (FrozenModelInput::Original(reference), ModelInputMessage::Canonical(message)) => {
-                reference
-                    == &rustx_types::model::projected::CanonicalMessageRef::of(scope, &message)
+                reference == &rustx_types::model::projected::CanonicalMessageRef::of(scope, message)
             }
             (FrozenModelInput::Derived(derived), ModelInputMessage::Canonical(message)) => {
                 derived.sources
                     == [rustx_types::model::projected::CanonicalMessageRef::of(
-                        scope, &message,
+                        scope, message,
                     )]
                     && derived.checkpoint_sources.is_empty()
                     && rustx_types::model::transformations::valid(
-                        &rustx_types::model::projected::ProjectedMessage::from(&message),
+                        &rustx_types::model::projected::ProjectedMessage::from(message),
                         &derived.message,
                         &[],
                         &derived.transformations,
@@ -2038,7 +1974,7 @@ pub fn validate_request_selection(
             }
 
             (FrozenModelInput::RequestOnly(actual), ModelInputMessage::RequestOnly(expected)) => {
-                actual == &expected
+                actual == expected
             }
             _ => false,
         };

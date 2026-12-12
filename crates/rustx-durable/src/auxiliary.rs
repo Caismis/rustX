@@ -196,17 +196,15 @@ pub fn retry_event_id(request_id: &RequestId) -> EventId {
 pub fn validate_compaction_ranges(
     ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
 ) -> Result<(), ConversationStoreError> {
-    use rustx_types::model::auxiliary::AUXILIARY_SOURCE_RANGE_LIMIT_MAX;
     let limits = crate::context_resources::ResourceLimits::default();
-    if ranges.is_empty() || ranges.len() > AUXILIARY_SOURCE_RANGE_LIMIT_MAX {
+    if ranges.is_empty() {
         return Err(ConversationStoreError::InvalidReference(
-            "compaction source ranges must contain 1..=32 occurrences".into(),
+            "compaction source ranges must contain at least one occurrence".into(),
         ));
     }
     let mut previous = None;
     for range in ranges {
-        if range.projection_index as usize >= limits.total_items
-            || range.byte_start > range.byte_end
+        if range.byte_start > range.byte_end
             || range.byte_end as usize > limits.record_bytes
             || (range.byte_start == range.byte_end && range.byte_start != 0)
             || previous
@@ -240,6 +238,10 @@ mod compaction_range_tests {
     fn bounded_ranges_require_order_and_valid_offsets() {
         assert!(validate_compaction_ranges(&[range(3, 4, 9), range(4, 0, 10)]).is_ok());
         assert!(validate_compaction_ranges(&[range(0, 0, 0)]).is_ok());
+        assert!(
+            validate_compaction_ranges(&(0..1025).map(|i| range(i, 0, 1)).collect::<Vec<_>>())
+                .is_ok()
+        );
         for invalid in [
             vec![],
             vec![range(0, 3, 2)],
@@ -247,9 +249,7 @@ mod compaction_range_tests {
             vec![range(1, 0, 1), range(1, 0, 1)],
             vec![range(1, 0, 1), range(3, 0, 1)],
             vec![range(0, 0, 1), range(1, 1, 2)],
-            vec![range(8192, 0, 1)],
             vec![range(0, 0, 1_048_577)],
-            (0..33).map(|i| range(i, 0, 1)).collect(),
         ] {
             assert!(validate_compaction_ranges(&invalid).is_err());
         }

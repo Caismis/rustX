@@ -7,9 +7,42 @@ use super::{
 };
 use biodivine_lib_bdd::{Bdd, BddVariableSet, op_function};
 
-const MAX_ACTIVATION_NODES: usize = 65_536;
+// An exclusive choice needs only ceil(log2(exits)) independent decisions.
+// Split each existing outcome at most once per level. This keeps guards
+// disjoint and exhaustive even when the exit count is not a power of two,
+// without retaining a progressively longer prefix for every authored exit.
+fn choice_bits(exits: usize) -> usize {
+    exits.saturating_sub(1).bit_width() as usize
+}
+
+fn choice_guards(
+    exits: usize,
+    root: Bdd,
+    decisions: &mut impl Iterator<Item = Bdd>,
+    limit: usize,
+) -> Result<Vec<Bdd>, WorkflowCompileError> {
+    if exits == 0 {
+        return Ok(Vec::new());
+    }
+    let mut guards = vec![root];
+    for _ in 0..choice_bits(exits) {
+        let bit = decisions.next().expect("allocated choice bit");
+        let other = bit.not();
+        for index in 0..guards.len().min(exits - guards.len()) {
+            let left = Bdd::binary_op_with_limit(limit, &guards[index], &bit, op_function::and)
+                .ok_or_else(too_complex)?;
+            let right = Bdd::binary_op_with_limit(limit, &guards[index], &other, op_function::and)
+                .ok_or_else(too_complex)?;
+            guards[index] = left;
+            guards.push(right);
+        }
+    }
+    Ok(guards)
+}
 
 pub(super) struct ActivationScopes {
+    activation_nodes: usize,
+    empty: Bdd,
     active: BTreeMap<String, Bdd>,
     ancestors: BTreeMap<String, BTreeSet<String>>,
     /// For a Model, Tool or Agent with a fail branch: true exactly when it succeeded.
@@ -34,24 +67,23 @@ impl ActivationScopes {
         entry: &str,
         outgoing: &BTreeMap<String, Vec<WorkflowEdgeProgram>>,
         order: &[String],
+        activation_nodes: usize,
     ) -> Result<Self, WorkflowCompileError> {
         let count = block
             .nodes
             .values()
             .map(|node| match node {
-                WorkflowNodeDefinition::Branch { cases } => cases.len(),
+                WorkflowNodeDefinition::Branch { cases } => choice_bits(cases.len() + 1),
                 // Each action, then the timeout that takes what remains.
                 WorkflowNodeDefinition::Review { actions, .. } => actions.len(),
-                // Routes are mutually exclusive: the last takes what remains.
+                // Route guards partition the successful outcome.
                 WorkflowNodeDefinition::Agent {
                     routes, on_error, ..
                 } => {
-                    routes.len().saturating_sub(1)
+                    choice_bits(routes.len())
                         + usize::from(*on_error == WorkflowValueErrorStrategy::FailBranch)
                 }
-                WorkflowNodeDefinition::Classifier { classes, .. } => {
-                    classes.len().saturating_sub(1)
-                }
+                WorkflowNodeDefinition::Classifier { classes, .. } => choice_bits(classes.len()),
                 WorkflowNodeDefinition::Model {
                     on_error: WorkflowModelErrorStrategy::FailBranch,
                     ..
@@ -67,70 +99,61 @@ impl ActivationScopes {
                 _ => 0,
             })
             .sum::<usize>();
-        let variables =
-            BddVariableSet::new_anonymous(u16::try_from(count).map_err(|_| too_complex())?);
-        let mut allocated = variables.variables().into_iter();
+        // The BDD library reserves its last two variable indices.
+        let count = u16::try_from(count)
+            .ok()
+            .filter(|n| *n < u16::MAX - 1)
+            .ok_or_else(too_complex)?;
+        // A variable has two terminals and one decision node. Check before
+        // constructing gates, including the single-variable outcome paths.
+        if count > 0 && activation_nodes < 3 {
+            return Err(too_complex());
+        }
+        let variables = BddVariableSet::new_anonymous(count);
+        let mut allocated = variables
+            .variables()
+            .into_iter()
+            .map(|var| variables.mk_var(var));
         let mut gates = BTreeMap::new();
         let mut succeeded = BTreeMap::new();
         for (id, node) in &block.nodes {
             let mut ports = BTreeMap::new();
             match node {
                 WorkflowNodeDefinition::Classifier { classes, .. } => {
-                    let mut remaining = variables.mk_true();
-                    for (index, class) in classes.iter().enumerate() {
-                        let guard = if index + 1 == classes.len() {
-                            remaining.clone()
-                        } else {
-                            let selected =
-                                variables.mk_var(allocated.next().expect("allocated class"));
-                            let guard = Bdd::binary_op_with_limit(
-                                MAX_ACTIVATION_NODES,
-                                &remaining,
-                                &selected,
-                                op_function::and,
-                            )
-                            .ok_or_else(too_complex)?;
-                            remaining = Bdd::binary_op_with_limit(
-                                MAX_ACTIVATION_NODES,
-                                &remaining,
-                                &selected.not(),
-                                op_function::and,
-                            )
-                            .ok_or_else(too_complex)?;
-                            guard
-                        };
-                        ports.insert(WorkflowPort::case(&class.id), guard);
-                    }
+                    let guards = choice_guards(
+                        classes.len(),
+                        variables.mk_true(),
+                        &mut allocated,
+                        activation_nodes,
+                    )?;
+                    ports.extend(
+                        classes
+                            .iter()
+                            .map(|class| WorkflowPort::case(&class.id))
+                            .zip(guards),
+                    );
                 }
                 WorkflowNodeDefinition::Branch { cases } => {
-                    let mut remaining = variables.mk_true();
-                    for case in cases {
-                        let selected = variables.mk_var(allocated.next().expect("allocated case"));
-                        let guard = Bdd::binary_op_with_limit(
-                            MAX_ACTIVATION_NODES,
-                            &remaining,
-                            &selected,
-                            op_function::and,
-                        )
-                        .ok_or_else(too_complex)?;
-                        ports.insert(WorkflowPort::case(&case.id), guard);
-                        remaining = Bdd::binary_op_with_limit(
-                            MAX_ACTIVATION_NODES,
-                            &remaining,
-                            &selected.not(),
-                            op_function::and,
-                        )
-                        .ok_or_else(too_complex)?;
-                    }
-                    ports.insert(WorkflowPort::False, remaining);
+                    let guards = choice_guards(
+                        cases.len() + 1,
+                        variables.mk_true(),
+                        &mut allocated,
+                        activation_nodes,
+                    )?;
+                    ports.extend(
+                        cases
+                            .iter()
+                            .map(|case| WorkflowPort::case(&case.id))
+                            .chain([WorkflowPort::False])
+                            .zip(guards),
+                    );
                 }
                 WorkflowNodeDefinition::Review { actions, .. } => {
                     let mut remaining = variables.mk_true();
                     for action in actions {
-                        let selected =
-                            variables.mk_var(allocated.next().expect("allocated action"));
+                        let selected = allocated.next().expect("allocated action");
                         let guard = Bdd::binary_op_with_limit(
-                            MAX_ACTIVATION_NODES,
+                            activation_nodes,
                             &remaining,
                             &selected,
                             op_function::and,
@@ -138,7 +161,7 @@ impl ActivationScopes {
                         .ok_or_else(too_complex)?;
                         ports.insert(WorkflowPort::case(&action.id), guard);
                         remaining = Bdd::binary_op_with_limit(
-                            MAX_ACTIVATION_NODES,
+                            activation_nodes,
                             &remaining,
                             &selected.not(),
                             op_function::and,
@@ -159,7 +182,7 @@ impl ActivationScopes {
                     on_error: WorkflowValueErrorStrategy::FailBranch,
                     ..
                 } => {
-                    let ok = variables.mk_var(allocated.next().expect("allocated call outcome"));
+                    let ok = allocated.next().expect("allocated call outcome");
                     ports.insert(WorkflowPort::Next, ok.clone());
                     ports.insert(WorkflowPort::Fail, ok.not());
                     succeeded.insert(id.clone(), ok);
@@ -167,34 +190,20 @@ impl ActivationScopes {
                 WorkflowNodeDefinition::Agent {
                     routes, on_error, ..
                 } => {
-                    let ok = (*on_error == WorkflowValueErrorStrategy::FailBranch).then(|| {
-                        variables.mk_var(allocated.next().expect("allocated Agent outcome"))
-                    });
-                    let mut remaining = ok.clone().unwrap_or_else(|| variables.mk_true());
-                    for (index, route) in routes.iter().enumerate() {
-                        let guard = if index + 1 == routes.len() {
-                            remaining.clone()
-                        } else {
-                            let selected =
-                                variables.mk_var(allocated.next().expect("allocated route"));
-                            let guard = Bdd::binary_op_with_limit(
-                                MAX_ACTIVATION_NODES,
-                                &remaining,
-                                &selected,
-                                op_function::and,
-                            )
-                            .ok_or_else(too_complex)?;
-                            remaining = Bdd::binary_op_with_limit(
-                                MAX_ACTIVATION_NODES,
-                                &remaining,
-                                &selected.not(),
-                                op_function::and,
-                            )
-                            .ok_or_else(too_complex)?;
-                            guard
-                        };
-                        ports.insert(WorkflowPort::case(&route.id), guard);
-                    }
+                    let ok = (*on_error == WorkflowValueErrorStrategy::FailBranch)
+                        .then(|| allocated.next().expect("allocated Agent outcome"));
+                    let guards = choice_guards(
+                        routes.len(),
+                        ok.clone().unwrap_or_else(|| variables.mk_true()),
+                        &mut allocated,
+                        activation_nodes,
+                    )?;
+                    ports.extend(
+                        routes
+                            .iter()
+                            .map(|route| WorkflowPort::case(&route.id))
+                            .zip(guards),
+                    );
                     if let Some(ok) = ok {
                         ports.insert(WorkflowPort::Next, ok.clone());
                         ports.insert(WorkflowPort::Fail, ok.not());
@@ -215,12 +224,7 @@ impl ActivationScopes {
                 .unwrap_or_else(|| variables.mk_false());
             for edge in &outgoing[id] {
                 let path = if let Some(gate) = gates[id].get(&edge.port) {
-                    Bdd::binary_op_with_limit(
-                        MAX_ACTIVATION_NODES,
-                        &current,
-                        gate,
-                        op_function::and,
-                    )
+                    Bdd::binary_op_with_limit(activation_nodes, &current, gate, op_function::and)
                 } else {
                     Some(current.clone())
                 }
@@ -228,13 +232,9 @@ impl ActivationScopes {
                 let previous = active
                     .entry(edge.to.clone())
                     .or_insert_with(|| variables.mk_false());
-                *previous = Bdd::binary_op_with_limit(
-                    MAX_ACTIVATION_NODES,
-                    previous,
-                    &path,
-                    op_function::or,
-                )
-                .ok_or_else(too_complex)?;
+                *previous =
+                    Bdd::binary_op_with_limit(activation_nodes, previous, &path, op_function::or)
+                        .ok_or_else(too_complex)?;
                 let mut preceding = ancestors[id].clone();
                 preceding.insert(id.clone());
                 ancestors
@@ -244,6 +244,8 @@ impl ActivationScopes {
             }
         }
         Ok(Self {
+            activation_nodes,
+            empty: variables.mk_false(),
             active,
             ancestors,
             succeeded,
@@ -336,7 +338,7 @@ impl ActivationScopes {
         base: &SchemaMap,
     ) -> Result<(), WorkflowCompileError> {
         let active = &self.active[node];
-        let mut union = active.and(&active.not());
+        let mut union = self.empty.clone();
         for path in paths {
             let producer = path.first().ok_or_else(|| {
                 WorkflowCompileError::InvalidReference("empty aggregate selector".into())
@@ -352,18 +354,18 @@ impl ActivationScopes {
                 let mut present = self.active[producer].clone();
                 if let Some(ok) = self.succeeded.get(producer) {
                     present = Bdd::binary_op_with_limit(
-                        MAX_ACTIVATION_NODES,
+                        self.activation_nodes,
                         &present,
                         ok,
                         op_function::and,
                     )
                     .ok_or_else(too_complex)?;
                 }
-                Bdd::binary_op_with_limit(MAX_ACTIVATION_NODES, active, &present, op_function::and)
+                Bdd::binary_op_with_limit(self.activation_nodes, active, &present, op_function::and)
                     .ok_or_else(too_complex)?
             };
             union =
-                Bdd::binary_op_with_limit(MAX_ACTIVATION_NODES, &union, &present, op_function::or)
+                Bdd::binary_op_with_limit(self.activation_nodes, &union, &present, op_function::or)
                     .ok_or_else(too_complex)?;
         }
         if !Bdd::binary_op_with_limit(2, active, &union, op_function::imp)
@@ -377,7 +379,35 @@ impl ActivationScopes {
     }
 }
 fn too_complex() -> WorkflowCompileError {
-    WorkflowCompileError::InvalidField(
-        "workflow activation proof exceeds its bounded complexity".into(),
-    )
+    WorkflowCompileError::Capacity("activation proof complexity".into())
+}
+
+#[test]
+fn wide_choices_partition_success_within_the_activation_budget() {
+    let variables = BddVariableSet::new_anonymous(7);
+    let choices = |exits, limit| {
+        let mut bits = variables
+            .variables()
+            .into_iter()
+            .map(|var| variables.mk_var(var));
+        let success = bits.next().unwrap();
+        choice_guards(exits, success.clone(), &mut bits, limit).map(|guards| (success, guards))
+    };
+    // Two terminals, one success decision and five bits suffice for 32
+    // routes. Splitting one route for the 33rd needs one more decision.
+    for (exits, limit) in [(1, 3), (32, 8), (33, 9), (64, 9)] {
+        let (success, guards) = choices(exits, limit).unwrap();
+        assert_eq!(guards.len(), exits);
+        let mut covered = variables.mk_false();
+        for guard in guards {
+            assert!(!guard.is_false());
+            assert!(covered.and(&guard).is_false());
+            covered = covered.or(&guard);
+        }
+        assert_eq!(covered, success);
+    }
+    assert!(matches!(
+        choices(33, 8),
+        Err(WorkflowCompileError::Capacity(_))
+    ));
 }

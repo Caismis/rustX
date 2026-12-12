@@ -198,7 +198,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":89,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":90,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -1099,6 +1099,7 @@ pub(super) fn process_cpu_and_write_counters(process: &std::path::Path) -> (u64,
 
 #[cfg(feature = "mcp-fixture")]
 async fn http_mcp_output(case: HttpMcpOutput) {
+    use rustx::tools::artifacts::ArtifactStore;
     bounded(Box::pin(async {
         use super::app_server_host::peer::settlement_outcome;
         use app_server_conformance::AppServerConformanceDriver as _;
@@ -1248,14 +1249,9 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
         assert!(binding.join("b").metadata().unwrap().len() <= 4096);
         if with_storage {
-            let captures = std::fs::read_dir(&client_scratch).unwrap().filter_map(|entry| {
-                let entry = entry.unwrap();
-                entry.file_name().to_string_lossy().starts_with("rustx-save-").then(|| entry.path())
-            }).collect::<Vec<_>>();
-            let [directory] = captures.as_slice() else { panic!("one physical save: {captures:?}") };
-            let files = std::fs::read_dir(directory).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-            let [file] = files.as_slice() else { panic!("one physical published file: {files:?}") };
-            assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "x".repeat(original_bytes));
+            assert!(std::fs::read_dir(&client_scratch).unwrap().all(|entry| {
+                !entry.unwrap().file_name().to_string_lossy().starts_with("rustx-save-")
+            }), "Server-owned MCP text must not allocate a Client Save");
         }
         result(&client, Method::SessionDetach { target }).await;
         client.close().await;
@@ -1341,20 +1337,22 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 tool.result.truncation.as_ref().and_then(|cut| cut.original_bytes),
                 Some(original_bytes as u64)
             );
-            if with_storage {
-                assert!(matches!(
-                    tool.result.managed_output.as_deref(),
-                    Some(ManagedOutputContinuation::Complete { locator }) if locator.starts_with("/.rustx-output/import")
-                ));
-                assert!(preview.as_text().contains("Read or Grep"));
-            } else {
-                assert!(matches!(
-                    tool.result.managed_output.as_deref(),
-                    Some(ManagedOutputContinuation::Unavailable { diagnostic })
-                        if diagnostic == "Full output was not saved through the selected Execution Client."
-                ), "{:?}", tool.result.managed_output);
-                assert!(!preview.as_text().contains("Read or Grep"));
-            }
+            let Some(ManagedOutputContinuation::Complete { locator }) = tool.result.managed_output.as_deref() else {
+                panic!("expected a Session publication: {:?}", tool.result.managed_output);
+            };
+            assert!(locator.starts_with("/.rustx-output/import"));
+            assert!(preview.as_text().contains("Read or Grep"));
+            // The Client and Server have both exited. Verify the entire sealed
+            // payload under the original conversation, even without Client scratch.
+            let root = ArtifactStore::session_root(&access.database_path);
+            let reader = ArtifactStore::open_owned_reader(
+                &root, &access.node.conversation_id, &rustx::runtime::ArtifactId::new("artifact_1"),
+            ).unwrap();
+            assert_eq!(reader.len, original_bytes as u64);
+            reader.stream_verified(|chunk| {
+                assert!(chunk.iter().all(|byte| *byte == b'x'));
+                Ok(())
+            }).unwrap();
         }
         for entry in ignore::WalkBuilder::new(&runtime)
             .standard_filters(false)
@@ -3515,9 +3513,55 @@ pub(super) async fn picker_request(
     token: &str,
     record: serde_json::Value,
 ) -> serde_json::Value {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use sha2::{Digest as _, Sha256};
     let (mut socket, _) = tokio_tungstenite::connect_async(picker_upgrade(endpoint, token))
         .await
         .expect("authenticated Product Host picker");
+    let Some(mutation) = record.get("mutation") else {
+        return picker_exchange(&mut socket, record).await;
+    };
+    let bytes = serde_json::to_vec(mutation).unwrap();
+    let begin = picker_exchange(
+        &mut socket,
+        json!({
+            "operation": "begin-settings", "workspace_id": record["workspace_id"],
+            "expected_revision": record["expected_revision"], "byte_length": bytes.len(),
+            "sha256": format!("{:x}", Sha256::digest(&bytes))
+        }),
+    )
+    .await;
+    let upload_id = begin["Ok"]["upload_id"]
+        .as_str()
+        .expect("settings upload admitted");
+    for (index, chunk) in bytes.chunks(65_536).enumerate() {
+        let result = picker_exchange(
+            &mut socket,
+            json!({
+                "operation": "write-settings-chunk", "upload_id": upload_id,
+                "offset": index * 65_536, "data": STANDARD.encode(chunk)
+            }),
+        )
+        .await;
+        assert_eq!(result, json!({"Ok": null}));
+    }
+    picker_exchange(
+        &mut socket,
+        json!({
+            "operation": "commit-settings", "workspace_id": record["workspace_id"],
+            "upload_id": upload_id, "resource_transfer": mutation["kind"] == "resource_transfer"
+        }),
+    )
+    .await
+}
+
+async fn picker_exchange(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    record: serde_json::Value,
+) -> serde_json::Value {
     socket
         .send(Message::Text(
             serde_json::json!({"id": 1, "request": record})
@@ -3747,7 +3791,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let a_settings = request(settings(a_id)).await;
         let b_settings = request(settings(b_id)).await;
         let edit = |id: &str, doc: &serde_json::Value, tool| json!({
-            "operation": "write-settings", "workspace_id": id,
+            "workspace_id": id,
             "expected_revision": doc["Ok"]["workspace"]["revision"],
             "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": [tool]}}
         });
@@ -3757,6 +3801,35 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(!b.join("rustx.toml").exists());
         let b_saved = request(edit(b_id, &b_settings, "grep")).await;
         assert!(b_saved.get("Ok").is_some(), "{b_saved}");
+        let mut revision = a_settings["Ok"]["absent_resource_revision"].clone();
+        let agent = |instructions: &str, revision: &serde_json::Value| json!({
+            "workspace_id": a_id, "expected_revision": revision,
+            "mutation": {"kind": "agent", "name": "boundary", "authored": {
+                "description": "Boundary", "instructions": instructions
+            }}
+        });
+        for instructions in ["a".repeat(65_536), "\u{1}".repeat(65_536), "🦀\"\\\n\t".repeat(8192)] {
+            assert_eq!(instructions.len(), 65_536);
+            let saved = request(agent(&instructions, &revision)).await;
+            assert!(saved["Ok"]["revision"].is_string(), "{saved}");
+            let stale = request(agent("stale", &revision)).await;
+            assert_eq!(stale["Err"]["code"], "source_conflict");
+            revision = saved["Ok"]["revision"].clone();
+            let oversized = request(agent(&format!("{instructions}x"), &revision)).await;
+            assert_eq!(oversized["Err"]["code"], "invalid");
+            let reread = request(settings(a_id)).await;
+            let source = &reread["Ok"]["agents"].as_array().unwrap().iter()
+                .find(|entry| entry["name"] == "boundary").unwrap()["source"];
+            assert_eq!(source["revision"], revision);
+            assert_eq!(source["authored"]["instructions"], instructions);
+        }
+        // A valid instructions field cannot authorize an oversized final TOML file.
+        let profile = a.join(".agents/agents/boundary.toml");
+        let before = std::fs::read(&profile).unwrap();
+        let mut oversized_file = agent("valid", &revision);
+        oversized_file["mutation"]["authored"]["skills"] = json!(["s".repeat(1024 * 1024)]);
+        assert_eq!(request(oversized_file).await["Err"]["code"], "invalid");
+        assert_eq!(std::fs::read(&profile).unwrap(), before);
         let a_bytes = std::fs::read_to_string(a.join("rustx.toml")).unwrap();
         let b_bytes = std::fs::read_to_string(b.join("rustx.toml")).unwrap();
         assert!(a_bytes.contains("read"), "{a_bytes}");
@@ -3973,7 +4046,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let settings = request(json!({"operation": "read-settings", "workspace_id": id})).await;
         assert!(settings["Ok"]["workspace"]["diagnostic"].is_null(), "{settings}");
         let written = request(json!({
-            "operation": "write-settings", "workspace_id": id, "expected_revision": settings["Ok"]["workspace"]["revision"],
+            "workspace_id": id, "expected_revision": settings["Ok"]["workspace"]["revision"],
             "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": ["read"]}}
         })).await;
         assert!(written.get("Ok").is_some(), "{written}");
@@ -3995,13 +4068,13 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let revision = serde_json::to_value(&descriptor).unwrap()["display"]["revision"].clone();
         assert!(revision.is_string());
         let written = request(json!({
-            "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+            "workspace_id": id, "expected_revision": revision,
             "mutation": {"kind": "skill_display", "name": "isolated", "authored": {"display_name": "Client display"}}
         })).await;
         assert!(written.get("Ok").is_some(), "{written}");
         assert!(std::fs::read_to_string(skill.join("agents/openai.yaml")).unwrap().contains("Client display"));
         let delete_skill = |revision| request(json!({
-            "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+            "workspace_id": id, "expected_revision": revision,
             "mutation": {"kind": "skill_delete", "name": "isolated"}
         }));
         let stale = delete_skill(descriptor.operation_revision.unwrap()).await;
@@ -4010,7 +4083,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(deleted.get("Ok").is_some(), "{deleted}");
         assert!(!skill.exists());
         let wrote_agent = request(json!({
-            "operation": "write-settings", "workspace_id": id,
+            "workspace_id": id,
             "expected_revision": settings["Ok"]["absent_resource_revision"],
             "mutation": {"kind": "agent", "name": "reviewer", "authored": {"description": "Client agent", "instructions": "Review."}}
         })).await;
@@ -4022,7 +4095,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(physical.join(".agents/agents/reviewer.toml").is_file());
         let transfer = |from, operation, family, source, destination, revision: serde_json::Value| {
             request(json!({
-                "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+                "workspace_id": id, "expected_revision": revision,
                 "mutation": {"kind": "resource_transfer", "from": from, "operation": operation,
                              "resource": {"family": family, "source": source, "destination": destination}}
             }))
@@ -4065,7 +4138,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert_eq!(std::fs::read(user_skills.join("transfer-returned/references/guide.md")).unwrap(), b"nested resource");
         assert_eq!(mode(user_skills.join("transfer-returned/references/check.sh")), 0o750);
         let created = request(json!({
-            "operation": "write-settings", "workspace_id": id,
+            "workspace_id": id,
             "expected_revision": settings["Ok"]["absent_resource_revision"],
             "mutation": {"kind": "workflow", "id": "review", "edit": {"operation": "create", "description": "Client workflow"}}
         })).await;
@@ -4082,7 +4155,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(source.document.is_some());
         assert_eq!(source.revision, workflow.revision);
         let removed = request(json!({
-            "operation": "write-settings", "workspace_id": id, "expected_revision": workflow.revision,
+            "workspace_id": id, "expected_revision": workflow.revision,
             "mutation": {"kind": "workflow", "id": "review", "edit": {"operation": "delete"}}
         })).await;
         assert!(removed.get("Ok").is_some(), "{removed}");
@@ -4459,9 +4532,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v89"),
+            Some("rustx.app-server.v90"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v89, rustx-token.wrong"),
+            Some("rustx.app-server.v90, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5081,7 +5154,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v89".parse().unwrap(),
+                            "rustx.app-server.v90".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6430,7 +6503,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v89, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v90, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -7005,6 +7078,7 @@ async fn auxiliary_classification_real_stdio_and_websocket_preserve_primary_and_
                     } = result(
                         &client,
                         Method::AuxiliaryResult {
+                            page: 0,
                             target: target.clone(),
                             call_id: receipt.call_id.clone(),
                         },
@@ -7083,6 +7157,7 @@ async fn auxiliary_classification_real_stdio_and_websocket_preserve_primary_and_
                 result(
                     &current,
                     Method::AuxiliaryResult {
+                        page: 0,
                         target,
                         call_id: original.call_id
                     }

@@ -58,7 +58,7 @@ pub(crate) fn registration() -> ToolRegistration {
         ToolDefinition {
             id: ToolId::new(TOOL_ID),
             name: NAME.into(),
-            description: "Run an async JavaScript function body with authorized MCP tools. Use sources() to list sources, api({source, query?, cursor?}) for tool names, api({source, tool}) for schemas, and tools.call({source, tool}, args) for complete typed results. Use text(value), image(ref), or return to select output.".into(),
+            description: "Run an async JavaScript function body with authorized MCP tools. Use sources() to list sources, api({source, query?, cursor?}) for tool names, api({source, tool}) for schemas, and tools.call({source, tool}, args) for typed results. For projection 'referenced', call tools.readResult({artifact_id: result.original.artifact_id, byte_offset: 0}) and concatenate page.text, continuing at page.next_byte_offset until null to recover the complete MCP JSON. Use text(value), image(ref), or return to select output.".into(),
             input_schema: json!({
                 "type":"object",
                 "properties":{"code":{"type":"string"}},
@@ -106,9 +106,9 @@ impl ToolExecutor for Executor {
                 let control_failure = |reason: &str| {
                     let _ = authority.control_failure.set(reason.to_owned());
                 };
-                let images = Mutex::new(BTreeSet::new());
+                let artifacts = InvocationArtifacts::new(context.artifacts);
                 let request = |id, request| {
-                    let images = &images;
+                    let artifacts = &artifacts;
                     let program = &program;
                     let control_failure = &control_failure;
                     Box::pin(handle_request(
@@ -116,7 +116,7 @@ impl ToolExecutor for Executor {
                         program,
                         id,
                         request,
-                        images,
+                        artifacts,
                         control_failure,
                     )) as futures_util::future::BoxFuture<'_, _>
                 };
@@ -135,7 +135,7 @@ impl ToolExecutor for Executor {
                     #[cfg(test)]
                     write_pending: None,
                 }
-                .execute(|value| output.append(value, &images))
+                .execute(|value| output.append(value, &artifacts.images))
                 .await;
                 let status = match terminal {
                     Stop::Finished => ToolExecutionStatus::Success,
@@ -168,17 +168,94 @@ impl ToolExecutor for Executor {
     }
 }
 
+/// A script can only read originals returned by its own calls. Image output
+/// authority and JSON read authority are deliberately separate.
+struct InvocationArtifacts<'a> {
+    store: &'a crate::tools::ArtifactStore,
+    images: Mutex<BTreeSet<ArtifactId>>,
+    originals: Mutex<BTreeSet<ArtifactId>>,
+}
+
+impl<'a> InvocationArtifacts<'a> {
+    fn new(store: &'a crate::tools::ArtifactStore) -> Self {
+        Self {
+            store,
+            images: Mutex::default(),
+            originals: Mutex::default(),
+        }
+    }
+
+    async fn read_result(
+        &self,
+        id: String,
+        offset: u64,
+    ) -> Result<Value, rustx_code_mode_protocol::HostError> {
+        let id = ArtifactId::new(id);
+        if !self
+            .originals
+            .lock()
+            .expect("Code Mode result references")
+            .contains(&id)
+        {
+            return Err(diagnostic(
+                "unknown_result",
+                "result was not returned to this invocation",
+            ));
+        }
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = crate::tools::ArtifactStore::open_owned_reader(
+                store.root(),
+                store.conversation_id(),
+                &id,
+            )
+            .map_err(|_| diagnostic("result_unavailable", "cannot open the sealed result"))?;
+            let bytes = reader.read_range(offset, 64 * 1024).map_err(|_| {
+                diagnostic(
+                    "result_unavailable",
+                    "cannot read the requested result range",
+                )
+            })?;
+            // A page may end inside a scalar. Leave its bytes for the next read.
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(text) => text,
+                Err(error)
+                    if error.error_len().is_none()
+                        && error.valid_up_to() > 0
+                        && offset + (bytes.len() as u64) < reader.len =>
+                {
+                    std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid prefix")
+                }
+                Err(_) => {
+                    return Err(diagnostic(
+                        "invalid_result_offset",
+                        "expected a UTF-8 byte boundary",
+                    ));
+                }
+            };
+            let end = offset + text.len() as u64;
+            Ok(json!({"text": text, "next_byte_offset": (end < reader.len).then_some(end)}))
+        })
+        .await
+        .map_err(|_| diagnostic("result_unavailable", "result reader stopped"))?
+    }
+}
+
 async fn handle_request(
     authority: InvocationContext<'_>,
     program: &ProgrammaticInvocationScope<'_>,
     id: RequestId,
     request: Request,
-    images: &Mutex<BTreeSet<ArtifactId>>,
+    artifacts: &InvocationArtifacts<'_>,
     control_failure: &(dyn Fn(&str) + Send + Sync),
 ) -> Response {
     let cancellation = program.cancellation();
     let directory = authority.directory;
     let reply = match request {
+        Request::ReadResult {
+            artifact_id,
+            byte_offset,
+        } => artifacts.read_result(artifact_id, byte_offset).await,
         Request::Sources { cursor } => directory.sources(cursor.as_deref()),
         Request::SearchTools {
             source,
@@ -223,7 +300,7 @@ async fn handle_request(
                 )
                 .await;
             match result {
-                Ok(result) => match project_call_result(result, images) {
+                Ok(result) => match project_call_result(result, artifacts) {
                     Ok(value) => Ok(value),
                     Err(stop) => return Response::Stop(stop),
                 },
@@ -259,22 +336,127 @@ async fn handle_request(
 
 fn project_call_result(
     result: ProgrammaticInvocationResult,
-    images: &Mutex<BTreeSet<ArtifactId>>,
+    artifacts: &InvocationArtifacts<'_>,
 ) -> Result<Value, Stop> {
     if let ToolExecutionStatus::OutcomeUnknown { detail } = result.status {
         return Err(Stop::Unknown(detail));
     }
     if let ProgrammaticResultContent::Complete { content, .. } = &result.output {
-        let mut allowed = images.lock().expect("Code Mode image references");
+        let mut allowed = artifacts.images.lock().expect("Code Mode image references");
         for item in content {
-            if let ToolResultContent::Image(image) = item
-                && allowed.len() < 4096
-            {
+            if let ToolResultContent::Image(image) = item {
                 allowed.insert(image.artifact_id.clone());
             }
         }
     }
+    if let ProgrammaticResultContent::Referenced { original } = &result.output {
+        artifacts
+            .originals
+            .lock()
+            .expect("Code Mode result references")
+            .insert(original.artifact_id.clone());
+    }
     Ok(serde_json::to_value(result).expect("typed invocation result is JSON"))
+}
+
+#[tokio::test]
+async fn result_pages_follow_scalar_boundaries_and_expire_with_the_invocation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::tools::ArtifactStore::new(
+        crate::runtime::identity::ConversationId::generate(),
+        directory.path(),
+    )
+    .unwrap();
+    let artifacts = InvocationArtifacts::new(&store);
+    let expected = format!("\"{}🦀{}\"", "x".repeat(65_534), "y".repeat(90_000));
+    let original = crate::tools::artifacts::result_json(&store, "result.json", |writer| {
+        writer.write_all(expected.as_bytes())
+    })
+    .unwrap();
+    let id = original.artifact_id.to_string();
+    assert!(artifacts.read_result(id.clone(), 0).await.is_err());
+    let result = ProgrammaticInvocationResult {
+        status: ToolExecutionStatus::Success,
+        settlement: rustx_types::tools::deadline::ToolSettlementCertainty::Confirmed,
+        is_error: None,
+        managed_output: None,
+        output: ProgrammaticResultContent::Referenced { original },
+    };
+    let reply =
+        project_call_result(result, &artifacts).unwrap_or_else(|_| panic!("projection failed"));
+    assert_eq!(reply["projection"], "referenced");
+    assert_eq!(reply["original"]["artifact_id"], id);
+    let mut offset = 0;
+    let mut recovered = String::new();
+    loop {
+        let page = artifacts.read_result(id.clone(), offset).await.unwrap();
+        let text = page["text"].as_str().unwrap();
+        assert!(!text.is_empty() && text.len() <= 65_536);
+        recovered.push_str(text);
+        let Some(next) = page["next_byte_offset"].as_u64() else {
+            break;
+        };
+        assert_eq!(next, offset + text.len() as u64);
+        offset = next;
+    }
+    assert_eq!(recovered, expected);
+    assert!(artifacts.read_result(id.clone(), 65_536).await.is_err());
+    assert!(artifacts.read_result(id.clone(), u64::MAX).await.is_err());
+    assert!(
+        InvocationArtifacts::new(&store)
+            .read_result(id, 0)
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn image_authority_covers_every_complete_reply_and_expires_with_the_invocation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::tools::ArtifactStore::new(
+        crate::runtime::identity::ConversationId::generate(),
+        directory.path(),
+    )
+    .unwrap();
+    let artifacts = InvocationArtifacts::new(&store);
+    for batch in 0..17 {
+        let content = (0..256)
+            .map(|index| {
+                ToolResultContent::Image(crate::message::content::ImageReference {
+                    artifact_id: ArtifactId::new(format!("image-{}", batch * 256 + index)),
+                    alt: None,
+                })
+            })
+            .collect();
+        let result = ProgrammaticInvocationResult {
+            status: ToolExecutionStatus::Success,
+            settlement: rustx_types::tools::deadline::ToolSettlementCertainty::Confirmed,
+            is_error: None,
+            managed_output: None,
+            output: ProgrammaticResultContent::Complete {
+                content,
+                structured_content: None,
+            },
+        };
+        assert!(project_call_result(result, &artifacts).is_ok());
+    }
+    let image = || Output::Image {
+        reference: rustx_code_mode_protocol::ImageRef {
+            artifact_id: "image-4096".into(),
+            alt: None,
+        },
+    };
+    let mut projection = Projection {
+        remaining: 128,
+        content: Vec::new(),
+    };
+    projection.append(image(), &artifacts.images).unwrap();
+    assert!(
+        projection
+            .append(image(), &Mutex::new(BTreeSet::new()))
+            .is_err()
+    );
+    assert_eq!(projection.content.len(), 1);
 }
 
 fn reject(error: rustx_code_mode_protocol::HostError) -> Response {

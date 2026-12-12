@@ -1,8 +1,8 @@
 # TUI and App Server configuration
 
-The TUI is a projection/control client of App Server protocol v89. It does not parse
+The TUI is a projection/control client of App Server protocol v90. It does not parse
 TOML, resolve overlays or discover resources. Generated contracts live in
-[`protocol/app-server/v89.ts`](../protocol/app-server/v89.ts).
+[`protocol/app-server/v90.ts`](../protocol/app-server/v90.ts).
 
 Initial MCP preparation is native-owned. Early attachment remains asynchronous
 and the editor stays usable. On the first nonempty submission, the TUI sends
@@ -185,12 +185,34 @@ control submission until authoritative settlement. Success focuses an existing
 Session or opens the empty selector, without automatically creating a Session.
 Lost deletion responses are never replayed; reconnection inspects native state.
 
-`session/summaryInvalidated` is part of the mandatory v89 vocabulary and is
+`session/summaryInvalidated` is part of the mandatory v90 vocabulary and is
 decoded with its mandatory `catalog_changed` scope and routed by Session identity. The TUI
 holds no cached Session summary — `/resume` reads the catalog afresh every time
 it opens — so the notification is accepted and declined: it is never folded into
 the Conversation projection and never treated as invalid protocol input.
 
+
+## Saving committed deliveries
+
+The `/files` selector uses the attached Session's delivery authority, canonical
+locator and original delivery index. Save never treats a server path as a local
+source. Open still uses `delivery/locate` and the owned child's verified leaf identity.
+
+Save uses `delivery/range` to read up to 64 KiB at a time and finishes
+writing each range to an exclusive same-directory staging file before requesting
+the next. The offset, version, total byte length, exact range length and EOF
+must agree, including at an exact chunk boundary. After syncing the staging
+file, Save requests one byte at offset zero to recheck authorization, identity,
+version, length and the first byte. An empty source must still return EOF.
+Cancellation, a changed source or any failed read, write or validation before
+publication triggers staging cleanup. A dispatched link never overwrites an
+entry. Its observed result and any cleanup residue are reported even if the
+selector has closed.
+
+Each request uses the original attachment target, `agent_id: null`, locator and
+delivery index. Cancellation uses `delivery/cancel` for the outstanding request
+and waits for its terminal response. The separate inline `delivery/read` RPC
+retains its 512 KiB budget and is never used by Save.
 
 ## Native child conversation inspection
 
@@ -266,7 +288,7 @@ capacity/deletion blockers, committed Return data and a lossless next-page comma
 Workflow displays use native Tool/Scheduled origins; a Scheduled run has no outer
 canonical ToolCall or Human Attempt.
 
-The existing footer, working line and Session selector consume Native v89 Thread
+The existing footer, working line and Session selector consume Native v90 Thread
 status. Selector rows use their active-node Thread identity; the footer uses the
 exact focused attachment. Runtime waits come from Native activeFlags, with
 connection loss and incomplete repair shown as unavailable. Pure status reads and

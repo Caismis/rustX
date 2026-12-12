@@ -3430,6 +3430,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
             &connection,
             98,
             Method::McpSourceRead {
+                cursor: None,
                 target: SourceTarget::Workspace {
                     directory: workspace.clone(),
                 },
@@ -3475,6 +3476,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
             &connection,
             100,
             Method::McpSourceRead {
+                cursor: None,
                 target: SourceTarget::Workspace {
                     directory: workspace.clone(),
                 },
@@ -3771,6 +3773,7 @@ async fn workspace_catalog_follows_the_live_session_context() {
         initialize(&connection).await;
 
         let mcp_read = |session_id: &SessionId, dir: &Path| Method::McpSourceRead {
+            cursor: None,
             target: SourceTarget::Workspace {
                 directory: dir.to_path_buf(),
             },
@@ -4034,7 +4037,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                             continue;
                         }
                     };
-                    if let ClientRequest::PythonSource(PythonSourceRequest::Capture {
+                    if let ClientRequest::PythonSource(PythonSourceRequest::Inspect {
                         name, key, ..
                     }) = &req
                     {
@@ -4064,7 +4067,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                         }
                         (
                             ClientRequest::PythonSource(
-                                PythonSourceRequest::Capture { key, .. } | PythonSourceRequest::State { key },
+                                PythonSourceRequest::Inspect { key, .. } | PythonSourceRequest::State { key },
                             ),
                             ClientReply::PythonSource(PythonSourceReply::Captured { digest, .. }),
                         ) if affected_capture.as_ref() == Some(key) => {

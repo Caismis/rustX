@@ -137,7 +137,8 @@ pub use crate::runtime::request_history::{RequestHistory, RequestHistoryError};
 pub use snapshot::{
     InFlightAssistantMessage, InFlightBlock, InboundDiagnostics, InboundDrainView, InboundItemView,
     RuntimeClientAgent, RuntimeClientAttempt, RuntimeClientAttemptPhase, RuntimeClientContextView,
-    RuntimeClientJob, RuntimeClientModelName, RuntimeClientSnapshot, RuntimeDurabilityFailure,
+    RuntimeClientJob, RuntimeClientJobPage, RuntimeClientModelName, RuntimeClientSnapshot,
+    RuntimeDurabilityFailure,
 };
 pub use types::{
     AttachmentId, RUNTIME_CLIENT_PROTOCOL_VERSION, RequestId, RuntimeClientCursor,

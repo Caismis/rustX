@@ -94,7 +94,7 @@ fn strict_objects_require_every_property_and_typed_unique_enums() {
 }
 
 #[test]
-fn enum_limits_apply_to_the_whole_schema_and_large_string_enums() {
+fn common_schema_accepts_large_enums_and_descriptions() {
     let mut value = definition();
     let numbers: Vec<_> = (0..500).collect();
     value["properties"] =
@@ -105,21 +105,15 @@ fn enum_limits_apply_to_the_whole_schema_and_large_string_enums() {
         .as_array_mut()
         .unwrap()
         .push(json!(500));
-    let error = ResponseSchema::new("test".into(), value, 128).unwrap_err();
-    assert!(error.message.contains("properties.b.enum"));
-    assert!(error.message.contains("1000"));
+    ResponseSchema::new("test".into(), value, 128).unwrap();
     let mut value = definition();
     let strings: Vec<_> = (0..251)
         .map(|index| format!("{index:03}{}", "s".repeat(57)))
         .collect();
     value["properties"]["label"]["enum"] = json!(strings);
     assert!(serde_json::to_vec(&value).unwrap().len() < RESPONSE_SCHEMA_BYTES_MAX);
-    assert!(
-        ResponseSchema::new("test".into(), value, 128)
-            .unwrap_err()
-            .message
-            .contains("15000")
-    );
+    value["description"] = json!("界".repeat(4097));
+    ResponseSchema::new("test".into(), value, 128).unwrap();
 }
 
 #[test]
@@ -129,7 +123,7 @@ fn oversized_schema_is_rejected_before_semantic_paths_or_enum_comparisons() {
     let error = ResponseSchema::new("test".into(), value, 128).unwrap_err();
     assert_eq!(
         error.message,
-        "response_schema.schema: encoded schema exceeds 16384 bytes"
+        "response_schema.schema: encoded schema exceeds 65536 bytes"
     );
     let key = "sensitive".repeat(RESPONSE_SCHEMA_BYTES_MAX);
     let value = json!({key: false});
@@ -137,7 +131,7 @@ fn oversized_schema_is_rejected_before_semantic_paths_or_enum_comparisons() {
     assert!(error.message.len() < 100);
     assert!(!error.message.contains("sensitive"));
     let mut value = json!(false);
-    for _ in 0..64 {
+    for _ in 0..68 {
         value = json!([value]);
     }
     assert!(
@@ -163,7 +157,12 @@ fn schema_and_output_budgets_apply_before_dispatch_and_on_deserialization() {
             .contains("bytes")
     );
     let mut child = json!({"type":"string"});
-    for _ in 0..RESPONSE_SCHEMA_DEPTH_MAX {
+    for depth in 0..RESPONSE_SCHEMA_DEPTH_MAX {
+        if depth >= RESPONSE_SCHEMA_DEPTH_MAX - 2 {
+            let mut allowed = definition();
+            allowed["properties"]["label"] = child.clone();
+            ResponseSchema::new("test".into(), allowed, 128).unwrap();
+        }
         child = json!({"type":"array","items":child});
     }
     let mut value = definition();

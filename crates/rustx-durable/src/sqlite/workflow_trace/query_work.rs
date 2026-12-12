@@ -26,6 +26,21 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
     ).unwrap();
 }
 
+fn bind_run(connection: &Connection, instance: &WorkflowNodeInstance) {
+    let tx = connection.unchecked_transaction().unwrap();
+    let snapshot =
+        crate::workflow::snapshot::test_run_snapshot(WorkflowId::parse("query_work").unwrap());
+    crate::sqlite::workflow_documents::publish_in_tx(
+        &tx,
+        &instance.block.run.conversation_id,
+        1,
+        &instance.block.run,
+        &snapshot,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+}
+
 fn start_run(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeInstance) {
     append(
         connection,
@@ -158,9 +173,10 @@ fn completed_visit_queries_have_constant_work_and_preserve_exact_cuts() {
     owner.initialize(&[]).unwrap();
     let mut cut = owner.observation_read_cut().unwrap();
     let connection = owner.lock().unwrap();
-    connection.execute_batch("BEGIN").unwrap();
     let mut instance = rustx_types::runtime::workflow::test_instance("query_work", "start");
     instance.block.run.conversation_id = owner.conversation_id().clone();
+    bind_run(&connection, &instance);
+    connection.execute_batch("BEGIN").unwrap();
     let mut sequence = 0;
     start_run(&connection, &mut sequence, &instance);
     let mut visits = Vec::new();
@@ -246,9 +262,10 @@ fn absent_visit_facts_and_run_headers_ignore_unrelated_later_history() {
     owner.initialize(&[]).unwrap();
     let mut cut = owner.observation_read_cut().unwrap();
     let connection = owner.lock().unwrap();
-    connection.execute_batch("BEGIN").unwrap();
     let mut instance = rustx_types::runtime::workflow::test_instance("query_work", "incomplete");
     instance.block.run.conversation_id = owner.conversation_id().clone();
+    bind_run(&connection, &instance);
+    connection.execute_batch("BEGIN").unwrap();
     let identity = serde_json::to_string(&instance).unwrap();
     let run = serde_json::to_string(&instance.block.run).unwrap();
     let mut sequence = 0;
@@ -355,6 +372,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
     let connection = owner.lock().unwrap();
     let mut instance = rustx_types::runtime::workflow::test_instance("query_work", "worker");
     instance.block.run.conversation_id = owner.conversation_id().clone();
+    bind_run(&connection, &instance);
     let target = instance.clone();
     let target_run_json = serde_json::to_string(&target.block.run).unwrap();
     let target_instance_json = serde_json::to_string(&target).unwrap();

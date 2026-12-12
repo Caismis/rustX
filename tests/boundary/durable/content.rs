@@ -1552,9 +1552,7 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     let child_artifacts =
         crate::tools::artifacts::ArtifactStore::new(child_conversation.clone(), child_dir.path())
             .unwrap();
-    let child_artifact = child_artifacts
-        .copy_from(&artifacts, &artifact, &mut (bytes.len() as u64))
-        .unwrap();
+    let child_artifact = child_artifacts.copy_from(&artifacts, &artifact).unwrap();
     let MessageBlock::User(user) = &mut captured.canonical[0] else {
         panic!("native File owner")
     };

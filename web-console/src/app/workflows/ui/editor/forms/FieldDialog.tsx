@@ -9,7 +9,7 @@ import { IconCloseOutline16, IconPlusOutline16 } from '../../../../../presentati
 import { CommandRejected } from '../../../document/commands';
 import { updateField, type ArrayEdit, type FieldAddress } from '../../../document/fields';
 import { setOrder } from '../../../document/geometry';
-import { buildField, FIELD_TYPES, fieldForm, FieldFormError, ITEM_TYPES, MAX_LENGTH_LIMIT, type FieldForm, type FieldType } from '../../../document/inputField';
+import { buildField, FIELD_TYPES, fieldForm, FieldFormError, ITEM_TYPES, type FieldForm, type FieldType } from '../../../document/inputField';
 import { renameSchemaField, schemaObject, schemaTarget, schemaTemplate, type Schema } from '../../../document/schema';
 import type { WorkflowDocument } from '../../../document/model';
 import { WorkflowIcon } from '../../WorkflowIcon';
@@ -105,8 +105,8 @@ export function FieldDialog({ document, address, keys, original, schema, require
         placeholder={tx('workflows:fields.description-placeholder')} onChange={event => change({ description: event.target.value })} />)}
 
       {type === 'string' && <>
-        {field('maxLength', tx('workflows:fields.max-length'), controlId => <TextInput unstyled id={controlId} className={editorCss.input} type="number" min={1} max={MAX_LENGTH_LIMIT} step={1} inputMode="numeric"
-          value={form.maxLength} placeholder={tx('workflows:fields.max-length-placeholder')} {...invalid('maxLength')} onChange={event => change({ maxLength: event.target.value })} />, tx('workflows:fields.max-length-hint', { p0: MAX_LENGTH_LIMIT }))}
+        {field('maxLength', tx('workflows:fields.max-length'), controlId => <TextInput unstyled id={controlId} className={editorCss.input} inputMode="numeric"
+          value={form.maxLength} placeholder={tx('workflows:fields.max-length-placeholder')} {...invalid('maxLength')} onChange={event => change({ maxLength: event.target.value })} />, tx('workflows:fields.max-length-hint'))}
         <fieldset className={inputFieldsCss.options} aria-describedby={problem('options') ? `${id}-options` : undefined}>
           <legend className={editorCss.fieldLabel}>{tx('workflows:fields.options')}</legend>
           {form.options.map((option, index) => <div key={index} className={inputFieldsCss.option}>
@@ -165,10 +165,12 @@ function DefaultValue({ id, form, change, problem }: { id: string; form: FieldFo
         ? <EnumSelect id={control} className={editorCss.input} label={label} value={options.includes(form.defaultText) ? form.defaultText : null} {...described} onChange={defaultText => change({ defaultText })}
           placeholder={tx('workflows:fields.default-choose')}
           options={[...new Set(options)].map(option => ({ value: option, label: option }))} />
-        : <TextInput unstyled id={control} className={clsx(editorCss.input, form.type !== 'string' && editorCss.mono)} value={form.defaultText} {...described}
-          type={form.type === 'string' ? 'text' : 'number'} step={form.type === 'integer' ? 1 : 'any'} inputMode={form.type === 'string' ? undefined : form.type === 'integer' ? 'numeric' : 'decimal'}
-          maxLength={form.type === 'string' && Number(form.maxLength) > 0 ? Number(form.maxLength) : undefined}
-          placeholder={tx(form.type === 'string' ? 'workflows:fields.default-text-placeholder' : 'workflows:fields.default-number-placeholder')} onChange={event => change({ defaultText: event.target.value })} />}
+        : form.type === 'string'
+          ? <Textarea unstyled id={control} className={clsx(editorCss.input, inputFieldsCss.textarea)} rows={2} value={form.defaultText} {...described}
+            placeholder={tx('workflows:fields.default-text-placeholder')} onChange={event => change({ defaultText: event.target.value })} />
+          : <TextInput unstyled id={control} className={clsx(editorCss.input, editorCss.mono)} value={form.defaultText} {...described}
+            type="number" step={form.type === 'integer' ? 1 : 'any'} inputMode={form.type === 'integer' ? 'numeric' : 'decimal'}
+            placeholder={tx('workflows:fields.default-number-placeholder')} onChange={event => change({ defaultText: event.target.value })} />}
     {hint}
   </div>;
 }

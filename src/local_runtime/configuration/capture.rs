@@ -901,7 +901,6 @@ impl UserConfigManager {
         diagnostics.extend(plugin_diagnostics);
         definitions.extend(
             super::super::plugin_management::mcp_definitions(&plugin_catalogs, &plugin_bindings)
-                .into_iter()
                 .filter(|definition| {
                     plugin_mcp_servers
                         .keys()

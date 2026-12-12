@@ -1,7 +1,7 @@
 import {traceRefreshed} from './fixture';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,MethodResult,Request} from '../../protocol/app-server/v89';
+import type {CheckpointPage,CheckpointReadCut,MethodResult,Request} from '../../protocol/app-server/v90';
 import {Server,checkpoint,snapshot} from './fixture';
 import {nativeTraceFixture} from './native-trace-fixture';
 import {traceRecord,requestDetail} from './trace-fixture';
@@ -118,7 +118,7 @@ it('Diff resolves a predecessor outside the loaded window through native immutab
 });
 it('Diff on an inherited composed request uses its own predecessor aliases instead of local record sequences',async()=>{
  const cut={...checkpoint(snapshot()).read_cut,revision:'0',through:'7'};
- const composedId=`trace:${(1n<<48n)+4n}`;
+ const composedId=`trace:${(1n<<64n)+4n}`;
  const composed=traceRecord(4,{id:composedId,position:composedId});
  composed.request!.system_prompt.state='changed';
  composed.request!.tool_catalog='changed';
@@ -253,7 +253,7 @@ it.each(['terminal refresh','owner terminal refresh','explicit reselect'] as con
  const {useSyncExternalStore}=await import('react');
  const server=new Server();servers.push(server);await server.attached('A');
  const cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child'};
- let row:import('../../protocol/app-server/v89').TraceRecord={...record(),state:recovery==='owner terminal refresh'?'completed':'running'};
+ let row:import('../../protocol/app-server/v90').TraceRecord={...record(),state:recovery==='owner terminal refresh'?'completed':'running'};
  server.handlers.set('agent/trace',request =>({refreshed:traceRefreshed(request),type:'trace',page:{read_cut:cut,records:[row],next_cursor:null}}));
  server.held.add('agent/traceDetail');
  const original=nativeTraceFixture(row,requestDetail(4),cut);

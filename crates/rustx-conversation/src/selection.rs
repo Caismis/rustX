@@ -1,6 +1,7 @@
 //! Immutable canonical Surface selection. Bodies share the Ledger's allocations;
 //! derived model input is never admitted here. Aggregate status metadata belongs
 //! to this same selection and is updated only when its canonical append commits.
+use super::bodies::CanonicalRecord;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -12,7 +13,7 @@ use rustx_types::runtime::identity::MessageId;
 /// A persistent ordered selection of immutable canonical bodies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanonicalSelection {
-    records: imbl::Vector<Arc<rustx_types::model::input::ModelInputMessage>>,
+    records: imbl::Vector<CanonicalRecord>,
     positions: imbl::HashMap<MessageId, (usize, usize)>,
     non_status: usize,
     latest_status: [Option<(MessageId, DateTime<Utc>)>; 3],
@@ -29,18 +30,18 @@ impl CanonicalSelection {
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
-    /// Iterate borrowed immutable canonical bodies without hydration or copying.
+    /// Explicit borrowed access may pin spilled bodies for the lifetime of this head.
     /// # Panics
     /// Panics if the private canonical-body invariant is violated.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &MessageBlock> + ExactSizeIterator {
-        self.records
-            .iter()
-            .map(|value| value.as_canonical().expect("canonical selection body"))
+        self.records.iter().map(CanonicalRecord::message)
     }
     /// Explicitly materialize ordered identities at an external read boundary.
     #[must_use]
     pub fn ids(&self) -> Vec<MessageId> {
-        self.iter().map(|m| m.id().clone()).collect()
+        let mut ids: Vec<_> = self.positions.iter().collect();
+        ids.sort_unstable_by_key(|(_, (rank, _))| *rank);
+        ids.into_iter().map(|(id, _)| id.clone()).collect()
     }
     /// Position in this exact canonical selection.
     #[must_use]
@@ -53,11 +54,7 @@ impl CanonicalSelection {
     /// # Panics
     /// Panics if the private canonical-body invariant is violated.
     pub fn get(&self, id: &MessageId) -> Option<&MessageBlock> {
-        self.position(id).map(|p| {
-            self.records[p]
-                .as_canonical()
-                .expect("canonical selection body")
-        })
+        self.position(id).map(|p| self.records[p].message())
     }
     /// Most recent typed status generation for a module.
     #[must_use]
@@ -73,7 +70,14 @@ impl CanonicalSelection {
         self.positions.get(id).map(|p| self.non_status - p.1)
     }
     pub fn append(&mut self, message: Arc<rustx_types::model::input::ModelInputMessage>) {
-        let body = message.as_canonical().expect("canonical selection body");
+        self.index(message.as_canonical().expect("canonical selection body"));
+        self.records.push_back(CanonicalRecord::Live(message));
+    }
+    pub(crate) fn append_record(&mut self, message: CanonicalRecord, body: &MessageBlock) {
+        self.index(body);
+        self.records.push_back(message);
+    }
+    fn index(&mut self, body: &MessageBlock) {
         let id = body.id().clone();
         assert!(
             !self.positions.contains_key(&id),
@@ -89,7 +93,6 @@ impl CanonicalSelection {
         }
         self.positions
             .insert(id, (self.records.len(), self.non_status));
-        self.records.push_back(message);
     }
 }
 
@@ -104,8 +107,9 @@ const fn module_index(module: AgentStatusModuleId) -> usize {
 impl Serialize for CanonicalSelection {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(Some(self.len()))?;
-        for message in self.iter() {
-            seq.serialize_element(message)?;
+        for record in &self.records {
+            let message = record.lease().map_err(serde::ser::Error::custom)?;
+            seq.serialize_element(message.as_canonical().expect("canonical selection body"))?;
         }
         seq.end()
     }

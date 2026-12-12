@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { ConversationTotals } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { agentMetrics } from './agent-statistics-fixture';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v89';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v90';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); });

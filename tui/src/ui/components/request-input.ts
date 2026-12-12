@@ -1,8 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { matchesKey, SelectList, type Focusable } from '@earendil-works/pi-tui';
-import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity.ts';
-import { requestInputMessage } from '../../../../protocol/app-server/request-input.ts';
-import type { CheckpointPageItem, TraceRequestMessage } from '../../../../protocol/app-server/v89.ts';
+import { requestInputMessage, retainedAfterSummary } from '../../../../protocol/app-server/request-input.ts';
+import type { CheckpointPageItem, TraceRequestMessage } from '../../../../protocol/app-server/v90.ts';
 import type { FrozenInputReader, InputSelection } from '../../app-server/request-input.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
 import { compactDiagnostic } from '../../diagnostic-text.ts';
@@ -62,6 +61,14 @@ export class RequestInputView implements PopupContent, Focusable {
     this.#close = close;
   }
 
+  openBoundary(traceId: string, choice?: InputSelection) {
+    if (!choice || choice.record.id !== traceId || !choice.cut) {
+      this.#text('Request input', 'Request source unavailable.');
+      return;
+    }
+    this.#open(choice);
+  }
+
   start(history = false) {
     this.#load(async current => {
       const page = await this.#requests(current);
@@ -111,9 +118,8 @@ export class RequestInputView implements PopupContent, Focusable {
     if (matchesKey(data, 'left') || matchesKey(data, 'backspace')) {
       const previous = this.#stack.pop();
       if (previous) { this.#revision++; this.#show(previous); }
-    } else if (data.toLowerCase() === 'h' && this.#choicePage) {
-      if (this.#screen.title === 'Choose request') return;
-      this.#revision++; this.#push(); this.#history(this.#choicePage);
+    } else if (data.toLowerCase() === 'h' && this.#selected) {
+      if (this.#screen.title !== 'Choose request') this.#choose();
     } else if ('rows' in this.#screen) this.#list?.handleInput(data);
     else if (data.toLowerCase() === 'n') this.#screen.more?.();
     else this.#screen.body.handleInput(data);
@@ -143,6 +149,12 @@ export class RequestInputView implements PopupContent, Focusable {
       ]);
     });
   }
+  #choose() {
+    this.#revision++;
+    this.#push();
+    if (this.#choicePage) this.#history(this.#choicePage);
+    else this.start(true);
+  }
   #history(page: ChoicePage) {
     if (page.choices.length) this.#choicePage = page;
     const rows = page.choices.map(choice => ({
@@ -162,7 +174,7 @@ export class RequestInputView implements PopupContent, Focusable {
     this.#reader = undefined;
     this.#messages(choice, 0);
   }
-  #messages(choice: InputSelection, offset: number) {
+  #messages(choice: InputSelection, offset: number, retainedCount = 0) {
     this.#load(async current => {
       const reader = this.#session.frozenInput(choice);
       this.#reader = reader;
@@ -170,6 +182,7 @@ export class RequestInputView implements PopupContent, Focusable {
       if (!current()) return;
       const rows: Action[] = [this.#fields('System', 'effective_system_prompt'), this.#fields('Tools', 'tools')];
       const relation = choice.request.input_relation;
+      let count = retainedCount;
       let history: Message[] = [];
       const flush = () => {
         const group = history;
@@ -192,20 +205,22 @@ export class RequestInputView implements PopupContent, Focusable {
           } });
           continue;
         }
+        if (ordinal === 0) count = retainedAfterSummary(choice.request, message, Number(page.total));
         const entry = { message, ordinal };
-        const original = message.provenance.type === 'original' && message.provenance.locator;
-        if (!message.compaction_summary && (relation.action === 'reuse' || relation.action === 'append' && ordinal < relation.start_ordinal || original && choice.retained.has(canonicalLocatorKey(original)))) history.push(entry);
+        const retained = choice.request.compaction_adoption ? ordinal > 0 && ordinal <= count
+          : relation.action === 'reuse' || relation.action === 'append' && ordinal < relation.start_ordinal;
+        if (!message.compaction_summary && retained) history.push(entry);
         else { flush(); rows.push(this.#messageRow(entry)); }
       }
       flush();
-      if (page.next_offset != null) rows.push({ label: 'More input', open: () => { this.#push(); this.#messages(choice, Number(page.next_offset)); } });
-      rows.push(this.#fields('Request details', 'input_header'), { label: 'Choose request', open: () => { this.#push(); this.#history(this.#choicePage!); } });
+      if (page.next_offset != null) rows.push({ label: 'More input', open: () => { this.#push(); this.#messages(choice, Number(page.next_offset), count); } });
+      rows.push(this.#fields('Request details', 'input_header'), { label: 'Choose request', open: () => this.#choose() });
       this.#menu(`Request input · ${choice.title}`, rows);
     }, () => this.#reader ? [this.#fields('System', 'effective_system_prompt'), this.#fields('Tools', 'tools'), this.#fields('Request details', 'input_header')] : []);
   }
   #messageRow({ message, ordinal }: Message): Action {
     const label = message.compaction_summary ? 'Context · After compaction' : message.role[0]!.toUpperCase() + message.role.slice(1);
-    const preview = shortBody(message);
+    const preview = message.compaction_summary ? 'Enter to expand' : shortBody(message);
     return { label: [label, preview, message.input_unavailable && 'Partially available'].filter(Boolean).join(' · '), open: () => {
       this.#push(); this.#blocks(message, ordinal, label, 0);
     } };

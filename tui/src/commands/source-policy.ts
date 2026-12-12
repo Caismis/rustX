@@ -1,4 +1,4 @@
-import type { SourceMutation, SourcePolicyDocument, SourceSettings, SourceTarget } from '../../../protocol/app-server/v89.ts';
+import type { SourceMutation, SourcePolicyDocument, SourceSettings, SourceTarget } from '../../../protocol/app-server/v90.ts';
 import { inspect, transient, type CommandOutcome } from './outcome.ts';
 
 export const sourcePolicyUsage =

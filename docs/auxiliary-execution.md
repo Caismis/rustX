@@ -143,9 +143,9 @@ no Store allocation. Unresolved exact intent moves to the native failed-durabili
 owner only after physical exit; historical uncertainty does not pin global
 capacity indefinitely. Live/unproven cleanup retains its old allocation.
 
-Compaction admits a finite plan of at most 256 normal Summary starts before any
-start. Twelve exceptional recovery actions are shared across re-entry, retries,
-format fallback, carryover degradation and replanning; at most three input
+Compaction derives a finite plan from the captured rendering before dispatch.
+Each normal fragment advances at least one byte or one empty occurrence. Seven exceptional recovery actions are shared across re-entry, retries,
+format fallback, carryover degradation and replanning. At most two input
 reductions are permitted. For blocking/manual work, the original absolute deadline is five minutes plus
 30 seconds per planned start after the first, capped at two hours. Automatic
 blocking Compactions in one logical Agent step share this authority; a manual Compaction
@@ -269,15 +269,16 @@ Runtime executor, capacity classes, start grants, deadlines, write confirmations
 and physical joins as Title and Summary. There is no public model-execution RPC
 or separate runner. Text preparation changes no provider-visible fields.
 
-The response schema is immutable and bounded: 16,384 encoded schema bytes,
-schema depth at most eight edges below the root, a 1–64 character ASCII schema
+The immutable response schema allows 65,536 encoded bytes,
+at most 32 edges below the root, a 1–64 character ASCII schema
 name (letters, digits, underscore or hyphen), and 1–1,048,576 output UTF-8 bytes.
 The invocation's existing token and generation safeguards also apply. The root
 is an object. Every object declares `properties`, all property names exactly
 once in `required`, and `additionalProperties: false`. Arrays declare one
 `items` schema. Explicit scalar types and unique, type-matching scalar `enum`
-values are supported, with at most 1,000 enum values across the whole schema.
-String enums with more than 250 values are limited to 15,000 total UTF-8 bytes.
+values are supported. Native requests to `api.openai.com` also allow up to
+10 nesting levels, 5,000 properties and 1,000 enum values across the schema.
+There, string enums with more than 250 values allow 15,000 Unicode characters.
 `title` and `description` are string annotations. This
 reuses Workflow's closed type/object/array vocabulary while narrowing it to
 the common strict output contract. `const`, unions, references, numeric/length

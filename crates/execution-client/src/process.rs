@@ -1,6 +1,7 @@
 //! Client-owned managed process operations.
 //!
-//! One binding owns a finite record map keyed by `OperationId`: a record
+//! One binding owns a bounded live map and a disk replay index keyed by
+//! `OperationId`. A live record
 //! is `Full` (complete spec, descended cwd descriptor, ordered output
 //! journal, worker wiring) or `Minimal` (fingerprint, settled snapshot and
 //! independently retained results after `ReleaseOutput`). `Full` records — including
@@ -16,6 +17,8 @@
 //! grant, so `CancelledBeforeStart` vs `CancellationRequested` is atomic
 //! and containment is only ever claimed after real settlement.
 
+pub(crate) mod identity;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -27,9 +30,9 @@ use base64::Engine as _;
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::process::{
     BashCaptureResult, InputOutcome, MAX_OPERATIONS_PER_SESSION, MAX_PROCESS_DATA_BYTES,
-    MAX_PROCESS_IDENTITIES_PER_GENERATION, MAX_PROCESS_OUTPUT_BYTES, OperationId, OperationState,
-    ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin,
-    ProcessStream, PtySpec, SettledDisposition, SettledSnapshot, SpecFingerprint, SpecRefusal,
+    MAX_PROCESS_OUTPUT_BYTES, OperationId, OperationState, ProcessOperationKey, ProcessProgram,
+    ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin, ProcessStream, PtySpec,
+    SettledDisposition, SettledSnapshot, SpecFingerprint, SpecRefusal,
 };
 use rustx_execution_protocol::{Admission, DecimalU64, ProcessCancelDisposition};
 use rustx_process_supervisor::invocation::ProgramInvocation;
@@ -170,6 +173,7 @@ impl InputKind {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RetainedInput {
     fingerprint: [u8; 32],
     outcome: InputOutcome,
@@ -183,6 +187,38 @@ struct InputEvent {
     sequence: u64,
 }
 
+/// Appended only under the registration lock. The last page is committed
+/// only if it completes the exact registered content. No filesystem name
+/// or mutable input channel can replace it between verification and START.
+#[derive(Default)]
+struct StagedStdin {
+    bytes: Vec<u8>,
+    hash: Sha256,
+}
+
+impl StagedStdin {
+    fn append(&mut self, offset: u32, bytes: &[u8], length: u32, sha256: [u8; 32]) -> Option<u32> {
+        let end = offset.checked_add(u32::try_from(bytes.len()).ok()?)?;
+        if end > length || bytes.is_empty() || bytes.len() > MAX_PROCESS_DATA_BYTES {
+            return None;
+        }
+        if offset as usize != self.bytes.len() {
+            return (self.bytes.get(offset as usize..end as usize) == Some(bytes)).then_some(end);
+        }
+        let mut hash = self.hash.clone();
+        hash.update(bytes);
+        if end == length && <[u8; 32]>::from(hash.clone().finalize()) != sha256 {
+            return None;
+        }
+        if offset == 0 {
+            self.bytes.try_reserve_exact(length as usize).ok()?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        self.hash = hash;
+        Some(end)
+    }
+}
+
 /// A record while the operation owns physical resources.
 struct Operation {
     key: ProcessOperationKey,
@@ -194,6 +230,7 @@ struct Operation {
     state: OperationState,
     journal: Journal,
     input_sequence: u64,
+    staged_stdin: StagedStdin,
     input: Option<tokio::sync::mpsc::Sender<InputEvent>>,
     /// The receiver half created at registration — `Start` takes it into
     /// the worker so ordered input admitted while `Registered`/`Starting`
@@ -218,15 +255,28 @@ struct Operation {
 /// tombstone a control-lane cancel plants for an owned key whose
 /// `Register` has not landed yet: a later `Register` attaches the
 /// `Cancelled` snapshot and can never spawn.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Minimal {
     fingerprint: Option<SpecFingerprint>,
     snapshot: SettledSnapshot,
+    #[serde(skip)]
     bash_file: Option<(String, Arc<CaptureFile>)>,
     never_started: bool,
     receipts: BTreeMap<u64, RetainedInput>,
 }
 
 impl Minimal {
+    fn cancel_disposition(&self) -> ProcessCancelDisposition {
+        if self.snapshot.physical_settlement_proven
+            && self.never_started
+            && self.snapshot.disposition == SettledDisposition::Cancelled
+        {
+            ProcessCancelDisposition::CancelledBeforeStart
+        } else {
+            settled_cancel_disposition(self.snapshot)
+        }
+    }
+
     fn cancelled_before_start(fingerprint: Option<SpecFingerprint>) -> Self {
         Self {
             fingerprint,
@@ -254,14 +304,14 @@ struct PreparingBash {
 }
 
 enum RegistrationReply {
-    Ready(ProcessReply),
+    Ready(Box<ProcessReply>),
     Preparing(Arc<OnceLock<ProcessReply>>),
 }
 
 impl RegistrationReply {
     fn wait(self) -> ProcessReply {
         match self {
-            Self::Ready(reply) => reply,
+            Self::Ready(reply) => *reply,
             Self::Preparing(reply) => reply.wait().clone(),
         }
     }
@@ -300,6 +350,8 @@ struct Inner {
     #[cfg(test)]
     fail_pty_read: bool,
     records: BTreeMap<OperationId, Record>,
+    // Pending entries are fences. Only completed receipts may be evicted.
+    cancellations: BTreeMap<OperationId, ProcessCancelDisposition>,
 }
 
 impl Inner {
@@ -333,27 +385,9 @@ impl Inner {
             Some(Record::Full(_) | Record::PreparingBash(_)) => {
                 ProcessReply::Conflict { key: key.clone() }
             }
-            None => {
-                let reason = if self.records.len() >= MAX_PROCESS_IDENTITIES_PER_GENERATION {
-                    SpecRefusal::TombstonesSaturated
-                } else if self
-                    .records
-                    .values()
-                    .filter(|r| !matches!(r, Record::Minimal(_)))
-                    .count()
-                    >= MAX_OPERATIONS_PER_SESSION
-                {
-                    SpecRefusal::CapacityExhausted
-                } else {
-                    return None;
-                };
-                ProcessReply::Refused {
-                    key: key.clone(),
-                    reason,
-                }
-            }
+            None => return None,
         };
-        Some(RegistrationReply::Ready(reply))
+        Some(RegistrationReply::Ready(Box::new(reply)))
     }
 }
 
@@ -361,6 +395,7 @@ impl Inner {
 /// the Client-owned physical runtime.
 pub(crate) struct Operations {
     inner: Arc<Mutex<Inner>>,
+    index: Arc<identity::Index>,
     admission: Admission,
     root: PackageDirectory,
     workspace: PathBuf,
@@ -438,7 +473,9 @@ impl Operations {
                 #[cfg(test)]
                 fail_pty_read: false,
                 records: BTreeMap::new(),
+                cancellations: BTreeMap::new(),
             })),
+            index: Arc::new(identity::Index::new()?),
             root,
             workspace: admission.workspace.clone(),
             admission,
@@ -460,6 +497,10 @@ impl Operations {
             #[cfg(test)]
             capture_holds: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub(crate) fn identities(&self) -> identity::Access<'_> {
+        self.index.lock()
     }
 
     /// The bound identity gate: a key naming any foreign
@@ -601,24 +642,71 @@ impl Operations {
                     }
                 }
             }
-            Some(Record::Minimal(retired)) => settled_cancel_disposition(retired.snapshot),
-            None => {
-                // The cancel outraced the `Register` on the data lane:
-                // plant the bounded tombstone so the operation can never
-                // spawn — a late `Register` attaches the `Cancelled`
-                // snapshot instead of starting an operation the caller
-                // already withdrew.
-                if inner.records.len() >= MAX_PROCESS_IDENTITIES_PER_GENERATION {
-                    return ProcessCancelDisposition::Unknown;
-                }
-                inner.records.insert(
-                    key.operation,
-                    Record::Minimal(Minimal::cancelled_before_start(None)),
-                );
-                ProcessCancelDisposition::CancelledBeforeStart
-            }
+            Some(Record::Minimal(retired)) => retired.cancel_disposition(),
+            None => self.cancel_cold(inner, key.operation),
             _ => ProcessCancelDisposition::Unknown,
         }
+    }
+
+    // Fence the UUID before handing off the lookup. The lane polls for a
+    // definitive receipt and remains available to signal other live workers.
+    fn cancel_cold(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        id: OperationId,
+    ) -> ProcessCancelDisposition {
+        if let Some(disposition) = inner.cancellations.get(&id).copied() {
+            if disposition != ProcessCancelDisposition::Pending {
+                inner.cancellations.remove(&id);
+            }
+            return disposition;
+        }
+        if inner.cancellations.len() >= rustx_execution_protocol::transport::MAX_CONTROL_COMMANDS {
+            let completed = inner.cancellations.iter().find_map(|(id, result)| {
+                (*result != ProcessCancelDisposition::Pending).then_some(*id)
+            });
+            let Some(completed) = completed else {
+                // The lane lost all its receipts with I/O still pending.
+                // Never let an untracked cancellation race a fresh START.
+                self.index.fence();
+                return ProcessCancelDisposition::Unknown;
+            };
+            inner.cancellations.remove(&completed);
+        }
+        inner
+            .cancellations
+            .insert(id, ProcessCancelDisposition::Pending);
+        drop(inner);
+        let Some(worker) = self.admit_auxiliary() else {
+            return ProcessCancelDisposition::Unknown;
+        };
+        let runtime = self.runtime.lock().expect("Client runtime");
+        let Some(runtime) = runtime.as_ref() else {
+            return ProcessCancelDisposition::Unknown;
+        };
+        let index = self.index.clone();
+        let registry = self.inner.clone();
+        runtime.spawn_blocking(move || {
+            let _worker = worker;
+            let access = index.lock();
+            let disposition = match access.process(id) {
+                Ok(Some(record)) => record.cancel_disposition(),
+                Ok(None)
+                    if access
+                        .retire_process(id, &Minimal::cancelled_before_start(None))
+                        .is_ok() =>
+                {
+                    ProcessCancelDisposition::CancelledBeforeStart
+                }
+                _ => ProcessCancelDisposition::Unknown,
+            };
+            registry
+                .lock()
+                .expect("operation registry")
+                .cancellations
+                .insert(id, disposition);
+        });
+        ProcessCancelDisposition::Pending
     }
 
     fn inspect_hook_command(
@@ -692,6 +780,11 @@ impl Operations {
                 cursor,
                 max_bytes,
             } => self.output_page(key, cursor, max_bytes),
+            ProcessRequest::StageStdin {
+                key,
+                offset,
+                delta_base64,
+            } => self.stage_stdin(key, offset, &delta_base64),
             ProcessRequest::WriteStdin {
                 key,
                 sequence,
@@ -714,6 +807,29 @@ impl Operations {
                 final_sequence,
             } => self.release(key, final_sequence),
         }
+    }
+
+    fn replay_registration(
+        index: &identity::Access<'_>,
+        key: &ProcessOperationKey,
+        fingerprint: SpecFingerprint,
+    ) -> Result<Option<ProcessReply>, ()> {
+        let Some(mut retired) = index.process(key.operation)? else {
+            return Ok(None);
+        };
+        // The first registration after a cold cancellation binds the spec.
+        if retired.fingerprint.is_none() {
+            retired.fingerprint = Some(fingerprint);
+            index.retire_process(key.operation, &retired)?;
+        }
+        Ok(Some(if retired.fingerprint == Some(fingerprint) {
+            ProcessReply::State {
+                key: key.clone(),
+                state: OperationState::Settled(retired.snapshot),
+            }
+        } else {
+            ProcessReply::Conflict { key: key.clone() }
+        }))
     }
 
     fn register(
@@ -749,32 +865,96 @@ impl Operations {
         if let Some(reply) = reply {
             return reply.wait();
         }
-        // Only a new identity checks cwd. The filesystem lookup does not
-        // hold the registry lock needed by control cancellation.
-        let cwd = self.root.descend(&spec.cwd);
-        let mut inner = self.inner.lock().expect("operation registry");
-        if self.revoke.is_cancelled() {
-            return ProcessReply::Unknown { key };
+        let unavailable = || ProcessReply::Refused {
+            key: key.clone(),
+            reason: SpecRefusal::IdentityStorageUnavailable,
+        };
+        // An old identity never needs to resolve its original cwd again.
+        match Self::replay_registration(&self.identities(), &key, fingerprint) {
+            Ok(Some(reply)) => return reply,
+            Err(()) => return unavailable(),
+            Ok(None) => {}
         }
+        // Resolve cwd without either lock, then recheck under the index lock
+        // before reserving and publishing against cancellation and retirement.
+        let cwd = self.root.descend(&spec.cwd);
+        let index = self.identities();
+        if self.flush_cancelled(&index).is_err() {
+            return unavailable();
+        }
+        match Self::replay_registration(&index, &key, fingerprint) {
+            Ok(Some(reply)) => return reply,
+            Err(()) => return unavailable(),
+            Ok(None) => {}
+        }
+        let mut inner = self.inner.lock().expect("operation registry");
         if let Some(reply) = inner.registration_reply(&key, fingerprint) {
             drop(inner);
+            drop(index);
             return reply.wait();
         }
-        // A concurrent registration or cancel could have won during the
-        // lookup. Only a still-unclaimed key reaches this allocation.
+        if self.index.failed() {
+            return unavailable();
+        }
+        let occupied = inner
+            .records
+            .values()
+            .filter(|record| match record {
+                Record::Minimal(retired) => !retired.snapshot.physical_settlement_proven,
+                Record::Full(_) | Record::PreparingBash(_) => true,
+            })
+            .count();
+        if occupied >= MAX_OPERATIONS_PER_SESSION {
+            return ProcessReply::Refused {
+                key,
+                reason: SpecRefusal::CapacityExhausted,
+            };
+        }
+        drop(inner);
         let Ok(cwd) = cwd else {
             return ProcessReply::Refused {
                 key,
                 reason: SpecRefusal::InvalidCwd,
             };
         };
-        let prepare_capture = matches!(
-            &spec.program,
-            ProcessProgram::Shell {
-                live_output: true,
-                ..
+        if index.reserve_process(key.operation).is_err() {
+            return unavailable();
+        }
+        let inner = self.inner.lock().expect("operation registry");
+        if self.revoke.is_cancelled() || self.index.failed() {
+            return ProcessReply::Unknown { key };
+        }
+        if inner.cancellations.get(&key.operation) == Some(&ProcessCancelDisposition::Pending) {
+            drop(inner);
+            let retired = Minimal::cancelled_before_start(Some(fingerprint));
+            if index.retire_process(key.operation, &retired).is_err() {
+                return unavailable();
             }
-        );
+            return ProcessReply::State {
+                key,
+                state: OperationState::Settled(retired.snapshot),
+            };
+        }
+        drop(index);
+        self.publish_registration(inner, key, spec, fingerprint, cwd)
+    }
+
+    fn publish_registration(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        key: ProcessOperationKey,
+        spec: ProcessSpec,
+        fingerprint: SpecFingerprint,
+        cwd: PackageDirectory,
+    ) -> ProcessReply {
+        let prepare_capture = spec.captures_bash_stdout()
+            || matches!(
+                &spec.program,
+                ProcessProgram::Shell {
+                    live_output: true,
+                    ..
+                }
+            );
         let input = (spec.stdin == ProcessStdin::Streamed || spec.pty.is_some())
             .then(|| tokio::sync::mpsc::channel::<InputEvent>(INPUT_QUEUE_DEPTH));
         let (input_tx, input_rx) = match input {
@@ -789,6 +969,7 @@ impl Operations {
             state: OperationState::Registered,
             journal: Journal::default(),
             input_sequence: 1,
+            staged_stdin: StagedStdin::default(),
             input: input_tx,
             input_rx,
             receipts: BTreeMap::new(),
@@ -824,9 +1005,40 @@ impl Operations {
         result
     }
 
+    // Control cancellation demotes an unstarted operation immediately. Drain
+    // that bounded set on the next data admission. A file remains hot until
+    // its independent capture owner confirms discard.
+    fn flush_cancelled(&self, index: &identity::Access<'_>) -> Result<(), ()> {
+        let pending: Vec<_> = self
+            .inner
+            .lock()
+            .expect("operation registry")
+            .records
+            .iter()
+            .filter_map(|(id, record)| {
+                let Record::Minimal(record) = record else {
+                    return None;
+                };
+                (record.bash_file.is_none() && record.snapshot.physical_settlement_proven)
+                    .then(|| (*id, record.clone()))
+            })
+            .collect();
+        for (id, record) in pending {
+            index.retire_process(id, &record)?;
+            self.inner
+                .lock()
+                .expect("operation registry")
+                .records
+                .remove(&id);
+        }
+        Ok(())
+    }
+
     fn prepare_bash_capture(&self, mut operation: Box<Operation>) -> ProcessReply {
         let key = operation.key.clone();
-        let allocated = self.captures.create(key.operation);
+        let allocated = self
+            .captures
+            .allocate(key.operation, operation.spec.captures_bash_stdout());
         let mut inner = self.inner.lock().expect("operation registry");
         let Some(Record::PreparingBash(pending)) = inner.records.get(&key.operation) else {
             unreachable!("capture allocation owns its registration slot");
@@ -885,6 +1097,10 @@ impl Operations {
                     state: OperationState::Settled(minimal.snapshot),
                 };
             }
+            None => {
+                drop(inner);
+                return self.query(key);
+            }
             _ => return ProcessReply::Unknown { key },
         };
         match operation.state {
@@ -895,6 +1111,9 @@ impl Operations {
                     state,
                 };
             }
+        }
+        if self.index.failed() {
+            return ProcessReply::Unknown { key };
         }
         // A cancel that already owns the signal settles the record — the
         // tombstone is written once, never resurrected by a later Start.
@@ -919,11 +1138,13 @@ impl Operations {
                 state: operation.state,
             };
         };
-        // Verify the retained cwd descriptor right before the spawn is
-        // admitted; the trusted workspace path it names is what the
-        // supervisor chdir's into, and its dev/ino is the business-spawn
-        // identity check.
-        if operation.cwd.verify().is_err() {
+        // The append gate commits the last byte only after digest verification.
+        // Consume that immutable buffer under the START lock, alongside the
+        // retained cwd descriptor's final identity check.
+        let staged = std::mem::take(&mut operation.staged_stdin).bytes;
+        if matches!(operation.spec.stdin, ProcessStdin::Immutable { length, .. } if staged.len() != length as usize)
+            || operation.cwd.verify().is_err()
+        {
             operation.state = OperationState::Settled(SettledSnapshot {
                 disposition: SettledDisposition::Failed,
                 physical_settlement_proven: true,
@@ -996,6 +1217,7 @@ impl Operations {
             signal,
             revoke,
             input_rx,
+            staged,
             control,
             active,
             captures,
@@ -1047,6 +1269,19 @@ impl Operations {
                 key,
                 state: OperationState::Settled(m.snapshot),
             },
+            None => {
+                drop(inner);
+                let Some(_worker) = self.admit_auxiliary() else {
+                    return ProcessReply::Unknown { key };
+                };
+                match self.identities().process(key.operation) {
+                    Ok(Some(record)) => ProcessReply::State {
+                        key,
+                        state: OperationState::Settled(record.snapshot),
+                    },
+                    _ => ProcessReply::Unknown { key },
+                }
+            }
             _ => ProcessReply::Unknown { key },
         }
     }
@@ -1078,6 +1313,37 @@ impl Operations {
                     final_sequence: snapshot.final_sequence,
                 },
                 _ => ProcessReply::OutputPending { key },
+            };
+        }
+        if op.spec.captures_bash_stdout() {
+            // Only a successful, physically settled capture exposes pages. No
+            // blocking file I/O under the process registry / cancellation lock.
+            let OperationState::Settled(snapshot) = op.state else {
+                return ProcessReply::OutputPending { key };
+            };
+            let Some(_active) = self.admit_auxiliary() else {
+                return ProcessReply::Unknown { key };
+            };
+            let Some(file) = op.bash_file.clone() else {
+                return ProcessReply::Unknown { key };
+            };
+            drop(inner);
+            let limit = usize::try_from(max_bytes)
+                .unwrap_or(usize::MAX)
+                .min(MAX_PROCESS_DATA_BYTES);
+            let end = snapshot.final_sequence.get();
+            let Ok(bytes) = file.stdout_page(end, cursor, limit) else {
+                return ProcessReply::Conflict { key };
+            };
+            let next = cursor + bytes.len() as u64;
+            return ProcessReply::Output {
+                key,
+                sequence: next.into(),
+                stream: ProcessStream::Stdout,
+                offset: cursor.into(),
+                delta_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                capped: false,
+                last: next == end,
             };
         }
         let Some(segment) = op.journal.segments.iter().find(|s| s.end > cursor) else {
@@ -1123,7 +1389,20 @@ impl Operations {
         let fingerprint = kind.fingerprint();
         let mut inner = self.inner.lock().expect("operation registry");
         let Some(record) = inner.records.get_mut(&key.operation) else {
-            return ProcessReply::Unknown { key };
+            drop(inner);
+            let Some(_worker) = self.admit_auxiliary() else {
+                return ProcessReply::Unknown { key };
+            };
+            let Ok(Some(retired)) = self.identities().process(key.operation) else {
+                return ProcessReply::Unknown { key };
+            };
+            return match retired.receipts.get(&sequence.get()) {
+                Some(receipt) if receipt.fingerprint == fingerprint => {
+                    ProcessReply::InputAccepted { key, sequence }
+                }
+                Some(_) => ProcessReply::Conflict { key },
+                None => ProcessReply::Unknown { key },
+            };
         };
         let receipts = match record {
             Record::Full(op) if op.key == key => &op.receipts,
@@ -1184,10 +1463,33 @@ impl Operations {
         if !self.own_key(&key) {
             return ProcessReply::Unknown { key };
         }
+        let Some(_worker) = self.admit_auxiliary() else {
+            return ProcessReply::Unknown { key };
+        };
+        let index = self.identities();
         let mut inner = self.inner.lock().expect("operation registry");
         let receipts = match inner.records.get_mut(&key.operation) {
             Some(Record::Full(op)) if op.key == key => &mut op.receipts,
             Some(Record::Minimal(op)) => &mut op.receipts,
+            None => {
+                drop(inner);
+                let Ok(Some(mut retired)) = index.process(key.operation) else {
+                    return ProcessReply::Unknown { key };
+                };
+                let status = if let Some(receipt) = retired.receipts.remove(&sequence.get()) {
+                    if index.retire_process(key.operation, &retired).is_err() {
+                        return ProcessReply::Unknown { key };
+                    }
+                    receipt.outcome
+                } else {
+                    InputOutcome::Unknown
+                };
+                return ProcessReply::InputReceipt {
+                    key,
+                    sequence,
+                    status,
+                };
+            }
             _ => return ProcessReply::Unknown { key },
         };
         let status = receipts
@@ -1200,6 +1502,32 @@ impl Operations {
             key,
             sequence,
             status,
+        }
+    }
+
+    fn stage_stdin(&self, key: ProcessOperationKey, offset: u32, encoded: &str) -> ProcessReply {
+        if !self.own_key(&key) {
+            return ProcessReply::Unknown { key };
+        }
+        if encoded.len() > MAX_PROCESS_DATA_BYTES.div_ceil(3) * 4 {
+            return ProcessReply::Conflict { key };
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+            return ProcessReply::Conflict { key };
+        };
+        let mut inner = self.inner.lock().expect("operation registry");
+        let Some(Record::Full(op)) = inner.records.get_mut(&key.operation) else {
+            return ProcessReply::Unknown { key };
+        };
+        if op.key == key
+            && op.state == OperationState::Registered
+            && !self.revoke.is_cancelled()
+            && let ProcessStdin::Immutable { length, sha256 } = op.spec.stdin
+            && let Some(next_offset) = op.staged_stdin.append(offset, &bytes, length, sha256)
+        {
+            ProcessReply::StdinStaged { key, next_offset }
+        } else {
+            ProcessReply::Conflict { key }
         }
     }
 
@@ -1251,6 +1579,10 @@ impl Operations {
         if !self.own_key(&key) {
             return ProcessReply::Unknown { key };
         }
+        let Some(_worker) = self.admit_auxiliary() else {
+            return ProcessReply::Unknown { key };
+        };
+        let index = self.identities();
         let mut inner = self.inner.lock().expect("operation registry");
         if let Some(Record::Minimal(minimal)) = inner.records.get(&key.operation) {
             return if final_sequence == minimal.snapshot.final_sequence {
@@ -1260,7 +1592,14 @@ impl Operations {
             };
         }
         let Some(Record::Full(op)) = inner.records.get_mut(&key.operation) else {
-            return ProcessReply::Unknown { key };
+            drop(inner);
+            return match index.process(key.operation) {
+                Ok(Some(record)) if record.snapshot.final_sequence == final_sequence => {
+                    ProcessReply::OutputReleased { key }
+                }
+                Ok(Some(_)) => ProcessReply::Conflict { key },
+                _ => ProcessReply::Unknown { key },
+            };
         };
         if op.key != key {
             return ProcessReply::Unknown { key };
@@ -1280,17 +1619,29 @@ impl Operations {
             .witness
             .as_ref()
             .is_none_or(|witness| !witness.start_crossed());
-        let receipts = std::mem::take(&mut op.receipts);
-        inner.records.insert(
-            key.operation,
-            Record::Minimal(Minimal {
-                fingerprint: Some(fingerprint),
-                snapshot,
-                bash_file,
-                never_started,
-                receipts,
-            }),
-        );
+        let retired = Minimal {
+            fingerprint: Some(fingerprint),
+            snapshot,
+            bash_file,
+            never_started,
+            receipts: op.receipts.clone(),
+        };
+        // An unconfirmed worker may shed journal bytes but still owns its slot.
+        // For a proven exit, persist the replay facts before releasing anything.
+        if snapshot.physical_settlement_proven {
+            drop(inner);
+            if index.retire_process(key.operation, &retired).is_err() {
+                return ProcessReply::Unknown { key };
+            }
+            inner = self.inner.lock().expect("operation registry");
+        }
+        if retired.bash_file.is_some() || !snapshot.physical_settlement_proven {
+            inner
+                .records
+                .insert(key.operation, Record::Minimal(retired));
+        } else {
+            inner.records.remove(&key.operation);
+        }
         ProcessReply::OutputReleased { key }
     }
 
@@ -1311,7 +1662,15 @@ impl Operations {
                     minimal.bash_file.as_ref().map(|(_, file)| file.clone())
                 }
                 Some(Record::Full(_)) => return ProcessReply::Conflict { key },
-                Some(Record::PreparingBash(_)) | None => return ProcessReply::Unknown { key },
+                Some(Record::PreparingBash(_)) => return ProcessReply::Unknown { key },
+                None => {
+                    drop(inner);
+                    return if matches!(self.identities().process(key.operation), Ok(Some(_))) {
+                        ProcessReply::OutputReleased { key }
+                    } else {
+                        ProcessReply::Unknown { key }
+                    };
+                }
             }
         };
         #[cfg(test)]
@@ -1388,11 +1747,37 @@ impl Operations {
                 truncated: false,
                 total: Some(0.into()),
                 output: rustx_execution_protocol::process::BashCaptureState::Complete,
+                text_seal: Some(rustx_execution_protocol::process::BashTextSeal {
+                    length: 0.into(),
+                    sha256: *rustx_execution_protocol::save::Sha256Hex::of(&[]).bytes(),
+                }),
                 started: false,
                 signal: None,
             })
         });
         ProcessReply::BashCapture { key, capture }
+    }
+
+    pub(crate) fn with_sealed_bash_file<T>(
+        &self,
+        key: &ProcessOperationKey,
+        owner: &str,
+        read: impl FnOnce(&CaptureFile) -> T,
+    ) -> Option<T> {
+        let _active = self.admit_auxiliary()?;
+        let file = self.bash_file(key, owner)?;
+        {
+            let inner = self.inner.lock().expect("operation registry");
+            let Record::Full(op) = inner.records.get(&key.operation)? else {
+                return None;
+            };
+            if !matches!(op.state, OperationState::Settled(snapshot) if snapshot.physical_settlement_proven)
+                || op.bash_result.as_ref()?.text_seal.is_none()
+            {
+                return None;
+            }
+        }
+        Some(read(&file))
     }
 
     pub(crate) fn with_bash_file<T>(
@@ -1426,7 +1811,7 @@ impl Operations {
                 (conversation, file)
             }
         };
-        (conversation == owner).then(|| file.clone())
+        (conversation == owner && !file.raw_stdout).then(|| file.clone())
     }
 
     /// Fences every operation: the generation authority cancels all
@@ -1688,13 +2073,20 @@ struct PendingInput {
     bytes: Vec<u8>,
     offset: usize,
     close: bool,
-    sequence: u64,
+    // Immutable input belongs to the operation, without a streamed receipt.
+    sequence: Option<u64>,
 }
 
 #[cfg(test)]
 struct PartialInputFailure {
     offset: Option<std::sync::mpsc::Sender<usize>>,
     release: tokio::sync::oneshot::Receiver<()>,
+}
+
+fn private_stdin_pair() -> io::Result<(tokio::net::UnixStream, std::os::fd::OwnedFd)> {
+    let (writer, reader) = std::os::unix::net::UnixStream::pair()?;
+    writer.set_nonblocking(true)?;
+    Ok((tokio::net::UnixStream::from_std(writer)?, reader.into()))
 }
 
 /// The physical worker of one operation. The outer supervisor spawn is
@@ -1712,6 +2104,7 @@ async fn run_operation(
     signal: ProcessSignal,
     revoke: ProcessSignal,
     mut input_rx: Option<tokio::sync::mpsc::Receiver<InputEvent>>,
+    staged: Vec<u8>,
     control: Option<rustx_process_supervisor::process_runner::RunnerTestControl>,
     mut active: ActiveProcess,
     captures: Arc<Captures>,
@@ -1813,7 +2206,24 @@ async fn run_operation(
         settle_outcome(&inner, &key, SettledDisposition::Cancelled, None, true);
         return;
     }
-    let spawned = SupervisedCommandRunner::spawn_program(&command_spec, control, Some(&invocation));
+    // The verified bytes go only to the anonymous peer passed to our own
+    // supervisor. There is no workspace path or first-connector race.
+    let (mut input_stream, private_stdin) = if matches!(spec.stdin, ProcessStdin::Immutable { .. })
+    {
+        let Ok((writer, reader)) = private_stdin_pair() else {
+            settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
+            return;
+        };
+        (Some(writer), Some(reader))
+    } else {
+        (None, None)
+    };
+    let spawned = SupervisedCommandRunner::spawn_program(
+        &command_spec,
+        control,
+        Some(&invocation),
+        private_stdin,
+    );
     let Ok((mut runner, mut stdout, mut stderr)) = spawned else {
         settle_outcome(&inner, &key, SettledDisposition::Failed, None, true);
         return;
@@ -1829,9 +2239,15 @@ async fn run_operation(
             op.witness = Some(witness.clone());
         }
     }
-    let mut input_stream: Option<tokio::net::UnixStream> = None;
-    let mut input_closed = input_rx.is_none() && terminal.is_none();
-    let mut pending_input: Option<PendingInput> = None;
+    let mut input_closed = input_stream.is_none() && listener.is_none() && terminal.is_none();
+    let mut pending_input =
+        matches!(spec.stdin, ProcessStdin::Immutable { .. }).then_some(PendingInput {
+            bytes: staged,
+            offset: 0,
+            close: true,
+            sequence: None,
+        });
+    let mut stdin_failed = false;
     #[cfg(test)]
     let mut partial_input_failure = match inner.lock().unwrap().records.get_mut(&key.operation) {
         Some(Record::Full(op)) => op.partial_input_failure.take(),
@@ -1919,7 +2335,11 @@ async fn run_operation(
                 input_stream.take();
                 input_closed = true;
                 if let Some(pending) = pending_input.take() {
-                    record_input(&inner, &key, pending.sequence, InputOutcome::Failed);
+                    if let Some(sequence) = pending.sequence {
+                        record_input(&inner, &key, sequence, InputOutcome::Failed);
+                    } else {
+                        stdin_failed = true;
+                    }
                 }
                 // Orphaned queued controls are answered false — the
                 // physical operation can never apply them now.
@@ -2027,12 +2447,18 @@ async fn run_operation(
                                 input_closed = true;
                                 input_stream.take();
                             }
-                            record_input(&inner, &key, pending.sequence, InputOutcome::Applied);
+                            if let Some(sequence) = pending.sequence {
+                                record_input(&inner, &key, sequence, InputOutcome::Applied);
+                            }
                         }
                     }
                     _ => {
                         let pending = pending_input.take().expect("failed input");
-                        record_input(&inner, &key, pending.sequence, InputOutcome::Failed);
+                        if let Some(sequence) = pending.sequence {
+                            record_input(&inner, &key, sequence, InputOutcome::Failed);
+                        } else {
+                            stdin_failed = true;
+                        }
                         input_closed = true;
                         input_stream.take();
                     }
@@ -2058,7 +2484,7 @@ async fn run_operation(
                         if veto {
                             record_input(&inner, &key, sequence, InputOutcome::Rejected);
                         } else {
-                            pending_input = Some(PendingInput { bytes: batch, offset: 0, close, sequence });
+                            pending_input = Some(PendingInput { bytes: batch, offset: 0, close, sequence: Some(sequence) });
                         }
                     }
                     Some(InputEvent { kind: InputKind::Close, sequence }) => {
@@ -2067,7 +2493,7 @@ async fn run_operation(
                         } else if let Some(term) = &terminal {
                             match term.eof() {
                                 Ok(eof) => {
-                                    pending_input = Some(PendingInput { bytes: eof.to_vec(), offset: 0, close: true, sequence });
+                                    pending_input = Some(PendingInput { bytes: eof.to_vec(), offset: 0, close: true, sequence: Some(sequence) });
                                 }
                                 Err(_) => {
                                     record_input(&inner, &key, sequence, InputOutcome::Rejected);
@@ -2077,7 +2503,7 @@ async fn run_operation(
                             // Keep accepting until the supervisor connects its real
                             // stdin. An accepted close is not yet a physical EOF.
                             pending_input = Some(PendingInput {
-                                bytes: Vec::new(), offset: 0, close: true, sequence
+                                bytes: Vec::new(), offset: 0, close: true, sequence: Some(sequence)
                             });
                             #[cfg(test)]
                             if let Some(Record::Full(op)) = inner.lock().unwrap().records.get_mut(&key.operation)
@@ -2113,8 +2539,12 @@ async fn run_operation(
     if let Some(capture) = active.capture.take() {
         use std::os::unix::process::ExitStatusExt as _;
         let signal = termination.exit_status.and_then(|status| status.signal());
-        let (result, complete) = capture.finish(!output_failed, witness.start_crossed(), signal);
-        output_failed |= !complete;
+        let (result, complete) = capture
+            .finish(!output_failed, witness.start_crossed(), signal)
+            .await;
+        // A failed Workflow spool is a delivery failure. Preserve the known
+        // command outcome and expose no readable cursor for a partial file.
+        output_failed |= !complete && !spec.captures_bash_stdout();
         let mut guard = inner.lock().expect("operation registry");
         if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation) {
             op.bash_result = Some(result);
@@ -2123,7 +2553,9 @@ async fn run_operation(
     let exit_code = termination.exit_status.and_then(|status| status.code());
     let disposition = if termination.physical_settlement_proven {
         match &termination.intent {
-            ProcessOutcomeIntent::Completed if output_failed => SettledDisposition::Failed,
+            ProcessOutcomeIntent::Completed if output_failed || stdin_failed => {
+                SettledDisposition::Failed
+            }
             ProcessOutcomeIntent::Completed => SettledDisposition::Known,
             ProcessOutcomeIntent::TimedOut => SettledDisposition::TimedOut,
             ProcessOutcomeIntent::Cancelled => SettledDisposition::Cancelled,
@@ -2209,6 +2641,7 @@ fn push(inner: &Mutex<Inner>, key: &ProcessOperationKey, stream: ProcessStream, 
     if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation) {
         let cap = op.spec.output_cap;
         if op.spec.capture
+            && !op.spec.captures_bash_stdout()
             && (!matches!(op.spec.program, ProcessProgram::Shell { .. })
                 || stream == ProcessStream::Stdout)
         {
@@ -2246,6 +2679,20 @@ fn settle_outcome(
             return;
         }
         resolve_pending(op);
+        // Publish the sealed file's byte cursor atomically with settlement.
+        // Until then the live journal is empty, even for a multi-MiB return.
+        if physical_settlement_proven
+            && disposition == SettledDisposition::Known
+            && op.bash_result.as_ref().is_some_and(|result| {
+                matches!(
+                    result.output,
+                    rustx_execution_protocol::process::BashCaptureState::Stdout { .. }
+                )
+            })
+        {
+            op.journal.end = op.journal.stdout.total;
+            op.journal.stdout.truncated = false;
+        }
         op.state = OperationState::Settled(SettledSnapshot {
             disposition,
             physical_settlement_proven,
@@ -2750,45 +3197,68 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_before_register_uses_one_reserved_identity_at_capacity() {
-        let directory = tempfile::tempdir().unwrap();
-        let admission = admission(directory.path());
+    fn generation_replays_real_exits_and_pre_start_cancellations_beyond_4096() {
+        let dir = tempfile::tempdir().unwrap();
+        let admission = admission(dir.path());
         let ops = Arc::new(Operations::new(admission.clone()).unwrap());
-        let active = fresh_key(&admission);
-        let specification = spec(&["/bin/true"]);
+        let first = fresh_key(&admission);
+        let specification = spec(&["/bin/sh", "-c", "printf x >> starts"]);
+        assert!(matches!(
+            register(&ops, &first, &specification),
+            ProcessReply::Registered { .. }
+        ));
+        ops.start(first.clone());
+        let snapshot = await_settled(&ops, &first);
+        assert_eq!(snapshot.exit_code, Some(0));
         assert_eq!(
-            register(&ops, &active, &specification),
-            ProcessReply::Registered {
-                key: active.clone()
-            }
+            ops.release(first.clone(), snapshot.final_sequence),
+            ProcessReply::OutputReleased { key: first.clone() }
         );
         let cancelled = fresh_key(&admission);
+        assert_eq!(ops.cancel(&cancelled), ProcessCancelDisposition::Pending);
+        assert_eq!(ops.settle(Duration::from_secs(5)), 0);
         assert_eq!(
             ops.cancel(&cancelled),
             ProcessCancelDisposition::CancelledBeforeStart
         );
-        for _ in 2..MAX_PROCESS_IDENTITIES_PER_GENERATION {
+        for _ in 0..4097 {
+            let key = fresh_key(&admission);
+            assert!(matches!(
+                register(&ops, &key, &specification),
+                ProcessReply::Registered { .. }
+            ));
             assert_eq!(
-                ops.cancel(&fresh_key(&admission)),
+                ops.cancel(&key),
                 ProcessCancelDisposition::CancelledBeforeStart
             );
         }
-        let refused = fresh_key(&admission);
-        assert_eq!(ops.cancel(&refused), ProcessCancelDisposition::Unknown);
+        let next = fresh_key(&admission);
+        assert!(matches!(
+            register(&ops, &next, &specification),
+            ProcessReply::Registered { .. }
+        ));
+        assert_eq!(ops.inner.lock().unwrap().records.len(), 1);
+        let terminal = ProcessReply::State {
+            key: first.clone(),
+            state: OperationState::Settled(snapshot),
+        };
+        assert_eq!(register(&ops, &first, &specification), terminal);
+        assert_eq!(ops.start(first.clone()), terminal);
+        assert_eq!(ops.cancel(&first), ProcessCancelDisposition::Pending);
+        assert_eq!(ops.settle(Duration::from_secs(5)), 0);
+        assert_eq!(ops.cancel(&first), ProcessCancelDisposition::AlreadySettled);
+        assert_eq!(ops.query(first.clone()), terminal);
         assert_eq!(
-            register(&ops, &refused, &specification),
-            ProcessReply::Refused {
-                key: refused,
-                reason: SpecRefusal::TombstonesSaturated,
-            }
+            register(&ops, &first, &spec(&["/bin/false"])),
+            ProcessReply::Conflict { key: first }
         );
+        assert_eq!(ops.cancel(&cancelled), ProcessCancelDisposition::Pending);
+        assert_eq!(ops.settle(Duration::from_secs(5)), 0);
         assert_eq!(
-            ops.cancel(&active),
+            ops.cancel(&cancelled),
             ProcessCancelDisposition::CancelledBeforeStart
         );
-        let terminal = ops.dispatch(ProcessRequest::Start {
-            key: cancelled.clone(),
-        });
+        let terminal = ops.start(cancelled.clone());
         assert!(matches!(
             terminal,
             ProcessReply::State {
@@ -2804,9 +3274,94 @@ mod tests {
             register(&ops, &cancelled, &spec(&["/bin/false"])),
             ProcessReply::Conflict { key: cancelled }
         );
+        ops.shutdown().unwrap();
+        assert_eq!(std::fs::read(dir.path().join("starts")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn cold_cancel_fences_a_registration_parked_in_storage_without_blocking_live_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let admission = admission(dir.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        let live = fresh_key(&admission);
+        let key = fresh_key(&admission);
+        let specification = spec(&["/bin/sh", "-c", "touch unexpected"]);
+        assert!(matches!(
+            register(&ops, &live, &specification),
+            ProcessReply::Registered { .. }
+        ));
+        let (entered, parked) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        *ops.index.reservation_hold.lock().unwrap() = Some((entered, wait));
+        let registration = std::thread::spawn({
+            let (ops, key) = (ops.clone(), key.clone());
+            move || register(&ops, &key, &specification)
+        });
+        parked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ops.cancel(&key), ProcessCancelDisposition::Pending);
         assert_eq!(
-            ops.inner.lock().unwrap().records.len(),
-            MAX_PROCESS_IDENTITIES_PER_GENERATION
+            ops.cancel(&live),
+            ProcessCancelDisposition::CancelledBeforeStart
+        );
+        assert_eq!(ops.settle(Duration::ZERO), 2);
+        let start = std::thread::spawn({
+            let (ops, key) = (ops.clone(), key.clone());
+            move || ops.start(key)
+        });
+        resume.send(()).unwrap();
+        let terminal = registration.join().unwrap();
+        assert!(matches!(
+            terminal,
+            ProcessReply::State {
+                state: OperationState::Settled(SettledSnapshot {
+                    disposition: SettledDisposition::Cancelled,
+                    ..
+                }),
+                ..
+            }
+        ));
+        assert_eq!(start.join().unwrap(), terminal);
+        assert_eq!(ops.settle(Duration::from_secs(5)), 0);
+        assert_eq!(
+            ops.cancel(&key),
+            ProcessCancelDisposition::CancelledBeforeStart
+        );
+        ops.shutdown().unwrap();
+        assert!(!dir.path().join("unexpected").exists());
+    }
+
+    #[test]
+    fn failed_identity_writes_keep_the_journal_and_fence_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let admission = admission(dir.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        let key = fresh_key(&admission);
+        let specification = spec(&["/bin/echo", "retained"]);
+        register(&ops, &key, &specification);
+        ops.start(key.clone());
+        let snapshot = await_settled(&ops, &key);
+        let registered = fresh_key(&admission);
+        register(&ops, &registered, &specification);
+        ops.identities().refuse_writes();
+        assert_eq!(
+            ops.release(key.clone(), snapshot.final_sequence),
+            ProcessReply::Unknown { key: key.clone() }
+        );
+        assert_eq!(drain(&ops, &key).0, b"retained\n");
+        assert_eq!(
+            ops.start(registered.clone()),
+            ProcessReply::Unknown { key: registered }
+        );
+        let cold = fresh_key(&admission);
+        assert_eq!(ops.cancel(&cold), ProcessCancelDisposition::Pending);
+        assert_eq!(ops.settle(Duration::from_secs(5)), 0);
+        assert_eq!(ops.cancel(&cold), ProcessCancelDisposition::Unknown);
+        assert_eq!(
+            register(&ops, &cold, &specification),
+            ProcessReply::Refused {
+                key: cold,
+                reason: SpecRefusal::IdentityStorageUnavailable
+            }
         );
         ops.shutdown().unwrap();
     }
@@ -3345,6 +3900,7 @@ mod tests {
             }),
             ProcessReply::OutputReleased { key: key.clone() }
         );
+        assert!(ops.identities().process(key.operation).unwrap().is_none());
         assert_eq!(
             ops.query(key.clone()),
             ProcessReply::State {
@@ -3352,6 +3908,20 @@ mod tests {
                 state: OperationState::Settled(snapshot)
             }
         );
+        let specification = spec(&["/bin/true"]);
+        for _ in 1..MAX_OPERATIONS_PER_SESSION {
+            assert!(matches!(
+                register(&ops, &fresh_key(&admission), &specification),
+                ProcessReply::Registered { .. }
+            ));
+        }
+        assert!(matches!(
+            register(&ops, &fresh_key(&admission), &specification),
+            ProcessReply::Refused {
+                reason: SpecRefusal::CapacityExhausted,
+                ..
+            }
+        ));
         ops.revoke();
         assert_eq!(ops.settle(Duration::from_secs(5)), 1);
         assert_eq!(ops.shutdown().unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -3380,6 +3950,7 @@ mod tests {
         live_output: bool,
     ) -> ProcessRequest {
         let mut bash = spec(&[]);
+        bash.capture = false;
         bash.program = ProcessProgram::Shell {
             command: command.into(),
             conversation: "capture-fixture".into(),
@@ -3390,6 +3961,400 @@ mod tests {
             fingerprint: bash.fingerprint(),
             spec: bash,
         }
+    }
+
+    fn register_workflow_stdout(
+        ops: &Arc<Operations>,
+        admission: &Admission,
+        command: &str,
+        fail_write: bool,
+    ) -> ProcessOperationKey {
+        let key = fresh_key(admission);
+        let mut bash = spec(&[]);
+        bash.program = ProcessProgram::Shell {
+            command: command.into(),
+            conversation: "capture-fixture".into(),
+            live_output: false,
+        };
+        bash.output_cap = 0;
+        if fail_write {
+            ops.captures.fail_append_and_rollback_for(key.operation);
+        }
+        assert_eq!(
+            ops.dispatch(ProcessRequest::RegisterAgentBash {
+                key: key.clone(),
+                fingerprint: bash.fingerprint(),
+                spec: bash,
+            }),
+            ProcessReply::Registered { key: key.clone() }
+        );
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES - 1);
+        key
+    }
+
+    fn register_immutable(
+        ops: &Arc<Operations>,
+        adm: &Admission,
+        bytes: &[u8],
+    ) -> ProcessOperationKey {
+        let key = fresh_key(adm);
+        let mut bash = spec(&[]);
+        bash.program = ProcessProgram::Shell {
+            command: "printf x >> started; exec /bin/cat".into(),
+            conversation: "workflow-input".into(),
+            live_output: false,
+        };
+        bash.output_cap = 0;
+        bash.stdin = ProcessStdin::Immutable {
+            length: u32::try_from(bytes.len()).unwrap(),
+            sha256: Sha256::digest(bytes).into(),
+        };
+        assert!(matches!(
+            register(ops, &key, &bash),
+            ProcessReply::Refused {
+                reason: SpecRefusal::ProgramNotAuthorized,
+                ..
+            }
+        ));
+        assert_eq!(
+            ops.dispatch(ProcessRequest::RegisterAgentBash {
+                key: key.clone(),
+                fingerprint: bash.fingerprint(),
+                spec: bash,
+            }),
+            ProcessReply::Registered { key: key.clone() }
+        );
+        key
+    }
+
+    fn stage(key: &ProcessOperationKey, offset: u32, bytes: &[u8]) -> ProcessRequest {
+        ProcessRequest::StageStdin {
+            key: key.clone(),
+            offset,
+            delta_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
+
+    #[test]
+    fn immutable_stdin_replays_exact_pages_and_delivers_one_complete_stream() {
+        assert!(supervisor_staged());
+        let directory = tempfile::tempdir().unwrap();
+        let adm = admission(directory.path());
+        let ops = Arc::new(Operations::new(adm.clone()).unwrap());
+        let mut bytes = vec![0x61; 1024 * 1024];
+        bytes.extend_from_slice(b"\x00\xff\n");
+        let key = register_immutable(&ops, &adm, &bytes);
+        for request in [
+            stage(&key, 1, b"gap"),
+            stage(&key, 0, &bytes[..=MAX_PROCESS_DATA_BYTES]),
+            ProcessRequest::WriteStdin {
+                key: key.clone(),
+                sequence: 1.into(),
+                delta_base64: "YQ==".into(),
+                close: true,
+            },
+            ProcessRequest::CloseStdin {
+                key: key.clone(),
+                sequence: 1.into(),
+            },
+        ] {
+            assert!(matches!(
+                ops.dispatch(request),
+                ProcessReply::Conflict { .. }
+            ));
+        }
+        let mut offset = 0;
+        for page in bytes.chunks(MAX_PROCESS_DATA_BYTES) {
+            let next_offset = offset + u32::try_from(page.len()).unwrap();
+            let request = stage(&key, offset, page);
+            let ack = ProcessReply::StdinStaged {
+                key: key.clone(),
+                next_offset,
+            };
+            assert_eq!(ops.dispatch(request.clone()), ack);
+            assert_eq!(ops.dispatch(request), ack);
+            assert!(matches!(
+                ops.dispatch(stage(&key, offset, b"!")),
+                ProcessReply::Conflict { .. }
+            ));
+            offset = next_offset;
+        }
+        assert!(!directory.path().join("started").exists());
+        let start = ProcessRequest::Start { key: key.clone() };
+        ops.dispatch(start.clone());
+        assert!(matches!(
+            ops.dispatch(stage(&key, 0, b"a")),
+            ProcessReply::Conflict { .. }
+        ));
+        let snapshot = await_settled(&ops, &key);
+        assert!(snapshot.physical_settlement_proven);
+        assert_eq!(snapshot.disposition, SettledDisposition::Known);
+        assert_eq!(snapshot.exit_code, Some(0));
+        assert_eq!(
+            ops.dispatch(start),
+            ProcessReply::State {
+                key: key.clone(),
+                state: OperationState::Settled(snapshot)
+            }
+        );
+        assert_eq!(drain(&ops, &key), (bytes, snapshot.final_sequence.get()));
+        assert_eq!(
+            std::fs::read(directory.path().join("started")).unwrap(),
+            b"x"
+        );
+        ops.shutdown().unwrap();
+    }
+
+    fn interrupt_after_first_byte(
+        ops: &Operations,
+        key: &ProcessOperationKey,
+    ) -> (
+        std::sync::mpsc::Receiver<usize>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, written) = std::sync::mpsc::channel();
+        let (resume, release) = tokio::sync::oneshot::channel();
+        let mut inner = ops.inner.lock().unwrap();
+        let Some(Record::Full(op)) = inner.records.get_mut(&key.operation) else {
+            panic!("registered input owner");
+        };
+        op.partial_input_failure = Some(PartialInputFailure {
+            offset: Some(reached),
+            release,
+        });
+        (written, resume)
+    }
+
+    #[test]
+    fn partial_immutable_stdin_cannot_publish_success_or_override_cancellation() {
+        assert!(supervisor_staged());
+        let directory = tempfile::tempdir().unwrap();
+        let adm = admission(directory.path());
+        let ops = Arc::new(Operations::new(adm.clone()).unwrap());
+        for cancel in [false, true] {
+            let key = register_immutable(&ops, &adm, b"abcdef");
+            let (written, resume) = interrupt_after_first_byte(&ops, &key);
+            assert!(matches!(
+                ops.dispatch(stage(&key, 0, b"abcdef")),
+                ProcessReply::StdinStaged { next_offset: 6, .. }
+            ));
+            ops.dispatch(ProcessRequest::Start { key: key.clone() });
+            assert_eq!(written.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            if cancel {
+                // The anonymous socket can buffer the first byte before the
+                // supervisor grants START. Cancel only once the grant crossed.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !matches!(
+                    ops.dispatch(ProcessRequest::Query { key: key.clone() }),
+                    ProcessReply::State {
+                        state: OperationState::Running,
+                        ..
+                    }
+                ) {
+                    assert!(std::time::Instant::now() < deadline, "START never crossed");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(
+                    ops.cancel(&key),
+                    ProcessCancelDisposition::CancellationRequested
+                );
+            } else {
+                resume.send(()).unwrap();
+            }
+            let snapshot = await_settled(&ops, &key);
+            assert!(snapshot.physical_settlement_proven);
+            if cancel {
+                assert_eq!(snapshot.disposition, SettledDisposition::Cancelled);
+            } else {
+                // cat exits successfully on EOF even though it received only a prefix.
+                assert_eq!(snapshot.exit_code, Some(0));
+                assert_eq!(snapshot.disposition, SettledDisposition::Failed);
+            }
+            assert_eq!(drain(&ops, &key), (Vec::new(), 0));
+        }
+        ops.shutdown().unwrap();
+    }
+
+    #[test]
+    fn corrupt_incomplete_or_cancelled_stdin_never_starts_a_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let adm = admission(directory.path());
+        let ops = Arc::new(Operations::new(adm.clone()).unwrap());
+        for cancel in [false, true] {
+            let key = register_immutable(&ops, &adm, b"abcdef");
+            assert!(matches!(
+                ops.dispatch(stage(&key, 0, b"abc")),
+                ProcessReply::StdinStaged { next_offset: 3, .. }
+            ));
+            for request in [
+                stage(&key, 3, b"def!"),
+                stage(&key, 3, b"deX"),
+                stage(&key, 2, b"cd"),
+            ] {
+                assert!(matches!(
+                    ops.dispatch(request),
+                    ProcessReply::Conflict { .. }
+                ));
+            }
+            if cancel {
+                assert_eq!(
+                    ops.cancel(&key),
+                    ProcessCancelDisposition::CancelledBeforeStart
+                );
+            }
+            ops.dispatch(ProcessRequest::Start { key: key.clone() });
+            let snapshot = await_settled(&ops, &key);
+            assert!(snapshot.physical_settlement_proven);
+            assert_eq!(snapshot.exit_code, None);
+            assert_eq!(
+                snapshot.disposition,
+                if cancel {
+                    SettledDisposition::Cancelled
+                } else {
+                    SettledDisposition::Failed
+                }
+            );
+            assert!(!matches!(
+                ops.dispatch(stage(&key, 3, b"def")),
+                ProcessReply::StdinStaged { .. }
+            ));
+            assert!(matches!(
+                ops.dispatch(ProcessRequest::ReleaseOutput {
+                    key: key.clone(),
+                    final_sequence: snapshot.final_sequence
+                }),
+                ProcessReply::OutputReleased { .. }
+            ));
+            assert!(matches!(
+                ops.dispatch(ProcessRequest::DiscardBashOutput { key }),
+                ProcessReply::OutputReleased { .. }
+            ));
+        }
+        assert!(!directory.path().join("started").exists());
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
+        ops.shutdown().unwrap();
+    }
+
+    #[test]
+    fn workflow_stdout_is_exact_and_occupies_a_physical_slot_through_release_and_unlink() {
+        assert!(supervisor_staged());
+        let directory = tempfile::tempdir().unwrap();
+        let admission = admission(directory.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        let key = register_workflow_stdout(
+            &ops,
+            &admission,
+            r"printf 'err' >&2; printf '\377\000'; printf '%1048577s' ''",
+            false,
+        );
+        let path = capture_path(&ops, &key);
+        let discard = || ops.dispatch(ProcessRequest::DiscardBashOutput { key: key.clone() });
+        assert!(matches!(discard(), ProcessReply::Conflict { .. }));
+        assert!(matches!(
+            ops.dispatch(ProcessRequest::OutputPage {
+                key: key.clone(),
+                cursor: 0.into(),
+                max_bytes: 1
+            }),
+            ProcessReply::OutputPending { .. }
+        ));
+        ops.dispatch(ProcessRequest::Start { key: key.clone() });
+        let snapshot = await_settled(&ops, &key);
+        assert!(snapshot.physical_settlement_proven);
+        assert_eq!(snapshot.disposition, SettledDisposition::Known);
+        assert!(!snapshot.stdout_truncated);
+        assert_eq!(snapshot.stderr_total.get(), 3);
+        let ProcessReply::BashCapture {
+            capture: Some(result),
+            ..
+        } = ops.dispatch(ProcessRequest::BashCapture { key: key.clone() })
+        else {
+            panic!("missing stdout capture")
+        };
+        assert_eq!(result.stderr, "err");
+        assert!(result.truncated);
+        let mut expected = vec![0xff, 0];
+        expected.resize(1_048_579, b' ');
+        assert_eq!(
+            result.output,
+            BashCaptureState::Stdout {
+                sha256: Sha256::digest(&expected).into()
+            }
+        );
+        assert_eq!(drain(&ops, &key), (expected, snapshot.final_sequence.get()));
+        assert!(ops.bash_file(&key, "capture-fixture").is_none());
+        assert!(matches!(discard(), ProcessReply::Conflict { .. }));
+        assert!(matches!(
+            ops.dispatch(ProcessRequest::ReleaseOutput {
+                key: key.clone(),
+                final_sequence: snapshot.final_sequence
+            }),
+            ProcessReply::OutputReleased { .. }
+        ));
+        assert!(path.is_file());
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES - 1);
+        let link = path.with_extension("still-linked");
+        std::fs::hard_link(&path, &link).unwrap();
+        assert!(matches!(discard(), ProcessReply::Conflict { .. }));
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES - 1);
+        std::fs::remove_file(link).unwrap();
+        assert!(matches!(discard(), ProcessReply::OutputReleased { .. }));
+        assert!(!path.exists());
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
+        ops.shutdown().unwrap();
+    }
+
+    #[test]
+    fn workflow_stdout_failed_write_and_cancellation_never_publish_pages() {
+        assert!(supervisor_staged());
+        let directory = tempfile::tempdir().unwrap();
+        let admission = admission(directory.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        for fail_write in [true, false] {
+            let key = register_workflow_stdout(&ops, &admission, "printf abc", fail_write);
+            if fail_write {
+                ops.dispatch(ProcessRequest::Start { key: key.clone() });
+            } else {
+                assert_eq!(
+                    ops.cancel(&key),
+                    ProcessCancelDisposition::CancelledBeforeStart
+                );
+            }
+            let snapshot = await_settled(&ops, &key);
+            assert!(snapshot.physical_settlement_proven);
+            if fail_write {
+                assert_eq!(snapshot.exit_code, Some(0));
+                assert!(snapshot.stdout_truncated);
+                assert!(matches!(
+                    ops.dispatch(ProcessRequest::BashCapture { key: key.clone() }),
+                    ProcessReply::BashCapture {
+                        capture: Some(BashCaptureResult {
+                            output: BashCaptureState::Unavailable,
+                            total: None,
+                            ..
+                        }),
+                        ..
+                    }
+                ));
+            } else {
+                assert_eq!(snapshot.disposition, SettledDisposition::Cancelled);
+            }
+            assert_eq!(snapshot.final_sequence.get(), 0);
+            assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES - 1);
+            assert!(matches!(
+                ops.dispatch(ProcessRequest::ReleaseOutput {
+                    key: key.clone(),
+                    final_sequence: snapshot.final_sequence
+                }),
+                ProcessReply::OutputReleased { .. }
+            ));
+            assert!(matches!(
+                ops.dispatch(ProcessRequest::DiscardBashOutput { key }),
+                ProcessReply::OutputReleased { .. }
+            ));
+            assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
+        }
+        ops.shutdown().unwrap();
     }
 
     fn capture_path(ops: &Operations, key: &ProcessOperationKey) -> std::path::PathBuf {
@@ -4053,18 +5018,7 @@ mod tests {
         specification.stdin = ProcessStdin::Streamed;
         register(&ops, &key, &specification);
 
-        let (reached, written) = std::sync::mpsc::channel();
-        let (resume, release) = tokio::sync::oneshot::channel();
-        {
-            let mut inner = ops.inner.lock().unwrap();
-            let Some(Record::Full(op)) = inner.records.get_mut(&key.operation) else {
-                panic!("registered input owner");
-            };
-            op.partial_input_failure = Some(PartialInputFailure {
-                offset: Some(reached),
-                release,
-            });
-        }
+        let (written, resume) = interrupt_after_first_byte(&ops, &key);
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
         let sequence = DecimalU64::new(1);
         assert_eq!(

@@ -490,7 +490,7 @@ it('native TraceChanged coalesces burst reads independently of Session enrichmen
   server = new Server(); await server.attached('A');
   server.held.add('session/trace');
   let cursor = 0;
-  const emit = (event: import('../../protocol/app-server/v89').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
+  const emit = (event: import('../../protocol/app-server/v90').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
   emit({ type: 'read_domains_updated', transcript: { entries: [] }, trace: {records:[],next_cursor:null} });
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(0);
   emit({ type: 'trace_changed' });
@@ -674,9 +674,9 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
   const freshCount = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
   const freshLoad = server.client.loadLineageTrace('A');
   const localPageRequest = await server.waitFor('session/traceHistory', freshCount + 1);
-  const staleComposedId = `trace:${(1n << 48n) + 99n}`;
-  const freshComposedId = `trace:${(1n << 48n) + 1n}`;
-  const nextSlotCursor = `trace:${(2n << 48n) + 1n}`;
+  const staleComposedId = `trace:${(1n << 64n) + 99n}`;
+  const freshComposedId = `trace:${(1n << 64n) + 1n}`;
+  const nextSlotCursor = `trace:${(2n << 64n) + 1n}`;
   server.socket.success(staleRequest, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
     page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(99, { id: staleComposedId, position: staleComposedId })], next_cursor: null },
@@ -690,7 +690,14 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
   });
   const ancestorPageRequest = await server.waitFor('session/traceHistory', freshCount + 2);
   expect(ancestorPageRequest.params).toMatchObject({ before: nextSlotCursor });
+  const emptyBoundary = `trace:${2n << 64n}`;
   server.socket.success(ancestorPageRequest, {
+    type: 'session_trace_history', conversation_id: 'conversation-A',
+    page: { read_cut: { ...rootCut(), revision: '0' }, records: [], next_cursor: emptyBoundary },
+  });
+  const deepPage = await server.waitFor('session/traceHistory', freshCount + 3);
+  expect(deepPage.params).toMatchObject({ before: emptyBoundary });
+  server.socket.success(deepPage, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
     page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1, { id: freshComposedId, position: freshComposedId })], next_cursor: null },
   });
@@ -703,7 +710,7 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
 
 it('loadLineageDetail releases its pending loading marker when admission declines', async () => {
   server = new Server();
-  const composedId = `trace:${(1n << 48n) + 4n}`;
+  const composedId = `trace:${(1n << 64n) + 4n}`;
   server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(5)], next_cursor: null } });
   await server.attached('A');
   let allow = false;
@@ -727,7 +734,7 @@ it('loadLineageDetail releases its pending loading marker when admission decline
 
 it('retries a lineage detail once when its source cut expired', async () => {
   server = new Server();
-  const composedId = `trace:${(1n << 48n) + 4n}`;
+  const composedId = `trace:${(1n << 64n) + 4n}`;
   server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
   server.handlers.set('session/traceHistory', () => ({
     type: 'session_trace_history', conversation_id: 'conversation-A',
@@ -755,7 +762,7 @@ it('retries a lineage detail once when its source cut expired', async () => {
 
 it.each([false, true])('keeps a concurrently published live head while lineage recovers (native history available: %s)', async nativeHistory => {
   server = new Server();
-  const composedId = `trace:${(1n << 48n) + 4n}`;
+  const composedId = `trace:${(1n << 64n) + 4n}`;
   const cut = checkpoint(snapshot()).read_cut;
   const ancestor = entry(4, { id: composedId, position: composedId });
   const lineagePage = { type: 'session_trace_history' as const, conversation_id: 'conversation-A', page: { read_cut: cut, records: [ancestor], next_cursor: null } };

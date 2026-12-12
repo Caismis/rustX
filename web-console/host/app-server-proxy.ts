@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Duplex } from 'node:stream';
 import { requestAuthority } from './request-authority.ts';
 
-const APP_SERVER_PROTOCOL = 'rustx.app-server.v89';
+const APP_SERVER_PROTOCOL = 'rustx.app-server.v90';
 const UPLOAD_PROTOCOL = 'rustx.session-upload.v1';
 const UPLOAD_PATH = /^\/session-upload\/[A-Za-z0-9_-]{43}$/;
 const ARCHIVE_PATH = /^\/session-archive\/[A-Za-z0-9_-]{43}$/;

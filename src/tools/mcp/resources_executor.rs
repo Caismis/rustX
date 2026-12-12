@@ -358,7 +358,7 @@ fn aggregate_pages(
     // `Unavailable` continuation on the model projection.
     let mut call = rmcp::model::CallToolResult::success(Vec::new());
     call.structured_content = Some(serde_json::json!({"servers": pages}));
-    let mut result = translate_result(call, context, started);
+    let mut result = translate_result(&call, context, started);
     if uncertain {
         result.status = ToolExecutionStatus::OutcomeUnknown {
             detail: "one or more MCP resource requests have an unconfirmed remote outcome; see per-server statuses".to_owned(),

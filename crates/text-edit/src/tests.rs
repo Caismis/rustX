@@ -3,6 +3,28 @@
 //! `PrepareEdit` both exercise through `apply`.
 
 use super::*;
+use std::io::Cursor;
+use stream::CHUNK;
+
+// Small fixtures use the same seekable pipeline as the physical client.
+fn apply(original: &str, edits: &[Replacement]) -> Result<String, EditFailure> {
+    let mut output = Cursor::new(Vec::new());
+    match super::apply(
+        &mut Cursor::new(original.as_bytes()),
+        original.len() as u64,
+        edits,
+        &mut output,
+        || Ok(()),
+    ) {
+        Ok(size) => {
+            assert_eq!(size, output.get_ref().len() as u64);
+            assert_eq!(output.position(), 0);
+            Ok(String::from_utf8(output.into_inner()).unwrap())
+        }
+        Err(StreamError::Refused(reason)) => Err(reason),
+        Err(other) => panic!("unexpected stream failure {other:?}"),
+    }
+}
 
 fn edit(old_text: &str, new_text: &str) -> Replacement {
     Replacement {
@@ -79,7 +101,7 @@ fn an_ambiguous_anchor_reports_the_occurrence_count() {
         apply("dup dup", &[edit("dup", "x")]),
         Err(EditFailure::Ambiguous {
             index: 0,
-            occurrences: 2
+            occurrences: DecimalU64::new(2)
         })
     );
 }
@@ -143,35 +165,60 @@ fn fuzzy_ambiguity_is_reported_with_its_occurrence_count() {
         apply("\u{2018}a\u{2019}\n\u{2019}a\u{2018}", &[edit("'a'", "x")]),
         Err(EditFailure::Ambiguous {
             index: 0,
-            occurrences: 2
+            occurrences: DecimalU64::new(2)
         })
     );
 }
 
 #[test]
-fn request_and_source_bounds_refuse_before_work() {
-    // Too many replacements.
-    let many: Vec<Replacement> = (0..=MAX_EDIT_REPLACEMENTS)
-        .map(|i| edit(&format!("a{i}"), "b"))
+fn raw_request_limits_count_all_replacements_and_utf8_bytes() {
+    let mut edits: Vec<_> = (0..MAX_EDIT_REPLACEMENTS)
+        .map(|i| edit(&format!("[{i}]"), "b"))
         .collect();
-    assert_eq!(apply("x", &many), Err(EditFailure::TooLarge));
-    // Aggregate old+new over the request cap.
-    let big = "x".repeat(MAX_EDIT_REQUEST_BYTES);
+    let source: String = edits.iter().map(|edit| edit.old_text.as_str()).collect();
     assert_eq!(
-        apply("x", &[edit("a", &big), edit("b", &big)]),
-        Err(EditFailure::TooLarge)
+        apply(&source, &edits).unwrap(),
+        "b".repeat(MAX_EDIT_REPLACEMENTS)
     );
-    // Source over the file cap — refused before any edit work.
-    let source = "x".repeat(MAX_EDIT_FILE_BYTES + 1);
+    edits.push(edit("extra", ""));
+    assert_eq!(apply(&source, &edits), Err(EditFailure::RequestTooLarge));
+
+    let new = "x".repeat(MAX_EDIT_REQUEST_BYTES - "界".len());
+    assert_eq!(apply("界", &[edit("界", &new)]).unwrap(), new);
     assert_eq!(
-        apply(&source, &[edit("x", "y")]),
-        Err(EditFailure::TooLarge)
+        apply("界", &[edit("界", &(new + "x"))]),
+        Err(EditFailure::RequestTooLarge)
     );
-    // Output over the file cap.
-    let source = "x".repeat(MAX_EDIT_FILE_BYTES);
+}
+
+#[test]
+fn exact_miss_and_nfkc_expansion_have_a_separate_capacity_refusal() {
+    let mut source = "x".repeat(MAX_FUZZY_PROJECTION_ENTRIES);
     assert_eq!(
-        apply(&source, &[edit("x", &big)]),
-        Err(EditFailure::TooLarge)
+        apply(&source, &[edit("absent", "y")]),
+        Err(EditFailure::Missing { index: 0 })
+    );
+    source.push('!');
+    assert_eq!(
+        apply(&source, &[edit("absent", "y")]),
+        Err(EditFailure::FuzzyCapacity)
+    );
+    assert_eq!(
+        apply(&source, &[edit("!", "?")]).unwrap().len(),
+        source.len()
+    );
+    assert_eq!(
+        apply(&source, &[edit("x", "?")]),
+        Err(EditFailure::Ambiguous {
+            index: 0,
+            occurrences: DecimalU64::new(MAX_FUZZY_PROJECTION_ENTRIES as u64),
+        })
+    );
+    // One scalar per input character fits, but each ligature expands to three.
+    let expanded = "ﬃ".repeat(MAX_FUZZY_PROJECTION_ENTRIES / 3 + 1);
+    assert_eq!(
+        apply(&expanded, &[edit("fi", "x")]),
+        Err(EditFailure::FuzzyCapacity)
     );
 }
 
@@ -197,23 +244,153 @@ fn indices_report_the_failing_replacement() {
 }
 
 #[test]
-fn the_output_cap_counts_crlf_expansion_before_allocating() {
-    // `K` "a\r\n" rows plus a "b" tail: the output at exactly
-    // MAX_EDIT_FILE_BYTES is accepted; one byte over is TooLarge even
-    // though the LF-normalized output is well under the cap.
-    let k = (MAX_EDIT_FILE_BYTES - 2) / 3;
-    let source = "a\r\n".repeat(k) + "b";
-    assert_eq!(source.len(), MAX_EDIT_FILE_BYTES - 1);
+fn crlf_expansion_crosses_the_old_file_boundary() {
+    let boundary = 2 * 1024 * 1024;
+    for length in [boundary - 1, boundary, boundary + 1] {
+        let source = "a\r\n".repeat((length - 1) / 3) + &"x".repeat((length - 1) % 3) + "b";
+        assert_eq!(source.len(), length);
+        let updated = apply(&source, &[edit("b", "c\nd")]).unwrap();
+        assert_eq!(updated.len(), length + 3);
+        assert!(updated.ends_with("c\r\nd"));
+        assert_eq!(apply(&updated, &[edit("c\nd", "b")]).unwrap(), source);
+        let same_size = apply(&source, &[edit("b", "!")]).unwrap();
+        assert_eq!(same_size.len(), length);
+        assert!(same_size.ends_with('!'));
+    }
+}
 
-    let updated = apply(&source, &[edit("b", "cc")]).unwrap();
-    assert_eq!(updated.len(), MAX_EDIT_FILE_BYTES);
-    assert!(updated.ends_with("cc"));
-
-    // The same source with a one-byte-longer replacement: the LF-
-    // normalized output would be 1 398 103 bytes — far under the cap —
-    // but CRLF restoration pushes the real output one byte over.
+#[test]
+fn chunk_edges_preserve_bom_first_ending_and_split_utf8() {
+    for split in 1.."A\r\n🦀B".len() {
+        let prefix = "\u{feff}".to_owned() + &"x".repeat(CHUNK - 3 - split);
+        let source = format!("{prefix}A\r\n🦀B\nlast\r");
+        assert_eq!(
+            apply(&source, &[edit("A\n🦀B", "C\rD")]).unwrap(),
+            format!("{prefix}C\r\nD\r\nlast\r\n")
+        );
+    }
+    // A held CR followed by an incomplete UTF-8 scalar needs four carry bytes.
+    let prefix = "z".repeat(CHUNK - 4);
+    let source = format!("{prefix}\r🦀end");
     assert_eq!(
-        apply(&source, &[edit("b", "ccc")]),
-        Err(EditFailure::TooLarge)
+        apply(&source, &[edit("\n🦀", "\nnext")]).unwrap(),
+        format!("{prefix}\rnextend")
+    );
+}
+
+#[test]
+fn rolling_windows_count_each_non_overlapping_hit_once() {
+    let prefix = "z".repeat(CHUNK - 3);
+    let original = format!("{prefix}aaaaaa{}end", "x".repeat(CHUNK));
+    assert_eq!(
+        apply(&original, &[edit("aa", "b"), edit("end", "tail")]),
+        Err(EditFailure::Ambiguous {
+            index: 0,
+            occurrences: DecimalU64::new(3)
+        })
+    );
+    let prefix = "z".repeat(CHUNK - 2);
+    let original = format!("{prefix}abcde");
+    assert_eq!(
+        apply(&original, &[edit("abc", "x"), edit("cde", "y")]),
+        Err(EditFailure::Overlap {
+            first: 0,
+            second: 1
+        })
+    );
+    assert_eq!(
+        apply(&original, &[edit("abc", "ab"), edit("de", "cde")]),
+        Err(EditFailure::NoChange)
+    );
+}
+
+#[test]
+fn request_sized_anchor_can_span_multiple_normalized_windows() {
+    let anchor = "a\n".repeat((MAX_EDIT_REQUEST_BYTES - 2) / 2) + "!";
+    let original = "z".repeat(CHUNK - 1) + &anchor.replace('\n', "\r\n") + "tail";
+    assert_eq!(
+        apply(&original, &[edit(&anchor, "y")]).unwrap(),
+        "z".repeat(CHUNK - 1) + "ytail"
+    );
+}
+
+#[test]
+fn failed_replay_leaves_only_a_partial_private_result() {
+    use std::cell::Cell;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+
+    #[derive(Default)]
+    struct FullAfterChunk(Cursor<Vec<u8>>);
+    impl Read for FullAfterChunk {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.read(bytes)
+        }
+    }
+    impl Seek for FullAfterChunk {
+        fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+            self.0.seek(from)
+        }
+    }
+    impl Write for FullAfterChunk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0.position() >= CHUNK as u64 {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let input = "x".repeat(CHUNK) + "a";
+    for cancel in [false, true] {
+        let mut stage = FullAfterChunk::default();
+        let checks = Cell::new(0);
+        let result = super::apply(
+            &mut Cursor::new(input.as_bytes()),
+            input.len() as u64,
+            &[edit("a", "b")],
+            &mut stage,
+            || {
+                checks.set(checks.get() + 1);
+                if cancel && checks.get() == 4 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            },
+        );
+        let expected = if cancel {
+            io::ErrorKind::Interrupted
+        } else {
+            io::ErrorKind::StorageFull
+        };
+        assert!(matches!(result, Err(StreamError::Io(error)) if error.kind() == expected));
+        assert_eq!(stage.0.get_ref().len(), CHUNK);
+    }
+}
+
+#[test]
+fn invalid_tail_and_failed_private_writes_cannot_produce_success() {
+    let mut source = vec![b'x'; CHUNK];
+    source[0] = b'a';
+    source.push(0xf0);
+    let mut output = Cursor::new(Vec::new());
+    assert!(matches!(
+        super::apply(
+            &mut Cursor::new(&source),
+            source.len() as u64,
+            &[edit("a", "b")],
+            &mut output,
+            || Ok(())
+        ),
+        Err(StreamError::InvalidUtf8)
+    ));
+    assert_eq!(output.into_inner().len(), 0);
+    let mut empty = [];
+    let mut full = Cursor::new(&mut empty[..]);
+    assert!(
+        matches!(super::apply(&mut Cursor::new(b"a"), 1, &[edit("a", "b")], &mut full, || Ok(())),
+        Err(StreamError::Io(error)) if error.kind() == std::io::ErrorKind::WriteZero)
     );
 }

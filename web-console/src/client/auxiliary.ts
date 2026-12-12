@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { randomUuid } from '../../../protocol/app-server/random';
-import type { AttachmentTarget, AuxiliarySegment, AuxiliarySubmissionReceipt, AuxiliaryResult } from '../../../protocol/app-server/v89';
+import type { AttachmentTarget, AuxiliarySegment, AuxiliarySubmissionReceipt, AuxiliaryResult } from '../../../protocol/app-server/v90';
 import type { AppServerClient } from './app-server';
 import { isOutcomeUncertain, RpcFailure } from './errors';
 function diagnostic(error: unknown): string {
@@ -8,18 +8,32 @@ function diagnostic(error: unknown): string {
   return String(error).slice(0, 512);
 }
 
-export type BtwPhase = 'submitting' | 'uncertain' | 'preparing' | 'running' | 'retrying' | 'settling' | 'complete' | 'cancelled' | 'failed' | 'incomplete' | 'unavailable' | 'notAdmitted';
+// Draft retention cannot exceed a whole App Server request. The pipeline
+// checks the actual encoded JSON envelope and native admission checks tokens.
+const requestBytes = 1_048_576;
+const recordBytes = 65_536;
+const encoder = new TextEncoder();
+function utf8Bytes(text: string): number {
+  // TextEncoder would silently replace unpaired UTF-16 surrogates with U+FFFD.
+  return /[\uD800-\uDFFF]/u.test(text) ? Infinity : encoder.encode(text).length;
+}
+function validateQuestion(text: string) {
+  if (utf8Bytes(text) > requestBytes) throw new Error('Question must be valid UTF-8 and fit the 1 MiB App Server request.');
+}
+
+export type BtwPhase = 'submitting' | 'uncertain' | 'preparing' | 'running' | 'retrying' | 'settling' | 'paged' | 'complete' | 'cancelled' | 'failed' | 'incomplete' | 'unavailable' | 'notAdmitted';
 export interface BtwQuestion {
   readonly correlation: string; readonly question: string; readonly phase: BtwPhase;
   readonly receipt?: AuxiliarySubmissionReceipt; readonly pendingCall?: string; readonly scope?: string; readonly text: string; readonly request?: string;
   readonly attempt?: number; readonly frontier: number; readonly complete: boolean; readonly settled?: boolean;
+  readonly page?: number; readonly pages?: number;
   readonly diagnostic?: string; readonly cancelling?: boolean;
 }
 interface Entry { question: BtwQuestion; target: AttachmentTarget; authority?: string; readFailed?: boolean; }
 interface Draft { text: string; target: AttachmentTarget; authority?: string; }
 /** Sixteen bounded question/draft slots per client, including hidden views.
- * One slot contains <=16 KiB submitted input, <=16 KiB draft, <=8 KiB output
- * and <=2 KiB identity/diagnostics. Drafts remain memory-only.
+ * Each slot holds at most one submitted input, one memory-only draft and
+ * one record of provisional or retained output. Pages replace one another.
  * At most one visible owner may poll; it holds one bounded response at a time.
  * Closing releases observation only. No path retries an uncertain submission. */
 export class AuxiliaryQuestions {
@@ -50,7 +64,7 @@ export class AuxiliaryQuestions {
   };
   setDraft(id: string, text: string) {
     const context = this.context(id), key = this.key(id);
-    if (new TextEncoder().encode(text).length > 16_384) throw new Error('Question must contain at most 16384 UTF-8 bytes.');
+    validateQuestion(text);
     if (!text) this.drafts.delete(key);
     else {
       this.reserve(key);
@@ -99,14 +113,15 @@ export class AuxiliaryQuestions {
     const poll = async () => {
       if (!current()) return;
       const entry = this.entry(id);
-      if (entry && !entry.readFailed && this.client.getSnapshot().views[id]?.observationState !== 'unavailable' && !entry.question.complete && !['failed', 'cancelled', 'unavailable', 'notAdmitted'].includes(entry.question.phase)) await this.reconcile(id, current, abort.signal);
+      if (entry && !entry.readFailed && this.client.getSnapshot().views[id]?.observationState !== 'unavailable' && !entry.question.settled) await this.reconcile(id);
       if (current() && this.client.getSnapshot().views[id]?.observationState !== 'unavailable') timer = setTimeout(() => { void poll(); }, 1000);
     };
     void poll();
     return () => { clearTimeout(timer); abort.abort(); if (this.viewing === owner) this.viewing = undefined; };
   }
   async submit(id: string, text: string): Promise<void> {
-    if (!text || new TextEncoder().encode(text).length > 16_384) throw new Error('Question must contain 1–16384 UTF-8 bytes.');
+    if (!text) throw new Error('Enter a question.');
+    validateQuestion(text);
     const old = this.entry(id)?.question;
     if (old && !old.settled) return;
     const context = this.context(id), key = this.key(id), authority = this.client.getSnapshot().authorityId;
@@ -126,19 +141,22 @@ export class AuxiliaryQuestions {
       }
     }
   }
-  reconcile(id: string, current?: () => boolean, signal?: AbortSignal): Promise<void> {
+  reconcile(id: string, page = 0): Promise<void> {
     if (this.reading) return this.reading;
     const owner = this.viewing;
-    const active = current ?? (() => !owner || (this.viewing === owner && owner.current() && !owner.abort.signal.aborted));
-    const pending = this.read(id, active, signal ?? owner?.abort.signal);
+    const active = () => !owner || (this.viewing === owner && owner.key === this.key(id) && owner.current() && !owner.abort.signal.aborted);
+    const pending = this.read(id, page, active, owner?.abort.signal);
     this.reading = pending;
     void pending.finally(() => { if (this.reading === pending) this.reading = undefined; });
     return pending;
   }
-  private async read(id: string, current: () => boolean, signal?: AbortSignal) {
-    const entry = this.entry(id); if (!entry || entry.question.settled) return;
+  private async read(id: string, page: number, current: () => boolean, signal?: AbortSignal) {
+    const entry = this.entry(id); if (!entry) return;
+    const paging = entry.question.phase === 'paged';
+    if (entry.question.settled && !paging) return;
+    if (!Number.isInteger(page) || page < 0 || page >= (entry.question.pages ?? 1)) return;
     if (!current() || signal?.aborted || !this.client.hasAuxiliaryAuthority(id)) return;
-    const context = this.context(id), same = () => current() && context.current() && this.entry(id) === entry && !entry.question.settled;
+    const context = this.context(id), same = () => current() && context.current() && this.entry(id) === entry && (paging || !entry.question.settled);
     entry.readFailed = false;
     try {
       if (!entry.question.receipt) {
@@ -155,23 +173,34 @@ export class AuxiliaryQuestions {
       const { status } = await this.client.request({ method: 'auxiliary/status', params: { target: context.target, call_id: receipt.call_id } }, 'auxiliary_status', undefined, same, signal);
       if (!same() || status.call_id !== receipt.call_id) return;
       if (status.result === 'retained') {
-        const { result } = await this.client.request({ method: 'auxiliary/result', params: { target: context.target, call_id: receipt.call_id } }, 'auxiliary_result', undefined, same, signal);
+        const { result } = await this.client.request({ method: 'auxiliary/result', params: { target: context.target, call_id: receipt.call_id, page } }, 'auxiliary_result', undefined, same, signal);
         if (!same()) return;
-        if (result) { this.acceptResult(entry, result); return; }
+        if (result) { this.acceptResult(entry, result, page); return; }
       }
-      if (!status.executing) this.set(entry, { phase: 'unavailable', settled: true });
+      if (paging || !status.executing) this.set(entry, { phase: 'unavailable', settled: true, diagnostic: undefined });
       else if (status.inference_stopped || status.outcome) this.set(entry, { phase: 'settling' });
       else if (!entry.question.request) this.set(entry, { phase: 'preparing' });
     } catch (error) {
-      if (same()) { entry.readFailed = true; this.set(entry, { phase: entry.question.receipt ? 'incomplete' : 'uncertain', diagnostic: diagnostic(error) }); }
+      if (same()) { entry.readFailed = true; this.set(entry, { phase: paging ? 'paged' : entry.question.receipt ? 'incomplete' : 'uncertain', diagnostic: diagnostic(error) }); }
     }
   }
-  private acceptResult(entry: Entry, result: AuxiliaryResult) {
-    if (result.call_id !== entry.question.receipt?.call_id || entry.question.complete) return;
-    if (result.value.kind === 'btw' && result.execution === 'completed' && result.final_request_id && new TextEncoder().encode(result.value.text).length <= 8192) {
-      this.set(entry, { text: result.value.text, request: result.final_request_id, phase: 'complete', complete: true, settled: true });
-    } else if (result.value.kind === 'rejected') this.set(entry, { phase: result.value.reason === 'cancelled' ? 'cancelled' : 'failed', settled: true, diagnostic: result.value.reason });
-    else this.set(entry, { phase: 'incomplete' });
+  private acceptResult(entry: Entry, result: AuxiliaryResult, page: number) {
+    const previous = entry.question, value = result.value;
+    if (result.call_id !== previous.receipt?.call_id || previous.complete) return;
+    if (value.kind === 'rejected' && !previous.settled) {
+      this.set(entry, { phase: value.reason === 'cancelled' ? 'cancelled' : 'failed', settled: true, diagnostic: value.reason });
+      return;
+    }
+    if (result.execution !== 'completed' || !result.final_request_id || (value.kind !== 'btw' && value.kind !== 'btw_page')
+      || utf8Bytes(value.text) > recordBytes || encoder.encode(JSON.stringify(result)).length > recordBytes) throw new Error('Invalid temporary answer.');
+    const answer = { text: value.text, request: result.final_request_id, settled: true, diagnostic: undefined };
+    if (value.kind === 'btw_page') {
+      if (!value.text || value.page !== page || !Number.isSafeInteger(value.pages) || value.pages <= page
+        || (previous.settled && (previous.request !== answer.request || previous.pages !== value.pages))) throw new Error('Temporary answer page changed.');
+      this.set(entry, { ...answer, phase: 'paged', complete: false, page, pages: value.pages });
+    } else if (!previous.settled) {
+      this.set(entry, { ...answer, phase: 'complete', complete: true });
+    }
   }
   segment(target: AttachmentTarget, segment: AuxiliarySegment) {
     const entry = this.entry(target.session_id), owner = this.viewing;
@@ -181,10 +210,10 @@ export class AuxiliaryQuestions {
       if (previous.attempt !== undefined && segment.attempt <= previous.attempt) return;
       this.set(entry, { request: segment.request_id, attempt: segment.attempt, frontier: 0, text: '', phase: previous.request ? 'retrying' : 'running', diagnostic: undefined });
     } else {
-      const bytes = new TextEncoder().encode(segment.text).length;
-      if (previous.request !== segment.request_id || previous.attempt !== segment.attempt || Number(segment.start) !== previous.frontier || Number(segment.end) !== previous.frontier + bytes || bytes > 1024 || Number(segment.end) > 8192) { this.set(entry, { phase: 'incomplete' }); return; }
       if (previous.phase === 'incomplete') return;
-      this.set(entry, { text: previous.text + segment.text, frontier: Number(segment.end), phase: 'running' });
+      const bytes = utf8Bytes(segment.text);
+      if (previous.request !== segment.request_id || previous.attempt !== segment.attempt || segment.start !== String(previous.frontier) || segment.end !== String(previous.frontier + bytes) || bytes === 0 || bytes > 1024 || previous.frontier + bytes > recordBytes) { this.set(entry, { phase: 'incomplete' }); return; }
+      this.set(entry, { text: previous.text + segment.text, frontier: previous.frontier + bytes, phase: 'running' });
     }
   }
   async cancel(id: string) {

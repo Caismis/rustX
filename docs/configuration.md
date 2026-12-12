@@ -606,17 +606,34 @@ Legacy HTTP+SSE entries receive an unsupported-transport diagnostic. Broken
 or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
+The host enumerates immediate installation directories and watches their
+manifests. Execution protocol v14 adds Workspace plugin directory reads.
+Update the Client and Server together. Each page has up to 128 names. The host
+continues after the last name under the same directory revision. A changed
+revision invalidates the scan. A package's parsing budget applies independently
+of other packages and unrelated files in the collection.
+
 A declared version can reuse the retained Client package across Sessions.
 Publish changed assets under a new version, or force reload the installation.
 Force reload advances the host-owned `.agents/.rustx-plugin-state.json`
 revision for the release at the installation’s owning scope. All Sessions using
 that release take the new generation at their application boundary. Their
-saved pins and User and Workspace TOML stay untouched. A normal refresh checks
-the manifest and reuses a matching version.
+saved pins and User and Workspace TOML stay untouched. The host retains the
+latest refresh identity for each release of a live installation. When the
+state spans multiple files, the host writes immutable, digest-verified pages
+under `.agents/.rustx-plugin-pages/` before conditionally publishing the head.
+Keep these pages with the head when moving or backing up the collection.
+A missing or altered referenced page makes the observation incomplete.
+A normal refresh checks the manifest and reuses a matching version.
 Unversioned packages refresh to a new generation on explicit refresh. A fresh
 Client pairing also changes their key.
 A saved version pin can recover an older package while the selected Client
 retains the exact release. There is no permanent release archive.
+The Client cache holds up to 256 plugin authorities. Before admitting a new
+one, it recovers interrupted initialization and retirement in batches under
+the collection lock. Only inactive, ownership-marked authorities can be
+evicted. A running process can retain its lease after the catalog releases
+its own. If every authority is busy, retry after a lease or sync ends.
 
 The stdio process sees the retained directory as `PLUGIN_ROOT` and writable
 installation data as `PLUGIN_DATA`. Install external commands and interpreters
@@ -1662,8 +1679,7 @@ current layout explicitly; retain old development data separately if needed.
 A native Agent's resolved profile/resources and effective execution policies
 freeze at Agent creation and remain fixed across `send_message` resume. Reloads
 and Session configuration changes do not re-resolve that child's authority.
-`subagents.max_concurrent` limits simultaneous finite child activations, not the
-number of inactive durable identities. Job controls and Agent controls are
+`subagents.max_concurrent` sets a positive limit on simultaneous child activations and defaults to four. Inactive durable identities consume no slots. Choose a value that fits the host’s process and memory capacity. Job controls and Agent controls are
 separate fixed foreground control Tools. See [Jobs and Agents](jobs-and-agents.md).
 
 ### Automatic Agent controls (#462)

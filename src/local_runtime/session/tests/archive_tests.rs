@@ -405,6 +405,42 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
 }
 
 #[tokio::test]
+async fn archive_enumerates_more_than_256_unique_settled_references() {
+    let (directory, catalog, _) = open_catalog();
+    let (conversation, session, _) = append_history(&catalog, &[]);
+    let store = store_for(&catalog, &session, &conversation);
+    let root = ArtifactStore::session_root(&catalog.database_path(&session));
+    let artifacts = ArtifactStore::new(conversation.clone(), root).unwrap();
+    let mut message = user("many-artifacts", "retained");
+    if let MessageBlock::User(user) = &mut message {
+        for i in 1..=257u16 {
+            user.content.push(UserContentBlock::File(
+                crate::message::content::FileReference {
+                    artifact_id: artifacts.put_bounded(&i.to_le_bytes()).unwrap(),
+                    name: None,
+                    mime_type: None,
+                    description: None,
+                },
+            ));
+        }
+    }
+    store.append_canonical(&message).unwrap();
+    let files = decode(
+        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
+    let manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    assert_eq!(manifest["artifacts"].as_array().unwrap().len(), 257);
+    for i in 1..=257u16 {
+        assert_eq!(
+            files[&format!("artifacts/{conversation}/artifact_{i}/content")],
+            i.to_le_bytes()
+        );
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // Artifact identity, streaming and failure lifecycle.
 async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes() {
     let (directory, catalog, _) = open_catalog();

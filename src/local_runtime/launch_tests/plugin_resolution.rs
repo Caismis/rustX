@@ -289,8 +289,8 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
         )
         .is_err()
     );
-    let mut oversized = reference;
-    oversized.release = PluginRelease::Version("v".repeat(512 * 1024));
+    let mut invalid = reference;
+    invalid.source.authority.clear();
     let bounded = |plugins| SessionAuthoredInputs {
         session_config: None,
         session_resources: Some(SessionResources {
@@ -301,7 +301,7 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
     assert!(
         bounded(BTreeMap::from([(
             key("cad"),
-            SessionPluginOverride::Bind((&oversized).into())
+            SessionPluginOverride::Bind((&invalid).into())
         )]))
         .validate_bounds()
         .is_err()
@@ -313,7 +313,7 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
                 .collect()
         )
         .validate_bounds()
-        .is_err()
+        .is_ok()
     );
     let catalog_root = tempfile::tempdir().unwrap();
     let catalog = SessionController::open(catalog_root.path()).unwrap();

@@ -4,7 +4,9 @@ use chrono::{DateTime, Utc};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::MessageId;
-use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
+use rustx_types::tools::invocation::{
+    InvocationFact, NativeInvocationFact, PROGRAMMATIC_CALL_BUDGET,
+};
 use rustx_types::tools::types::{ToolExecutionStatus, ToolInvocationId};
 
 use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
@@ -20,7 +22,7 @@ pub(super) fn children(
     offset: usize,
     limit: usize,
 ) -> Result<CodeModeObservation, ConversationStoreError> {
-    const MAX_FACTS: usize = 256 * 4;
+    const MAX_FACTS: usize = PROGRAMMATIC_CALL_BUDGET as usize * 4;
     let sql_error = |error: rusqlite::Error| crate::sqlite::sqlite_error(&error, error.to_string());
     let mut statement = connection
         .prepare_cached(
@@ -96,7 +98,7 @@ fn apply_child_fact(
     if envelope.attempt_id.as_ref() != Some(&attempt_id)
         || &parent.assistant_message_id != message
         || parent.block_index != block
-        || !(1..=256).contains(&child_sequence)
+        || !(1..=PROGRAMMATIC_CALL_BUDGET).contains(&child_sequence)
     {
         return Err(storage("invalid Code Mode child owner"));
     }

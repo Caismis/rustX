@@ -37,6 +37,7 @@ struct Wire {
     grep: usize,
     edit: usize,
     commit: usize,
+    bash_pages: usize,
     bash_read: usize,
     bash_grep: usize,
 }
@@ -58,6 +59,7 @@ fn carries_tool_work(request: &ClientRequest) -> bool {
         | ClientRequest::ReadSavedOutputRange { .. }
         | ClientRequest::SearchSavedOutput { .. }
         | ClientRequest::ReadBashOutput { .. }
+        | ClientRequest::ReadBashOutputRange { .. }
         | ClientRequest::SearchBashOutput { .. }
         | ClientRequest::Search { .. }
         | ClientRequest::ReadLines { .. }
@@ -93,6 +95,8 @@ async fn count_wire(mut client: UnixStream, mut server: UnixStream, wire: Arc<Mu
                 ));
                 report.edit += usize::from(matches!(request, ClientRequest::PrepareEdit { .. }));
                 report.commit += usize::from(matches!(request, ClientRequest::CommitWrite { .. }));
+                report.bash_pages +=
+                    usize::from(matches!(request, ClientRequest::ReadBashOutputRange { .. }));
                 report.bash_read +=
                     usize::from(matches!(request, ClientRequest::ReadBashOutput { .. }));
                 report.bash_grep +=
@@ -294,10 +298,11 @@ async fn installed_file_tools(spill: bool) {
         {
             let wire = wire.lock().unwrap();
             if spill {
-                assert_eq!((wire.bash_read, wire.bash_grep), (1, 1));
+                assert_eq!(wire.bash_pages, 65, "4 MiB and a marker, in 64 KiB pages");
+                assert_eq!((wire.bash_read, wire.bash_grep), (0, 0));
                 assert_eq!((wire.read, wire.grep, wire.edit, wire.commit), (0, 0, 0, 0));
-                assert!(wire.tools.total_bytes() <= 512 * 1024,
-                    "output capture and the selected readback stay bounded: {wire:?}");
+                assert!(wire.tools.total_bytes() <= 6 * 1024 * 1024,
+                    "one base64-encoded transfer plus bounded metadata: {wire:?}");
             } else {
                 assert!(final_request.len() < 64 * 1024);
                 assert_eq!(std::fs::read(workspace.join("small.txt")).unwrap(), b"new line\n");

@@ -1462,6 +1462,12 @@ impl SessionRuntimeManager {
                 }
                 _ => return Err(SettingsError::Invalid),
             };
+            if candidate
+                .as_ref()
+                .is_some_and(|bytes| bytes.len() as u64 > byte_limit)
+            {
+                return Err(SettingsError::Invalid);
+            }
             let original = source
                 .document
                 .as_ref()

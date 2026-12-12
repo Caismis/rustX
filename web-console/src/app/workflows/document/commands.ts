@@ -1,6 +1,7 @@
 import { deleteNodePresentation, orderedKeys, renameNodePresentation, requireVacantNodePresentation } from './presentation';
 import { setOrder } from './geometry';
 import { codeDefaults } from './code';
+import { CONTENT_PAGE_BYTES } from './content';
 import {
   blockAt, edgesOf, isContainer, nodeAt, sameBlockPath, updateBlock, type Block, type BlockPath, type Edge, type NodeDefinition, type NodeKind,
   type WorkflowDocument,
@@ -52,6 +53,7 @@ export function emptyBody(start: string): Block {
 export function nodeTemplate(kind: NodeKind, id: string = kind): NodeDefinition {
   switch (kind) {
     case 'code': return codeDefaults();
+    case 'read_content': return { type: 'read_content', source: { type: 'reference', path: [] }, offset: { type: 'literal', value: 0 }, limit: CONTENT_PAGE_BYTES };
     case 'template': return { type: 'template', variables: { arg1: { type: 'reference', path: [] } }, template: '{{ arg1 }}' };
     case 'list': return { type: 'list', input: { type: 'reference', path: [] } };
     case 'classifier': return { type: 'classifier', model: { mode: 'session' }, input: { type: 'reference', path: [] }, instruction: [], classes: [{ id: 'class_1', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 1', description: [] }, { id: 'class_2', label: /* i18n-raw: authored classifier default label stored in the document */ 'CLASS 2', description: [] }] };
@@ -275,7 +277,6 @@ export function addBranchCase(document: WorkflowDocument, path: BlockPath, id: s
   return updateBlock(document, path, block => {
     const node = nodeAt(block, id);
     if (node?.type !== 'branch') throw new CommandRejected('missing_node');
-    if (node.cases.length >= 32) throw new CommandRejected('limit_exceeded');
     let index = 2; while (node.cases.some(item => item.id === `case_${index}`)) index++;
     return { ...block, nodes: { ...block.nodes, [id]: { ...node, cases: [...node.cases, { id: `case_${index}`, condition: { type: 'and', predicates: [] } }] } } };
   });

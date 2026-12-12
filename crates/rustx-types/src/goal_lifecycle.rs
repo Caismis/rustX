@@ -6,8 +6,6 @@ use crate::goal::{GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnap
 
 /// Default number of driver-admitted autonomous rounds.
 pub const DEFAULT_ROUND_BUDGET: u32 = 10;
-/// Hard native autonomous-round limit.
-pub const MAX_ROUND_BUDGET: u32 = 100;
 /// UTF-8 byte bound for user task data.
 pub const MAX_OBJECTIVE_BYTES: usize = 8192;
 
@@ -94,7 +92,7 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
             {
                 return Err(reject("An unfinished Goal already exists", current));
             }
-            if !validate_text(&objective) || !(1..=MAX_ROUND_BUDGET).contains(&budget) {
+            if !validate_text(&objective) || budget == 0 {
                 return Err(reject(
                     "Objective or autonomous-round budget is out of bounds",
                     current,
@@ -158,8 +156,7 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
                     goal.objective = objective;
                 }
                 GoalMutation::Budget { rounds }
-                    if (1..=MAX_ROUND_BUDGET).contains(&rounds)
-                        && rounds >= goal.autonomous_rounds_consumed =>
+                    if rounds > 0 && rounds >= goal.autonomous_rounds_consumed =>
                 {
                     goal.autonomous_round_budget = rounds;
                 }
@@ -210,8 +207,91 @@ pub fn journal_envelope(
     }
 }
 
-/// activation member, so `Active + inert` is unrepresentable.
+/// Durable Goal observation. Reading this view never authorizes work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GoalView {
     pub current: Option<GoalSnapshot>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create(budget: u32) -> GoalResult {
+        transition(
+            None,
+            GoalWrite::Create {
+                objective: "Deliver".into(),
+                budget,
+                origin: GoalOrigin::RuntimeControl,
+            },
+        )
+    }
+
+    #[test]
+    fn human_budget_defaults_to_ten_and_accepts_every_positive_u32() {
+        let control: GoalControl =
+            serde_json::from_str(r#"{"action":"create","objective":"Deliver"}"#).unwrap();
+        assert!(matches!(control, GoalControl::Create { budget: 10, .. }));
+        assert!(create(0).is_err());
+        for budget in [1, 10, 100, 101, 200, u32::MAX] {
+            let goal = create(budget).unwrap();
+            assert_eq!(goal.autonomous_round_budget, budget);
+            assert_eq!(goal.autonomous_rounds_consumed, 0);
+        }
+    }
+
+    #[test]
+    fn objective_and_block_reason_still_enforce_the_utf8_byte_limit() {
+        let exact = "🙂".repeat(2048);
+        for (text, valid) in [
+            (format!("{exact}x"), false),
+            (" \n".into(), false),
+            (exact, true),
+        ] {
+            let created = transition(
+                None,
+                GoalWrite::Create {
+                    objective: text.clone(),
+                    budget: 200,
+                    origin: GoalOrigin::RuntimeControl,
+                },
+            );
+            assert_eq!(created.is_ok(), valid);
+            let goal = create(200).unwrap();
+            let blocked = transition(
+                Some(&goal),
+                GoalWrite::Mutate {
+                    expected: goal.reference.clone(),
+                    mutation: GoalMutation::Block { reason: text },
+                },
+            );
+            assert_eq!(blocked.is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn budget_edits_preserve_consumption_across_pause_and_resume() {
+        let mut goal = create(200).unwrap();
+        goal.autonomous_rounds_consumed = 101;
+        let apply = |goal: &GoalSnapshot, mutation| {
+            transition(
+                Some(goal),
+                GoalWrite::Mutate {
+                    expected: goal.reference.clone(),
+                    mutation,
+                },
+            )
+        };
+        for rounds in [0, 100] {
+            assert!(apply(&goal, GoalMutation::Budget { rounds }).is_err());
+        }
+        goal = apply(&goal, GoalMutation::Budget { rounds: 101 }).unwrap();
+        assert_eq!(goal.autonomous_round_budget, 101);
+        goal = apply(&goal, GoalMutation::Pause).unwrap();
+        goal = apply(&goal, GoalMutation::Budget { rounds: 200 }).unwrap();
+        goal = apply(&goal, GoalMutation::Resume).unwrap();
+        assert_eq!(goal.autonomous_round_budget, 200);
+        assert_eq!(goal.autonomous_rounds_consumed, 101);
+    }
 }

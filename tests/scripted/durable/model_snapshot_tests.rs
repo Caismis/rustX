@@ -307,7 +307,6 @@ mod tests {
                             messages: request.messages.clone(),
                             input_manifest: snapshot.input.clone(),
                             checkpoint_fingerprint: None,
-                            materialized_bytes: 0,
                         };
                         for insertion in [None, Some(0), Some(request.messages.len())] {
                             let mut actual = request.clone();
@@ -501,6 +500,79 @@ mod tests {
         assert_ne!(other.semantic_input_fingerprint(), fingerprint);
     }
     #[test]
+    fn frozen_image_route_and_variants_round_trip_above_four_mib() {
+        use rustx_types::message::{
+            content::ImageReference,
+            types::{MessageBlock, UserContentBlock},
+        };
+        use rustx_types::model::{
+            capabilities::Modality,
+            images::{FrozenImage, ImageRequestBudget},
+        };
+        use rustx_types::runtime::identity::ArtifactId;
+        let mut request = crate::durable::sqlite::test_support::simple_request(
+            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+            "test",
+            "images",
+        );
+        let mut bytes = Vec::new();
+        {
+            let mut writer = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
+            writer.write_image_data(&[0]).unwrap();
+            writer
+                .write_chunk(png::chunk::ChunkType(*b"ruSt"), &vec![0; 250 * 1024])
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let image = FrozenImage::new(bytes).unwrap();
+        assert!(17 * image.len() > 4 * 1024 * 1024);
+        request
+            .invocation
+            .capabilities
+            .input_modalities
+            .insert(Modality::Image);
+        let budget = ImageRequestBudget {
+            max_images: 17,
+            ..Default::default()
+        };
+        request.invocation.capabilities.image_budget = Some(budget);
+        let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0]
+        else {
+            panic!("user input")
+        };
+        for index in 0..17 {
+            let id = ArtifactId::new(format!("image-{index}"));
+            user.content.push(UserContentBlock::Image(ImageReference {
+                artifact_id: id.clone(),
+                alt: None,
+            }));
+            request.images.insert(id, image.clone());
+        }
+        let canonical = [request.messages[0].as_canonical().unwrap().clone()];
+        let mut snapshot = frozen(&request);
+        let persisted = serde_json::to_vec(&snapshot).unwrap();
+        let restored: RequestSnapshot = serde_json::from_slice(&persisted).unwrap();
+        let replay = restored.reconstruct_from_canonical(&canonical).unwrap();
+        assert_eq!(replay, request);
+        assert_eq!(replay.invocation.capabilities.image_budget, Some(budget));
+        request.invocation.capabilities.image_budget = Some(ImageRequestBudget {
+            max_images: 12,
+            ..budget
+        });
+        assert!(
+            snapshot
+                .freeze_input(&ConversationId::generate(), &request)
+                .unwrap_err()
+                .contains("image count budget")
+        );
+        assert_eq!(snapshot, restored);
+        assert_eq!(
+            restored.reconstruct_from_canonical(&canonical).unwrap(),
+            replay
+        );
+    }
+
+    #[test]
     fn frozen_original_integrity_includes_provenance_metadata() {
         let request = crate::durable::sqlite::test_support::simple_request(
             rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
@@ -522,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn frozen_body_and_provenance_budgets_do_not_install_partial_input() {
+    fn frozen_input_preserves_large_provenance_and_rejects_oversized_bodies_atomically() {
         let request = crate::durable::sqlite::test_support::simple_request(
             rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
             "test",
@@ -562,18 +634,14 @@ mod tests {
                     rustx_types::model::projected::CanonicalMessageRef::of(
                         &scope, &source
                     );
-                    MAX_FROZEN_PROVENANCE_REFS + 1
+                    1025
                 ],
                 transformations: vec![SemanticTransformation::UploadRendering],
                 checkpoint_sources: Vec::new(),
             });
-        assert!(
-            snapshot
-                .freeze_input(&scope, &provenance)
-                .unwrap_err()
-                .contains("provenance budget")
-        );
-        assert_eq!(snapshot, before);
+        snapshot.freeze_input(&scope, &provenance).unwrap();
+        let rebuilt = snapshot.reconstruct_with(|_| unreachable!()).unwrap();
+        assert_eq!(rebuilt.messages, provenance.messages);
     }
 
     #[test]
