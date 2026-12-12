@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import type { CheckpointPageItem, TraceRecord, TraceRequestMessage, TraceRequestSummary } from '../../protocol/app-server/v89.ts';
+import type { CheckpointPageItem, TraceRecord, TraceRequestMessage, TraceRequestSummary } from '../../protocol/app-server/v90.ts';
+import { requestSelections } from '../src/app-server/request-input.ts';
 import { inputBoundaries, boundarySeats } from '../src/presentation/input-boundaries.ts';
 import { RequestInputView } from '../src/ui/components/request-input.ts';
 import { plainText } from '../src/ui/theme.ts';
@@ -36,6 +37,60 @@ it('seats adoption at the owning request and leaves readiness and unconfirmed re
   const { transcript } = stateOf({ messages: [userMessage('u', 'old'), assistantMessage('a', 'reply')] });
   assert.equal(boundarySeats(transcript, boundaries).get(1)?.[0]?.label, 'Using compacted context');
   assert.deepEqual(inputBoundaries(rows.slice(0, 4)), []);
+});
+
+it('opens the exact boundary cut without choosing a newer same-second request or fetching the picker', async t => {
+  const h = await harness();
+  t.after(() => h.client.close());
+  const adoption = { checkpoint_id: 'cp', summary_ordinal: 0 };
+  const records = [record(7, 'request', { ...initial, compaction_adoption: adoption }),
+    record(8, 'request', { ...initial, request_id: 'newer' })];
+  const page = { records, read_cut: { ...cut, revision: '14', through: '14' }, record_cuts: { 'trace:7': cut } };
+  const [boundary] = inputBoundaries(records, requestSelections(page));
+  assert.equal(boundary?.selection?.request.request_id, 'req-1');
+  const outcome = await h.dispatcher.submit(`/context input ${boundary!.id}`);
+  assert.deepEqual(outcome, { kind: 'request_input', history: false, traceId: 'trace:7' });
+  assert.ok(outcome.kind === 'request_input' && outcome.traceId);
+  const view = new RequestInputView(h.session, () => {}, () => view.retire());
+  view.setBodyHeight(15);
+  const screen = () => view.render(100).map(plainText).join('\n');
+  view.openBoundary(outcome.traceId, boundary!.selection);
+  const read = await nextRequest(h, 'conversation/checkpointPage');
+  const params = paramsOf(read, 'conversation/checkpointPage');
+  assert.equal(params.domain, 'trace.records.7.detail.request.messages');
+  assert.deepEqual(params.cut, cut);
+  assert.equal(h.transport.log.count('session/trace'), 0);
+  const contents = ['private summary', 'previous tool', 'fresh input'];
+  h.transport.respond(read.id, { type: 'checkpoint_page', page: { domain: params.domain, read_cut: cut, cursor: cut.revision, total: '3', items:
+    contents.map((text, ordinal) => item('messages.' + ordinal, ordinal, {
+      role: ordinal === 1 ? 'tool' : 'user', provenance: { type: 'request_only' }, compaction_summary: ordinal === 0,
+      ...(ordinal === 0 ? { retained_count: 1 } : {}),
+      request_occurrence: { request_id: 'req-1', item_index: ordinal },
+      blocks: [{ type: 'text', text: { text, truncated: false } }], truncated: false,
+    })),
+  } });
+  await setImmediate();
+  assert.match(screen(), /Context · After compaction · Enter to expand.*Retained history · 1.*User · fresh input/s);
+  assert.doesNotMatch(screen(), /private summary|previous tool/);
+  view.handleInput('h');
+  h.transport.respond((await nextRequest(h, 'session/trace')).id, { type: 'trace', refreshed: 0, page });
+  await setImmediate();
+  assert.equal(view.popupTitle(), 'Choose request');
+  assert.equal(h.transport.log.count('conversation/checkpointPage'), 1);
+});
+
+it('rejects stale or unbound boundary links without substituting the latest request', async t => {
+  const h = await harness();
+  t.after(() => h.client.close());
+  const view = new RequestInputView(h.session, () => {}, () => view.retire());
+  const [choice] = requestSelections({ records: [record(7, 'request', initial)] }, cut);
+  assert.equal(choice?.cut, cut);
+  for (const source of [undefined, choice]) {
+    view.openBoundary('trace:8', source);
+    assert.match(view.render(80).map(plainText).join('\n'), /Request source unavailable/);
+  }
+  assert.equal(h.transport.log.count('session/trace'), 0);
+  assert.equal(h.transport.log.count('conversation/checkpointPage'), 0);
 });
 
 it('selects same-second requests by Trace identity across pages without requests', async t => {
@@ -183,7 +238,7 @@ it('coalesces a fixed source range, retains it on reopen, and rejects foreign so
   const h = await harness();
   t.after(() => h.client.close());
   const req = record(4, 'request', initial);
-  const selected = { record: req, request: initial, cut, title: 'Request', retained: new Set<string>() };
+  const selected = { record: req, request: initial, cut, title: 'Request' };
   const reader = h.session.frozenInput(selected);
   const reading = () => reader.range('effective_system_prompt', 0, [], 0);
   const stale = reading();

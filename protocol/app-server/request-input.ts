@@ -1,4 +1,4 @@
-import type { CheckpointPageItem, TraceRequestMessage, TraceRequestSummary } from './v89.ts';
+import type { CheckpointPageItem, TraceRequestMessage, TraceRequestSummary } from './v90.ts';
 
 function object(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -14,6 +14,13 @@ function readableBlock(block: unknown): boolean {
     case 'upload': return typeof block.name === 'string';
     default: return false;
   }
+}
+
+/** Only the frozen adoption can certify retained rows across page boundaries. */
+export function retainedAfterSummary(request: TraceRequestSummary, summary: TraceRequestMessage | undefined, total: number): number {
+  if (request.compaction_adoption?.summary_ordinal !== 0 || !summary?.compaction_summary || !('retained_count' in summary)) return 0;
+  const count = summary.retained_count;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 && count < total ? count : 0;
 }
 
 /** The native ordinal is always usable, including when a long request ID is deferred. */

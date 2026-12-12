@@ -4,11 +4,12 @@ use super::{CallbackReply, Callbacks, Pending, State, Validity};
 use crate::app_server::{
     host_upload::{
         ChunkAck, HostUploadBeginParams, HostUploadExpected, HostUploadMethod, HostUploadRefusal,
-        HostUploadSlot, ValidatedEnd, decode_chunk_data,
+        HostUploadSlot, PREVIEW_ITEMS, ValidatedEnd, decode_chunk_data,
     },
     protocol::{RequestId, ServerRequestMethod},
 };
-use crate::message::content::TextBlock;
+use crate::message::content::{FileReference, TextBlock};
+use crate::tools::artifacts::{ArtifactStore, result_json};
 use crate::tools::{
     ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as PREVIEW_BYTES,
@@ -16,6 +17,7 @@ use crate::tools::{
     types::{ManagedOutputContinuation, TruncationState},
 };
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
+use std::io::Write as _;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -37,6 +39,7 @@ pub(super) enum Candidate {
 
 pub(super) struct Receiving {
     slot: HostUploadSlot,
+    original: Option<Original>,
     preview: Preview,
     utf8: IncrementalUtf8Decoder,
     save: Option<Import>,
@@ -70,8 +73,61 @@ impl Preview {
     }
 }
 
+/// Only the verified winning candidate is published. The temporary stream
+/// holds raw accepted bytes (no separators or duplicate chunks). Descriptors
+/// provide exact item boundaries, including leading and trailing empty items.
+struct Original(std::io::Result<tempfile::SpooledTempFile>);
+
+impl Original {
+    fn new() -> Self {
+        Self(Ok(tempfile::spooled_tempfile(
+            super::super::host_upload::MAX_CHUNK_BYTES,
+        )))
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if let Ok(file) = &mut self.0
+            && let Err(error) = file.write_all(bytes)
+        {
+            self.0 = Err(error);
+        }
+    }
+
+    fn publish(self, end: &ValidatedEnd, store: &ArtifactStore) -> Result<FileReference, String> {
+        result_json(store, "hosted-result.json", |writer| {
+            use std::io::{Read as _, Seek as _};
+            let mut file = self.0?;
+            file.rewind()?;
+            write!(writer, r#"{{"success":{},"contentItems":["#, end.success())?;
+            let mut buffer = vec![0; super::super::host_upload::MAX_CHUNK_BYTES];
+            for (index, descriptor) in end.items().iter().enumerate() {
+                if index != 0 {
+                    writer.write_all(b",")?;
+                }
+                writer.write_all(br#"{"type":"inputText","text":""#)?;
+                let mut remaining = descriptor.length.get();
+                let mut decoder = IncrementalUtf8Decoder::default();
+                while remaining != 0 {
+                    let size = usize::try_from(remaining.min(buffer.len() as u64))
+                        .expect("bounded Hosted chunk");
+                    file.read_exact(&mut buffer[..size])?;
+                    let fragment = decoder.push(&buffer[..size]);
+                    // Escape only a page. Omit its surrounding JSON quotes so
+                    // adjacent fragments remain a single inputText value.
+                    let quoted = serde_json::to_string(&fragment).map_err(std::io::Error::other)?;
+                    writer.write_all(&quoted.as_bytes()[1..quoted.len() - 1])?;
+                    remaining -= size as u64;
+                }
+                writer.write_all(br#""}"#)?;
+            }
+            writer.write_all(b"]}")
+        })
+    }
+}
+
 pub(crate) struct CompletedUpload {
     end: ValidatedEnd,
+    original: Option<Original>,
     preview: Preview,
     save: Option<Import>,
     deadline: Instant,
@@ -95,13 +151,18 @@ impl CompletedUpload {
         self,
         duration: u64,
         locator: Option<std::path::PathBuf>,
+        artifacts: &ArtifactStore,
     ) -> ToolExecutionResult {
+        let original = self
+            .original
+            .map(|source| source.publish(&self.end, artifacts));
         project_result(
             self.end.success(),
             self.preview,
             duration,
             self.end.total(),
             locator,
+            original,
         )
     }
 }
@@ -109,31 +170,75 @@ impl CompletedUpload {
 pub(super) async fn complete_message(
     response: crate::app_server::protocol::HostToolResponse,
     execution: Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
-    conversation: &crate::runtime::identity::ConversationId,
+    artifacts: &ArtifactStore,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     duration: impl FnOnce() -> u64,
 ) -> ToolExecutionResult {
-    let items: Vec<_> = response
+    let total: usize = response
         .content_items
-        .into_iter()
+        .iter()
         .map(|item| match item {
-            crate::app_server::protocol::HostToolContent::Text { text } => text,
+            crate::app_server::protocol::HostToolContent::Text { text } => text.len(),
         })
-        .collect();
-    let total: usize = items.iter().map(String::len).sum();
-    let normalized_total = total + items.len().saturating_sub(1);
-    let (preview, locator) = if normalized_total <= PREVIEW_BYTES {
-        (Preview::Items(items), None)
+        .sum();
+    if total as u64 > super::super::host_upload::MAX_TOTAL_BYTES {
+        return crate::tools::host::result(
+            ToolExecutionStatus::Failed {
+                error: "Hosted result exceeds the aggregate byte limit".into(),
+            },
+            Vec::new(),
+            duration(),
+        );
+    }
+    let normalized_total = total + response.content_items.len().saturating_sub(1);
+    let combined = normalized_total > PREVIEW_BYTES || response.content_items.len() > PREVIEW_ITEMS;
+    let (response, original) = if combined {
+        let store = artifacts.clone();
+        let Ok(projected) = tokio::task::spawn_blocking(move || {
+            let original = result_json(&store, "hosted-result.json", |writer| {
+                serde_json::to_writer(writer, &response).map_err(std::io::Error::other)
+            });
+            (response, Some(original))
+        })
+        .await
+        else {
+            return crate::tools::host::result(
+                ToolExecutionStatus::Failed {
+                    error: "Hosted result projection failed".into(),
+                },
+                Vec::new(),
+                duration(),
+            );
+        };
+        projected
     } else {
+        (response, None)
+    };
+    let items = response.content_items.into_iter().map(|item| match item {
+        crate::app_server::protocol::HostToolContent::Text { text } => text,
+    });
+    let (preview, locator) = if combined {
         // The complete message is already bounded by the callback wire limit.
         // Queue its normalized bytes together so many small items cannot
         // exhaust the Save window before the asynchronous writer is polled.
-        let normalized = items.join("\n");
-        drop(items);
+        let mut normalized = String::with_capacity(normalized_total);
+        for (index, item) in items.enumerate() {
+            if index > 0 {
+                normalized.push('\n');
+            }
+            normalized.push_str(&item);
+        }
         let mut text = TextPreviewCapture::new(PREVIEW_BYTES);
         text.push(&normalized);
-        let mut save =
-            execution.map(|scope| Import::new(scope, conversation.clone(), cancellation.clone()));
+        let mut save = execution
+            .filter(|_| normalized_total > PREVIEW_BYTES)
+            .map(|scope| {
+                Import::new(
+                    scope,
+                    artifacts.conversation_id().clone(),
+                    cancellation.clone(),
+                )
+            });
         if let Some(save) = &mut save {
             save.push(&normalized);
         }
@@ -150,8 +255,17 @@ pub(super) async fn complete_message(
             },
             locator,
         )
+    } else {
+        (Preview::Items(items.collect()), None)
     };
-    project_result(response.success, preview, duration(), total as u64, locator)
+    project_result(
+        response.success,
+        preview,
+        duration(),
+        total as u64,
+        locator,
+        original,
+    )
 }
 
 fn project_result(
@@ -160,6 +274,7 @@ fn project_result(
     duration: u64,
     original_bytes: u64,
     locator: Option<std::path::PathBuf>,
+    original: Option<Result<FileReference, String>>,
 ) -> ToolExecutionResult {
     let status = if success {
         ToolExecutionStatus::Success
@@ -180,15 +295,25 @@ fn project_result(
         .map(|text| ToolResultContent::Text(TextBlock { text }))
         .collect();
     let mut result = crate::tools::host::result(status, content, duration);
-    if truncated {
+    if let Some(original) = original {
+        match original {
+            Ok(reference) => result.artifacts.push(reference),
+            Err(error) => {
+                result.status = ToolExecutionStatus::Failed {
+                    error: format!("Hosted original result storage failed: {error}"),
+                }
+            }
+        }
         result.truncation = Some(TruncationState {
             truncated: true,
             original_bytes: Some(original_bytes),
         });
+    }
+    if truncated {
         result.managed_output = Some(Box::new(match locator {
             Some(locator) => ManagedOutputContinuation::Complete { locator },
             None => ManagedOutputContinuation::Unavailable {
-                diagnostic: "complete Hosted output was not saved".into(),
+                diagnostic: "The Execution Client did not save a normalized text copy.".into(),
             },
         }));
     }
@@ -389,13 +514,14 @@ impl Receiving {
         slot.begin(address.clone(), begin.success, &begin.items)?;
         let total: u64 = begin.items.iter().map(|item| item.length.get()).sum();
         let normalized_total = total + begin.items.len().saturating_sub(1) as u64;
-        let preview = if normalized_total <= PREVIEW_BYTES as u64 {
-            Preview::Items(vec![String::new(); begin.items.len()])
-        } else {
+        let combined = normalized_total > PREVIEW_BYTES as u64 || begin.items.len() > PREVIEW_ITEMS;
+        let preview = if combined {
             Preview::Combined {
                 text: TextPreviewCapture::new(PREVIEW_BYTES),
                 item_index: 0,
             }
+        } else {
+            Preview::Items(vec![String::new(); begin.items.len()])
         };
         let save = match (&pending.execution, &pending.validity) {
             (Some(scope), Some(Validity::Tool(cancellation)))
@@ -411,6 +537,7 @@ impl Receiving {
         };
         Ok(Self {
             slot,
+            original: combined.then(Original::new),
             preview,
             save,
             utf8: IncrementalUtf8Decoder::default(),
@@ -471,6 +598,9 @@ impl Candidate {
                     chunk.sha256.as_bytes(),
                 )? == ChunkAck::Duplicate;
                 if !duplicate {
+                    if let Some(original) = &mut receiving.original {
+                        original.push(decoded);
+                    }
                     let fragment = receiving.utf8.push(decoded);
                     let index = chunk.item_index as usize;
                     receiving.separate_items(index);
@@ -506,6 +636,7 @@ impl Candidate {
                     duplicate: false,
                     completed: Some(CompletedUpload {
                         end,
+                        original: receiving.original,
                         preview: receiving.preview,
                         save: receiving.save,
                         deadline: receiving.total_deadline.min(receiving.idle_deadline),

@@ -40,6 +40,14 @@ impl<'a> ReadBudget<'a> {
         }
     }
 
+    /// Independent parsing budget, sharing the collection deadline and cancellation.
+    pub fn for_package(&self) -> Self {
+        Self {
+            deadline: self.deadline,
+            ..Self::new(self.signal)
+        }
+    }
+
     pub fn check(&self) -> io::Result<()> {
         crate::package_io::check_cancelled(self.signal)?;
         if Instant::now() >= self.deadline {
@@ -76,27 +84,103 @@ pub(super) enum CollectionAccess<'a> {
 }
 
 impl CollectionAccess<'_> {
-    pub fn children(
+    /// Directory membership is a stream, independent of each package's
+    /// component parsing budget. Release the Client lane before the visitor
+    /// opens any package on the same connection.
+    pub fn visit_installations(
         self,
         path: &Path,
         budget: &ReadBudget<'_>,
-    ) -> io::Result<Vec<(String, EntryKind)>> {
+        mut visit: impl FnMut(super::PluginBindingKey, EntryKind) -> io::Result<()>,
+    ) -> io::Result<()> {
         #[cfg(test)]
         STANDARD_OPERATIONS.with(|operations| operations.borrow_mut().push(path.to_path_buf()));
         budget.check()?;
-        let result = match self {
+        let mut consider = |name: String, kind| {
+            budget.check()?;
+            if matches!(kind, EntryKind::Directory | EntryKind::Symlink)
+                && let Ok(binding) = super::PluginBindingKey::try_from(name)
+            {
+                visit(binding, kind)?;
+            }
+            Ok::<_, io::Error>(())
+        };
+        match self {
             Self::Local => {
-                PackageDirectory::open(path).and_then(|root| local_children(&root, budget))
+                let root = match PackageDirectory::open(path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    result => result?,
+                };
+                let before = root.entry_metadata(Path::new(""))?;
+                root.visit_names(|name| {
+                    budget.check()?;
+                    if let Some(name) = name.to_str() {
+                        consider(
+                            name.to_owned(),
+                            stamp(root.entry_metadata(Path::new(name))?).kind,
+                        )?;
+                    }
+                    Ok(())
+                })?;
+                if before != root.entry_metadata(Path::new(""))? {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                Ok(())
             }
             Self::Workspace(endpoint) => {
-                endpoint.read_workspace_source(path, budget.deadline, |connection, relative| {
-                    wire_children(connection, relative, budget)
-                })
+                let mut after = None;
+                let mut revision = None;
+                loop {
+                    budget.check()?;
+                    let page = endpoint.read_workspace_source(
+                        path,
+                        budget.deadline,
+                        |connection, relative| {
+                            if relative != Path::new(".agents/plugins") {
+                                return Err(io::ErrorKind::InvalidInput.into());
+                            }
+                            connection.plugin_directory_page_until(
+                                after.as_deref(),
+                                revision.as_deref(),
+                                budget.deadline,
+                            )
+                        },
+                    );
+                    let page = match page {
+                        Err(error)
+                            if after.is_none() && error.kind() == io::ErrorKind::NotFound =>
+                        {
+                            return Ok(());
+                        }
+                        result => result?,
+                    };
+                    let full =
+                        page.entries.len() == rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES;
+                    after = page.entries.last().map(|entry| entry.name.clone());
+                    revision = Some(page.revision);
+                    for entry in page.entries {
+                        consider(entry.name, entry.metadata.kind)?;
+                    }
+                    if !full {
+                        // The visitor read manifests after the page was sent. Fence
+                        // membership changes during the final batch as well.
+                        return endpoint.read_workspace_source(
+                            path,
+                            budget.deadline,
+                            |connection, relative| {
+                                let current =
+                                    connection.entry_metadata_until(relative, budget.deadline)?;
+                                if current.kind != EntryKind::Directory
+                                    || Some(&current.stamp.revision) != revision.as_ref()
+                                {
+                                    return Err(io::ErrorKind::AlreadyExists.into());
+                                }
+                                Ok(())
+                            },
+                        );
+                    }
+                }
             }
-        };
-        match result {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            result => result,
         }
     }
 

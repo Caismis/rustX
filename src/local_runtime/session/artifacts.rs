@@ -1,21 +1,26 @@
 //! Destination ownership for the managed references in an exact lineage cut.
 use super::{
-    Arc, BTreeMap, BTreeSet, ConversationId, LineageReadCut, LineageSeed, MessageBlock, Path,
-    SessionCatalog, SessionError, UserContentBlock,
+    Arc, BTreeMap, ConversationId, LineageReadCut, LineageSeed, MessageBlock, Path, SessionCatalog,
+    SessionError, UserContentBlock,
 };
 use crate::message::types::AssistantContentBlock;
 use crate::runtime::ArtifactId;
 use crate::tools::ArtifactStore;
 use crate::tools::ToolResultContent;
 
-fn references(messages: &mut [MessageBlock], mut visit: impl FnMut(&mut ArtifactId)) {
+type CopyResult = Result<(), Box<dyn std::error::Error>>;
+
+fn references(
+    messages: &mut [MessageBlock],
+    mut visit: impl FnMut(&mut ArtifactId) -> CopyResult,
+) -> CopyResult {
     for message in messages {
         match message {
             MessageBlock::User(user) => {
                 for block in &mut user.content {
                     match block {
-                        UserContentBlock::File(r) => visit(&mut r.artifact_id),
-                        UserContentBlock::Image(r) => visit(&mut r.artifact_id),
+                        UserContentBlock::File(r) => visit(&mut r.artifact_id)?,
+                        UserContentBlock::Image(r) => visit(&mut r.artifact_id)?,
                         _ => {}
                     }
                 }
@@ -23,7 +28,7 @@ fn references(messages: &mut [MessageBlock], mut visit: impl FnMut(&mut Artifact
             MessageBlock::Assistant(assistant) => {
                 for block in &mut assistant.content {
                     if let AssistantContentBlock::Image(r) = block {
-                        visit(&mut r.artifact_id);
+                        visit(&mut r.artifact_id)?;
                     }
                 }
             }
@@ -40,24 +45,25 @@ fn references(messages: &mut [MessageBlock], mut visit: impl FnMut(&mut Artifact
                 }
                 let result = std::sync::Arc::make_mut(&mut tool.result);
                 for r in &mut result.artifacts {
-                    visit(&mut r.artifact_id);
+                    visit(&mut r.artifact_id)?;
                 }
                 for block in &mut result.content {
                     match block {
-                        ToolResultContent::File(r) => visit(&mut r.artifact_id),
-                        ToolResultContent::Image(r) => visit(&mut r.artifact_id),
+                        ToolResultContent::File(r) => visit(&mut r.artifact_id)?,
+                        ToolResultContent::Image(r) => visit(&mut r.artifact_id)?,
                         _ => {}
                     }
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn projected_references(
     checkpoints: &mut [crate::durable::projection::ProjectionCheckpoint],
-    mut visit: impl FnMut(&mut ArtifactId),
-) {
+    mut visit: impl FnMut(&mut ArtifactId) -> CopyResult,
+) -> CopyResult {
     use crate::context::checkpoint::CheckpointMessage;
     use crate::model::projected::ProjectedMessage;
     for checkpoint in checkpoints {
@@ -69,8 +75,8 @@ fn projected_references(
                 ProjectedMessage::User { content, .. } => {
                     for block in content {
                         match block {
-                            UserContentBlock::File(r) => visit(&mut r.artifact_id),
-                            UserContentBlock::Image(r) => visit(&mut r.artifact_id),
+                            UserContentBlock::File(r) => visit(&mut r.artifact_id)?,
+                            UserContentBlock::Image(r) => visit(&mut r.artifact_id)?,
                             _ => {}
                         }
                     }
@@ -78,18 +84,18 @@ fn projected_references(
                 ProjectedMessage::Assistant { content } => {
                     for block in content {
                         if let AssistantContentBlock::Image(r) = block {
-                            visit(&mut r.artifact_id);
+                            visit(&mut r.artifact_id)?;
                         }
                     }
                 }
                 ProjectedMessage::Tool { result, .. } => {
                     for r in &mut result.artifacts {
-                        visit(&mut r.artifact_id);
+                        visit(&mut r.artifact_id)?;
                     }
                     for block in &mut result.content {
                         match block {
-                            ToolResultContent::File(r) => visit(&mut r.artifact_id),
-                            ToolResultContent::Image(r) => visit(&mut r.artifact_id),
+                            ToolResultContent::File(r) => visit(&mut r.artifact_id)?,
+                            ToolResultContent::Image(r) => visit(&mut r.artifact_id)?,
                             _ => {}
                         }
                     }
@@ -97,6 +103,7 @@ fn projected_references(
             }
         }
     }
+    Ok(())
 }
 
 impl SessionCatalog {
@@ -105,10 +112,17 @@ impl SessionCatalog {
         source: &LineageReadCut,
         seed: &LineageSeed,
     ) -> Result<Option<ArtifactStore>, SessionError> {
-        let mut needed = false;
-        references(&mut seed.canonical().to_vec(), |_| needed = true);
-        projected_references(&mut seed.projections().to_vec(), |_| needed = true);
-        if !needed {
+        // Check one frozen record at a time, without duplicating the entire seed.
+        let found = |_: &mut ArtifactId| -> CopyResult { Err("artifact reference".into()) };
+        if !seed
+            .canonical()
+            .iter()
+            .any(|message| references(&mut [message.clone()], found).is_err())
+            && !seed
+                .projections()
+                .iter()
+                .any(|checkpoint| projected_references(&mut [checkpoint.clone()], found).is_err())
+        {
             return Ok(None);
         }
         let session = self
@@ -153,27 +167,36 @@ pub(super) fn materialize(
             ArtifactStore::new(conversation.clone(), root)?.with_lifecycle(Some(access));
         let mut canonical = seed.canonical().to_vec();
         let mut projections = seed.projections().to_vec();
-        let mut ids = BTreeSet::new();
-        references(&mut canonical, |id| {
-            ids.insert(id.clone());
-        });
-        projected_references(&mut projections, |id| {
-            ids.insert(id.clone());
-        });
-        // Finite preparation work, independently of presentation/transport limits.
-        if ids.len() > 256 {
-            return Err("lineage artifact count exceeds 256".into());
+        // Index the frozen seed on disk. Preserve lexical allocation order across
+        // canonical and projected references without retaining the ID set in RAM.
+        let index = rusqlite::Connection::open("")?;
+        index.execute_batch(
+            "CREATE TABLE refs (id TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TABLE copies (source TEXT PRIMARY KEY, destination TEXT NOT NULL) WITHOUT ROWID;
+            BEGIN",
+        )?;
+        let mut insert = index.prepare("INSERT OR IGNORE INTO refs VALUES (?1)")?;
+        let mut remember = |id: &mut ArtifactId| -> CopyResult {
+            insert.execute([id.as_str()])?;
+            Ok(())
+        };
+        references(&mut canonical, &mut remember)?;
+        projected_references(&mut projections, remember)?;
+        let mut ordered = index.prepare("SELECT id FROM refs ORDER BY id")?;
+        let mut record = index.prepare("INSERT INTO copies VALUES (?1, ?2)")?;
+        for row in ordered.query_map([], |row| row.get::<_, String>(0))? {
+            let id = ArtifactId::new(row?);
+            let copied = destination.copy_from(source, &id)?;
+            record.execute([id.as_str(), copied.as_str()])?;
         }
-        let mut remaining = 64 * 1024 * 1024;
-        let mut remapped = BTreeMap::new();
-        for id in ids {
-            remapped.insert(
-                id.clone(),
-                destination.copy_from(source, &id, &mut remaining)?,
-            );
-        }
-        references(&mut canonical, |id| *id = remapped[id].clone());
-        projected_references(&mut projections, |id| *id = remapped[id].clone());
+        index.execute_batch("COMMIT")?;
+        let mut lookup = index.prepare("SELECT destination FROM copies WHERE source=?1")?;
+        let mut remap = |id: &mut ArtifactId| -> CopyResult {
+            *id = ArtifactId::new(lookup.query_row([id.as_str()], |row| row.get::<_, String>(0))?);
+            Ok(())
+        };
+        references(&mut canonical, &mut remap)?;
+        projected_references(&mut projections, remap)?;
         let messages: BTreeMap<_, _> = canonical.iter().map(|m| (m.id().clone(), m)).collect();
         let mut fingerprints = BTreeMap::new();
         for checkpoint in &mut projections {

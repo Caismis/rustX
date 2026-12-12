@@ -13,13 +13,10 @@ use crate::runtime::CancellationSignal;
 use crate::skills::package::SKILL_MARKDOWN_FILE;
 
 pub const IGNORE_FILES: [&str; 3] = [".gitignore", ".ignore", ".fdignore"];
-const MAX_DIRECTORY_ENTRIES: usize = 2048;
-const MAX_COLLECTION_ENTRIES: usize = 8192;
-const MAX_CANDIDATES: usize = 256;
 const MAX_COLLECTION_DEPTH: usize = 128;
 const MAX_IGNORE_FILE_BYTES: u64 = rustx_bounded_file::MAX_RESOURCE_BYTES;
 const MAX_IGNORE_COLLECTION_BYTES: u64 = 4 * MAX_IGNORE_FILE_BYTES;
-const MAX_IGNORE_PATTERNS: usize = MAX_COLLECTION_ENTRIES;
+const MAX_IGNORE_PATTERNS: usize = 8192;
 
 pub struct Collection {
     pub files: Vec<PathBuf>,
@@ -50,7 +47,6 @@ pub fn collect_from(root: &Path, signal: &CancellationSignal, tree: &dyn SkillTr
         tree,
         ancestors: BTreeSet::new(),
         rules: Vec::new(),
-        remaining_entries: MAX_COLLECTION_ENTRIES,
         remaining_ignore_bytes: MAX_IGNORE_COLLECTION_BYTES,
         remaining_patterns: MAX_IGNORE_PATTERNS,
         found: Collection {
@@ -61,6 +57,14 @@ pub fn collect_from(root: &Path, signal: &CancellationSignal, tree: &dyn SkillTr
         },
     };
     scanner.found.error = scanner.visit(root, 0).err();
+    // Native traversal streams raw directory entries. Only the completed
+    // generation determines precedence, independent of filesystem order.
+    if scanner.found.error.is_some() {
+        scanner.found.files.clear();
+    }
+    scanner.found.files.sort_unstable();
+    scanner.found.directories.sort_unstable();
+    scanner.found.links.sort_unstable();
     scanner.found
 }
 
@@ -69,7 +73,6 @@ struct Scanner<'a> {
     tree: &'a dyn SkillTree,
     ancestors: BTreeSet<PathBuf>,
     rules: Vec<Gitignore>,
-    remaining_entries: usize,
     remaining_ignore_bytes: u64,
     remaining_patterns: usize,
     found: Collection,
@@ -170,42 +173,29 @@ impl Scanner<'_> {
         let marker = path.join(SKILL_MARKDOWN_FILE);
         let marker_kind = self.entry(&marker)?.map(|entry| entry.kind);
         if marker_kind == Some(EntryKind::RegularFile) && !self.ignored(&marker, false) {
-            return self.offer(marker);
+            self.found.files.push(marker);
+            return Ok(());
         }
-        let limit = MAX_DIRECTORY_ENTRIES.min(self.remaining_entries);
-        let super::tree::Children {
-            paths: mut entries,
-            scanned,
-        } = self.tree.children(path, limit + 1)?;
-        if scanned > limit {
-            let message = if limit == MAX_DIRECTORY_ENTRIES {
-                format!("Skill collection directory exceeds {MAX_DIRECTORY_ENTRIES} entries")
-            } else {
-                format!("Skill collection exceeds {MAX_COLLECTION_ENTRIES} entries")
-            };
-            return Err(invalid_data(message));
-        }
-        self.remaining_entries -= scanned;
-        entries.sort();
-        for entry in entries {
+        let tree = self.tree;
+        tree.visit_children(path, &mut |entry| {
             crate::package_io::check_cancelled(self.signal)?;
             if entry.file_name().is_some_and(hidden) {
-                continue;
+                return Ok(());
             }
             let kind = if entry == marker {
                 marker_kind
             } else {
                 match self.entry(&entry) {
                     Ok(entry) => entry.map(|entry| entry.kind),
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
                     Err(error) => return Err(error),
                 }
             };
             let Some(kind) = kind else {
-                continue;
+                return Ok(());
             };
             if self.ignored(&entry, kind == EntryKind::Directory) {
-                continue;
+                return Ok(());
             }
             if kind == EntryKind::Directory {
                 if let Err(error) = self.visit(&entry, depth + 1)
@@ -214,20 +204,10 @@ impl Scanner<'_> {
                     return Err(error);
                 }
             } else if kind == EntryKind::RegularFile && is_markdown(&entry) && depth == 0 {
-                self.offer(entry)?;
+                self.found.files.push(entry);
             }
-        }
-        Ok(())
-    }
-
-    fn offer(&mut self, path: PathBuf) -> std::io::Result<()> {
-        if self.found.files.len() == MAX_CANDIDATES {
-            return Err(invalid_data(format!(
-                "Skill collection exceeds {MAX_CANDIDATES} candidate files"
-            )));
-        }
-        self.found.files.push(path);
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -271,11 +251,15 @@ mod tests {
             Native.entry(path)
         }
 
-        fn children(&self, path: &Path, limit: usize) -> io::Result<super::super::tree::Children> {
+        fn visit_children(
+            &self,
+            path: &Path,
+            visit: &mut dyn FnMut(PathBuf) -> io::Result<()>,
+        ) -> io::Result<()> {
             if path == self.0 {
                 return Err(self.1.into());
             }
-            Native.children(path, limit)
+            Native.visit_children(path, visit)
         }
 
         fn read_file(&self, path: &Path, bound: u64) -> io::Result<Vec<u8>> {
@@ -322,49 +306,35 @@ mod tests {
     }
 
     #[test]
-    fn collection_budgets_apply_inside_nested_directories() {
+    fn discovery_streams_past_both_traversal_limits() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        for index in 0..8193 {
+            std::fs::write(root.join(format!(".ignored-{index}")), []).unwrap();
+        }
+        let marker = root.join("guide.md");
+        std::fs::write(&marker, []).unwrap();
+        std::os::unix::fs::symlink(root, root.join("loop")).unwrap();
+        let collection = collect(root, &CancellationSignal::new());
+        assert!(collection.error.is_none());
+        assert_eq!(collection.files, [marker]);
+    }
+
+    #[test]
+    fn large_collections_keep_all_candidates_and_enforce_depth() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("skills");
         let nested = root.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
-        for index in 0..=MAX_DIRECTORY_ENTRIES {
-            std::fs::write(nested.join(index.to_string()), []).unwrap();
-        }
-        rejected(&root, "directory exceeds");
-    }
-
-    #[test]
-    fn collection_budget_bounds_repeated_symlink_traversal() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("skills");
-        std::fs::create_dir(&root).unwrap();
-        let levels: Vec<_> = (0..15)
-            .map(|level| temporary.path().join(level.to_string()))
-            .collect();
-        for level in &levels {
-            std::fs::create_dir(level).unwrap();
-        }
-        for pair in levels.windows(2) {
-            for name in ["first", "second"] {
-                std::os::unix::fs::symlink(&pair[1], pair[0].join(name)).unwrap();
-            }
-        }
-        std::os::unix::fs::symlink(&levels[0], root.join("linked")).unwrap();
-        rejected(&root, "collection exceeds");
-    }
-
-    #[test]
-    fn candidate_and_depth_budgets_apply_before_parsing() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("skills");
-        let nested = root.join("nested");
-        std::fs::create_dir_all(&nested).unwrap();
-        for index in 0..=MAX_CANDIDATES {
-            let package = nested.join(index.to_string());
+        for index in (0..257).rev() {
+            let package = nested.join(format!("skill-{index:03}"));
             std::fs::create_dir(&package).unwrap();
             std::fs::write(package.join(SKILL_MARKDOWN_FILE), []).unwrap();
         }
-        rejected(&root, "candidate files");
+        let collection = collect(&root, &CancellationSignal::new());
+        assert!(collection.error.is_none());
+        assert_eq!(collection.files.len(), 257);
+        assert_eq!(collection.files[256], nested.join("skill-256/SKILL.md"));
 
         std::fs::remove_dir_all(nested).unwrap();
         let mut deep = root.clone();

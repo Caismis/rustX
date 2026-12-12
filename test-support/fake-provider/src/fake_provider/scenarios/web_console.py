@@ -209,7 +209,7 @@ def web_composer_context() -> Scenario:
             Finish("tool_calls"))),
         Step(expected("Binding native Todo"), Stream(Text("Plan recorded."), Finish())),
         Step(expected("Keep working until the docks are verified"), Stream(ToolCall("goal-create", "create_goal", json.dumps(
-            {"objective": "Verify the composer docks", "autonomous_round_budget": 1})), Finish("tool_calls"))),
+            {"objective": "Verify the composer docks"})), Finish("tool_calls"))),
         Step(expected("Verify the composer docks"), Stream(Text("Goal recorded."), Finish())),
         Step(expected("Continue pursuing the current Goal"), Stream(
             Text("Continuing the Goal."), Gate("goal-round"), Text(" Round finished."), Finish())),

@@ -47,16 +47,27 @@ pub(crate) use remote::{BashCaptureOwner, BashOutputLocator, PreparedBash, opera
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "bash";
 
-/// The tool-owned registration of the native Bash tool.
+/// The Workflow node contract. The native model projection keeps its own
+/// diagnostic previews, independent of this complete business value.
 #[must_use]
-/// The one JSON object a settled foreground command returns (see the
-/// executor's result content).
 pub(super) fn output_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
             "exit_code": {"type": "integer"},
-            "stdout": {"type": "string"},
+            "stdout": {
+                "type": "object",
+                "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                "properties": {
+                    "type": {"type":"string", "enum":["inline", "artifact"]},
+                    "text": {"type":"string"},
+                    "artifact_id": {"type":"string"},
+                    "bytes": {"type":"integer"},
+                    "sha256": {"type":"string"}
+                },
+                "required": ["type"],
+                "additionalProperties": false
+            },
             "stderr": {"type": "string"},
             "combined": {"type": "string"},
         },

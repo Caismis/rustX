@@ -15,7 +15,7 @@ import { SessionPanel } from '../../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../../src/app/agent/session-panel-state';
 import { InboundMessage } from '../../src/app/agent/InboundMessage';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v89';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v90';
 import { Server, snapshot, childConversation } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
@@ -53,6 +53,11 @@ server.handlers.set('agent/interrupt', () => {
 });
 server.handlers.set('agent/wait', () => ({ type: 'agent_wait', agent_id: agent.agent_id, activation_id: agent.current_activation, outcome: agent.current_activation ? 'succeeded' : null }));
 const liveOutputs = new Map<string, { text: string; truncated: boolean }>();
+server.handlers.set('job/list', request => {
+  if (request.method !== 'job/list' || request.params.active_only || request.params.cursor) throw new Error('Expected the first page of all jobs');
+  const jobs = s.jobs!;
+  return { type: 'job_page', page: { jobs, returned: jobs.length, matched: String(jobs.length), limit: 64, truncated: false, next_cursor: null } };
+});
 server.handlers.set('job/output', request => {
   if (request.method !== 'job/output') throw new Error('Wrong operation');
   const current = liveOutputs.get(request.params.job_id);

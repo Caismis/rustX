@@ -1,8 +1,12 @@
-//! A finite complete management inventory on one native connection owner.
+//! Management pages over a completed tool snapshot and native resource inventories.
 //! This is discovery only: no tools/call or resource-content shortcut exists.
-use super::{McpError, McpServerRuntime};
+use super::{McpError, catalog_store::ToolWindow};
+
+mod inventory;
+pub(crate) use inventory::InventoryError;
+
+pub(crate) const TOOL_PAGE_BYTES: usize = 64 * 1024;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
 
 pub use rustx_types::tools::invocation::{McpIcon, McpIconTheme};
 
@@ -87,8 +91,20 @@ pub(super) fn omit_sensitive_display(
 #[serde(rename_all = "snake_case")]
 pub enum CatalogKind {
     Tools,
+    /// Continue a completed local snapshot without replaying a remote cursor.
+    ToolsPage(ToolCatalogCursor),
     Resources,
+    ResourcesPage(ToolCatalogCursor),
     Templates,
+    TemplatesPage(ToolCatalogCursor),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCatalogCursor {
+    pub version: u64,
+    pub offset: u32,
+    pub domain: [u8; 32],
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -116,151 +132,76 @@ pub struct CatalogPage {
     pub tools: Vec<super::CanonicalMcpTool>,
     pub resources: Vec<ResourceDescriptor>,
     pub templates: Vec<TemplateDescriptor>,
+    /// Continue with `tools_page`, `resources_page` or `templates_page` matching `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<ToolCatalogCursor>,
 }
-impl McpServerRuntime {
-    #[allow(clippy::too_many_lines)] // Each native inventory kind has one explicit projection and shared bounds.
-    pub(crate) async fn catalog_inventory(
-        &self,
-        kind: CatalogKind,
-    ) -> Result<CatalogPage, McpError> {
-        if kind == CatalogKind::Tools {
-            return tools_inventory(self.discover().await?);
-        }
-        let _gate = self.call_gate.read().await;
-        if self.closed.load(Ordering::Acquire) || self.unusable_reason().is_some() {
-            return Err(McpError::Discovery("MCP connection unavailable".into()));
-        }
-        let mut page = CatalogPage {
-            capabilities: self.capabilities,
-            kind,
-            server: Some(self.server_display.clone()),
-            tools: Vec::new(),
-            resources: Vec::new(),
-            templates: Vec::new(),
-        };
-        let mut cursor = None;
-        let mut seen = std::collections::BTreeSet::new();
-        loop {
-            let mut parameters = rmcp::model::PaginatedRequestParams::default();
-            parameters.cursor = cursor;
-            let params = Some(parameters);
-            let next;
-            match kind {
-                CatalogKind::Resources if self.capabilities.resources => {
-                    let result = self.peer.list_resources(params).await.map_err(|_| {
-                        McpError::Discovery("MCP resource catalog unavailable".into())
-                    })?;
-                    next = result.next_cursor;
-                    page.resources
-                        .extend(
-                            result
-                                .resources
-                                .into_iter()
-                                .map(|resource| ResourceDescriptor {
-                                    uri: resource.uri,
-                                    name: resource.name,
-                                    description: resource.description,
-                                    mime_type: resource.mime_type,
-                                }),
-                        );
-                }
-                CatalogKind::Templates if self.capabilities.resources => {
-                    let result = self
-                        .peer
-                        .list_resource_templates(params)
-                        .await
-                        .map_err(|_| {
-                            McpError::Discovery("MCP template catalog unavailable".into())
-                        })?;
-                    next = result.next_cursor;
-                    page.templates
-                        .extend(result.resource_templates.into_iter().map(|resource| {
-                            TemplateDescriptor {
-                                uri_template: resource.uri_template,
-                                name: resource.name,
-                                description: resource.description,
-                                mime_type: resource.mime_type,
-                            }
-                        }));
-                }
-                _ => {
-                    return Err(McpError::Unsupported(
-                        "MCP catalog capability unavailable".into(),
-                    ));
-                }
-            }
-            if page.tools.len() + page.resources.len() + page.templates.len() > 128
-                || !rustx_bounded_file::json_fits(&page, 65_536)
-                || self.unusable_reason().is_some()
-            {
-                return Err(McpError::Discovery(
-                    "MCP inventory exceeds bounds or connection unavailable".into(),
-                ));
-            }
-            let Some(next) = next else { break };
-            if next.len() > 4096 || seen.len() >= 32 || !seen.insert(next.clone()) {
-                return Err(McpError::Discovery(
-                    "MCP inventory pagination exceeds bounds or does not advance".into(),
-                ));
-            }
-            cursor = Some(next);
-        }
-        redact_resource_inventory(&mut page, &self.credentials);
-        if !rustx_bounded_file::json_fits(&page, 65_536) {
-            return Err(McpError::Discovery(
-                "redacted MCP inventory exceeds bounds".into(),
-            ));
-        }
-        Ok(page)
-    }
-}
+
+/// Project only the requested range. Reserve the exact encoded envelope,
+/// including the largest possible continuation, before cloning any tools.
 pub(crate) fn tools_inventory(
-    discovery: super::McpDiscoveryOutcome,
+    window: ToolWindow,
+    domain: Option<[u8; 32]>,
 ) -> Result<CatalogPage, McpError> {
-    if !discovery.capabilities.tools {
+    if !window.capabilities.tools {
         return Err(McpError::Unsupported(
             "MCP catalog capability unavailable".into(),
         ));
     }
-    let page = CatalogPage {
-        capabilities: discovery.capabilities,
+    let mut page = CatalogPage {
+        capabilities: window.capabilities,
         kind: CatalogKind::Tools,
-        server: Some(discovery.server),
-        tools: discovery.tools,
+        server: Some(window.server),
+        tools: Vec::new(),
         resources: Vec::new(),
         templates: Vec::new(),
+        next: domain.map(|domain| ToolCatalogCursor {
+            version: window.version,
+            domain,
+            offset: u32::MAX,
+        }),
     };
-    if !rustx_bounded_file::json_fits(&page, 65_536) {
-        return Err(McpError::Discovery("MCP inventory exceeds bounds".into()));
+    let mut bytes = serde_json::to_vec(&page)
+        .expect("catalog envelope encodes")
+        .len();
+    // An individual declaration is indivisible. It may occupy a frame on
+    // its own, just as on tools/catalog, but must never be truncated.
+    let frame = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
+    let limit = if domain.is_some() {
+        TOOL_PAGE_BYTES
+    } else {
+        frame
+    };
+    let offset = window.offset;
+    let mut end = offset;
+    for size in &window.tool_bytes {
+        let next = bytes + size + usize::from(end != offset);
+        if end > offset && next > limit {
+            break;
+        }
+        if next > frame {
+            return Err(McpError::Discovery(
+                "MCP tool exceeds the catalog response frame".into(),
+            ));
+        }
+        bytes = next;
+        end += 1;
     }
+    if end == window.total {
+        page.next = None;
+    } else {
+        let next = page
+            .next
+            .as_mut()
+            .ok_or_else(|| McpError::Discovery("MCP catalog continuation unavailable".into()))?;
+        next.offset = u32::try_from(end)
+            .map_err(|_| McpError::Discovery("MCP tool cursor offset overflow".into()))?;
+    }
+    page.tools = window.tools;
+    page.tools.truncate(end - offset);
     Ok(page)
 }
 
-fn redact_resource_inventory(
-    page: &mut CatalogPage,
-    credentials: &crate::credentials::SourceCredentials,
-) {
-    for resource in &mut page.resources {
-        resource.uri = credentials.redact(&resource.uri);
-        resource.name = credentials.redact(&resource.name);
-        redact_optional(&mut resource.description, credentials);
-        redact_optional(&mut resource.mime_type, credentials);
-    }
-    for template in &mut page.templates {
-        template.uri_template = credentials.redact(&template.uri_template);
-        template.name = credentials.redact(&template.name);
-        redact_optional(&mut template.description, credentials);
-        redact_optional(&mut template.mime_type, credentials);
-    }
-}
-fn redact_optional(
-    value: &mut Option<String>,
-    credentials: &crate::credentials::SourceCredentials,
-) {
-    if let Some(value) = value {
-        *value = credentials.redact(value);
-    }
-}
 #[cfg(test)]
 mod tests {
     #[test]
@@ -287,15 +228,18 @@ mod tests {
                 "properties": {"type": {"type": "array", "prefixItems": [{"const": "object"}]}}
             })),
         };
-        let page = super::tools_inventory(McpDiscoveryOutcome {
-            capabilities: McpNegotiatedCapabilities {
-                tools: true,
-                resources: false,
-            },
-            server: super::McpServerDisplay::default(),
-            tools: vec![tool.clone()],
-        })
-        .unwrap();
+        let snapshot = crate::tools::mcp::catalog_store::McpCatalogSnapshot::new(
+            std::sync::Arc::new(McpDiscoveryOutcome {
+                capabilities: McpNegotiatedCapabilities {
+                    tools: true,
+                    resources: false,
+                },
+                server: super::McpServerDisplay::default(),
+                tools: vec![tool.clone()],
+            }),
+        );
+        let page =
+            super::tools_inventory(snapshot.window(0, super::TOOL_PAGE_BYTES), None).unwrap();
         assert_eq!(page.tools, [tool]);
     }
 

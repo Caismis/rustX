@@ -158,6 +158,28 @@ impl LocalExecutionEndpoint {
     }
 }
 
+impl LocalExecutionEndpoint {
+    pub(crate) fn sealed_bash_page(
+        &self,
+        key: &rustx_execution_protocol::process::ProcessOperationKey,
+        conversation: &str,
+        offset: u64,
+        deadline: Instant,
+    ) -> io::Result<rustx_execution_server::RangeRead> {
+        let request = ClientRequest::ReadBashOutputRange {
+            key: key.clone(),
+            conversation: conversation.to_owned(),
+            offset: offset.into(),
+        };
+        self.with_bounded_data_connection(deadline, |connection| {
+            match connection.inspect_output(&request, deadline, || Ok(()))? {
+                ContinuationPage::Range(page) => Ok(page),
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            }
+        })
+    }
+}
+
 impl OutputBinding {
     #[cfg(feature = "test-support")]
     pub(crate) async fn before_save_abort_for_test(&self) {

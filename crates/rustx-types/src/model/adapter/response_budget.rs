@@ -2,7 +2,19 @@
 //! A total response budget also bounds a frame with no terminating delimiter.
 use futures_util::StreamExt;
 
-pub const AUXILIARY_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const AUXILIARY_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Budget JSON escapes (up to six bytes per normalized byte) separately
+/// from SSE framing. The framing allowance budgets a 256-byte event per
+/// output token across all deltas, including reasoning and stream metadata.
+#[must_use]
+pub fn auxiliary_limit(generated_bytes: u64, output_tokens: u32) -> usize {
+    let encoded = generated_bytes.saturating_mul(6);
+    let framing = u64::from(output_tokens) * 256;
+    usize::try_from(encoded.saturating_add(framing))
+        .unwrap_or(usize::MAX)
+        .clamp(AUXILIARY_RESPONSE_BYTES, 64 * 1024 * 1024)
+}
 
 #[must_use]
 pub fn bounded(response: reqwest::Response, limit: usize) -> reqwest::Response {
@@ -45,6 +57,15 @@ pub fn bounded(response: reqwest::Response, limit: usize) -> reqwest::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frozen_generation_covers_escaped_payload_and_stream_overhead() {
+        assert_eq!(auxiliary_limit(262_144, 1024), AUXILIARY_RESPONSE_BYTES);
+        let payload = r"\u0001".repeat(1024 * 1024);
+        let frame = format!("data: {{\"text\":\"{payload}\"}}\n\n");
+        assert!(frame.len() < auxiliary_limit(1024 * 1024, 32_768));
+        assert_eq!(auxiliary_limit(u64::MAX, u32::MAX), 64 * 1024 * 1024);
+    }
+
     #[tokio::test]
     async fn exact_boundary_and_unterminated_frame_are_bounded_before_parsing() {
         for bytes in [AUXILIARY_RESPONSE_BYTES, AUXILIARY_RESPONSE_BYTES + 1] {

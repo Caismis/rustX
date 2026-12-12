@@ -3,7 +3,7 @@ import { message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { sourceObservation } from '../../../../protocol/app-server/source-observation';
-import type { SourceFieldPage, CheckpointPage, ModelCatalogView, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v89';
+import type { SourceFieldPage, CheckpointPage, ModelCatalogView, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v90';
 import { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain } from '../../client/errors';
 import type { SessionView } from '../../client/contracts';
@@ -60,7 +60,7 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
        if (!current(at)) return;
        setOriginalModel({scope,revision,value});
      }
-     if (current(at)) { setCatalog(result.catalog); setCatalogPage(result.page); setError(''); }
+     if (current(at)) { setCatalog(result.catalog); setCatalogPage(result.page); setProfileOffsets({}); setError(''); }
    if (current(at)) setBlocked(false);
  };
  const load = (refresh = false) => {
@@ -117,7 +117,28 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
  const source = draft?.source ?? coldSource;
  const sourceChoices = draft?.source?.session_models?.kind === 'available' ? draft.source.session_models.catalog : coldCatalog?.catalog;
  const choices = useMemo(() => sourceCatalog ?? (sourceChoices ? {models:(sourceChoices.models??[]).slice(0,32)} : catalog), [sourceCatalog, sourceChoices, catalog]);
- const modelChoices = useMemo(() => catalogChoices(choices), [choices]);
+ const [profileOffsets, setProfileOffsets] = useState<Record<string, number>>({});
+ const modelChoices = catalogChoices(choices).map((choice, index) => {
+   if (sourceChoices || !catalogPage || !target || !attached) return choice;
+   const domain = `${catalogPage.domain}.${catalogPage.items[index].offset}.profiles`;
+   const frontier = catalogPage.collections?.find(row => row.domain === domain);
+   if (!frontier || Number(frontier.total) <= choice.profiles.length) return choice;
+   const end = (profileOffsets[domain] ?? 0) + choice.profiles.length;
+   const offset = end < Number(frontier.total) ? end : 0;
+   return {...choice, nextProfiles: async () => {
+     if (guard.current || blocked) return;
+     const at = epoch.current;
+     guard.current = true; setBusy(true);
+     try {
+       const profiles = await client.reads.modelProfilesRead(target, () => current(at), catalogPage, domain, offset);
+       if (!current(at)) return;
+       setCatalog({ models: choices!.models!.map((row, position) => position === index ? {...row, profiles} : row) });
+       setProfileOffsets(previous => ({...previous, [domain]: offset}));
+       setError('');
+     } catch (cause) { if (current(at)) setError(actionError(cause)); }
+     finally { if (epoch.current === at) { guard.current = false; setBusy(false); } }
+   }};
+ });
  const draftError = draft?.source?.session_models?.kind === 'unavailable' ? draft.source.session_models.diagnostic : undefined;
  // Reading choices locks selection through loading, not the menu trigger.
  const disabled = pending || !attached && !connecting || !!queued && queued.phase !== 'failed' && !connecting;

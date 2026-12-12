@@ -2,7 +2,7 @@ import {validateCanonicalInspectionPage} from '../../protocol/app-server/trace-i
 import assert from 'node:assert/strict';
 import { plainText } from '../src/ui/theme.ts';
 import { it } from 'node:test';
-import type {CheckpointPage,TraceFieldSource,TraceInspectionHead,TraceInspectionMessage,TraceRecord} from '../../protocol/app-server/v89.ts';
+import type {CheckpointPage,TraceFieldSource,TraceInspectionHead,TraceInspectionMessage,TraceRecord} from '../../protocol/app-server/v90.ts';
 import {harness,nextRequest} from './support/app-server-harness.ts';
 import {paramsOf} from './support/app-server-peer.ts';
 import {SubagentTranscript} from '../src/app-server/subagent-transcript.ts';

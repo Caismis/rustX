@@ -36,6 +36,8 @@ pub struct ResourceFixtureState {
     pub error: Option<rmcp::ErrorData>,
     /// Optional first opaque resource continuation for pagination boundary tests.
     pub first_cursor: Option<String>,
+    /// Generate this many native inventory pages before the optional final cursor.
+    pub inventory_pages: usize,
 }
 
 impl ResourceFixtureState {
@@ -75,6 +77,28 @@ impl ResourceFixtureState {
         Ok(())
     }
 
+    fn inventory_page(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<(std::ops::Range<usize>, Option<String>), rmcp::ErrorData> {
+        let page = match cursor {
+            None => 0,
+            Some(cursor) => cursor
+                .strip_prefix("inventory-page-")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+                .filter(|page| *page < self.inventory_pages)
+                .ok_or_else(|| {
+                    rmcp::ErrorData::invalid_params("unexpected inventory cursor", None)
+                })?,
+        };
+        let next = if page + 1 == self.inventory_pages {
+            self.first_cursor.clone()
+        } else {
+            Some(format!("inventory-page-{}", page + 1))
+        };
+        Ok((page * 4..(page + 1) * 4, next))
+    }
+
     pub(super) fn list(
         &self,
         request: Option<PaginatedRequestParams>,
@@ -88,6 +112,17 @@ impl ResourceFixtureState {
         }
         let mut result = ListResourcesResult::default();
         if empty {
+            return Ok(result);
+        }
+        if self.inventory_pages > 0 {
+            let (entries, next) = self.inventory_page(cursor.as_deref())?;
+            result.next_cursor = next;
+            result.resources = entries
+                .map(|index| {
+                    Resource::new(format!("fixture://{index}"), format!("entry-{index}"))
+                        .with_description(format!("inventory-secret {}", "x".repeat(1500)))
+                })
+                .collect();
             return Ok(result);
         }
         match cursor.as_deref() {
@@ -139,6 +174,20 @@ impl ResourceFixtureState {
             return Err(error.clone());
         }
         let mut result = ListResourceTemplatesResult::default();
+        if self.inventory_pages > 0 {
+            let (entries, next) = self.inventory_page(cursor.as_deref())?;
+            result.next_cursor = next;
+            result.resource_templates = entries
+                .map(|index| {
+                    ResourceTemplate::new(
+                        format!("fixture://{index}/{{name}}"),
+                        format!("entry-{index}"),
+                    )
+                    .with_description(format!("inventory-secret {}", "x".repeat(1500)))
+                })
+                .collect();
+            return Ok(result);
+        }
         match cursor.as_deref() {
             None => {
                 result.resource_templates =

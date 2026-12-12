@@ -4,7 +4,7 @@ use super::{AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
 use crate::sqlite::canonical::ledger::{
-    canonical_generation_owner, load_head, load_message_tx, validate_tool_dependency,
+    active_owner, canonical_generation_owner, load_message_tx, validate_tool_dependency,
 };
 use crate::sqlite::request::configuration;
 use crate::sqlite::request::contribution::{
@@ -135,9 +135,7 @@ pub fn validate_approval_subject_against_canonical(
             )
             };
             let owner = &parent.assistant_message_id;
-            if parent_attempt != attempt_id
-                || !load_head(transaction)?.active_message_ids.contains(owner)
-            {
+            if parent_attempt != attempt_id || !active_owner(transaction, owner)? {
                 return Err(invalid_parent());
             }
             let MessageBlock::Assistant(assistant) = load_message_tx(transaction, owner)? else {
@@ -166,7 +164,7 @@ pub fn validate_approval_subject_against_canonical(
     };
     // 2. That owner must still be canonical: an Assistant message that left
     //    the active Surface is no longer a call the conversation is making.
-    if !load_head(transaction)?.active_message_ids.contains(&owner) {
+    if !active_owner(transaction, &owner)? {
         return Err(ConversationStoreError::InvalidReference(format!(
             "interaction {interaction_id} approves tool call {call_id}, whose canonical owner {owner} is no longer on the active Surface"
         )));
@@ -273,6 +271,40 @@ pub fn find_subagent_ownership(
     }
 }
 
+fn validate_report_delivery(
+    state: rustx_types::events::types::SubagentTerminalState,
+    report: Option<&rustx_types::runtime::subagent::ChildReport>,
+    content: &[UserContentBlock],
+) -> Result<(), ConversationStoreError> {
+    use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
+    let success = state == rustx_types::events::types::SubagentTerminalState::Succeeded;
+    let valid = match (success, report, content) {
+        (false, None, _) => true,
+        (true, Some(report), [UserContentBlock::Text(block)]) => {
+            let source = &report.source;
+            let len = block.text.len();
+            !source.attempt_id.as_str().is_empty()
+                && !source.message_id.as_str().is_empty()
+                && if let Some(id) = &report.artifact_id {
+                    !id.as_str().is_empty()
+                        && source.bytes > REPORT_INLINE_BYTES as u64
+                        && source.sha256.len() == 64
+                        && source.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                        && (REPORT_INLINE_BYTES - 3..=REPORT_INLINE_BYTES).contains(&len)
+                } else {
+                    len > 0 && len <= REPORT_INLINE_BYTES && source.matches(&block.text)
+                }
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(ConversationStoreError::InvalidReference(
+            "invalid child report identity or delivery extent".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The complete legal-state validation of one normal subagent terminal
 /// publication (Issue #192), run before anything is accepted.
 ///
@@ -301,6 +333,7 @@ pub fn validate_subagent_terminal_publication(
         subagent_id,
         child_agent_id,
         message_id,
+        report: delivery,
         state,
         ..
     } = &event.event
@@ -360,6 +393,7 @@ pub fn validate_subagent_terminal_publication(
         state,
         rustx_types::events::types::SubagentTerminalState::Succeeded
     );
+    validate_report_delivery(*state, delivery.as_ref(), &report.content)?;
     let provenance_ok = if success {
         report.source
             == UserSource::Agent {
@@ -394,8 +428,12 @@ pub fn validate_subagent_terminal_publication(
                     "subagent {subagent_id} terminal notice does not carry the canonical producer correlation"
                 )));
             }
-            let expected =
-                crate::subagent_facts::terminal_notice_text(child_agent_id, subagent_id, &agent);
+            let expected = crate::subagent_facts::terminal_notice_text(
+                child_agent_id,
+                subagent_id,
+                &agent,
+                delivery.as_ref(),
+            );
             if notice.content != [UserContentBlock::Text(TextBlock { text: expected })] {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "subagent {subagent_id} terminal notice is not the canonical runtime-authored terminal metadata"
@@ -936,6 +974,7 @@ pub fn validate_event_reference_with_requests(
             subagent_id,
             child_agent_id,
             message_id,
+            report: delivery,
             state,
             ..
         } => {
@@ -971,6 +1010,7 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
             let publication = load_user_notification_tx(transaction, message_id, "subagent")?;
+            validate_report_delivery(*state, delivery.as_ref(), &publication.content)?;
             let provenance_ok = match state {
                 // A successful child answer is authored by the child agent;
                 // every other terminal is a runtime-authored notice.
@@ -1005,6 +1045,7 @@ pub fn validate_event_reference_with_requests(
                     child_agent_id,
                     subagent_id,
                     &agent,
+                    delivery.as_ref(),
                 );
                 let notice_text_ok = notice.source == UserSource::Runtime
                     && notice.kind == InboundKind::Message
@@ -1131,7 +1172,7 @@ pub fn validate_event_reference_with_requests(
             }
             let encoded = serde_json::to_vec(output)
                 .map_err(|error| storage(format!("Workflow output event encoding: {error}")))?;
-            if encoded.len() > rustx_types::runtime::subagent::MAX_RESULT_CONTENT_BYTES {
+            if encoded.len() > rustx_types::runtime::workflow::MAX_VALUE_BYTES {
                 return Err(ConversationStoreError::InvalidReference(
                     "Workflow output event exceeds the bounded value size".to_owned(),
                 ));

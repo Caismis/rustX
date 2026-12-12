@@ -2,10 +2,8 @@ import type { DesktopTarget } from './desktop.ts';
 /** Before first submission, tools belong to the selected Host registration. */
 export type WorkbenchTarget = DesktopTarget | { workspace_id: string };
 export type WorkbenchRequest =
-  | { kind: 'files'; path: string }
+  | { kind: 'files'; path: string; continuation?: string }
   | { kind: 'resolve'; path: string }
-  | { kind: 'read'; path: string }
-  | { kind: 'bytes'; path: string }
   | { kind: 'office'; path: string }
   | { kind: 'preview'; path: string; read: import('../file-preview.ts').FileReadOptions }
   | { kind: 'applications' }
@@ -23,8 +21,8 @@ export interface WorkbenchResult {
   path?: string;
   applications?: import('./desktop.ts').DesktopCatalog;
   entries?: { name: string; directory: boolean; link: boolean }[];
-  text?: string;
-  base64?: string;
+  /** Single-use position bound to this target, path and directory revision. */
+  nextDirectoryPage?: string;
   /** Canonical directory resolved by the Host from the admitted target. */
   cwd?: string;
   terminals?: WorkbenchTerminal[];

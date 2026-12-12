@@ -28,7 +28,7 @@ export function BranchPanel(props: PanelProps) {
           onClick={() => props.edit(document => removeBranchCase(document, props.block, props.id, item.id), undefined, { array: at('cases'), removed: index })}><IconTrashOutline16 /></button>}
       </section>;
     })}
-    <button type="button" className={editorCss.branchAddCase} disabled={node.cases.length >= 32} onClick={() => props.edit(document => addBranchCase(document, props.block, props.id), undefined, { array: at('cases'), inserted: node.cases.length })}><IconPlus size={14} />{tx('workflows:branch.elif')}</button>
+    <button type="button" className={editorCss.branchAddCase} onClick={() => props.edit(document => addBranchCase(document, props.block, props.id), undefined, { array: at('cases'), inserted: node.cases.length })}><IconPlus size={14} />{tx('workflows:branch.elif')}</button>
     <section className={editorCss.branchElse}><b>{tx('workflows:branch.else')}</b><p>{tx('workflows:branch.else-description')}</p></section>
   </section>;
 }

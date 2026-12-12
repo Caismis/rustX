@@ -72,8 +72,7 @@ impl CopyFixture {
         }
     }
     fn copy(&self) -> std::io::Result<ArtifactId> {
-        self.destination
-            .copy_from(&self.source, &self.id, &mut (64 * 1024 * 1024))
+        self.destination.copy_from(&self.source, &self.id)
     }
     fn target(&self, id: &ArtifactId) -> Vec<u8> {
         let mut reader =

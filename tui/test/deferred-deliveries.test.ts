@@ -1,11 +1,12 @@
 /** Client correlation and presentation ownership; actual native socket authority is proved in Rust. */
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
+import {isDeliveryCancelled} from '../src/app-server/client.ts';
 import {harness} from './support/app-server-harness.ts';
 import {snapshot} from './support/fixtures.ts';
-import type {RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v89.ts';
+import type {RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v90.ts';
 
-it('finite delivery discovery preserves the source cut, ninth original index, selected metadata and protected RPC ownership',async()=>{
+it('finite delivery discovery preserves the source cut, ninth original index, selected metadata and protected RPC ownership',async(t)=>{
  const original:SessionFileReference={scope:{conversation_id:'conv_01900000-0000-7000-8000-000000000004',device:'1',inode:'2'},path:'out/报告.md',name:'报告.md',mime_type:'text/markdown'};
  const bytes=Buffer.from(JSON.stringify(original)),locator={type:'by_ledger_position' as const,position:2};
  const item=(index:number):RuntimeClientDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(bytes.length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
@@ -39,6 +40,36 @@ it('finite delivery discovery preserves the source cut, ninth original index, se
   h.transport.respond(read.id,{type:'session_file_bytes',file:original,data:Buffer.from('original bytes').toString('base64')});
   assert.deepEqual(await protectedRead,{file:original,data:Buffer.from('original bytes').toString('base64')});
   await assert.rejects(h.session.readDelivery({...record,conversationId:'foreign'}),/locator source changed/);assert.equal(h.transport.log.count('delivery/read'),1);
+  const changed=h.session.readDelivery({...record,file:original});
+  const replacement=(await h.transport.log.awaitMethod('delivery/read',2))[1]!;
+  h.transport.respond(replacement.id,{type:'session_file_bytes',file:{...original,scope:{...original.scope,inode:'3'}},data:''});
+  await assert.rejects(changed,/file identity changed/);
+  const selectedRecord = { ...record, file: original };
+  assert.throws(() => h.session.deliveryRanges({ ...selectedRecord, conversationId: 'foreign' }), /locator source changed/);
+  const ranges = h.session.deliveryRanges(selectedRecord);
+  const owner = new AbortController();
+  const pendingRange = ranges(65_536, 1, owner.signal);
+  const range = (await h.transport.log.awaitMethod('delivery/range'))[0]!;
+  assert.deepEqual(range.params, { target: h.target, agent_id: null, locator, delivery_index: 8, offset: 65_536, length: 1 });
+  owner.abort();
+  const cancel = (await h.transport.log.awaitMethod('delivery/cancel'))[0]!;
+  assert.deepEqual(cancel.params, { request_id: range.id });
+  h.transport.respond(cancel.id, { type: 'delivery_cancel', accepted: true });
+  h.transport.respondError(range.id, { code: -32000, message: 'Cancelled', data: { kind: 'delivery_cancelled' } });
+  await assert.rejects(pendingRange, isDeliveryCancelled);
+  // Even a valid version and the same bytes cannot substitute a different native file on close.
+  const pageData = { type: 'session_file_range', version: 'stable', bytes: 1, offset: 0, eof: true, data: 'QQ==' };
+  let firstRange = true;
+  const responses = t.mock.method(h.client, 'callDelivery', async () => {
+    const file = firstRange ? { ...original, description: null } : { ...original, scope: { ...original.scope, inode: '3' } };
+    firstRange = false;
+    return { ...pageData, file };
+  });
+  const active = new AbortController().signal;
+  assert.equal((await ranges(0, 65_536, active)).data, 'QQ==');
+  await assert.rejects(ranges(0, 1, active), /file identity changed/);
+  responses.mock.restore();
+  assert.equal(h.transport.log.count('delivery/read'), 2, 'no inline fallback');
   let current=true;const number=h.transport.log.count('conversation/checkpointValueRead')+1;const late=h.session.deliveryMetadata(record,()=>current),rejected=assert.rejects(late,/view changed/);
   const selected=(await h.transport.log.awaitMethod('conversation/checkpointValueRead',number))[number-1]!;current=false;
   h.transport.respond(selected.id,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:item(8).metadata_domain,item_offset:0,path:[],offset:0,bytes_base64:bytes.toString('base64'),readable_end:bytes.length,next_offset:null}});await rejected;

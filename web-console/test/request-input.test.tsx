@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, CheckpointReadCut, TraceRequestMessage } from '../../protocol/app-server/v89';
+import type { CheckpointPage, CheckpointReadCut, TraceRequestMessage } from '../../protocol/app-server/v90';
 import { RequestInput } from '../src/app/trajectory/RequestInput';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { replaceTrace, type TraceFieldReader } from '../src/client/trace';
@@ -24,7 +24,7 @@ it('pins pages to the opened request cut, retries only the missing range and pre
     return pageAt(owner, domain, offset);
   });
   const reader = { page, value: vi.fn(), content: vi.fn() };
-  const props = { record: { ...record, request: { ...record.request!, input_relation: { action: 'independent', reason: 'unconfirmed' } as const } }, records: [record], cut, reader, retry: vi.fn() };
+  const props = { record: { ...record, request: { ...record.request!, input_relation: { action: 'independent', reason: 'unconfirmed' } as const } }, cut, reader, retry: vi.fn() };
   const view = render(<RequestInput {...props} />);
   expect(await screen.findByText('frozen summary')).toBeTruthy();
   fireEvent.click(screen.getByText('Load more'));
@@ -33,7 +33,7 @@ it('pins pages to the opened request cut, retries only the missing range and pre
   fail = false;
   fireEvent.click(screen.getByRole('button', { name: /retry/i }));
   expect(await screen.findByText('same value')).toBeTruthy();
-  view.rerender(<RequestInput {...props} cut={{ ...cut, revision: '9', through: '9' }} records={[record, traceRecord(8)]} />);
+  view.rerender(<RequestInput {...props} cut={{ ...cut, revision: '9', through: '9' }} />);
   await act(async () => { fireEvent.click(screen.getByText('Load more')); });
   expect(screen.getAllByText('same value')).toHaveLength(2);
   expect([...view.container.querySelectorAll('[data-input-ordinal]')].map(el => el.getAttribute('data-input-ordinal'))).toEqual(['0','1','2']);
@@ -62,7 +62,7 @@ it.each(['wrong occurrence', 'malformed block'])('keeps readable occurrences in 
     return { cut: owner, ...field, offset, readable_end: body.length, bytes_base64: btoa(body), representation: 'canonical_json_v1' };
   });
   value.mockRejectedValueOnce(Error('Frozen range unavailable'));
-  const view = render(<RequestInput record={{ ...record, request }} records={[record]} cut={cut} reader={{ page, value, content: vi.fn() }} retry={vi.fn()} />);
+  const view = render(<RequestInput record={{ ...record, request }} cut={cut} reader={{ page, value, content: vi.fn() }} retry={vi.fn()} />);
   expect(await screen.findAllByText('repeated input')).toHaveLength(2);
   expect(screen.queryByText('foreign occurrence')).toBeNull();
   expect(screen.getByText('Some input is unavailable')).toBeTruthy();
@@ -80,6 +80,81 @@ it.each(['wrong occurrence', 'malformed block'])('keeps readable occurrences in 
   fireEvent.click(open);
   const range = [cut, { domain: 'trace.records.5.detail.request.messages', item_offset: 1, path: [] }, 0];
   expect(value.mock.calls.map(([owner, field, offset]) => [owner, field, offset])).toEqual([range, range]);
+});
+
+it('folds the full adopted prefix across pages and reads the fresh suffix without paging through history', async () => {
+  const adoption = { checkpoint_id: 'checkpoint', summary_ordinal: 0 };
+  const request = { ...record.request!, compaction_adoption: adoption, input_relation: { action: 'independent', reason: 'unconfirmed' } as const };
+  const contents = ['frozen summary', 'old question', 'old call', 'old tool result', 'first fresh input', 'second fresh input'];
+  const page = vi.fn<TraceFieldReader['page']>(async (owner, domain, offset) => {
+    const items = contents.slice(offset, offset + 2).map((text, index) => {
+      const ordinal = offset + index;
+      const value: TraceRequestMessage = {
+        role: ordinal === 2 ? 'assistant' : ordinal === 3 ? 'tool' : 'user',
+        provenance: { type: 'request_only' }, compaction_summary: ordinal === 0,
+        ...(ordinal === 0 ? { retained_count: 3 } : {}),
+        request_occurrence: { request_id: 'request-5', item_index: ordinal },
+        blocks: [{ type: 'text', text: { text, truncated: false } }], truncated: false,
+      };
+      return { identity: 'messages.' + ordinal, offset: String(ordinal), value, content: [], deferred: false };
+    });
+    return { read_cut: owner, domain, cursor: owner.revision, total: String(contents.length), items,
+      next_offset: offset + 2 < contents.length ? String(offset + 2) : null };
+  });
+  const view = render(<RequestInput record={{ ...record, request }} cut={cut} reader={{ page, value: vi.fn(), content: vi.fn() }} retry={vi.fn()} />);
+  expect(await screen.findByText('second fresh input')).toBeTruthy();
+  const history = screen.getByText('Retained history · 3');
+  expect(history.closest('details')!.open).toBe(false);
+  expect(screen.queryByText('old question')).toBeNull();
+  expect(view.container.textContent).toMatch(/frozen summary.*Retained history · 3.*first fresh input.*second fresh input/s);
+  expect(page.mock.calls.map(call => call[2])).toEqual([0, 4]);
+  fireEvent.click(history);
+  expect(await screen.findByText('old question')).toBeTruthy();
+  fireEvent.click(screen.getByText('Load more'));
+  expect(await screen.findByText('old tool result')).toBeTruthy();
+  expect(page.mock.calls.map(call => call[2])).toEqual([0, 4, 2]);
+  expect([...view.container.querySelectorAll('[data-input-ordinal]')].map(el => el.getAttribute('data-input-ordinal'))).toEqual(['0','1','2','3','4','5']);
+});
+
+it.each(['append', 'reuse'] as const)('folds a %s prefix once across pages and leaves the summary visible', async action => {
+  const input_relation = action === 'append' ? { action, start_ordinal: 2 } : { action };
+  const request = { ...record.request!, input_relation };
+  const page = vi.fn<TraceFieldReader['page']>(async (owner, domain, offset) => pageAt(owner, domain, offset));
+  render(<RequestInput record={{ ...record, request }} cut={cut} reader={{ page, value: vi.fn(), content: vi.fn() }} retry={vi.fn()} />);
+  expect(await screen.findByText('frozen summary')).toBeTruthy();
+  const history = screen.getByText(`Retained history · ${action === 'append' ? 1 : 2}`);
+  expect(history.closest('details')!.open).toBe(false);
+  if (action === 'append') expect(await screen.findByText('same value')).toBeTruthy();
+  else expect(screen.queryByText('same value')).toBeNull();
+  expect(page.mock.calls.map(call => call[2])).toEqual(action === 'append' ? [0, 2] : [0]);
+  fireEvent.click(history);
+  expect(await screen.findByText('same value', { selector: 'details pre' })).toBeTruthy();
+  expect(page.mock.calls.at(-1)?.[2]).toBe(1);
+});
+
+it.each(['blocking', 'overflow', 'proactive', 'manual'] as const)('places only the first actual %s adoption before its request in the same Turn', mode => {
+  const turn = { attempt_id: 'turn', step_id: '1' };
+  const withinTurn = mode === 'blocking' || mode === 'overflow';
+  const operation = traceRecord(withinTurn ? 3 : 2, { kind: 'compaction', request: null, compaction: { mode, outcome: 'committed' },
+    location: withinTurn ? turn : {} });
+  const user = traceRecord(withinTurn ? 2 : 3, { kind: 'user', request: null, location: turn });
+  const adopting = traceRecord(4, { location: turn });
+  adopting.request!.compaction_adoption = { checkpoint_id: 'used', summary_ordinal: 0 };
+  const following = traceRecord(5, { location: turn });
+  following.request!.input_relation = { action: 'append', start_ordinal: 2 };
+  const records = withinTurn ? [user, operation] : [operation, user];
+  const show = (rows: typeof records) => <Trajectory cache={replaceTrace({ records: rows, read_cut: cut })} onSelect={vi.fn()} onLoadDetail={vi.fn()} loadEarlier={vi.fn()} />;
+  const view = render(show(records));
+  expect(view.container.querySelector('[data-input-owner]')).toBeNull();
+  view.rerender(show([...records, adopting, following]));
+  const boundaries = view.container.querySelectorAll('[data-display-type="InputBoundary"]');
+  expect(boundaries).toHaveLength(1);
+  const boundary = boundaries[0]!;
+  expect(boundary.getAttribute('data-attempt')).toBe('turn');
+  expect(boundary.getAttribute('data-owner')).toBe(adopting.id);
+  expect(boundary.getAttribute('data-turn-start')).toBeNull();
+  const request = view.container.querySelector(`[data-request-owner="${adopting.id}"]`)!;
+  expect(boundary.compareDocumentPosition(request) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it('reads the adopted request only after explicit inspection and leaves an unconfirmed relation unmarked', async () => {

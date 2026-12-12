@@ -4,10 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::identity::{AttemptId, CompactionOperationId};
 
-/// Maximum normal physical starts admitted by one bounded source plan.
-pub const MAX_PLANNED_SUMMARY_STARTS: usize = 256;
 /// Maximum exceptional recovery actions, shared by all re-entry and retries.
-pub const COMPACTION_RECOVERY_LIMIT: usize = 12;
+pub const COMPACTION_RECOVERY_LIMIT: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -60,11 +58,10 @@ pub struct CompactionOperationStatus {
 impl CompactionOperationStatus {
     /// Status metadata is small enough to publish independently of source bodies.
     /// # Errors
-    /// Invalid identity, fragment count, or an oversized diagnostic is refused.
+    /// Invalid identity or an oversized diagnostic is refused.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.operation_id.as_str().is_empty()
             || self.admission_generation == 0
-            || self.accepted_fragments > 256
             || self
                 .diagnostic
                 .as_ref()

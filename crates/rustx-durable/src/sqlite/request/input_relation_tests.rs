@@ -5,11 +5,11 @@ use crate::sqlite::test_support::{
 };
 use crate::sqlite::{RequestStartFaultOperation, SqliteConversationStore};
 use crate::{
-    CanonicalStore, ConversationStore, ModelTurnStartCommit, ObservationStore, ProjectionStore,
-    RequestStore,
+    CanonicalStore, ConversationStore, InboxStore, ModelTurnStartCommit, ObservationStore,
+    ProjectionStore, RequestStore,
 };
 use chrono::Utc;
-use rustx_types::context::checkpoint::CheckpointMessage;
+use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointMessage};
 use rustx_types::message::types::{AssistantContentBlock, AssistantMessageBlock, MessageBlock};
 use rustx_types::model::input::ModelInputMessage;
 use rustx_types::model::selected_input::{take_hash_work, take_prefix_work};
@@ -166,6 +166,42 @@ fn long_idle_releases_predecessor_evidence_until_the_next_start() {
     }
 }
 
+fn compaction_candidate(store: &SqliteConversationStore, retired: usize) -> CheckpointCandidate {
+    let mut candidate = checkpoint_fixture(store, "used-summary", retired, "compressed input");
+    let CheckpointMessage::Derived(summary) = &mut candidate.items[0].message else {
+        panic!("expected summary")
+    };
+    let ProjectedMessage::User { kind, .. } = &mut summary.message else {
+        panic!("expected context")
+    };
+    *kind = ProjectedUserKind::CompactionContext;
+    candidate
+}
+
+#[test]
+fn compaction_keeps_new_inbound_visible_even_when_installed_after_adoption() {
+    let store = store();
+    store
+        .initialize(&[user_message("a", "a"), user_message("b", "b")])
+        .unwrap();
+    start(&store, &selected(&store, "before"));
+    let accepted = store
+        .accept_inbound(crate::sqlite::test_support::draft("new question"))
+        .unwrap();
+    store.adopt_pending_batch(accepted.sequence, None).unwrap();
+    let candidate = compaction_candidate(&store, 1);
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
+        .unwrap();
+    let sequence = start(&store, &selected(&store, "after")).started.sequence;
+    let page = store
+        .request_field_page_at(sequence, sequence, &["messages".into()], 0, 3)
+        .unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.fields[0].value["retained_count"], 1);
+    assert_eq!(page.fields[1].value["message_id"], "b");
+}
+
 #[test]
 fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     let directory = tempfile::tempdir().unwrap();
@@ -182,14 +218,7 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     let before = selected(&store, "before");
     start(&store, &before);
 
-    let mut candidate = checkpoint_fixture(&store, "used-summary", 2, "compressed input");
-    let CheckpointMessage::Derived(summary) = &mut candidate.items[0].message else {
-        panic!("expected Summary")
-    };
-    let ProjectedMessage::User { kind, .. } = &mut summary.message else {
-        panic!("expected Context")
-    };
-    *kind = ProjectedUserKind::CompactionContext;
+    let candidate = compaction_candidate(&store, 2);
     let completed = store
         .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
         .unwrap();
@@ -223,6 +252,9 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     drop(store);
 
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    store
+        .append_canonical_batch(&[user_message("fresh", "new question")])
+        .unwrap();
     let adopted = selected(&store, "adopted");
     let started = start(&store, &adopted).started;
     assert!(started.sequence > completed.completed.sequence);
@@ -248,11 +280,19 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     assert!(document(&store, &retry).unwrap()["summary"]["compaction_adoption"].is_null());
     for sequence in [started.sequence, retried.sequence] {
         let page = store
-            .request_field_page_at(sequence, sequence, &["messages".into()], 0, 2)
+            .request_field_page_at(sequence, sequence, &["messages".into()], 0, 3)
             .unwrap();
         assert_eq!(page.fields[0].value["compaction_summary"], true);
         assert_eq!(page.fields[0].value["role"], "user");
+        assert_eq!(
+            page.fields[0]
+                .value
+                .get("retained_count")
+                .and_then(Value::as_u64),
+            (sequence == started.sequence).then_some(1)
+        );
         assert!(page.fields[1].value.get("compaction_summary").is_none());
+        assert_eq!(page.fields[2].value["message_id"], "fresh");
     }
 }
 
@@ -378,7 +418,7 @@ fn evidence(request: &RequestSnapshot) -> CommittedInput {
         sequence: 1,
         request_id: request.request_id.clone(),
         root: request.input.root.clone(),
-        images: Some(request.images.clone()),
+        images: request.images.clone(),
         headers: headers(),
     }
 }

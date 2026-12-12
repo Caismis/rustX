@@ -24,7 +24,7 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
         id: "create",
         tool_id: "native.create_goal",
         name: "create_goal",
-        arguments: serde_json::json!({"objective": "Keep working until delivery", "autonomous_round_budget": 2}),
+        arguments: serde_json::json!({"objective": "Keep working until delivery"}),
     };
     let block = ScriptedCall {
         id: "block",
@@ -144,10 +144,11 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
         .runtime
         .control_goal(rustx::goal::GoalControl::Create {
             objective: "Deliver".into(),
-            budget: 2,
+            budget: 200,
         })
         .unwrap();
     let created = created.current.unwrap();
+    assert_eq!(created.autonomous_round_budget, 200);
     assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
     assert_eq!(created.autonomous_rounds_consumed, 0);
     // No play, arm or start operation follows the Create: the ordinary
@@ -2581,7 +2582,7 @@ fn goal_create_call() -> ScriptedCall {
         id: "create",
         tool_id: "native.create_goal",
         name: "create_goal",
-        arguments: serde_json::json!({"objective": "Keep working until deployment succeeds", "autonomous_round_budget": 2}),
+        arguments: serde_json::json!({"objective": "Keep working until deployment succeeds"}),
     }
 }
 
@@ -2709,12 +2710,46 @@ async fn goal84_successful_create_consumes_authorization_even_within_one_tool_ba
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn goal_model_cannot_choose_or_increase_the_authorized_budget() {
+    let extensions = NativeAgentExtensions::none().and_goal();
+    let (_dir, tools) = todo_tool_runtime("conv_7356b410-23c5-7fa9-b71f-7891e0a2410e", &extensions);
+    let mut forged = goal_create_call();
+    forged.id = "choose-budget";
+    forged.arguments["autonomous_round_budget"] = serde_json::json!(200);
+    let mut increase = goal_complete_call();
+    increase.id = "increase-budget";
+    increase.arguments["action"] = serde_json::json!("budget");
+    increase.arguments["rounds"] = serde_json::json!(200);
+    let model = fake_model(vec![
+        tool_turn(&[forged]),
+        tool_turn(&[goal_create_call()]),
+        tool_turn(&[increase]),
+        stop_turn(),
+    ]);
+    let (result, _) = run_with_text(
+        &extensions,
+        &tools,
+        ToolRegistry::new(),
+        model,
+        "Keep working until deployment succeeds",
+    )
+    .await;
+    assert_goal_tool_result(&result, "choose-budget", Some("autonomous_round_budget"));
+    assert_goal_tool_result(&result, "create", None);
+    assert_goal_tool_result(&result, "increase-budget", Some("canonical schema"));
+    let goal = tools.goal().unwrap().view().unwrap().current.unwrap();
+    assert_eq!(goal.reference.revision, 1);
+    assert_eq!(goal.autonomous_round_budget, 10);
+    assert_eq!(goal.autonomous_rounds_consumed, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_failed_create_retains_authorization_for_later_valid_create() {
     let extensions = NativeAgentExtensions::none().and_goal();
     let (_dir, tools) = todo_tool_runtime("conv_bf715f40-23c5-7fa9-b71f-7891e0a2410e", &extensions);
     let mut invalid = goal_create_call();
     invalid.id = "invalid-create";
-    invalid.arguments["autonomous_round_budget"] = serde_json::json!(0);
+    invalid.arguments["objective"] = serde_json::json!("  ");
     let model = fake_model(vec![
         tool_turn(&[invalid]),
         tool_turn(&[scripted("read", "goal-read", "read")]),
@@ -4184,7 +4219,7 @@ async fn goal350_background_terminal_publication_wakes_next_continuation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
     let label = "conv_45000000-0000-7000-8000-000000000004";
-    let (dir, initial, _) = goal_runtime(label, 3, None);
+    let (dir, initial, _) = goal_runtime(label, 200, None);
     let accepted = initial
         .goal()
         .unwrap()
@@ -4199,6 +4234,8 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
         .unwrap()
         .unwrap();
     let committed = initial.durable_store().load_goal().unwrap().unwrap();
+    assert_eq!(committed.autonomous_round_budget, 200);
+    assert_eq!(committed.autonomous_rounds_consumed, 1);
     drop(initial);
     let tools =
         extension_tool_runtime_at(dir.path(), label, &NativeAgentExtensions::none().and_goal());

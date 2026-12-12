@@ -265,7 +265,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 89,
+      "protocol_version": 90,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -283,7 +283,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 89,
+      "protocol_version": 90,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -710,6 +710,7 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
+      "offset": 0,
       "attempt_id": "attempt-fixture"
     }
   },
@@ -1725,7 +1726,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1733,6 +1734,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -1750,11 +1759,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -1763,14 +1781,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -1897,7 +1915,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1915,6 +1933,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -1927,7 +1951,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1956,14 +1980,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2012,7 +2041,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -2077,7 +2132,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2085,6 +2140,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -2102,11 +2165,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -2115,14 +2187,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2249,7 +2321,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2267,6 +2339,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2279,7 +2357,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2308,14 +2386,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2364,7 +2447,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -2429,7 +2538,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2437,6 +2546,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -2454,11 +2571,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -2467,14 +2593,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2601,7 +2727,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2619,6 +2745,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2631,7 +2763,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2660,14 +2792,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2716,7 +2853,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -2781,7 +2944,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2789,6 +2952,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -2806,11 +2977,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -2819,14 +2999,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -2953,7 +3133,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2971,6 +3151,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -2983,7 +3169,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3012,14 +3198,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -3068,7 +3259,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -3133,7 +3350,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3141,6 +3358,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -3158,11 +3383,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -3171,14 +3405,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -3305,7 +3539,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3323,6 +3557,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -3335,7 +3575,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3364,14 +3604,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -3420,7 +3665,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -3485,7 +3756,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3493,6 +3764,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -3510,11 +3789,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -3523,14 +3811,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -3657,7 +3945,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3675,6 +3963,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -3687,7 +3981,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3716,14 +4010,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -3772,7 +4071,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -3837,7 +4162,7 @@
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more.",
+              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3845,6 +4170,14 @@
                   "path": {
                     "type": "string",
                     "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "description": "Managed artifact identity in this conversation. Omit path and line options."
+                  },
+                  "artifact_version": {
+                    "type": "string",
+                    "description": "Sealed version from the first artifact page. Required for continuation."
                   },
                   "offset": {
                     "type": "integer",
@@ -3862,11 +4195,20 @@
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "A zero-based UTF-8 byte offset for a saved output locator. Leave\nboth line options unset when reading by bytes."
+                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
                   }
                 },
-                "required": [
-                  "path"
+                "oneOf": [
+                  {
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "artifact_id"
+                    ]
+                  }
                 ]
               },
               "result": {
@@ -3875,14 +4217,14 @@
             },
             {
               "name": "read_image",
-              "description": "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "PNG file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
+                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
                     "minLength": 1
                   }
                 },
@@ -4009,7 +4351,7 @@
             },
             {
               "name": "glob",
-              "description": "Find files whose path matches a glob pattern through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 1000 and may be larger. Results are plain text, sorted lexically, relative to the search root, and use POSIX separators. Hidden files, ignore-file behavior, and symlink traversal follow rustX's existing policy.",
+              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4027,6 +4369,12 @@
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -4039,7 +4387,7 @@
             },
             {
               "name": "grep",
-              "description": "Search UTF-8 text files for matching lines through the Session's admitted Execution Client. Resolve a relative path from the execution cwd; absolute paths refer to the Client filesystem. The optional limit defaults to 100 and may be larger. Results are plain text; long lines are shortened to 500 characters and bounded results include instructions for continuing or refining the search. Hidden files are included and .gitignore behavior is unchanged.",
+              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4068,14 +4416,19 @@
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side.",
-                    "maximum": 20
+                    "description": "How many lines of surrounding context to return on each side."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
                     "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
+                    "minLength": 96,
+                    "maxLength": 96
                   }
                 },
                 "required": [
@@ -4124,7 +4477,33 @@
                       "type": "integer"
                     },
                     "stdout": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "Complete stdout as inline UTF-8 text or a sealed Session artifact with byte length and SHA-256.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "artifact"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "artifact_id": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": false
                     },
                     "stderr": {
                       "type": "string"
@@ -4343,8 +4722,8 @@
       "type": "workflow_check",
       "report": {
         "report_id": "report-fixture",
-        "byte_length": 5194,
-        "sha256": "ce145234c252ea9321d39eefaa847d012f349743c98ae96125a842c73fc62008"
+        "byte_length": 5221,
+        "sha256": "bec0547e65959338c1df3589ab787a5c0480880cd96415ff35d4936880ee9ebb"
       }
     }
   },
@@ -4490,7 +4869,7 @@
           "invocation": "1"
         },
         "workflow_id": "parallel_review",
-        "program_digest": "04ce06b111b3414703ce316e7b2888acb959bca3c1712d4d0acf30ef40391836",
+        "program_digest": "3b1721ac700fc85baec3e46e3dc5f26e2db34b5aebd2fe811bd2f4e0aa429f47",
         "source_revision": "sha256:a0b8ff6cabf4b3953f709882841b1627f2fb613838d2dd5a89f417336c89f001",
         "snapshot_digest": "0000000000000000000000000000000000000000000000000000000000000000",
         "has_source_presentation": false,
@@ -4926,7 +5305,7 @@
     "result": {
       "type": "schedule_command",
       "result": {
-        "status": "capacity"
+        "status": "not_found"
       }
     }
   },
@@ -5140,6 +5519,16 @@
   {
     "jsonrpc": "2.0",
     "id": "environment-9",
+    "method": "fs/move",
+    "params": {
+      "sessionId": "ses_00000000-0000-7000-8000-000000000001",
+      "sourcePath": "/workspace/file",
+      "destinationPath": "/workspace/moved"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "environment-10",
     "method": "fs/copy",
     "params": {
       "sessionId": "ses_00000000-0000-7000-8000-000000000001",
@@ -5150,7 +5539,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-10",
+    "id": "environment-11",
     "method": "fs/remove",
     "params": {
       "sessionId": "ses_00000000-0000-7000-8000-000000000001",
@@ -5161,7 +5550,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-11",
+    "id": "environment-12",
     "method": "fs/watch",
     "params": {
       "sessionId": "ses_00000000-0000-7000-8000-000000000001",
@@ -5171,7 +5560,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-12",
+    "id": "environment-13",
     "method": "fs/unwatch",
     "params": {
       "watchId": "watch-fixture"
@@ -5179,7 +5568,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-13",
+    "id": "environment-14",
     "method": "skills/list",
     "params": {
       "target": {
@@ -5194,7 +5583,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-14",
+    "id": "environment-15",
     "method": "skills/read",
     "params": {
       "target": {
@@ -5211,7 +5600,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-15",
+    "id": "environment-16",
     "method": "plugin/list",
     "params": {
       "target": {
@@ -5225,7 +5614,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-16",
+    "id": "environment-17",
     "method": "plugin/refresh",
     "params": {
       "target": {
@@ -5238,7 +5627,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-17",
+    "id": "environment-18",
     "method": "session/inputsWrite",
     "params": {
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
@@ -5255,7 +5644,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "environment-18",
+    "id": "environment-19",
     "method": "mcp/catalog",
     "params": {
       "target": {

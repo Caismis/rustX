@@ -1,29 +1,14 @@
-//! The pure rustX multi-edit algorithm shared by the Agent's Edit tool
-//! and the Execution Client's conditional `PrepareEdit`.
-//!
-//! One [`apply`] call plans every replacement against the *original*
-//! LF-normalized snapshot — BOM stripped and later restored, the
-//! dominant line ending detected and later restored — preferring exact
-//! unique anchors and falling back to a bounded NFKC-based fuzzy match
-//! per edit. Ranges are expressed in the original snapshot, so source
-//! representation outside the selected ranges is preserved byte for
-//! byte, including text on a line that required fuzzy matching
-//! elsewhere. Every failure is a stable typed [`EditFailure`]; user- or
-//! wire-facing wording is the caller's business and never lives here.
-//!
-//! The resource contract is explicit and enforced *before* large
-//! allocations: the source and the result are capped at
-//! [`MAX_EDIT_FILE_BYTES`], a request at [`MAX_EDIT_REPLACEMENTS`]
-//! replacements with at most [`MAX_EDIT_REQUEST_BYTES`] aggregate
-//! old+new bytes, and each fuzzy provenance buffer — decomposition,
-//! the combining-mark reorder window, the blocked list, the normalized
-//! output — is individually capped at
-//! [`MAX_FUZZY_PROJECTION_ENTRIES`] labeled scalars, so a pathological
-//! NFKC expansion or combining-mark run refuses
-//! [`EditFailure::TooLarge`] rather than growing a buffer without
-//! bound. That is a per-buffer count bound, not a memory guarantee:
-//! the mapping is a small constant number of such buffers.
+//! Streamed multi-edit over one retained, seekable UTF-8 snapshot.
+//! Exact anchors are counted in LF-normalized windows. Only a missing
+//! anchor needs the bounded NFKC projection, shared across the request.
+//! All ranges refer to the original, including when exact and fuzzy
+//! replacements coexist. The caller owns the private output and discards
+//! it on failure.
 
+mod stream;
+pub use stream::{StreamError, apply};
+
+use rustx_execution_protocol::DecimalU64;
 use std::ops::Range;
 
 use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
@@ -33,9 +18,7 @@ use unicode_normalization::char::{canonical_combining_class, compose, decompose_
 // kernel's public API re-exports them under the algorithm's own names.
 pub use rustx_execution_protocol::EditRefusal as EditFailure;
 pub use rustx_execution_protocol::TextReplacement as Replacement;
-pub use rustx_execution_protocol::{
-    MAX_EDIT_FILE_BYTES, MAX_EDIT_REPLACEMENTS, MAX_EDIT_REQUEST_BYTES,
-};
+pub use rustx_execution_protocol::{MAX_EDIT_REPLACEMENTS, MAX_EDIT_REQUEST_BYTES};
 
 /// The entry bound on each fuzzy-projection provenance buffer —
 /// decomposed, reordered, blocked, and normalized buffers alike. NFKC
@@ -44,121 +27,9 @@ pub use rustx_execution_protocol::{
 /// growing a mapping without bound (~24 bytes per entry).
 pub const MAX_FUZZY_PROJECTION_ENTRIES: usize = 1_048_576;
 
-/// Applies `edits` to `original`, returning the full updated content.
-///
-/// The request and source bounds are checked before any output or
-/// fuzzy mapping is allocated; every typed failure leaves the caller
-/// with no partial result.
-///
-/// # Errors
-///
-/// Every [`EditFailure`] variant is reachable as documented on the
-/// variants; `TooLarge` covers the resource bounds described above.
-#[allow(clippy::too_many_lines)] // one validated pipeline, kept linear
-pub fn apply(original: &str, edits: &[Replacement]) -> Result<String, EditFailure> {
-    if edits.is_empty() {
-        return Err(EditFailure::EmptyEdits);
-    }
-    if edits.len() > MAX_EDIT_REPLACEMENTS {
-        return Err(EditFailure::TooLarge);
-    }
-    let request_bytes = edits.iter().fold(0_usize, |total, edit| {
-        total
-            .saturating_add(edit.old_text.len())
-            .saturating_add(edit.new_text.len())
-    });
-    if request_bytes > MAX_EDIT_REQUEST_BYTES {
-        return Err(EditFailure::TooLarge);
-    }
-    if let Some(at) = edits.iter().position(|edit| edit.old_text.is_empty()) {
-        return Err(EditFailure::EmptyAnchor { index: index(at) });
-    }
-    if original.len() > MAX_EDIT_FILE_BYTES {
-        return Err(EditFailure::TooLarge);
-    }
-    let (bom, body) = strip_bom(original);
-    let ending = detect_line_ending(body);
-    let normalized = normalize_to_lf(body);
-    let planned = plan(&normalized, edits)?;
-    // One forward projection over the sorted disjoint ranges: the exact
-    // output length — every unchanged segment and replacement, each
-    // LF-normalized newline re-expanded to the dominant ending, plus the
-    // BOM — is proven under the cap with checked sums before the output
-    // is allocated. A newline inside a replaced range does not count:
-    // it left the output with the rest of that range.
-    let count_newlines = |text: &str| text.bytes().filter(|byte| *byte == b'\n').count();
-    let segment_len = |text: &str| -> Option<usize> {
-        text.len()
-            .checked_add(count_newlines(text).checked_mul(newline_extra(ending))?)
-    };
-    let mut out_len = bom.len();
-    let mut cursor = 0;
-    for edit in &planned {
-        out_len = out_len
-            .checked_add(
-                segment_len(&normalized[cursor..edit.range.start])
-                    .and_then(|segment| segment.checked_add(segment_len(&edit.replacement)?))
-                    .ok_or(EditFailure::TooLarge)?,
-            )
-            .ok_or(EditFailure::TooLarge)?;
-        cursor = edit.range.end;
-    }
-    out_len = out_len
-        .checked_add(segment_len(&normalized[cursor..]).ok_or(EditFailure::TooLarge)?)
-        .ok_or(EditFailure::TooLarge)?;
-    if out_len > MAX_EDIT_FILE_BYTES {
-        return Err(EditFailure::TooLarge);
-    }
-    let mut updated = String::with_capacity(out_len);
-    updated.push_str(bom);
-    let mut cursor = 0;
-    for edit in &planned {
-        append_segment(&mut updated, &normalized[cursor..edit.range.start], ending);
-        append_segment(&mut updated, &edit.replacement, ending);
-        cursor = edit.range.end;
-    }
-    append_segment(&mut updated, &normalized[cursor..], ending);
-    if updated == original {
-        return Err(EditFailure::NoChange);
-    }
-    Ok(updated)
-}
-
-/// The extra bytes one `\n` costs when restored in `ending`: CRLF adds
-/// a `\r` per newline; bare-CR and LF keep the width.
-fn newline_extra(ending: LineEnding) -> usize {
-    match ending {
-        LineEnding::CrLf => 1,
-        LineEnding::Lf | LineEnding::Cr => 0,
-    }
-}
-
-/// Appends `text` to `out`, re-expanding each `\n` into `ending`.
-fn append_segment(out: &mut String, text: &str, ending: LineEnding) {
-    match ending {
-        LineEnding::Lf => out.push_str(text),
-        LineEnding::CrLf => {
-            for (index, part) in text.split('\n').enumerate() {
-                if index > 0 {
-                    out.push_str("\r\n");
-                }
-                out.push_str(part);
-            }
-        }
-        LineEnding::Cr => {
-            for (index, part) in text.split('\n').enumerate() {
-                if index > 0 {
-                    out.push('\r');
-                }
-                out.push_str(part);
-            }
-        }
-    }
-}
-
 struct PlannedEdit {
     index: usize,
-    range: Range<usize>,
+    range: Range<u64>,
     replacement: String,
 }
 
@@ -172,85 +43,27 @@ fn index(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-fn plan(original: &str, edits: &[Replacement]) -> Result<Vec<PlannedEdit>, EditFailure> {
-    let normalized_edits: Vec<Replacement> = edits
-        .iter()
-        .map(|edit| Replacement {
-            old_text: normalize_to_lf(&edit.old_text),
-            new_text: normalize_to_lf(&edit.new_text),
-        })
-        .collect();
-
-    let mut fuzzy_projection = None;
-    let mut planned = Vec::with_capacity(normalized_edits.len());
-    for (edit_index, edit) in normalized_edits.iter().enumerate() {
-        // Matching strategy is selected independently for each edit. Once an
-        // exact match is unique it is locked to the original snapshot and
-        // never reconsidered in fuzzy space.
-        let range = match unique_match(original, &edit.old_text) {
-            MatchTarget::Unique(range) => range,
-            MatchTarget::Ambiguous(count) => {
-                return Err(EditFailure::Ambiguous {
-                    index: index(edit_index),
-                    occurrences: u32::try_from(count).unwrap_or(u32::MAX),
-                });
-            }
-            MatchTarget::Missing => {
-                let projection = fuzzy_projection
-                    .get_or_insert_with(|| FuzzyProjection::new(original))
-                    .as_ref()
-                    .map_err(|failure| *failure)?;
-                let fuzzy_old_text = normalize_for_fuzzy_match(&edit.old_text)?;
-                if fuzzy_old_text.is_empty() {
-                    return Err(EditFailure::Missing {
-                        index: index(edit_index),
-                    });
-                }
-                let fuzzy_range = match unique_match(&projection.text, &fuzzy_old_text) {
-                    MatchTarget::Unique(range) => range,
-                    MatchTarget::Missing => {
-                        return Err(EditFailure::Missing {
-                            index: index(edit_index),
-                        });
-                    }
-                    MatchTarget::Ambiguous(count) => {
-                        return Err(EditFailure::Ambiguous {
-                            index: index(edit_index),
-                            occurrences: u32::try_from(count).unwrap_or(u32::MAX),
-                        });
-                    }
-                };
-                match projection.original_range(&fuzzy_range) {
-                    Ok(range) => range,
-                    Err(FuzzyRangeError::Invalid) => {
-                        return Err(EditFailure::Missing {
-                            index: index(edit_index),
-                        });
-                    }
-                    Err(FuzzyRangeError::Unsafe) => {
-                        return Err(EditFailure::UnsafeNormalization {
-                            index: index(edit_index),
-                        });
-                    }
-                }
-            }
-        };
-        planned.push(PlannedEdit {
-            index: edit_index,
-            range,
-            replacement: edit.new_text.clone(),
-        });
-    }
-    planned.sort_by_key(|edit| (edit.range.start, edit.index));
-    for pair in planned.windows(2) {
-        if pair[1].range.start < pair[0].range.end {
-            return Err(EditFailure::Overlap {
-                first: index(pair[0].index),
-                second: index(pair[1].index),
+fn fuzzy_range(
+    projection: &FuzzyProjection,
+    anchor: &str,
+    index: u32,
+) -> Result<Range<u64>, EditFailure> {
+    let anchor = normalize_for_fuzzy_match(anchor)?;
+    let range = match unique_match(&projection.text, &anchor) {
+        MatchTarget::Unique(range) => range,
+        MatchTarget::Missing => return Err(EditFailure::Missing { index }),
+        MatchTarget::Ambiguous(count) => {
+            return Err(EditFailure::Ambiguous {
+                index,
+                occurrences: DecimalU64::new(count as u64),
             });
         }
+    };
+    match projection.original_range(&range) {
+        Ok(range) => Ok(range.start as u64..range.end as u64),
+        Err(FuzzyRangeError::Invalid) => Err(EditFailure::Missing { index }),
+        Err(FuzzyRangeError::Unsafe) => Err(EditFailure::UnsafeNormalization { index }),
     }
-    Ok(planned)
 }
 
 /// Counts non-overlapping occurrences, matching `split(oldText).len() - 1`.
@@ -404,11 +217,11 @@ struct LabeledCharacter {
 /// Every buffer is counted against [`MAX_FUZZY_PROJECTION_ENTRIES`]:
 /// decomposition output, the combining-mark reorder `pending` window,
 /// the blocked list, and the normalized result. A source whose provenance
-/// would exceed the bound refuses `TooLarge` before the mapping grows —
+/// would exceed the bound refuses `FuzzyCapacity` before the mapping grows —
 /// a count bound, not a memory guarantee.
 /// # Errors
 ///
-/// Returns [`EditFailure::TooLarge`] when any provenance buffer would
+/// Returns [`EditFailure::FuzzyCapacity`] when any provenance buffer would
 /// exceed [`MAX_FUZZY_PROJECTION_ENTRIES`].
 #[allow(clippy::too_many_lines)] // the bounded reorder/recompose loop, kept linear
 fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure> {
@@ -429,7 +242,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
             }
         });
         if entries > MAX_FUZZY_PROJECTION_ENTRIES {
-            return Err(EditFailure::TooLarge);
+            return Err(EditFailure::FuzzyCapacity);
         }
     }
 
@@ -447,7 +260,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
             ordered.push(labeled);
         } else {
             if pending.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                return Err(EditFailure::TooLarge);
+                return Err(EditFailure::FuzzyCapacity);
             }
             pending.push(labeled);
         }
@@ -466,7 +279,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
                 composee = Some(labeled);
             } else {
                 if normalized.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                    return Err(EditFailure::TooLarge);
+                    return Err(EditFailure::FuzzyCapacity);
                 }
                 normalized.push(labeled);
             }
@@ -483,14 +296,14 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
                 }
                 None if combining_class == 0 => {
                     if normalized.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                        return Err(EditFailure::TooLarge);
+                        return Err(EditFailure::FuzzyCapacity);
                     }
                     normalized.push(current);
                     composee = Some(labeled);
                 }
                 None => {
                     if blocked.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                        return Err(EditFailure::TooLarge);
+                        return Err(EditFailure::FuzzyCapacity);
                     }
                     blocked.push(labeled);
                     last_combining_class = Some(combining_class);
@@ -500,7 +313,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
                 if previous_class >= combining_class {
                     if combining_class == 0 {
                         if normalized.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                            return Err(EditFailure::TooLarge);
+                            return Err(EditFailure::FuzzyCapacity);
                         }
                         normalized.push(current);
                         normalized.append(&mut blocked);
@@ -508,7 +321,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
                         last_combining_class = None;
                     } else {
                         if blocked.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                            return Err(EditFailure::TooLarge);
+                            return Err(EditFailure::FuzzyCapacity);
                         }
                         blocked.push(labeled);
                         last_combining_class = Some(combining_class);
@@ -520,7 +333,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
                     });
                 } else {
                     if blocked.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-                        return Err(EditFailure::TooLarge);
+                        return Err(EditFailure::FuzzyCapacity);
                     }
                     blocked.push(labeled);
                     last_combining_class = Some(combining_class);
@@ -530,7 +343,7 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
     }
     if let Some(current) = composee {
         if normalized.len() >= MAX_FUZZY_PROJECTION_ENTRIES {
-            return Err(EditFailure::TooLarge);
+            return Err(EditFailure::FuzzyCapacity);
         }
         normalized.push(current);
     }
@@ -545,41 +358,11 @@ fn merge_spans(left: SourceSpan, right: SourceSpan) -> SourceSpan {
     }
 }
 
-fn strip_bom(content: &str) -> (&str, &str) {
-    content
-        .strip_prefix('\u{FEFF}')
-        .map_or(("", content), |body| ("\u{FEFF}", body))
-}
-
-#[derive(Clone, Copy)]
-enum LineEnding {
-    Lf,
-    CrLf,
-    Cr,
-}
-
-/// The dominant style is the first line ending observed: a mixed file
-/// is normalized entirely to LF, so lines that were already LF join
-/// the detected style on the way back out — `apply` never preserves a
-/// per-line mixture.
-fn detect_line_ending(content: &str) -> LineEnding {
-    let bytes = content.as_bytes();
-    for index in 0..bytes.len() {
-        match bytes[index] {
-            b'\n' if index > 0 && bytes[index - 1] == b'\r' => return LineEnding::CrLf,
-            b'\n' => return LineEnding::Lf,
-            b'\r' if bytes.get(index + 1) != Some(&b'\n') => return LineEnding::Cr,
-            _ => {}
-        }
-    }
-    LineEnding::Lf
-}
-
 fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Normalizes one edit anchor into the fuzzy view. A `TooLarge`
+/// Normalizes one edit anchor into the fuzzy view. A `FuzzyCapacity`
 /// projection propagates as the resource refusal it is — never a
 /// `Missing` that would hide an allocation refusal.
 fn normalize_for_fuzzy_match(text: &str) -> Result<String, EditFailure> {

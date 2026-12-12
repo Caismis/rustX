@@ -26,74 +26,51 @@ pub(crate) fn same_capture(before: &str, after: &str) -> bool {
     capture_token(before).is_some_and(|token| Some(token) == capture_token(after))
 }
 
-/// The most authored entries of any kind a canonical resource directory
-/// holds, besides rustX's one lock directory.
-pub(crate) const MAX_DIRECTORY_ENTRIES: usize = 1024;
-
-pub(crate) fn entries(
+/// Visit names through the retained directory descriptor. Filter unrelated
+/// entries before allocating paths, and publish only a complete observation.
+pub(crate) fn matching_entries(
     boundary: &Path,
     root: &Path,
+    matches: impl Fn(&std::ffi::OsStr) -> bool,
 ) -> Result<Vec<PathBuf>, RuntimeResourceLoadError> {
-    let fail = |e: String| RuntimeResourceLoadError::new(e).at(root, "resources");
+    let fail =
+        |e: std::io::Error| RuntimeResourceLoadError::new(e.to_string()).at(root, "resources");
     validate_project_resource_path(boundary, root)?;
-    match std::fs::symlink_metadata(root) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(fail(e.to_string())),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-            return Err(fail(
-                "canonical resource root must be a directory, not a symlink".into(),
-            ));
-        }
-        Ok(_) => {}
-    }
-    // rustX's lock directory is synchronization metadata, not an authored
-    // entry: it is read past and never counted, so creating it on a first
-    // write never changes what discovery admits. It is one fixed name, so the
-    // read stays bounded at the authored bound plus that one entry.
-    let paths = std::fs::read_dir(root)
-        .map_err(|e| fail(e.to_string()))?
-        .take(MAX_DIRECTORY_ENTRIES + 2)
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| fail(e.to_string()))?;
-    let paths: Vec<_> = paths
-        .into_iter()
-        .filter(|path| {
-            !path
-                .file_name()
-                .is_some_and(super::settings::is_lock_directory)
+    let directory = match rustx_confined_fs::PackageDirectory::open(root) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(fail(error)),
+    };
+    let before = directory.entry_metadata(Path::new("")).map_err(fail)?;
+    let mut paths = Vec::new();
+    directory
+        .visit_names(|name| {
+            if !super::settings::is_lock_directory(name) && matches(name) {
+                paths.push(root.join(name));
+            }
+            Ok(())
         })
-        .collect();
-    if paths.len() > MAX_DIRECTORY_ENTRIES {
-        return Err(fail("canonical resource root exceeds 1024 entries".into()));
+        .map_err(fail)?;
+    if directory.entry_metadata(Path::new("")).map_err(fail)? != before {
+        return Err(RuntimeResourceLoadError::new(
+            "resource directory changed during capture; rescan to retry",
+        )
+        .at(root, "resources"));
     }
-    let mut paths = paths;
-    paths.sort();
+    paths.sort_unstable();
     Ok(paths)
 }
-
-/// The most resources of one kind a canonical resource directory holds.
-pub(crate) const MAX_RESOURCE_FILES: usize = 128;
 
 pub(crate) fn files(
     boundary: &Path,
     root: &Path,
     extension: &str,
 ) -> Result<Vec<PathBuf>, RuntimeResourceLoadError> {
-    let mut files = Vec::new();
-    for path in entries(boundary, root)? {
-        if path.extension().and_then(|v| v.to_str()) != Some(extension) {
-            continue;
-        }
-        files.push(path);
-    }
-    if files.len() > MAX_RESOURCE_FILES {
-        return Err(
-            RuntimeResourceLoadError::new("canonical catalog exceeds 128 resources")
-                .at(root, "resources"),
-        );
-    }
-    Ok(files)
+    matching_entries(boundary, root, |name| {
+        Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext == extension)
+    })
 }
 
 /// Read only a winning resource. Invalid Workspace identities still shadow User.
@@ -192,8 +169,7 @@ fn revision_walk(
         }
         let directory =
             crate::package_io::PackageDirectory::open(path).map_err(|e| e.to_string())?;
-        // The global budget covers both 128-package collections at 4,096
-        // entries each. It cannot hide a valid package at the old 16K cut.
+        // This inexpensive observation may fall back to the domain fence below.
         for name in directory.names(4096).map_err(|e| e.to_string())? {
             let name = name.as_os_str();
             if depth <= 1
@@ -382,28 +358,23 @@ mod tests {
             std::fs::metadata(&variants[0]).unwrap().ino(),
             std::fs::metadata(&variants[1]).unwrap().ino()
         );
-        for index in 0..MAX_DIRECTORY_ENTRIES - variants.len() {
+        for index in 0..1025 {
             std::fs::write(root.join(format!("ordinary-{index}")), b"ordinary").unwrap();
         }
 
-        let discovered = entries(&root, &root).unwrap();
-        assert_eq!(discovered.len(), MAX_DIRECTORY_ENTRIES);
+        let discovered = matching_entries(&root, &root, |_| true).unwrap();
+        assert_eq!(discovered.len(), 1025 + variants.len());
         assert!(!discovered.contains(&locks));
         for path in &variants {
             assert!(discovered.contains(path));
         }
 
-        std::fs::write(root.join("overflow"), b"ordinary").unwrap();
-        let error = entries(&root, &root).unwrap_err();
-        assert!(
-            error.to_string().contains("exceeds 1024 entries"),
-            "{error}"
-        );
-        assert_eq!(
-            std::fs::read_dir(&root).unwrap().count(),
-            MAX_DIRECTORY_ENTRIES + 2,
-            "discovery preserves the exact metadata directory and all 1,025 authored entries"
-        );
+        for index in 0..129 {
+            std::fs::write(root.join(format!("agent-{index:03}.toml")), b"").unwrap();
+        }
+        let candidates = files(&root, &root, "toml").unwrap();
+        assert_eq!(candidates.len(), 129);
+        assert_eq!(candidates.last().unwrap(), &root.join("agent-128.toml"));
     }
 }
 

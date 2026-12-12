@@ -8,12 +8,14 @@ use rustx_execution_protocol::changes::FileComparison;
 mod fingerprint;
 pub(super) use fingerprint::WorkspaceObservation;
 mod git;
+mod manifest;
+use manifest::Manifest;
 mod storage;
 use storage::SnapshotDirectory;
 
 use capture::Capture;
 use git::Repository;
-use rustx_execution_protocol::changes::{ChangedFile, ChangesSummary, MAX_CHANGE_FILES};
+use rustx_execution_protocol::changes::{ChangedFile, ChangesSummary};
 use rustx_process_supervisor::signal::ProcessSignal;
 use std::{
     collections::BTreeMap,
@@ -24,13 +26,13 @@ use std::{
     },
 };
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum FileSource {
     Git { before: String, after: String },
     Captured(Capture, Capture),
 }
 struct Recorded {
-    summary: ChangesSummary,
-    sources: Vec<FileSource>,
+    manifest: Manifest,
     repository: Option<Repository>,
     trees: Option<(String, String)>,
     _directory: Arc<SnapshotDirectory>,
@@ -45,12 +47,21 @@ pub(crate) struct ChangesStore {
     directory: Arc<OnceLock<Arc<SnapshotDirectory>>>,
 }
 impl ChangesStore {
-    pub(crate) fn summary(&self, attempt: &str) -> Option<ChangesSummary> {
-        self.records
+    fn page(&self, attempt: &str, offset: usize) -> Result<Option<ChangesSummary>, String> {
+        let record = self
+            .records
             .lock()
             .expect("workspace changes")
             .get(attempt)
-            .map(|record| record.summary.clone())
+            .cloned();
+        record
+            .map(|record| record.manifest.page(offset))
+            .transpose()
+    }
+
+    #[cfg(test)]
+    fn summary(&self, attempt: &str) -> Option<ChangesSummary> {
+        self.page(attempt, 0).unwrap()
     }
 
     fn release(&self, attempt: &str) {
@@ -84,11 +95,8 @@ impl ChangesStore {
         let Some(record) = record else {
             return Ok(None);
         };
-        let source = record
-            .sources
-            .get(index)
-            .ok_or("invalid changed file index")?;
-        if record.summary.files[index].binary {
+        let (binary, source) = record.manifest.source(index)?;
+        if binary {
             return Ok(Some(FileComparison {
                 hunks: Vec::new(),
                 binary: true,
@@ -102,8 +110,8 @@ impl ChangesStore {
                 let repo = record.repository.as_ref().ok_or("snapshot unavailable")?;
                 let (old, new) = record.trees.as_ref().ok_or("snapshot unavailable")?;
                 (
-                    repo.bytes(old, before, cancellation).await?,
-                    repo.bytes(new, after, cancellation).await?,
+                    repo.bytes(old, &before, cancellation).await?,
+                    repo.bytes(new, &after, cancellation).await?,
                 )
             }
         };
@@ -244,10 +252,6 @@ impl ChangeRecording {
         if captures.contains_key(path) {
             return;
         }
-        if captures.len() == MAX_CHANGE_FILES {
-            self.failed.store(true, Ordering::Relaxed);
-            return;
-        }
         if self.capture_directory.get().is_none() {
             match tempfile::Builder::new()
                 .prefix("attempt-capture-")
@@ -320,7 +324,7 @@ impl ChangeRecording {
         self.root.verify().map_err(|error| error.to_string())?;
         let baseline = self.baseline.lock().expect("workspace baseline").take();
         let mut files = BTreeMap::<PathBuf, (ChangedFile, FileSource)>::new();
-        let mut captures = self.captures.lock().expect("workspace captures").clone();
+        let mut captures = std::mem::take(&mut *self.captures.lock().expect("workspace captures"));
         let (mut repository, mut repository_root, mut trees) = (None, None, None);
         if let Some(Baseline {
             repository: repo,
@@ -384,31 +388,14 @@ impl ChangeRecording {
         if files.is_empty() {
             return Ok(());
         }
-        let total = files.len();
-        let added = files.values().map(|(file, _)| file.added).sum();
-        let deleted = files.values().map(|(file, _)| file.deleted).sum();
-        // Presentation may be lossy or shared by different paths; only the
-        // resolved path owns identity. Stable sorting keeps equal labels in
-        // deterministic path order without merging their comparison sources.
-        let mut files = files.into_values().collect::<Vec<_>>();
-        files.sort_by(|(left, _), (right, _)| left.display.cmp(&right.display));
-        let mut summary_bytes = 0;
-        let (files, sources) = files
-            .into_iter()
-            .take(MAX_CHANGE_FILES)
-            .take_while(|(file, _)| {
-                summary_bytes += file.path.len() + file.display.len() + 128;
-                summary_bytes <= 96 * 1024
-            })
-            .unzip();
+        let scratch = Arc::clone(directory);
+        let manifest = tokio::task::spawn_blocking(move || {
+            Manifest::write(scratch.path(), files.into_values().collect())
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         let record = Recorded {
-            summary: ChangesSummary {
-                files,
-                total,
-                added,
-                deleted,
-            },
-            sources,
+            manifest,
             repository,
             trees,
             _directory: Arc::clone(directory),

@@ -66,6 +66,9 @@ pub struct Model {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
+    /// Per-request limits for this provider and model, after PNG conversion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_budget: Option<super::images::ImageRequestBudget>,
     pub input_modalities: BTreeSet<Modality>,
     pub output_modalities: BTreeSet<Modality>,
     /// Verified native JSON Schema enforcement; never inferred from a model name.
@@ -137,6 +140,7 @@ impl From<Model> for ModelDocument {
             capabilities: ModelCapabilities {
                 input_modalities: value.capabilities.input_modalities,
                 output_modalities: value.capabilities.output_modalities,
+                image_budget: value.capabilities.image_budget,
                 json_schema_output: value.capabilities.json_schema_output,
             },
             request_params: value.request_params.map(|params| params.0),
@@ -410,6 +414,33 @@ request_params = '{"thinking":{"type":"disabled"}}'
                 );
             }
         }
+    }
+
+    #[test]
+    fn image_route_limits_are_frozen_per_model_and_profile_input_window() {
+        let source = CATALOG.replace("input_modalities = [\"text\"]", r#"input_modalities = ["text", "image"]
+image_budget = { max_images = 73, max_base64_bytes = 4096, max_pixels = 8192, max_tokens = 150000 }"#);
+        let catalog = ModelCatalog::from_toml_slice(source.as_bytes()).unwrap();
+        let bindings = registry(&catalog);
+        let mut selection = ModelSelection::of(ModelRef::parse("p/m").unwrap());
+        let frozen = bindings.resolve(&selection).unwrap().invocation_config();
+        let budget = frozen.capabilities.image_budget.unwrap();
+        assert_eq!(
+            (
+                budget.max_images,
+                budget.max_base64_bytes,
+                budget.max_pixels
+            ),
+            (73, 4096, 8192)
+        );
+        assert_eq!(budget.max_tokens, 128_000 - 6_400 - 4_096);
+        selection.profile = Some(ModelProfileId::new("fast"));
+        let fast = bindings.resolve(&selection).unwrap();
+        assert_eq!(
+            fast.capabilities().request_image_budget().max_tokens,
+            128_000 - 6_400 - 1_024
+        );
+        assert_eq!(frozen.capabilities.request_image_budget(), budget);
     }
 
     #[test]

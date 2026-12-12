@@ -60,12 +60,17 @@ async function historicalTrace(page: Page) {
   const nodes = ledger.locator('[data-workflow-node]');
   await expect(nodes).toHaveCount(3);
   expect(await nodes.evaluateAll(rows => rows.map(row => row.getAttribute('data-workflow-instance')))).toEqual(['start', 'render', 'done']);
+  const payloads = {
+    start: '{args:null,variables:{}}',
+    render: `{args:{message: "${workflowInput}"},variables:{}}`,
+    done: `{args:null,variables:{render: {output: "${workflowResult}"}}}`,
+  };
   const visits = [];
-  for (const name of ['start', 'render', 'done']) {
+  for (const name of ['start', 'render', 'done'] as const) {
     const row = ledger.locator(`[data-workflow-instance="${name}"]`);
     await expect(row).toHaveAttribute('data-state', 'completed');
     visits.push({ id: await row.getAttribute('data-workflow-node'), name, ...await inspect(page, row, [
-      { tab: 'Payload', contains: workflowInput },
+      { tab: 'Payload', contains: payloads[name] },
       { tab: 'Result', contains: name === 'start' ? 'port' : workflowResult },
     ]) });
   }

@@ -1,7 +1,7 @@
 import {readFile, writeFile} from 'node:fs/promises';
 import {compile} from 'json-schema-to-typescript';
 
-const schema = JSON.parse(await readFile(new URL('v89.schema.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(await readFile(new URL('v90.schema.json', import.meta.url), 'utf8'));
 // Schemars emits draft-2020-12 $ref siblings for internally tagged newtypes.
 // json-schema-to-typescript's ref resolver merges (and overwrites) their `properties`, losing the
 // referenced content. Express the same conjunction using supported allOf.
@@ -45,4 +45,4 @@ const types = await compile(typeCatalog, 'ProtocolTypes', {
   additionalProperties: false,
   style: {singleQuote: true, printWidth: 100, tabWidth: 2},
 });
-await writeFile(new URL('v89.ts', import.meta.url), types);
+await writeFile(new URL('v90.ts', import.meta.url), types);

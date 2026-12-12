@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, realpathSync, renameSync, openSync, closeSync, constants, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, realpathSync, renameSync, openSync, closeSync, constants, readFileSync, writeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { workspaceFile, workspaceDescriptors, WorkspaceTerminals } from '../host/workbench';
+import { workspaceDescriptors, WorkspaceTerminals } from '../host/workbench';
+import { FILE_PREVIEW_LIMITS, type FileReadOptions } from '../shared/file-preview.ts';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 const directories: string[] = [];
 const services: WorkspaceTerminals[] = [];
@@ -18,11 +19,17 @@ it('admits registered workspace files before a native Session exists and rejects
   const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }, { id: 'other', cwd: other, displayName: 'Other' }], metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080' }, undefined, native);
   try {
     const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0]!.id };
-    expect(await host.workbench(scope, { target, request: { kind: 'read', path: 'hello.txt' } })).toEqual({ cwd: root, text: 'Before first submission' });
+    const read = { kind: 'text' as const, offset: 1, limit: 1 };
+    const result = await host.workbench(scope, { target, request: { kind: 'preview', path: 'hello.txt', read } });
+    expect(result.cwd).toBe(root);
+    expect(new TextDecoder().decode(result.preview!.data)).toBe('Before first submission');
+    for (const kind of ['read', 'bytes', 'unknown']) {
+      await expect(host.workbench(scope, { target, request: { kind, path: 'hello.txt' } as never })).rejects.toThrow('Invalid workbench request');
+    }
     for (const invalid of [{ workspace_id: 'unknown' }, { workspace_id: root }, { ...target, session_id: 'A', active_node: 'node-A' }])
       await expect(host.workbench(scope, { target: invalid, request: { kind: 'files', path: '' } })).rejects.toThrow();
     await expect(host.workbench({ ...scope, authorityId: 'retired' }, { target, request: { kind: 'files', path: '' } })).rejects.toThrow('replaced');
-    await expect(host.workbench(scope, { target, request: { kind: 'read', path: '../hello.txt' } })).rejects.toThrow();
+    await expect(host.workbench(scope, { target, request: { kind: 'preview', path: '../hello.txt', read } })).rejects.toThrow();
     await host.removeWorkspace(scope, target.workspace_id);
     await expect(host.workbench(scope, { target, request: { kind: 'files', path: '' } })).rejects.toThrow('Unknown Workspace registration');
     expect(native).not.toHaveBeenCalled();
@@ -69,15 +76,25 @@ it('workspace removal fences an already pending PTY admission', async () => {
   await failed;
   expect(spawn).not.toHaveBeenCalled();
 });
-it('lists and reads relative files, rejects traversal, symlinks, binary and oversized content', () => {
-  const root = directory(), outside = directory(); mkdirSync(join(root, 'nested')); writeFileSync(join(root, 'nested/a.txt'), 'hello'); writeFileSync(join(outside, 'secret'), 'outside'); symlinkSync(outside, join(root, 'escape'));
-  expect(workspaceFile(root, '', false).entries?.map(row => row.name)).toContain('nested');
-  expect(workspaceFile(root, 'nested/a.txt', true)).toEqual({ cwd: root, text: 'hello' });
-  expect(() => workspaceFile(root, '../secret', true)).toThrow();
-  expect(() => workspaceFile(root, 'escape/secret', true)).toThrow();
-  expect(() => workspaceFile(root, 'escape', false)).toThrow();
-  writeFileSync(join(root, 'binary'), Buffer.from([0])); expect(() => workspaceFile(root, 'binary', true)).toThrow();
-  writeFileSync(join(root, 'large'), Buffer.alloc(1024 * 1024 + 1)); expect(() => workspaceFile(root, 'large', true)).toThrow();
+async function directoryHost(root: string, generation = () => '1') {
+  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', transportToken: 'test', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }],
+    metadataFile: join(directory(), 'metadata.json'), endpoint: 'ws://localhost:8080' }, undefined, async () => ({ cwd: root, ownershipGeneration: generation() }));
+  const scope = await host.listWorkspaces();
+  return { host, scope, target: { workspace_id: scope.workspaces[0]!.id } };
+}
+it('lists relative directories without following symlinks or traversal', async () => {
+  const root = directory(), outside = directory();
+  mkdirSync(join(root, 'nested')); symlinkSync(outside, join(root, 'escape'));
+  const { host, scope, target } = await directoryHost(root);
+  const list = (path: string) => host.workbench(scope, { target, request: { kind: 'files', path } });
+  try {
+    expect((await list('')).entries).toEqual(expect.arrayContaining([
+      { name: 'nested', directory: true, link: false }, { name: 'escape', directory: false, link: true },
+    ]));
+    expect((await list('nested')).entries).toEqual([]);
+    await expect(list('../secret')).rejects.toThrow();
+    await expect(list('escape')).rejects.toThrow();
+  } finally { await host.close(); }
 });
 it('a real PTY uses the requested cwd, resizes, reattaches output and rejects foreign ownership', async () => {
   vi.stubEnv('RUSTX_WORKBENCH_SENTINEL', 'private-host-value');
@@ -98,9 +115,10 @@ it('Host rereads the exact native target and rejects a replaced authority before
   const root = directory(); writeFileSync(join(root, 'a.txt'), 'A'); let calls = 0;
   const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, undefined, async (_endpoint, _token, target) => { expect(target).toEqual({ session_id: 'A', active_node: 'node-A' }); calls++; return { cwd: root, ownershipGeneration: '1' }; });
   try {
-    const scope = await host.listWorkspaces(); const call = { target: { session_id: 'A', active_node: 'node-A' }, request: { kind: 'read' as const, path: 'a.txt' } };
-    expect(await host.workbench(scope, call)).toEqual({ cwd: root, text: 'A' }); expect(calls).toBe(1);
-    await expect(host.workbench({ ...scope, authorityId: 'retired' }, call)).rejects.toThrow(); expect(calls).toBe(1);
+    const scope = await host.listWorkspaces(); const call = { target: { session_id: 'A', active_node: 'node-A' }, request: { kind: 'preview' as const, path: 'a.txt', read: { kind: 'text' as const, offset: 1, limit: 1 } } };
+    expect((await host.workbench(scope, call)).preview?.data).toEqual(new TextEncoder().encode('A'));
+    expect(calls).toBe(2);
+    await expect(host.workbench({ ...scope, authorityId: 'retired' }, call)).rejects.toThrow(); expect(calls).toBe(2);
   } finally { await host.close(); }
 });
 
@@ -112,18 +130,85 @@ it('held directory descriptors survive path replacement without following its re
   try {
     renameSync(join(root, 'nested'), join(root, 'retained')); symlinkSync(outside, join(root, 'nested'));
     expect(() => workspaceDescriptors.openChild(parent, 'nested', true)).toThrow();
-    expect(workspaceDescriptors.entries(held).map(entry => entry.name.toString())).toEqual(['a.txt']);
+    const stream = workspaceDescriptors.openDirectory(held);
+    try { expect(workspaceDescriptors.entries(stream).entries.map(entry => entry.name.toString())).toEqual(['a.txt']); }
+    finally { workspaceDescriptors.closeDirectory(stream); }
+    expect(() => workspaceDescriptors.entries(stream)).toThrow('Closed directory stream');
     const file = workspaceDescriptors.openChild(held, 'a.txt', false);
     try { expect(readFileSync(file, 'utf8')).toBe('inside'); } finally { closeSync(file); }
     for (const name of ['', '..', '.', 'a/b', 'a\0b']) expect(() => workspaceDescriptors.openChild(held, name, false)).toThrow();
   } finally { closeSync(held); closeSync(parent); }
 });
-it('bounds native directory iteration and preserves UTF-8 filename identity', () => {
-  const root = directory(), name = '\ufeff文件.txt'; writeFileSync(join(root, name), 'unicode');
-  expect(workspaceFile(root, '', false).entries?.[0].name).toBe(name);
-  expect(workspaceFile(root, name, true).text).toBe('unicode');
-  for (let i = 0; i < 2000; i++) writeFileSync(join(root, String(i)), '');
-  expect(() => workspaceFile(root, '', false)).toThrow('2000');
+it('resumes bounded native pages past 2000 entries with exact filename identity and no duplicates', async () => {
+  const root = directory(), name = '\ufeff文件.txt';
+  mkdirSync(join(root, 'large'));
+  const names = [name, ...Array.from({ length: 2047 }, (_, i) => String(i))];
+  for (const file of names) writeFileSync(join(root, 'large', file), '');
+  const { host, scope, target } = await directoryHost(root);
+  try {
+    const seen: string[] = [];
+    let continuation: string | undefined;
+    do {
+      const page = await host.workbench(scope, { target, request: { kind: 'files', path: 'large', continuation } });
+      expect(page.entries).toHaveLength(128);
+      seen.push(...page.entries!.map(row => row.name));
+      expect(seen.length).toBeLessThanOrEqual(names.length);
+      continuation = page.nextDirectoryPage;
+    } while (continuation);
+    expect(seen.sort()).toEqual(names.sort());
+  } finally { await host.close(); }
+});
+
+it('binds each continuation to its authorized target, path, generation and unchanged directory', async () => {
+  const root = directory(), path = 'many';
+  mkdirSync(join(root, path));
+  for (let i = 0; i < 129; i++) writeFileSync(join(root, path, String(i)), '');
+  let generation = '1';
+  const { host, scope, target } = await directoryHost(root, () => generation);
+  const session = { session_id: 'a', active_node: 'node' };
+  const first = async () => (await host.workbench(scope, { target: session, request: { kind: 'files', path } })).nextDirectoryPage!;
+  try {
+    const continuation = await first();
+    const request = { kind: 'files' as const, path, continuation };
+    await expect(host.workbench(scope, { target, request })).rejects.toMatchObject({ kind: 'source_changed' });
+    await expect(host.workbench(scope, { target: session, request: { ...request, path: '' } })).rejects.toMatchObject({ kind: 'source_changed' });
+    generation = '2';
+    await expect(host.workbench(scope, { target: session, request })).rejects.toMatchObject({ kind: 'source_changed' });
+    const next = { ...request, continuation: await first() };
+    const last = await host.workbench(scope, { target: session, request: next });
+    expect(last.entries).toHaveLength(1);
+    expect(last.nextDirectoryPage).toBeUndefined();
+    await expect(host.workbench(scope, { target: session, request: next })).rejects.toMatchObject({ kind: 'source_changed' });
+    const stale = { ...request, continuation: await first() };
+    writeFileSync(join(root, path, 'changed'), '');
+    await expect(host.workbench(scope, { target: session, request: stale })).rejects.toMatchObject({ kind: 'source_changed' });
+    const replaced = { ...request, continuation: await first() };
+    renameSync(join(root, path), join(root, 'old')); symlinkSync(directory(), join(root, path));
+    await expect(host.workbench(scope, { target: session, request: replaced })).rejects.toThrow();
+    const moved = { ...request, path: 'old', continuation: undefined };
+    const token = (await host.workbench(scope, { target, request: moved })).nextDirectoryPage;
+    await host.removeWorkspace(scope, target.workspace_id);
+    await expect(host.workbench(scope, { target, request: { ...moved, continuation: token } })).rejects.toThrow('Unknown Workspace registration');
+  } finally { await host.close(); }
+});
+
+it('evicts idle directory streams and expires abandoned positions without blocking new listings', async () => {
+  const root = directory();
+  for (let i = 0; i < 129; i++) writeFileSync(join(root, String(i)), '');
+  const { host, scope, target } = await directoryHost(root);
+  const page = (continuation?: string) => host.workbench(scope, { target, request: { kind: 'files', path: '', continuation } });
+  vi.useFakeTimers();
+  try {
+    const first = (await page()).nextDirectoryPage;
+    let last: string | undefined;
+    for (let i = 0; i < 32; i++) last = (await page()).nextDirectoryPage;
+    await expect(page(first)).rejects.toMatchObject({ kind: 'source_changed' });
+    expect((await page(last)).entries).toHaveLength(1);
+    const abandoned = (await page()).nextDirectoryPage;
+    vi.advanceTimersByTime(5 * 60_000);
+    await expect(page(abandoned)).rejects.toMatchObject({ kind: 'source_changed' });
+    expect((await page()).entries).toHaveLength(128);
+  } finally { await host.close(); vi.useRealTimers(); }
 });
 
 it.each(['linux', 'darwin'] as const)('opens an admitted file on %s with literal argv and the Session directory as cwd', async platform => {
@@ -146,16 +231,32 @@ it.each(['linux', 'darwin'] as const)('opens an admitted file on %s with literal
     expect(launch).not.toHaveBeenCalled();
   } finally { await host.close(); }
 });
-it('binary previews retain descriptor admission and enforce a bounded byte read', async () => {
-  const root=directory(),outside=directory(),bytes=Buffer.from([0,255,1,2]);
-  writeFileSync(join(root,'image.png'),bytes);
-  expect(workspaceFile(root,'image.png',true,true)).toEqual({cwd:root,base64:bytes.toString('base64')});
-  writeFileSync(join(outside,'private'),bytes);symlinkSync(outside,join(root,'escape'));
-  expect(()=>workspaceFile(root,'escape/private',true,true)).toThrow();
-  expect(()=>workspaceFile(root,'../private',true,true)).toThrow();
-  writeFileSync(join(root,'large'),Buffer.alloc(16*1024*1024+1));
-  expect(()=>workspaceFile(root,'large',true,true)).toThrow('16 MiB');
-  expect(workspaceFile(root,'image.png',true,true)).toEqual({cwd:root,base64:bytes.toString('base64')});
+it('reads bounded text and binary ranges past the old whole-file limits through the admitted preview path', async () => {
+  const root = directory(), outside = directory(), name = '\ufeff文件.txt';
+  writeFileSync(join(root, name), 'x'.repeat(1024 * 1024) + '\n尾行\nmore');
+  const offset = FILE_PREVIEW_LIMITS.fileBytes + 1;
+  const fd = openSync(join(root, 'image.png'), 'w');
+  try { writeSync(fd, Buffer.from([0, 255, 1, 2]), 0, 4, offset); } finally { closeSync(fd); }
+  writeFileSync(join(outside, 'private'), 'outside'); symlinkSync(outside, join(root, 'escape'));
+  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080' });
+  try {
+    const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0]!.id };
+    const preview = async (path: string, read: FileReadOptions) =>
+      (await host.workbench(scope, { target, request: { kind: 'preview', path, read } })).preview!;
+    const page = await preview(name, { kind: 'text', offset: 2, limit: 1 });
+    expect(page).toMatchObject({ offset: 2, lines: 1, eof: false });
+    expect(new TextDecoder().decode(page.data)).toBe('尾行');
+    const read = { kind: 'bytes' as const, range: { offset, length: 2 } };
+    const part = await preview('image.png', read);
+    expect(part).toMatchObject({ offset, bytes: offset + 4, eof: false, data: Uint8Array.of(0, 255) });
+    expect(await preview('image.png', { kind: 'bytes', range: { offset: offset + 2, length: 8 } }))
+      .toMatchObject({ version: part.version, eof: true, data: Uint8Array.of(1, 2) });
+    await expect(preview('image.png', { kind: 'bytes', range: { offset, length: FILE_PREVIEW_LIMITS.pageBytes + 1 } })).rejects.toThrow('Invalid byte range');
+    await expect(preview('image.png', { kind: 'bytes' })).rejects.toThrow('too_large');
+    for (const path of ['escape/private', '../private', '']) await expect(preview(path, read)).rejects.toThrow();
+    writeFileSync(join(root, 'binary'), Buffer.from([0]));
+    await expect(preview('binary', { kind: 'text', offset: 1, limit: 1 })).rejects.toThrow('malformed');
+  } finally { await host.close(); }
 });
 
 it('resolves file references within the admitted native workspace without following symlinks', async () => {

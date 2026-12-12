@@ -36,6 +36,7 @@ const PLUGIN_DENIALS: &str = ".plugin-denials";
 const MAX_CACHE_VERSIONS: usize = 1024;
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_CACHE_AUTHORITIES: usize = 64;
+const MAX_PLUGIN_AUTHORITIES: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Transfer {
@@ -305,7 +306,7 @@ impl Transfer {
         cleanup_owner_initializations(&cache)?;
         cleanup_retired_authorities(&cache)?;
         let authority_limit = if self.plugins {
-            256
+            MAX_PLUGIN_AUTHORITIES
         } else {
             MAX_CACHE_AUTHORITIES
         };
@@ -545,6 +546,11 @@ impl Transfer {
                 return Err(error);
             }
         };
+        // Reserve room for a whole package before opening its transfer window.
+        // Rolling bytes never drops a lease or publishes a partial stage.
+        if MAX_SYNC_BYTES - sync.bytes < MAX_SKILL_BYTES {
+            sync.bytes = 0;
+        }
         sync.stage = Some(Stage {
             name,
             version: version.to_owned(),
@@ -563,12 +569,15 @@ impl Transfer {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let sync = self.sync.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        if sync.stage.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let version_dir = sync.owner.child(OsStr::new(version))?;
         verify_marker(&version_dir, VERSION_MARKER)?;
         let bytes = version_size(&version_dir)?;
         if !sync.retained.contains_key(version) {
-            if bytes > MAX_SYNC_BYTES.saturating_sub(sync.bytes) {
-                return Err(io::ErrorKind::FileTooLarge.into());
+            if MAX_SYNC_BYTES - sync.bytes < MAX_SKILL_BYTES {
+                sync.bytes = 0;
             }
             let key = (sync.authority.clone(), version.to_owned());
             let lease = if let Some(lease) = self.shared_leases.get(&key).and_then(Weak::upgrade) {
@@ -1097,21 +1106,39 @@ fn ensure_owned(parent: &PackageDirectory, name: &OsStr) -> io::Result<PackageDi
     parent.child(name)
 }
 
+// The caller holds the collection initializer throughout. Read a whole page
+// before any rename/unlink, then resume strictly past its final name. Neither
+// raw directory offsets nor a live readdir stream survive our own mutations.
+fn visit_cache_names(
+    cache: &PackageDirectory,
+    mut visit: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    const PAGE: usize = 128;
+    let mut after = None;
+    loop {
+        let mut names = cache.names_after(after.as_deref(), PAGE)?;
+        for name in &names {
+            visit(name)?;
+        }
+        if names.len() < PAGE {
+            return cache.verify();
+        }
+        after = names.pop();
+    }
+}
+
 // Interrupted initializations for a different authority must not accumulate
 // indefinitely when later syncs choose other authorities.
 fn cleanup_owner_initializations(cache: &PackageDirectory) -> io::Result<()> {
-    for name in cache.names(MAX_CACHE_AUTHORITIES * 2 + 1)? {
-        let Some(text) = name.to_str() else { continue };
-        let Some(stage) = text.strip_suffix(INTENT_SUFFIX) else {
-            continue;
-        };
-        if stage.strip_prefix(".init-").is_some_and(valid_cache_id)
-            && verify_intent(cache, text).is_ok()
+    visit_cache_names(cache, |text| {
+        if let Some(stage) = text.strip_suffix(INTENT_SUFFIX)
+            && stage.strip_prefix(".init-").is_some_and(valid_cache_id)
         {
+            // cleanup_work_item verifies the complete intent before deletion.
             cleanup_work_item(cache, stage)?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn open_new(directory: &PackageDirectory, name: &str) -> io::Result<File> {
@@ -1186,20 +1213,29 @@ fn lock_authority(owner: &PackageDirectory) -> io::Result<Option<File>> {
 // The collection initializer stays locked through eviction and new-owner
 // creation. A resumed sync cannot reopen an authority while it is retired.
 fn make_authority_room(cache: &PackageDirectory, requested: &str, limit: usize) -> io::Result<()> {
-    let owners: Vec<_> = cache
-        .names(limit * 2 + 1)?
-        .into_iter()
-        .filter(|name| name.to_str().is_some_and(valid_cache_id))
-        .collect();
-    let mut remaining = owners.len();
-    if remaining < limit || owners.iter().any(|name| name == OsStr::new(requested)) {
+    let mut remaining = 0usize;
+    let mut present = false;
+    cache.visit_names(|name| {
+        if name.to_str().is_some_and(valid_cache_id) {
+            remaining += 1;
+            present |= name == OsStr::new(requested);
+        }
+        Ok(())
+    })?;
+    if remaining < limit || present {
         return Ok(());
     }
-    for name in owners {
-        remaining -= usize::from(retire_inactive_authority(cache, name.as_os_str())?);
-        if remaining < limit {
-            return Ok(());
+    visit_cache_names(cache, |name| {
+        if remaining >= limit
+            && valid_cache_id(name)
+            && retire_inactive_authority(cache, OsStr::new(name))?
+        {
+            remaining -= 1;
         }
+        Ok(())
+    })?;
+    if remaining < limit {
+        return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::FileTooLarge,
@@ -1273,16 +1309,15 @@ fn mark_retired(cache: &PackageDirectory, name: &OsStr) -> io::Result<String> {
 }
 
 fn cleanup_retired_authorities(cache: &PackageDirectory) -> io::Result<()> {
-    for name in cache.names(MAX_CACHE_AUTHORITIES * 2 + 1)? {
+    visit_cache_names(cache, |name| {
         if name
-            .to_str()
-            .and_then(|name| name.strip_prefix(RETIRED_PREFIX))
+            .strip_prefix(RETIRED_PREFIX)
             .is_some_and(valid_cache_id)
         {
-            cleanup_retired_authority(cache, name.as_os_str())?;
+            cleanup_retired_authority(cache, OsStr::new(name))?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn cleanup_retired_authority(cache: &PackageDirectory, name: &OsStr) -> io::Result<()> {
@@ -2084,6 +2119,39 @@ mod tests {
     }
 
     #[test]
+    fn a_new_batch_keeps_previous_skill_leases_and_starts_with_fresh_bytes() {
+        let (_home, root, mut transfer) = batch_fixture();
+        let arbitration = Arbitration::new();
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::Entries {
+                entries: vec![batch_file("SKILL.md", b"first", false)],
+            },
+        )
+        .unwrap();
+        let Reply::Published { package } = transfer.publish(&arbitration).unwrap() else {
+            panic!("first package must publish");
+        };
+        transfer.sync.as_mut().unwrap().bytes = MAX_SYNC_BYTES;
+        transfer.begin_package(&version('c')).unwrap();
+        assert_empty_batch_stage(&transfer);
+        assert!(
+            transfer
+                .sync
+                .as_ref()
+                .unwrap()
+                .retained
+                .contains_key(&version('b'))
+        );
+        assert_eq!(
+            fs::read(root.join(".agents/skills").join(package).join("SKILL.md")).unwrap(),
+            b"first"
+        );
+    }
+
+    #[test]
     fn ordered_entry_batch_preserves_directories_contents_modes_and_empty_files() {
         let (_home, root, mut transfer) = batch_fixture();
         let arbitration = Arbitration::new();
@@ -2431,6 +2499,129 @@ mod tests {
             expected
         );
         transfer.end_sync(None).unwrap();
+    }
+
+    #[test]
+    fn plugin_scale_cleanup_crosses_129_names_and_fences_bad_intents_before_admission() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let collection = ensure_selected_collection(&root.join(PLUGIN_CACHE)).unwrap();
+        let cache = ensure_owned(&collection, OsStr::new(CACHE)).unwrap();
+        let path = root.join(PLUGIN_CACHE).join(CACHE);
+        for index in 0..129 {
+            let name = format!(".init-{index:064x}");
+            open_new(&cache, &format!("{name}{INTENT_SUFFIX}")).unwrap();
+            let stage = ensure_directory(&cache, OsStr::new(&name)).unwrap().0;
+            write_new(&stage, MARKER, b"partial").unwrap();
+            let retired = format!("{RETIRED_PREFIX}{index:064x}");
+            let old = ensure_directory(&cache, OsStr::new(&retired)).unwrap().0;
+            write_new(&old, MARKER, MARKER_CONTENT).unwrap();
+        }
+        let unowned = format!(".init-{}", version('e'));
+        fs::create_dir(path.join(&unowned)).unwrap();
+        fs::write(path.join(&unowned).join("personal"), b"keep").unwrap();
+        let bad = path.join(format!("{unowned}{INTENT_SUFFIX}"));
+        fs::write(&bad, b"incomplete").unwrap();
+        let mut transfer = Transfer::for_plugins();
+        assert_eq!(
+            transfer
+                .begin_collection_sync(&collection, &authority())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(!path.join(authority()).exists());
+        fs::remove_file(bad).unwrap();
+        let invalid = path.join(format!("{RETIRED_PREFIX}{}", version('f')));
+        fs::create_dir(&invalid).unwrap();
+        fs::write(invalid.join(MARKER), b"partial").unwrap();
+        assert!(
+            transfer
+                .begin_collection_sync(&collection, &authority())
+                .is_err()
+        );
+        assert!(!path.join(authority()).exists());
+        assert_eq!(fs::read(invalid.join(MARKER)).unwrap(), b"partial");
+        fs::remove_dir_all(invalid).unwrap();
+        assert_eq!(
+            transfer
+                .begin_collection_sync(&collection, &authority())
+                .unwrap(),
+            Reply::SyncStarted
+        );
+        assert_eq!(
+            fs::read(path.join(&unowned).join("personal")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 3);
+        verify_marker(&cache, MARKER).unwrap();
+        verify_marker(&cache.child(OsStr::new(&authority())).unwrap(), MARKER).unwrap();
+    }
+
+    #[test]
+    fn plugin_scale_257th_authority_waits_for_the_final_process_lease() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let mut transfer = Transfer::for_plugins();
+        let arbitration = Arbitration::new();
+        let id = |index: usize| format!("{index:064x}");
+        let reference = ClientPluginRef {
+            authority: id(0),
+            cache_key: version('b'),
+            lease: LeaseId::new_v4(),
+        };
+        let begin = |transfer: &mut Transfer, index| transfer.begin_sync(&root, &root, &id(index));
+        assert_eq!(begin(&mut transfer, 0).unwrap(), Reply::SyncStarted);
+        transfer.begin_package(&reference.cache_key).unwrap();
+        let bytes = br#"{"name":"fixture","version":"1"}"#;
+        transfer
+            .entries(&[batch_file("plugin.json", bytes, false)], &arbitration)
+            .unwrap();
+        call(
+            &mut transfer,
+            &root,
+            &arbitration,
+            Request::PublishPlugin {
+                name: "fixture".into(),
+                version: Some("1".into()),
+                denied_paths: Vec::new(),
+            },
+        )
+        .unwrap();
+        transfer.end_sync(Some(reference.lease)).unwrap();
+        let leases = transfer.plugin_leases();
+        let (_, retained, process) = Transfer::plugin_root(&leases, &root, &reference).unwrap();
+        let path = root.join(PLUGIN_CACHE).join(CACHE);
+        let cache = PackageDirectory::open(&path).unwrap();
+        let mut locks = Vec::new();
+        for index in 1..MAX_PLUGIN_AUTHORITIES {
+            let owner = ensure_owned(&cache, OsStr::new(&id(index))).unwrap();
+            locks.push(lock_authority(&owner).unwrap().unwrap());
+        }
+        for index in 0..257 {
+            fs::write(path.join(format!("unrelated-{index}")), []).unwrap();
+        }
+        assert_eq!(
+            begin(&mut transfer, 256).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(
+            transfer.release_lease(reference.lease),
+            Reply::LeaseReleased
+        );
+        assert!(Transfer::plugin_root(&leases, &root, &reference).is_err());
+        assert_eq!(
+            begin(&mut transfer, 256).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(fs::read(retained.join("plugin.json")).unwrap(), bytes);
+        assert!(!path.join(id(256)).exists());
+        drop(process);
+        assert_eq!(begin(&mut transfer, 256).unwrap(), Reply::SyncStarted);
+        assert!(!path.join(id(0)).exists());
+        assert!(path.join(id(256)).is_dir());
+        assert!(path.join("unrelated-256").is_file());
+        drop(locks);
     }
 
     #[test]

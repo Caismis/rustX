@@ -125,9 +125,9 @@ impl AppServerConnection {
                                             .map_err(client_error)?,
                                     })
                                 }
-                                Method::AuxiliaryResult { call_id, .. } => {
+                                Method::AuxiliaryResult { call_id, page, .. } => {
                                     copy = authority
-                                        .auxiliary_result(&call_id)
+                                        .auxiliary_result(&call_id, page)
                                         .map_err(client_error)?;
                                     Some(MethodResult::AuxiliaryResult {
                                         result: copy.as_mut().and_then(|copy| copy.result.take()),

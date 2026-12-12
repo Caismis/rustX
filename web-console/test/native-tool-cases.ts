@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, ToolExecutionResult } from '../../protocol/app-server/v89';
+import type { ForegroundToolExecution, ToolExecutionResult } from '../../protocol/app-server/v90';
 
 const text = (value: string): ToolExecutionResult['content'] => [{ type: 'text', text: value }];
 const json = (value: unknown): ToolExecutionResult['content'] => [{ type: 'json', value: value as never }];
@@ -19,7 +19,7 @@ export const nativeToolCases = [
   nativeTool('tool-read-image', 'read_image', { path: '/workspace/snapshot.png' }, [{ type: 'image', artifact_id: 'image-native' }]),
   nativeTool('tool-present', 'present', { files: [{ path: '/workspace/report.md' }] }, text('Presented report.md')),
   nativeTool('tool-ask-user', 'ask_user', { questions: [{ question: '选择展示模式', header: '模式', options: ['标准', '紧凑'] }] }, json({ cancelled: false, answers: [{ kind: 'single', question_index: 0, answer: '标准' }] })),
-  nativeTool('tool-job_list', 'job_list', {}, json({ jobs: [{ job_id: jobResult.job_id, tool: 'bash', state: 'succeeded' }], returned: 1, matched: 2, truncated: true, limit: 1 })),
+  nativeTool('tool-job_list', 'job_list', {}, json({ jobs: [{ job_id: jobResult.job_id, tool: 'bash', state: 'succeeded' }], returned: 1, matched: 2, truncated: true, limit: 1, next_cursor: 'older-jobs' })),
   ...['job_status', 'job_wait', 'job_cancel'].map(name => nativeTool(`tool-${name}`, name, { job_id: jobResult.job_id }, json(jobResult))),
   nativeTool('tool-subagent', 'subagent', { agent: 'explore', title: '核对原生工具', task: '检查源代码中的注册表' }, json({ agent_id: 'child-native', state: 'active', agent: 'explore', activation_id: 'activation-first' })),
   nativeTool('tool-list_agents', 'list_agents', {}, json({ returned: 1, matched: 1, truncated: false, agents: [{ agent_id: 'child-native', title: '核对原生工具', state: 'active', agent: 'explore' }] })),

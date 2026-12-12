@@ -16,6 +16,7 @@ import { readGeometrySource } from '../../client/geometry-source';
 import type { PreviewObservation } from '../../../shared/file-observation.ts';
 import { FILE_PREVIEW_LIMITS, isFileData, type FilePreviewOperation } from '../../../shared/file-preview';
 import { Button } from '../../presentation/primitives/Button';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useViewScroll } from '../../presentation/right-panel/use-view-scroll';
 import type { WorkbenchRequest, WorkbenchResult } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
@@ -29,7 +30,7 @@ import { workbenchFilesCss } from '../../presentation/right-panel/workbenchFiles
 import type { DesktopApplication } from '../../../shared/workspaces/desktop';
 export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { nativeStepPreview?: boolean; openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
 /** Logical tab state; only inert layout/view metadata is persisted. */
-export interface FileTabView { line?: number; focusRevision?: number; treeFocus?: string; expanded: Set<string>; levels: Map<string, WorkbenchResult>; cwd: string; revision: number; mode?: Viewer; document?: PreviewViewState; top: number; left: number; wrap: boolean; cache: PreviewContentCache; current(): boolean; preview?: { call: WorkbenchCall; path: string; owner: PreviewContentOwner; dispose(): void } }
+export interface FileTabView { line?: number; focusRevision?: number; treeFocus?: string; expanded: Set<string>; levels: Map<string, WorkbenchResult & { continued?: boolean }>; cwd: string; revision: number; mode?: Viewer; document?: PreviewViewState; top: number; left: number; wrap: boolean; cache: PreviewContentCache; current(): boolean; preview?: { call: WorkbenchCall; path: string; owner: PreviewContentOwner; dispose(): void } }
 export const fileTabView = (cache = new PreviewContentCache(), current = () => true): FileTabView => ({ expanded: new Set(), levels: new Map(), cwd: '', revision: 0, top: 0, left: 0, wrap: true, cache, current });
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 function Reload({ reload }: { reload: () => void }) {
@@ -38,71 +39,79 @@ function Reload({ reload }: { reload: () => void }) {
 }
 const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', '.next', '.turbo', '.cache']);
 const MAX_SEARCH_MATCHES = 200;
-const MAX_SEARCH_DIRS = 250;
+const MAX_SEARCH_PAGES = 250;
+
+/** Search owns independent cursors. Keep only the current page on each ancestor,
+ * so searching never consumes a tree continuation or fills the tree cache. */
+async function* searchFiles(call: WorkbenchCall, query: string, signal: AbortSignal): AsyncGenerator<string[], string[]> {
+  type Level = { path: string; page?: WorkbenchResult; index: number };
+  const stack: Level[] = [{ path: '', index: 0 }];
+  let matches: string[] = [], pages = 0;
+  while (stack.length) {
+    signal.throwIfAborted();
+    const level = stack.at(-1)!;
+    const entry = level.page?.entries?.[level.index];
+    if (!entry && level.page && !level.page.nextDirectoryPage) { stack.pop(); continue; }
+    if (matches.length === MAX_SEARCH_MATCHES || (!entry && pages === MAX_SEARCH_PAGES)) {
+      yield matches;
+      matches = []; pages = 0;
+      continue;
+    }
+    if (!entry) {
+      const continuation = level.page?.nextDirectoryPage;
+      level.page = await call({ kind: 'files', path: level.path, ...(continuation && { continuation }) }, signal);
+      level.index = 0; pages++;
+      continue;
+    }
+    level.index++;
+    if (entry.link) continue;
+    const child = [level.path, entry.name].filter(Boolean).join('/');
+    if (entry.directory) {
+      if (!IGNORED_SEARCH_DIRS.has(entry.name)) stack.push({ path: child, index: 0 });
+    } else if (child.toLowerCase().includes(query)) matches.push(child);
+  }
+  return matches;
+}
 
 export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }: { call: WorkbenchCall; view: FileTabView; onOpen: (path: string) => void; embedded?: boolean; current?: string }) {
   const tx = useTranslation(), [, redraw] = useReducer(n => n + 1, 0);
   const [revision, setRevision] = useState(view.revision), body = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [searchState, setSearchState] = useState<{ results: string[]; loading: boolean; error: string }>({ results: [], loading: false, error: '' });
   const searchInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const el = body.current!; el.scrollTop = view.top;
-    if (view.treeFocus) [...el.querySelectorAll<HTMLElement>('[data-files-path]')].find(row => row.dataset.filesPath === view.treeFocus)?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    if (view.treeFocus) [...el.querySelectorAll<HTMLButtonElement>('[data-files-focus]')].find(row => row.dataset.filesFocus === view.treeFocus)?.focus({ preventScroll: true });
     return () => {
       view.top = el.scrollTop;
       const active = document.activeElement;
-      view.treeFocus = active instanceof HTMLElement && el.contains(active) ? active.closest<HTMLElement>('[data-files-path]')?.dataset.filesPath : undefined;
+      view.treeFocus = active instanceof HTMLElement && el.contains(active) ? active.dataset.filesFocus : undefined;
     };
   }, [view]);
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus();
   }, [searchOpen]);
   const trimmedQuery = query.trim().toLowerCase();
-  useEffect(() => {
-    if (!searchOpen || !trimmedQuery) {
-      setSearchState({ results: [], loading: false, error: '' });
-      return;
-    }
-    const abort = new AbortController();
-    setSearchState(prev => ({ ...prev, loading: true, error: '' }));
-    void (async () => {
-      const queue: string[] = [''];
-      const matches: string[] = [];
-      let visited = 0;
+  const searchState = useReadSnapshot<{
+    results: string[]; loading: boolean; error: string; more?: () => void; found?: boolean;
+  }>((signal, publish) => {
+    const search = searchFiles(call, trimmedQuery, signal);
+    const active = () => !signal.aborted && revision === view.revision && view.current();
+    let found = false;
+    const run = async () => {
+      publish({ results: [], loading: true, error: '' });
       try {
-        while (queue.length > 0 && visited < MAX_SEARCH_DIRS && matches.length < MAX_SEARCH_MATCHES) {
-          if (abort.signal.aborted) return;
-          const dir = queue.shift()!;
-          visited += 1;
-          let level = view.levels.get(dir);
-          if (!level) {
-            level = await call({ kind: 'files', path: dir }, abort.signal);
-            if (abort.signal.aborted || revision !== view.revision) return;
-            view.levels.set(dir, level);
-          }
-          for (const entry of level.entries ?? []) {
-            if (entry.link) continue;
-            const child = [dir, entry.name].filter(Boolean).join('/');
-            if (entry.directory) {
-              if (!IGNORED_SEARCH_DIRS.has(entry.name)) queue.push(child);
-            } else if (child.toLowerCase().includes(trimmedQuery)) {
-              matches.push(child);
-              if (matches.length >= MAX_SEARCH_MATCHES) break;
-            }
-          }
-        }
-        if (!abort.signal.aborted) {
-          matches.sort((a, b) => byName.compare(a, b));
-          setSearchState({ results: matches, loading: false, error: '' });
-        }
+        const { value: results, done } = await search.next();
+        if (!active()) return;
+        found ||= results.length > 0;
+        results.sort(byName.compare);
+        publish({ results, loading: false, error: '', more: done ? undefined : run, found });
       } catch (cause) {
-        if (!abort.signal.aborted) setSearchState({ results: matches, loading: false, error: String(cause) });
+        if (active()) publish({ results: [], loading: false, error: String(cause) });
       }
-    })();
-    return () => abort.abort();
-  }, [searchOpen, trimmedQuery, call, view, revision]);
+    };
+    void run();
+  }, [trimmedQuery, call, view, revision], searchOpen && !!trimmedQuery) ?? { results: [], loading: true, error: '' };
   const loaded = useCallback((result: WorkbenchResult) => { view.cwd = result.cwd ?? ''; redraw(); }, [view]);
   return <section className={workbenchFilesCss.root} aria-label={tx('artifacts:workbench.files')} data-workbench-files>
     {!embedded && <div className={workbenchFilesCss.header}>
@@ -134,7 +143,7 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
         <ul className={workbenchFilesCss.level}>
           {searchState.error && <li className={workbenchFilesCss.noteCls} role="alert">{searchState.error}</li>}
           {searchState.loading && !searchState.results.length && <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li>}
-          {!searchState.loading && !searchState.error && !searchState.results.length && <li className={workbenchFilesCss.noteCls} data-files-row="search-empty">{tx('artifacts:workbench.search-empty')}</li>}
+          {!searchState.loading && !searchState.error && !searchState.more && !searchState.found && !searchState.results.length && <li className={workbenchFilesCss.noteCls} data-files-row="search-empty">{tx('artifacts:workbench.search-empty')}</li>}
           {searchState.results.map(filePath => {
             const slash = filePath.lastIndexOf('/');
             const name = slash >= 0 ? filePath.slice(slash + 1) : filePath;
@@ -147,34 +156,69 @@ export function WorkspaceFiles({ call, view, onOpen, embedded = false, current }
               </button>
             </li>;
           })}
+          {searchState.more && <li><button type="button" className={workbenchFilesCss.row} onClick={searchState.more}>{tx('artifacts:workbench.search-continue')}</button></li>}
+          {searchState.found && !searchState.results.length && !searchState.more && <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.search-end')}</li>}
         </ul>
-      ) : <Directory path="" {...{ call, view, revision, onOpen, loaded, current }}/>}
+      ) : <Directory key={revision} path="" {...{ call, view, revision, onOpen, loaded, current }}/>}
     </div>
   </section>;
 }
 function Directory({ path, call, view, revision, onOpen, loaded, current }: { path: string; call: WorkbenchCall; view: FileTabView; revision: number; onOpen: (path: string) => void; loaded: (result: WorkbenchResult) => void; current?: string }) {
   const tx = useTranslation(), [, redraw] = useReducer(n => n + 1, 0);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (view.levels.has(path)) return;
-    const abort = new AbortController(); setError('');
-    void call({ kind: 'files', path }, abort.signal).then(result => {
-      if (abort.signal.aborted || revision !== view.revision) return;
-      view.levels.set(path, result); if (!path) loaded(result); redraw();
-    }, cause => { if (!abort.signal.aborted && revision === view.revision) setError(String(cause)); });
-    return () => abort.abort();
+  const list = useRef<HTMLUListElement>(null), focusPage = useRef(false);
+  const page = useReadSnapshot<{ error?: string; navigate?: (continuation?: string) => void }>((signal, publish) => {
+    const active = () => !signal.aborted && revision === view.revision && view.current();
+    let loading = false;
+    const navigate = (continuation?: string) => {
+      if (loading || !active()) return;
+      loading = true;
+      publish({});
+      const finish = () => {
+        loading = false;
+        focusPage.current = !!list.current?.contains(document.activeElement);
+        if (!view.levels.has(path)) return;
+        const descendant = (child: string) => child !== path && (!path || child.startsWith(path + '/'));
+        for (const child of view.levels.keys()) if (descendant(child)) view.levels.delete(child);
+        for (const child of view.expanded) if (descendant(child)) view.expanded.delete(child);
+      };
+      void call({ kind: 'files', path, ...(continuation && { continuation }) }, signal).then(result => {
+        if (!active()) return;
+        finish();
+        view.levels.set(path, { ...result, continued: !!continuation });
+        publish({ navigate });
+        if (!path) loaded(result);
+      }, cause => {
+        if (!active()) return;
+        finish();
+        view.levels.delete(path);
+        publish({ navigate, error: cause?.kind === 'source_changed' ? 'source_changed' : String(cause) });
+      });
+    };
+    if (view.levels.has(path)) publish({ navigate });
+    else navigate();
   }, [call, path, view, revision, loaded]);
+  const { error, navigate } = page ?? {};
+  useLayoutEffect(() => {
+    if (navigate && focusPage.current) {
+      focusPage.current = false;
+      list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    }
+  }, [navigate]);
   const value = view.levels.get(path);
-  return <ul className={workbenchFilesCss.level}>
-    {error ? <li className={workbenchFilesCss.noteCls} role="alert">{error}</li> : !value ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li> : !value.entries?.length ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.empty')}</li> : [...value.entries].sort((a,b) => Number(b.directory) - Number(a.directory) || byName.compare(a.name,b.name)).map(entry => {
+  return <ul className={workbenchFilesCss.level} ref={list} aria-busy={!navigate}>
+    {error ? <li className={workbenchFilesCss.noteCls} role="alert">{error === 'source_changed' ? tx('artifacts:workbench.directory-changed') : error}</li> : !value ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.loading')}</li> : !value.entries?.length ? <li className={workbenchFilesCss.noteCls}>{tx('artifacts:workbench.empty')}</li> : [...value.entries].sort((a,b) => Number(b.directory) - Number(a.directory) || byName.compare(a.name,b.name)).map(entry => {
       const child = [path, entry.name].filter(Boolean).join('/'), expanded = view.expanded.has(child);
       return <li className={workbenchFilesCss.item} key={entry.name} data-files-path={child}>
-        <button type="button" className={workbenchFilesCss.row} aria-current={child === current ? 'page' : undefined} disabled={entry.link} title={entry.link ? tx('artifacts:workbench.symlink') : entry.name} aria-expanded={entry.directory ? expanded : undefined} onClick={() => {
+        <button type="button" className={workbenchFilesCss.row} data-files-focus={child} aria-current={child === current ? 'page' : undefined} disabled={entry.link} title={entry.link ? tx('artifacts:workbench.symlink') : entry.name} aria-expanded={entry.directory ? expanded : undefined} onClick={() => {
           if (entry.directory) { if (expanded) view.expanded.delete(child); else view.expanded.add(child); redraw(); } else onOpen(child);
         }}>{entry.directory ? expanded ? <IconFolderOpenOutline16 className={workbenchFilesCss.icon}/> : <IconFolderClose16 className={workbenchFilesCss.icon}/> : <FileTypeIcon path={entry.name} size={16} className={workbenchFilesCss.fileIcon}/>}<span className={workbenchFilesCss.name}>{entry.name}</span></button>
         {entry.directory && expanded && <Directory path={child} {...{ call, view, revision, onOpen, loaded, current }}/ >}
       </li>;
     })}
+    {value?.nextDirectoryPage && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!navigate} data-files-focus={`/next/${path}`}
+      onClick={() => navigate?.(value.nextDirectoryPage)}>{tx('artifacts:workbench.directory-next')}</button></li>}
+    {(value?.continued || error) && <li><button type="button" className={workbenchFilesCss.row} aria-disabled={!navigate} data-files-focus={`/first/${path}`}
+      onClick={() => navigate?.()}>{tx('artifacts:workbench.directory-first')}</button></li>}
   </ul>;
 }
 export function WorkspaceFile({ path, call, view, onOpen, visible = true, navigator, tools }: { navigator?: ReactNode; tools?: ReactNode; visible?: boolean; path: string; call: WorkbenchCall; view: FileTabView; onOpen:(path:string)=>void }) {

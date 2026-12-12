@@ -1175,43 +1175,40 @@ fn preview(text: &str) -> String {
 pub(crate) fn mcp_definitions(
     catalogs: &PluginCatalogs,
     bindings: &PluginBindingSet,
-) -> Vec<crate::runtime::capability_inspection::ResourceDefinition> {
+) -> impl Iterator<Item = crate::runtime::capability_inspection::ResourceDefinition> {
     use crate::runtime::{
         capability_inspection::{ResourceDefinition, ResourceFamily},
         resources::{ResourceLocation, SourceScope},
     };
-    bindings
-        .enabled()
-        .flat_map(|plugin| {
-            let source = &plugin.provenance.reference.source;
-            let path = catalogs.get(source.scope).map(|catalog| {
-                catalog
-                    .collection
-                    .join(source.binding.as_str())
-                    .join("mcp.json")
-            });
-            plugin.descriptor.servers.iter().filter_map(move |server| {
-                Some(ResourceDefinition {
-                    family: ResourceFamily::Mcp,
-                    name: crate::tools::mcp::plugin_registration(
-                        &plugin.provenance.reference.name,
-                        &server.raw_server,
-                    )
-                    .to_string(),
-                    location: ResourceLocation {
-                        scope: match source.scope {
-                            crate::plugins::PluginSourceScope::User => SourceScope::User,
-                            crate::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
-                        },
-                        path: path.clone()?,
-                        shadowed: None,
+    bindings.enabled().flat_map(move |plugin| {
+        let source = &plugin.provenance.reference.source;
+        let path = catalogs.get(source.scope).map(|catalog| {
+            catalog
+                .collection
+                .join(source.binding.as_str())
+                .join("mcp.json")
+        });
+        plugin.descriptor.servers.iter().filter_map(move |server| {
+            Some(ResourceDefinition {
+                family: ResourceFamily::Mcp,
+                name: crate::tools::mcp::plugin_registration(
+                    &plugin.provenance.reference.name,
+                    &server.raw_server,
+                )
+                .to_string(),
+                location: ResourceLocation {
+                    scope: match source.scope {
+                        crate::plugins::PluginSourceScope::User => SourceScope::User,
+                        crate::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
                     },
-                    plugin: Some(plugin.provenance.clone()),
-                    valid: true,
-                })
+                    path: path.clone()?,
+                    shadowed: None,
+                },
+                plugin: Some(plugin.provenance.clone()),
+                valid: true,
             })
         })
-        .collect()
+    })
 }
 
 pub(crate) fn plugin_probe_revision(provenance: &PluginProvenance, raw_server: &str) -> String {

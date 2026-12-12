@@ -210,7 +210,7 @@ async fn repeated_outer_tool_correlation_does_not_reuse_run_identity() {
 #[test]
 fn oversized_runtime_construction_is_atomic() {
     let input = json!({"text":"x".repeat(MAX_VALUE_BYTES / 2)});
-    let values = imbl::OrdMap::from(vec![("already".to_owned(), json!({"committed":true}))]);
+    let values = execution::test_variables(vec![("already".to_owned(), json!({"committed":true}))]);
     let expression = WorkflowValue::Object {
         fields: BTreeMap::from([
             ("first".into(), reference("args.text")),
@@ -218,10 +218,8 @@ fn oversized_runtime_construction_is_atomic() {
         ]),
     };
     assert!(evaluate_value(&expression, &input, &values).is_err());
-    assert_eq!(
-        values,
-        imbl::OrdMap::from(vec![("already".to_owned(), json!({"committed":true}))])
-    );
+    assert_eq!(values.len(), 1);
+    assert_eq!(values["already"].value, json!({"committed":true}));
 }
 
 #[cfg(unix)]

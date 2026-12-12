@@ -95,6 +95,9 @@ impl ModelAdapter for OpenAiResponsesAdapter {
         if input.protocol() != self.protocol() {
             return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
         }
+        if let Err(reason) = self.client.validate_schema(input.response_schema.as_ref()) {
+            return model_stream_of_failure(invalid_request(reason));
+        }
         let mut normalizer =
             ResponsesNormalizer::new(tools, input.invocation.compat.responses_storage);
         if input

@@ -2,14 +2,15 @@
 //! durable terminal publication (with bounded retry and abandonment) ->
 //! capacity release.
 
-use super::super::MAX_RESULT_CONTENT_BYTES;
 use super::super::SubagentTerminalState;
 use super::super::bound_utf8;
+use super::super::ipc::{ChildResultStatus, ResultFrame};
 use super::super::process::PhysicalOutcome;
 use super::super::process::PhysicalSettlement;
 use super::super::terminal_publication;
 use super::super::terminal_settlement;
 use super::super::workflow_output_event;
+use super::super::{MAX_DIAGNOSTIC_BYTES, REPORT_INLINE_BYTES, report};
 use super::NotificationState;
 use super::SubagentLifecycle;
 use super::SubagentRecord;
@@ -22,6 +23,7 @@ use super::observation::publish_snapshot;
 use crate::events::types::SubagentOwnershipKind;
 use crate::runtime::identity::SubagentId;
 use crate::runtime::types::CancellationReason;
+use rustx_types::runtime::subagent::ChildReport;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
@@ -94,8 +96,9 @@ fn validate_workflow_candidate(
             physical_settlement_proven: false,
             state: TerminalState::Failed,
             content: None,
+            report: None,
             workflow_value: None,
-            diagnostic: Some(bound_utf8(diagnostic, MAX_RESULT_CONTENT_BYTES)),
+            diagnostic: Some(bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)),
             reason: None,
             ..candidate
         },
@@ -104,10 +107,9 @@ fn validate_workflow_candidate(
 
 /// Builds the bounded content blocks of a terminal publication.
 ///
-/// A successful report is the child's own final answer, child-authored and
-/// byte-for-byte what the child emitted: no runtime annotation is ever
-/// concatenated into it (Issue #192). Every other terminal is a
-/// runtime-authored notice.
+/// Success carries the exact answer or an exact UTF-8 prefix. Its adjacent
+/// runtime notice identifies the complete sealed body for a preview. Every
+/// other terminal is a runtime-authored notice.
 fn terminal_blocks(
     record: &SubagentRecord,
     candidate: &TerminalCandidate,
@@ -136,7 +138,11 @@ fn terminal_blocks(
     };
     vec![crate::message::types::UserContentBlock::Text(
         crate::message::content::TextBlock {
-            text: bound_utf8(text, MAX_RESULT_CONTENT_BYTES),
+            text: if candidate.state == TerminalState::Succeeded {
+                text
+            } else {
+                bound_utf8(text, MAX_DIAGNOSTIC_BYTES)
+            },
         },
     )]
 }
@@ -160,6 +166,7 @@ fn success_terminal_notice(
             &record.child_agent_id,
             &record.subagent_id,
             &record.agent,
+            candidate.report.as_ref(),
             candidate.timestamp,
         )
     })
@@ -196,6 +203,96 @@ const fn reason_text(reason: CancellationReason) -> &'static str {
 }
 
 impl SubagentRegistry {
+    /// Resolve a reference only through the owned activation. Workflow text
+    /// must fit the complete node value, including its JSON envelope.
+    fn prepare_report(
+        &self,
+        activation: &SubagentId,
+        frame: &mut ResultFrame,
+    ) -> Result<Option<ChildReport>, String> {
+        let (workflow, structured) = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let index = *state.index.get(activation).ok_or("unknown activation")?;
+            let record = &state.records[index];
+            if record.lifecycle.is_terminal()
+                || record.pending_terminal.is_some()
+                || record.publication_abandoned
+            {
+                return Err("activation already settled".into());
+            }
+            (
+                record.ownership == SubagentOwnershipKind::Workflow,
+                matches!(
+                    &record.terminal,
+                    Some(SubagentTerminalMode::WorkflowOutput {
+                        output_schema: Some(_),
+                        ..
+                    })
+                ),
+            )
+        };
+        if structured {
+            if frame
+                .content
+                .as_ref()
+                .is_none_or(|json| json.len() > crate::runtime::workflow::MAX_VALUE_BYTES)
+            {
+                return Err("invalid or oversized Workflow JSON result".into());
+            }
+            return Ok(None);
+        }
+        let source = frame
+            .report
+            .take()
+            .ok_or("missing canonical report source")?;
+        if workflow && source.bytes > crate::runtime::workflow::MAX_VALUE_BYTES as u64 {
+            return Err("Workflow text result exceeds its value budget".into());
+        }
+        let answer = match frame.content.take() {
+            None if source.bytes > REPORT_INLINE_BYTES as u64 => {
+                let store = self
+                    .transcript_store(activation)
+                    .map_err(|_| "child history unavailable")?;
+                report::resolve(&store, &source)?
+            }
+            Some(answer)
+                if !answer.is_empty()
+                    && answer.len() <= REPORT_INLINE_BYTES
+                    && source.matches(&answer) =>
+            {
+                answer
+            }
+            _ => return Err("invalid inline answer or missing canonical report".into()),
+        };
+        if workflow {
+            let bytes = serde_json::to_vec(&serde_json::json!({"text": &answer}))
+                .map_err(|error| error.to_string())?
+                .len();
+            if bytes > crate::runtime::workflow::MAX_VALUE_BYTES {
+                return Err(format!(
+                    "Workflow text result requires {bytes} bytes and exceeds its value budget"
+                ));
+            }
+            frame.content = Some(answer);
+            return Ok(None);
+        }
+        if answer.len() <= REPORT_INLINE_BYTES {
+            frame.content = Some(answer);
+            return Ok(Some(ChildReport {
+                source,
+                artifact_id: None,
+            }));
+        }
+        let store = crate::tools::ArtifactStore::new(
+            self.config.conversation_id.clone(),
+            self.agent_artifact_root(),
+        )
+        .map_err(|error| error.to_string())?;
+        let report = report::seal(&store, source, &answer)?;
+        frame.content = Some(answer[..answer.floor_char_boundary(REPORT_INLINE_BYTES)].to_owned());
+        Ok(Some(report))
+    }
+
     /// **Settlement.** Canonicalizes the driver's physical outcome against
     /// the lifecycle, then drives the durable result acceptance.
     ///
@@ -221,7 +318,7 @@ impl SubagentRegistry {
             return;
         }
         let PhysicalSettlement {
-            outcome,
+            mut outcome,
             nested,
             runtime_root_cleanup_error,
         } = settlement;
@@ -244,6 +341,21 @@ impl SubagentRegistry {
             matches!(&outcome, PhysicalOutcome::ControlFailure { .. })
                 || !nested.unproven.is_empty()
                 || runtime_root_cleanup_error.is_some();
+        // Resolve before locking registry state. Publication retries reuse the frozen handle.
+        let mut delivery = None;
+        if !physical_settlement_unproven
+            && let PhysicalOutcome::Completed(frame) = &mut outcome
+            && frame.status == ChildResultStatus::Succeeded
+        {
+            match self.prepare_report(subagent_id, frame) {
+                Ok(report) => delivery = report,
+                Err(error) => {
+                    frame.status = ChildResultStatus::Failed;
+                    frame.content = None;
+                    frame.diagnostic = Some(format!("child report delivery failed: {error}"));
+                }
+            }
+        }
         // Test-only: park the terminal settlement path after every physical
         // boundary (nested containment, runtime root)
         // is settled and immediately before the registry mutex that creates
@@ -309,10 +421,8 @@ impl SubagentRegistry {
                             TerminalCandidate {
                                 physical_settlement_proven: false,
                                 state: TerminalState::Succeeded,
-                                content: Some(bound_utf8(
-                                    frame.content.unwrap_or_default(),
-                                    MAX_RESULT_CONTENT_BYTES,
-                                )),
+                                content: frame.content,
+                                report: delivery,
                                 workflow_value: None,
                                 diagnostic: None,
                                 reason: None,
@@ -324,12 +434,13 @@ impl SubagentRegistry {
                                 physical_settlement_proven: false,
                                 state: TerminalState::Failed,
                                 content: None,
+                                report: None,
                                 workflow_value: None,
                                 diagnostic: Some(bound_utf8(
                                     frame
                                         .diagnostic
                                         .unwrap_or_else(|| "the child attempt failed".to_owned()),
-                                    MAX_RESULT_CONTENT_BYTES,
+                                    MAX_DIAGNOSTIC_BYTES,
                                 )),
                                 reason: None,
                                 timestamp,
@@ -340,6 +451,7 @@ impl SubagentRegistry {
                                 physical_settlement_proven: false,
                                 state: TerminalState::Cancelled,
                                 content: None,
+                                report: None,
                                 workflow_value: None,
                                 diagnostic: None,
                                 // A child result without a committed parent
@@ -355,6 +467,7 @@ impl SubagentRegistry {
                             physical_settlement_proven: false,
                             state: TerminalState::Cancelled,
                             content: None,
+                            report: None,
                             workflow_value: None,
                             diagnostic: None,
                             reason: record.cancel_reason,
@@ -376,8 +489,9 @@ impl SubagentRegistry {
                             physical_settlement_proven: false,
                             state: TerminalState::Failed,
                             content: None,
+                            report: None,
                             workflow_value: None,
-                            diagnostic: Some(bound_utf8(diagnostic, MAX_RESULT_CONTENT_BYTES)),
+                            diagnostic: Some(bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)),
                             reason: None,
                             timestamp,
                         }
@@ -390,6 +504,7 @@ impl SubagentRegistry {
                             physical_settlement_proven: false,
                             state: TerminalState::Cancelled,
                             content: None,
+                            report: None,
                             workflow_value: None,
                             diagnostic: None,
                             reason: record.cancel_reason,
@@ -403,8 +518,9 @@ impl SubagentRegistry {
                             physical_settlement_proven: false,
                             state: TerminalState::Interrupted,
                             content: None,
+                            report: None,
                             workflow_value: None,
-                            diagnostic: Some(bound_utf8(diagnostic, MAX_RESULT_CONTENT_BYTES)),
+                            diagnostic: Some(bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)),
                             reason: None,
                             timestamp,
                         }
@@ -417,8 +533,9 @@ impl SubagentRegistry {
                     physical_settlement_proven: false,
                     state: TerminalState::Failed,
                     content: None,
+                    report: None,
                     workflow_value: None,
-                    diagnostic: Some(bound_utf8(diagnostic, MAX_RESULT_CONTENT_BYTES)),
+                    diagnostic: Some(bound_utf8(diagnostic, MAX_DIAGNOSTIC_BYTES)),
                     reason: None,
                     timestamp,
                 },
@@ -438,12 +555,13 @@ impl SubagentRegistry {
                         physical_settlement_proven: false,
                         state: TerminalState::Failed,
                         content: None,
+                        report: None,
                         workflow_value: None,
                         diagnostic: Some(bound_utf8(
                             format!(
                                 "required child physical settlement was not proven: {diagnostic}"
                             ),
-                            MAX_RESULT_CONTENT_BYTES,
+                            MAX_DIAGNOSTIC_BYTES,
                         )),
                         reason: None,
                         timestamp: candidate.timestamp,
@@ -455,7 +573,7 @@ impl SubagentRegistry {
                             Some(existing) => format!("{existing}; {diagnostic}"),
                             None => diagnostic,
                         },
-                        MAX_RESULT_CONTENT_BYTES,
+                        MAX_DIAGNOSTIC_BYTES,
                     )),
                     ..candidate
                 },
@@ -630,6 +748,7 @@ impl SubagentRegistry {
                     &record.child_agent_id,
                     candidate_state(&candidate),
                     terminal_blocks(record, &candidate),
+                    candidate.report.clone(),
                     candidate.physical_settlement_proven,
                     candidate.timestamp,
                 );

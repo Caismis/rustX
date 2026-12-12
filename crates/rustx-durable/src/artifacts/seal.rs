@@ -15,6 +15,7 @@ pub struct Seal {
     pub length: u64,
     count: u64,
     digest: [u8; 32],
+    verified_pages: std::sync::OnceLock<Vec<[u8; 32]>>,
 }
 
 fn invalid() -> io::Error {
@@ -87,6 +88,67 @@ pub fn settle(
 }
 
 impl Seal {
+    /// Digest of the length, chunk count and ordered SHA-256 chunk digests.
+    #[must_use]
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+
+    // A random-access consumer lacks the sequential verifier's running hash.
+    // Authenticate the digest table against the original header, checking the
+    // requested digest in the very same buffer. Never scan unrelated body bytes.
+    pub(super) fn verify_range_chunk(
+        &self,
+        reservation: &File,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        if offset >= self.length
+            || !offset.is_multiple_of(CHUNK_U64)
+            || bytes.len() as u64 != (self.length - offset).min(CHUNK_U64)
+        {
+            return Err(invalid());
+        }
+        let expected = Sha256::digest(bytes);
+        let position = offset / CHUNK_U64 * 32;
+        let mut aggregate = manifest_hash(self.length, self.count);
+        let mut buffer = vec![0; CHUNK];
+        let mut start = 0;
+        let length = self.count * 32;
+        if let Some(pages) = self.verified_pages.get() {
+            let page = position / CHUNK_U64;
+            let start = page * CHUNK_U64;
+            let size = usize::try_from((length - start).min(CHUNK_U64)).map_err(|_| invalid())?;
+            let index = usize::try_from(position - start).map_err(|_| invalid())?;
+            reservation.read_exact_at(&mut buffer[..size], HEADER + start)?;
+            if Sha256::digest(&buffer[..size])[..] != pages[page as usize]
+                || buffer[index..index + 32] != expected[..]
+            {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
+        let mut pages = Vec::new();
+        while start < length {
+            let size = usize::try_from((length - start).min(CHUNK_U64)).map_err(|_| invalid())?;
+            reservation.read_exact_at(&mut buffer[..size], HEADER + start)?;
+            if (start..start + size as u64).contains(&position) {
+                let index = usize::try_from(position - start).map_err(|_| invalid())?;
+                if buffer[index..index + 32] != expected[..] {
+                    return Err(invalid());
+                }
+            }
+            pages.push(Sha256::digest(&buffer[..size]).into());
+            aggregate.update(&buffer[..size]);
+            start += size as u64;
+        }
+        if aggregate.finalize()[..] != self.digest {
+            return Err(invalid());
+        }
+        let _ = self.verified_pages.set(pages);
+        Ok(())
+    }
+
     pub fn read(reservation: &File, length: u64) -> io::Result<Self> {
         if !reservation.metadata()?.is_file() {
             return Err(invalid());
@@ -111,6 +173,7 @@ impl Seal {
         Ok(Self {
             length,
             count: chunks,
+            verified_pages: std::sync::OnceLock::new(),
             digest: header[24..56].try_into().map_err(|_| invalid())?,
         })
     }

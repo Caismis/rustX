@@ -21,11 +21,11 @@ CAD and document preview lets users open the right-side Workbench panel for the 
 
 Preconditions:
 
-- Stack launched via `scripts/launch.ts` with test files seeded into `<workspaceA>/` (e.g. a UTF-8 text file, a Markdown/PDF document, and a STEP fixture from `web-console/test/fixtures/geometry/`).
+- Stack launched via `scripts/launch.ts` with test files you copy into `<workspaceA>/` after launch (e.g. a UTF-8 text file, a Markdown/PDF document, and a STEP fixture from `web-console/test/fixtures/geometry/`).
 - `scripts/doctor.ts` exits `0`.
 
 - **Open Workbench and browse files.** Connect and select `Workspace A`. Click `page.locator('[data-preview-toggle]')`. Wait for `const panel = page.locator('[data-workbench]')` to be visible, then click `panel.getByRole('button', { name: /Workspace files/ })`.
-- **Load and inspect file preview.** Click the seeded filename button (e.g. `panel.getByRole('button', { name: 'sample.txt', exact: true })` or a `.step` file). Wait for the preview container (`panel.locator('pre')` for text, or the 3D `<canvas>` for STEP/geometry) to render its expected content.
+- **Load and inspect file preview.** Click the seeded filename button (e.g. `panel.getByRole('button', { name: 'sample.txt', exact: true })` or a `.step` file). Wait for the preview container (`panel.locator('pre')` for text, or `[data-geometry-format="step"] canvas[data-geometry-lod="full"]` for a fully loaded STEP model) to render its expected content.
 - **Exercise layout interactions.** Click `page.getByRole('button', { name: 'Fullscreen', exact: true })` and verify `[data-sidebar-right-panel="fullscreen"]`; click `Exit fullscreen`; click `panel.getByRole('button', { name: 'Collapse right sidebar', exact: true })` and verify `[data-sidebar-right-open]` disappears and focus returns to `[data-preview-toggle]`.
 - **Verify failure state.** Remove or corrupt a previously listed file on disk (or open a malformed `.step` fixture) and reopen it in the Workbench. Confirm an inline preview error state renders while the Workbench chrome and other tabs remain interactive.
 - **Proof.** Capture screenshots of the loaded preview, fullscreen state, and failure state, plus browser console error list (empty on valid previews).

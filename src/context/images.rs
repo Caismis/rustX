@@ -13,6 +13,7 @@ mod tests {
         content::ImageReference,
         types::{InboundKind, UserMessageBlock, UserSource},
     };
+    use crate::model::images::{ImageRequestBudget, image_count, resolve_and_project};
     use crate::model::input::canonical_input;
     use crate::runtime::identity::{ConversationId, MessageId};
     use crate::tools::artifacts::ArtifactStore;
@@ -31,7 +32,14 @@ mod tests {
             Arc::new(DefaultTokenEstimator),
         )
         .unwrap();
-        engine.set_image_projection(artifacts, enabled);
+        engine.set_image_projection(
+            artifacts,
+            if enabled {
+                ImageRequestBudget::default()
+            } else {
+                ImageRequestBudget::TEXT_ONLY
+            },
+        );
         engine
     }
 
@@ -94,7 +102,7 @@ mod tests {
                 Arc::new(DefaultTokenEstimator),
             )
             .unwrap();
-            engine.set_image_projection(artifacts, true);
+            engine.set_image_projection(artifacts, ImageRequestBudget::default());
             assert_eq!(
                 engine.estimate_model_input(&canonical_input(&canonical).into(), "", &[]),
                 cost
@@ -118,52 +126,56 @@ mod tests {
     }
 
     #[test]
-    fn newest_sixteen_projection_is_replayable_and_invalidates_changed_observed_prefix() {
+    fn route_projection_is_replayable_and_invalidates_changed_observed_prefix() {
         let root = tempfile::tempdir().unwrap();
         let conversation = ConversationId::generate();
         let artifacts = ArtifactStore::new(conversation.clone(), root.path()).unwrap();
         let bytes = png(1, 1);
-        let mut canonical = Vec::new();
-        // Same captured bytes, distinct native artifact identities.
-        for index in 0..17 {
-            canonical.push(image(artifacts.put_bounded(&bytes).unwrap(), index));
-        }
+        let canonical: Vec<_> = (0..18)
+            .map(|index| image(artifacts.put_bounded(&bytes).unwrap(), index))
+            .collect();
         let original = canonical.clone();
-        let mut first = canonical_input(&canonical[..16]);
-        crate::model::images::project(&mut first, true);
-        assert_eq!(
-            crate::model::images::resolve(&first, |id| artifacts
-                .read_bounded(id)
-                .map_err(|e| e.to_string()))
-            .unwrap()
-            .len(),
-            16
-        );
+        let budget = ImageRequestBudget {
+            max_images: 17,
+            ..Default::default()
+        };
+        let read =
+            |id: &crate::runtime::ArtifactId| artifacts.read_bounded(id).map_err(|e| e.to_string());
+        let mut first = canonical_input(&canonical[..17]);
+        let first_images = resolve_and_project(&mut first, budget, read).unwrap();
+        assert_eq!(first_images.len(), 17);
         let anchor = ObservedAnchor::of_selected(
-            crate::conversation::SurfaceRevision::new(16),
+            crate::conversation::SurfaceRevision::new(17),
             &first.clone().into(),
             "",
             &[],
         );
         let mut projected = canonical_input(&canonical);
-        crate::model::images::project(&mut projected, true);
-        let resolved = crate::model::images::resolve(&projected, |id| {
-            artifacts.read_bounded(id).map_err(|e| e.to_string())
-        })
-        .unwrap();
-        assert_eq!(resolved.len(), 16);
-        assert!(!resolved.contains_key(&crate::runtime::ArtifactId::new("artifact_1")));
+        let resolved = resolve_and_project(&mut projected, budget, read).unwrap();
+        assert_eq!(resolved.len(), 17);
+        let oldest = crate::runtime::ArtifactId::new("artifact_1");
+        assert!(!resolved.contains_key(&oldest));
+        let placeholder = serde_json::to_string(&projected[0]).unwrap();
+        assert!(
+            placeholder.contains(oldest.as_str()) && placeholder.contains("image count budget")
+        );
         assert!(
             anchor
                 .covered_prefix_model_input(&projected.clone().into(), "", &[])
                 .is_none()
         );
         let mut text = canonical_input(&canonical);
-        crate::model::images::project(&mut text, false);
         assert!(
-            crate::model::images::resolve(&text, |_| panic!("text requests never read images"))
+            resolve_and_project(&mut text, ImageRequestBudget::TEXT_ONLY, |_| panic!(
+                "text requests never read images"
+            ))
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            serde_json::to_string(&text)
                 .unwrap()
-                .is_empty()
+                .contains("route does not support image input")
         );
         let database = root.path().join("conversation.sqlite");
         let store = SqliteConversationStore::open(conversation.clone(), &database).unwrap();
@@ -173,30 +185,21 @@ mod tests {
         drop(store);
         let reopened = SqliteConversationStore::open(conversation, &database).unwrap();
         let mut restored = canonical_input(&reopened.load_canonical().unwrap());
-        crate::model::images::project(&mut restored, true);
+        assert_eq!(
+            resolve_and_project(&mut restored, budget, read).unwrap(),
+            resolved
+        );
         assert_eq!(restored, projected);
         assert_eq!(canonical, original);
-        let repeated = vec![canonical[0].clone(); 17];
-        let mut repeated_input = canonical_input(&repeated);
-        assert!(crate::model::images::resolve(&repeated_input, |_| Ok(bytes.clone())).is_err());
-        crate::model::images::project(&mut repeated_input, true);
-        assert_eq!(crate::model::images::image_count(&repeated_input), 16);
-        assert_eq!(
-            crate::model::images::resolve(&repeated_input, |_| Ok(bytes.clone()))
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // A later selected cut can render the oldest captured snapshot again.
-        assert_eq!(
-            crate::model::images::resolve(&first, |id| artifacts
-                .read_bounded(id)
-                .map_err(|e| e.to_string()))
-            .unwrap()[&crate::runtime::ArtifactId::new("artifact_1")]
-                .as_bytes(),
-            bytes
-        );
+        let mut repeated = canonical_input(&vec![canonical[0].clone(); 18]);
+        let mut reads = 0;
+        let bindings = resolve_and_project(&mut repeated, budget, |_| {
+            reads += 1;
+            Ok(bytes.clone())
+        })
+        .unwrap();
+        assert_eq!((image_count(&repeated), bindings.len(), reads), (17, 1, 1));
+        assert_eq!(first_images[&oldest].as_bytes(), bytes);
     }
     #[test]
     fn frozen_image_price_requires_no_live_artifact_read() {

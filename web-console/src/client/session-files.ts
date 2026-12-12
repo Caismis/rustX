@@ -1,11 +1,11 @@
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator } from '../../../protocol/app-server/v89';
+import type { CanonicalContentLocator } from '../../../protocol/app-server/v90';
 import { sameSessionFile } from '../../shared/session-file-identity.ts';
 import { validateRaster } from './raster';
 import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ArtifactResources, safeArtifactMime } from './artifacts';
-import type { SessionFileReference } from '../../../protocol/app-server/v89';
+import type { SessionFileReference } from '../../../protocol/app-server/v90';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 import { settlementFailureKind } from '../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../workspaces/authority';
@@ -162,6 +162,10 @@ export class FilePreviewCoordinator {
     if (this.downloadLease) throw new Error('Download capacity reached');
     const lease = this.downloadLease = new FilePreviewLease(this, 0, source);
     try {
+      if (source.kind === 'artifact') {
+        await this.artifacts.download(source.id, name, lease.signal, lease.current, source.agentId);
+        return;
+      }
       const { url } = await lease.load(mime, false, undefined, true);
       if (!lease.current()) throw new Error('Obsolete download');
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click();

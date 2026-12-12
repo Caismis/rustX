@@ -50,7 +50,10 @@ impl DelegatedWork {
                 | ClientRequest::Search { .. }
                 | ClientRequest::GetMetadata { .. }
                 | ClientRequest::ReadDirectory { .. }
+                | ClientRequest::ReadResourceDirectory { .. }
+                | ClientRequest::ReadPluginDirectory { .. }
                 | ClientRequest::ReadBashOutput { .. }
+                | ClientRequest::ReadBashOutputRange { .. }
                 | ClientRequest::SearchBashOutput { .. }
                 | ClientRequest::McpEnvironment(_)
         ) {
@@ -80,7 +83,7 @@ pub const DATA_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_sec
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum DataReply {
-    Client(ClientReply),
+    Client(Box<ClientReply>),
     Rejected(Refusal),
     Unknown(Refusal),
 }
@@ -339,10 +342,10 @@ mod tests {
                     ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("witness")
                 ));
                 peer.send(
-                    &encode_record(&DataReply::Client(ClientReply::WritePrepared {
+                    &encode_record(&DataReply::Client(Box::new(ClientReply::WritePrepared {
                         ticket,
                         original: None,
-                    }))
+                    })))
                     .unwrap(),
                     None,
                 )
@@ -351,10 +354,10 @@ mod tests {
                 assert_eq!(second.request, ClientRequest::CommitWrite { ticket });
                 if !lose_receipt {
                     peer.send(
-                        &encode_record(&DataReply::Client(ClientReply::Written {
+                        &encode_record(&DataReply::Client(Box::new(ClientReply::Written {
                             ticket,
                             metadata: witness,
-                        }))
+                        })))
                         .unwrap(),
                         None,
                     )

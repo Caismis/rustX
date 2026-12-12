@@ -107,6 +107,7 @@ pub struct HttpFixtureControl {
     task_cancels: watch::Sender<u32>,
     catalog_reads: watch::Sender<u32>,
     catalog_released: watch::Sender<bool>,
+    pub(crate) paginated_tools: Option<usize>,
 }
 
 impl Default for HttpFixtureControl {
@@ -130,6 +131,7 @@ impl HttpFixtureControl {
             task_cancels: watch::channel(0).0,
             catalog_reads: watch::channel(0).0,
             catalog_released: watch::channel(true).0,
+            paginated_tools: None,
         }
     }
 
@@ -366,11 +368,33 @@ impl ServerHandler for HttpFixtureServer {
 
     fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListToolsResult, rmcp::ErrorData>> + Send {
         let control = self.control.clone();
-        let tools = self.catalog();
+        let listing = if let Some(total) = control.paginated_tools {
+            let start = request
+                .and_then(|request| request.cursor)
+                .map_or(0, |cursor| cursor.parse::<usize>().unwrap());
+            let end = (start + 16).min(total);
+            ListToolsResult {
+                tools: (start..end)
+                    .rev()
+                    .map(|index| {
+                        let mut tool = super::fixture_tool_named(&format!("tool_{index:05}"));
+                        tool.description = Some("x".repeat(1024).into());
+                        tool
+                    })
+                    .collect(),
+                next_cursor: (end < total).then(|| end.to_string()),
+                ..Default::default()
+            }
+        } else {
+            ListToolsResult {
+                tools: self.catalog(),
+                ..Default::default()
+            }
+        };
         async move {
             control.catalog_reads.send_modify(|count| *count += 1);
             control
@@ -379,10 +403,7 @@ impl ServerHandler for HttpFixtureServer {
                 .wait_for(|released| *released)
                 .await
                 .map_err(|_| rmcp::ErrorData::internal_error("catalog gate closed", None))?;
-            Ok(ListToolsResult {
-                tools,
-                ..Default::default()
-            })
+            Ok(listing)
         }
     }
 

@@ -8,7 +8,10 @@ use crate::durable::CanonicalStore;
 #[allow(clippy::too_many_lines)] // One real read/copy/publication/deletion transaction across all lineage cuts.
 async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     use super::super::{LineageSide, deletion::SessionDeleteResult};
-    use crate::model::{catalog::ModelRef, invocation::ModelSelection, types::ModelProtocol};
+    use crate::model::{
+        catalog::ModelRef, images::ImageRequestBudget, invocation::ModelSelection,
+        types::ModelProtocol,
+    };
     use crate::scripted_suites::{common, support::model};
     use crate::tools::{
         ArtifactStore,
@@ -181,12 +184,14 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
             LineageSide::Before,
         )
         .unwrap();
-    assert!(
-        ArtifactStore::archive_lengths(&ArtifactStore::session_root(&empty.database_path), || Ok(
-            ()
-        ))
-        .unwrap()
-        .is_empty()
+    assert_eq!(
+        ArtifactStore::visit_archive(
+            &ArtifactStore::session_root(&empty.database_path),
+            || Ok(()),
+            |_, _| Ok(())
+        )
+        .unwrap(),
+        0
     );
     catalog.discard_prepared_session(&empty).unwrap();
     catalog
@@ -203,15 +208,16 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
         );
         let history = reopened.load_canonical().unwrap();
         let mut messages = crate::model::input::canonical_input(&history);
-        crate::model::images::project(&mut messages, true);
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
             ArtifactStore::session_root(&destination.database_path),
         )
         .unwrap();
-        let resolved = crate::model::images::resolve(&messages, |id| {
-            owner.read_bounded(id).map_err(|e| e.to_string())
-        })
+        let resolved = crate::model::images::resolve_and_project(
+            &mut messages,
+            ImageRequestBudget::default(),
+            |id| owner.read_bounded(id).map_err(|e| e.to_string()),
+        )
         .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved.values().next().unwrap().as_bytes(), bytes);
@@ -219,9 +225,7 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
         let artifact_id = if shared { "artifact_2" } else { "artifact_1" };
         assert_eq!(resolved.keys().next().unwrap().as_str(), artifact_id);
         assert_eq!(
-            ArtifactStore::archive_lengths(owner.root(), || Ok(()))
-                .unwrap()
-                .len(),
+            ArtifactStore::visit_archive(owner.root(), || Ok(()), |_, _| Ok(())).unwrap(),
             if shared { 2 } else { 1 }
         );
     };
@@ -322,13 +326,14 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
             .collect();
         assert_eq!(deliveries, vec![&reference]);
         assert_ne!(destination.conversation_id, reference.scope.conversation_id);
-        assert!(
-            crate::tools::ArtifactStore::archive_lengths(
+        assert_eq!(
+            crate::tools::ArtifactStore::visit_archive(
                 &crate::tools::ArtifactStore::session_root(&destination.database_path),
-                || Ok(())
+                || Ok(()),
+                |_, _| Ok(())
             )
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+            0
         );
     }
     assert_eq!(

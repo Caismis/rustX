@@ -313,8 +313,7 @@ impl ClientInner {
         &self,
         id: &crate::runtime::identity::AgentId,
         artifact_id: &crate::runtime::identity::ArtifactId,
-    ) -> Result<String, RuntimeClientError> {
-        use base64::Engine;
+    ) -> Result<crate::tools::artifacts::ArtifactReadHandle, RuntimeClientError> {
         let agent = self.child_view(id)?;
         let registry = self.agent_registry()?;
         let _store = registry
@@ -323,14 +322,13 @@ impl ClientInner {
                 message: "child history unavailable".into(),
             })?;
         let root = registry.agent_artifact_root();
-        let bytes = crate::tools::artifacts::ArtifactStore::read_owned_bounded_from(
+        crate::tools::ArtifactStore::open_owned_reader(
             &root,
             &agent.child_conversation_id,
             artifact_id,
         )
         .map_err(|_| RuntimeClientError::InvalidState {
-            message: "child artifact unavailable or exceeds 256 KiB".into(),
-        })?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+            message: "child artifact unavailable".into(),
+        })
     }
 }

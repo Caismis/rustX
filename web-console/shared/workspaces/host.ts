@@ -1,6 +1,6 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v89.ts';
-import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v89.ts';
-import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v89.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v90.ts';
+import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v90.ts';
+import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v90.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
 import type { DocumentRequest, DocumentResult } from '../documents.ts';
 import type { FileBytes, FileReadOptions } from '../file-preview.ts';
@@ -180,6 +180,7 @@ export interface ProductHostWorkspaces {
   desktopCatalog?(scope: WorkspaceAuthorityScope, refresh?: boolean): Promise<import('./desktop.ts').DesktopCatalog>;
   openWorkspace?(scope: WorkspaceAuthorityScope, target: import('./desktop.ts').DesktopTarget, application: import('./desktop.ts').DesktopAppId): Promise<import('./desktop.ts').DesktopLaunch>;
   readDelivery?(scope: WorkspaceAuthorityScope, read: DeliveryRead, signal?: AbortSignal): Promise<DeliveryBytes>;
+  settingsUpload?: import('./settings-upload.ts').SettingsUpload;
   configureWorkspace?(id: string, endpoint: string, operation: WorkspaceConfigurationOperation): Promise<WorkspaceConfigurationResult>;
   configureWorkspacePlugins?(id: string, endpoint: string, operation: WorkspacePluginOperation): Promise<WorkspacePluginResult>;
   /** Workflow file authoring in one registration of exactly `scope`, the

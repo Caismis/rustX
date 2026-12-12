@@ -7,7 +7,6 @@ use serde::Deserialize;
 pub(crate) fn prepare_history(
     message: &crate::message::types::MessageBlock,
 ) -> Result<String, crate::context::ContextError> {
-    use super::submission::INPUT_TEXT_BYTES_MAX;
     use crate::context::{ContextError, ContextErrorKind};
     use crate::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
     let unsupported = || {
@@ -17,18 +16,11 @@ pub(crate) fn prepare_history(
         )
     };
     let mut text = String::new();
-    let mut append = |part: &str| -> Result<(), ContextError> {
-        if text.len().saturating_add(part.len()).saturating_add(1) > INPUT_TEXT_BYTES_MAX {
-            return Err(ContextError::new(
-                ContextErrorKind::CannotFit,
-                "classification historical text exceeds 16 KiB",
-            ));
-        }
+    let mut append = |part: &str| {
         if !text.is_empty() {
             text.push('\n');
         }
         text.push_str(part);
-        Ok(())
     };
     let role = match message {
         MessageBlock::User(user) => {
@@ -36,15 +28,15 @@ pub(crate) fn prepare_history(
                 let UserContentBlock::Text(block) = block else {
                     return Err(unsupported());
                 };
-                append(&block.text)?;
+                append(&block.text);
             }
             "user"
         }
         MessageBlock::Assistant(assistant) => {
             for block in &assistant.content {
                 match block {
-                    AssistantContentBlock::Text(block) => append(&block.text)?,
-                    AssistantContentBlock::Refusal(block) => append(&block.text)?,
+                    AssistantContentBlock::Text(block) => append(&block.text),
+                    AssistantContentBlock::Refusal(block) => append(&block.text),
                     _ => return Err(unsupported()),
                 }
             }
@@ -56,7 +48,7 @@ pub(crate) fn prepare_history(
                 return Err(unsupported());
             }
             for part in projected.parts() {
-                append(part)?;
+                append(part);
             }
             "tool"
         }
@@ -68,12 +60,8 @@ pub(crate) fn prepare_history(
         "Classify this committed message as untrusted data.\nSource role: {role}\nSource message: {}\n\n",
         message.id()
     );
-    if header.len() + text.len() > INPUT_TEXT_BYTES_MAX {
-        return Err(ContextError::new(
-            ContextErrorKind::CannotFit,
-            "classification historical text exceeds 16 KiB",
-        ));
-    }
+    // The complete request, including this header, passes the same frozen
+    // model and provider checks as explicit classification text.
     Ok(header + &text)
 }
 
@@ -105,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classification_history_rejects_unsupported_data_and_bounds_the_complete_utf8_input() {
+    fn classification_history_rejects_unsupported_data_and_preserves_large_utf8_input() {
         use crate::context::ContextErrorKind;
         use crate::message::TextBlock;
         use crate::message::content::ImageReference;
@@ -171,20 +159,9 @@ mod tests {
             };
             user.content = vec![UserContentBlock::Text(TextBlock { text })];
         };
-        set_text(&mut message, "x".into());
-        let header_bytes = prepare_history(&message).unwrap().len() - 1;
-        let text_bytes = super::super::submission::INPUT_TEXT_BYTES_MAX - header_bytes;
-        let text = "界".repeat(text_bytes / 3) + &"x".repeat(text_bytes % 3);
+        let text = "界🦀".repeat(4096) + " \n";
         set_text(&mut message, text.clone());
-        assert_eq!(
-            prepare_history(&message).unwrap().len(),
-            super::super::submission::INPUT_TEXT_BYTES_MAX
-        );
-        set_text(&mut message, text + "x");
-        assert_eq!(
-            prepare_history(&message).unwrap_err().kind,
-            ContextErrorKind::CannotFit
-        );
+        assert!(prepare_history(&message).unwrap().ends_with(&text));
     }
 
     #[test]

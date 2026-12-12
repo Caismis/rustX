@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v89';
+import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v90';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -336,20 +336,16 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
       fireEvent.change(box(), { target: { value } });
       expect(save()).toHaveProperty('disabled', true);
     }
-    // Syntactically valid values beyond the native ceiling or below consumption reach the owner.
-    for (const [value, attempt] of [['150', 1], ['1', 2]] as const) {
-      fireEvent.change(box(), { target: { value } });
-      expect(save()).toHaveProperty('disabled', false);
-      fireEvent.keyDown(box(), { key: 'Enter' });
-      expect((await within(dock('Goal')).findByRole('alert')).textContent).toBe('Invalid Goal transition or value');
-      await waitFor(() => expect(save()).toHaveProperty('disabled', false));
-      expect(goalControls()).toHaveLength(attempt);
-    }
-    fireEvent.change(box(), { target: { value: '6' } });
+    fireEvent.change(box(), { target: { value: '1' } });
+    expect(save()).toHaveProperty('disabled', false);
     fireEvent.keyDown(box(), { key: 'Enter' });
-    await waitFor(() => expect(dock('Goal').textContent).toContain('2/6 rounds'));
+    expect((await within(dock('Goal')).findByRole('alert')).textContent).toBe('Invalid Goal transition or value');
+    await waitFor(() => expect(save()).toHaveProperty('disabled', false));
+    fireEvent.change(box(), { target: { value: '200' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    await waitFor(() => expect(dock('Goal').textContent).toContain('2/200 rounds'));
     expect(goalControls().map(control => control.action === 'mutate' && [control.expected.revision, control.mutation])).toEqual([
-      ['3', { action: 'budget', rounds: 150 }], ['3', { action: 'budget', rounds: 1 }], ['3', { action: 'budget', rounds: 6 }],
+      ['3', { action: 'budget', rounds: 1 }], ['3', { action: 'budget', rounds: 200 }],
     ]);
     expect(methods().filter(method => CONFIGURATION_WRITES.includes(method))).toEqual([]);
   });
@@ -367,11 +363,10 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     }
     expect(goalControls()).toEqual([]);
     expect(methods()).not.toContain('goal/control');
-    // The exact maximum is representable: the browser sends it and the owner refuses it.
     fireEvent.change(box(), { target: { value: '4294967295' } });
     expect(save()).toHaveProperty('disabled', false);
     fireEvent.keyDown(box(), { key: 'Enter' });
-    expect((await within(dock('Goal')).findByRole('alert')).textContent).toBe('Invalid Goal transition or value');
+    await waitFor(() => expect(dock('Goal').textContent).toContain('2/4294967295 rounds'));
     expect(goalControls()).toEqual([{ action: 'mutate', expected: { id: 'goal-1', revision: '3' }, mutation: { action: 'budget', rounds: 4294967295 } }]);
     // Serialized as the exact integer, never a rounded value or null.
     const sent = server.requests.filter(item => item.request.method === 'goal/control').at(-1)!.request;

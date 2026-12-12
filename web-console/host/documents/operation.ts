@@ -45,7 +45,7 @@ export class OfficeDocuments {
     return work;
   }
   async deriveDocument(request: DocumentRequest, read: () => Promise<SourceBytes>, signal: AbortSignal): Promise<DocumentResult> {
-    return this.run(request.extension, read, request.source.kind === 'artifact' ? 256 * 1024 : FILE_PREVIEW_LIMITS.officeBytes, signal);
+    return this.run(request.extension, read, FILE_PREVIEW_LIMITS.officeBytes, signal);
   }
 
   /** Workspace paths are admitted by the Host; they never become retained native deliveries. */

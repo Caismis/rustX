@@ -18,6 +18,10 @@ use crate::tool_result::WorkflowToolResult;
 use rustx_types::runtime::permission::resource::ResourcePermissionSet;
 use rustx_types::runtime::workflow::WorkflowPort;
 
+/// The Workflow content contract is the native, tagged stdout representation.
+/// A schema opts in with `type: object, x-rustx-content-ref: true`.
+pub use rustx_types::tools::output::stdout::BashStdout as WorkflowContentRef;
+
 /// The canonical YAML/domain representation of one workflow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +64,13 @@ pub struct WorkflowBlock {
 pub enum WorkflowNodeDefinition {
     /// The block's real Start node. Its input is the block input contract.
     Start {},
+    /// Read an exact byte range from a declared content value or native Bash stdout.
+    #[serde(rename = "read_content")]
+    ReadContent {
+        source: WorkflowValue,
+        offset: WorkflowValue,
+        limit: u32,
+    },
     /// Jinja-style text transformation with explicit lexical inputs.
     Template {
         variables: BTreeMap<String, WorkflowValue>,
@@ -140,7 +151,7 @@ pub enum WorkflowNodeDefinition {
         output: WorkflowValue,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_parallel: bool,
-        /// Rounds run at once in parallel mode.
+        /// Requested maximum rounds, subject to the run policy and live working set.
         #[serde(default = "default_parallel_nums")]
         parallel_nums: u32,
         #[serde(
@@ -507,7 +518,6 @@ pub struct WorkflowClassifierClass {
 
 /// The reserved field through which a routed child picks its exit.
 pub const AGENT_ROUTE_FIELD: &str = "switch";
-pub const MAX_AGENT_ROUTES: usize = 32;
 pub const MAX_AGENT_ROUTE_DESCRIPTION_BYTES: usize = 1024;
 
 /// As Dify's error handling on its Agent and tool nodes, for a call that
@@ -631,9 +641,9 @@ impl WorkflowModelErrorStrategy {
     }
 }
 
-/// The Dify retry bounds.
+/// Workflow business retries share the enclosing run's deadline.
 pub const MAX_RETRIES: u32 = 10;
-pub const RETRY_INTERVAL_MS: std::ops::RangeInclusive<u32> = 100..=5000;
+pub const RETRY_INTERVAL_MS: std::ops::RangeInclusive<u32> = 100..=60_000;
 
 /// One prompt message of a Model node. The first message is the system
 /// prompt and every later one a user or assistant turn. Its content is fixed

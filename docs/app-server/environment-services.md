@@ -129,7 +129,8 @@ not merely at enqueue. Commands are not durable jobs and are never replayed.
 | `fs/getMetadata` | Native type, size, identity, revision and optional modification time, served by the Session's admitted Execution Client. |
 | `fs/createDirectory` | One directory or bounded path-wise parent creation. |
 | `fs/remove` | File/link unlink or bounded recursive removal; missing handling is explicit. |
-| `fs/copy` | Source and destination within one Session's Workspace. Individual files publish atomically, and recursive trees are bounded. |
+| `fs/move` | Rename within the Session Workspace. The destination must be absent and outside the source tree. |
+| `fs/copy` | Copy within one Session Workspace. Each file publishes atomically. |
 | `fs/watch`, `fs/unwatch`, `fs/changed` | Session-bound physical observation with connection-local, non-recursive change hints and resync/retirement facts. |
 | `conversation/changes`, `conversation/changeDiff` | Existing native captured file changes and Diff for the exact attached Conversation. |
 
@@ -146,7 +147,7 @@ Read frames carry at most 64 KiB of decoded file data per range, and one
 write's decoded payload is bounded by the same 64 KiB (the encoded length is
 gated before decoding).
 `fs/readFile`, `fs/getMetadata`, `fs/readDirectory`, `fs/writeFile`,
-`fs/createDirectory`, `fs/remove`, `fs/copy`, and `fs/watch` carry `sessionId`
+`fs/createDirectory`, `fs/remove`, `fs/move`, `fs/copy`, and `fs/watch` carry `sessionId`
 and dispatch through that Session's admitted Execution Client. A Session
 without an admitted Client fails `ExecutionUnavailable`. The write commits through a two-phase prepare/commit. The expected revision is verified
 against the retained target at prepare. The Session context and the
@@ -159,9 +160,9 @@ through a large file with the same expected revision. Existing native upload and
 chunked delivery contracts remain available for their existing source domains;
 this method does not synthesize an upload or committed delivery. Listings retain
 at most 4,096 direct names and return at most 128 entries. Oversized directories
-fail explicitly. Recursive copies/removals visit at most 4,096 entries and depth
-32; copies have a 256 MiB byte budget and stream fixed-size buffers. These limits
-bound work instead of hydrating an unbounded directory tree.
+fail explicitly. Recursive copies and removals walk the active directory chain
+iteratively, check cancellation between operations and stream file data through
+fixed-size buffers. A failed tree operation can leave earlier changes in place.
 
 `expectedRevision: null` creates an absent file; it cannot overwrite an existing
 file. Replacements require the current native revision. Revision evidence includes

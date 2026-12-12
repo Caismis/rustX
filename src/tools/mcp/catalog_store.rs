@@ -14,6 +14,11 @@ use super::{McpDiscoveryOutcome, McpError, McpServerBinding, McpTransportConfig}
 use crate::runtime::identity::McpServerId;
 use crate::tools::workspace::Workspace;
 
+mod inventory;
+mod pages;
+pub(crate) use inventory::inventory_continuation;
+pub(crate) use pages::{ToolWindow, continuation, first, retained};
+
 const CAPACITY: usize = 32;
 const BYTE_BUDGET: usize = 16 * 1024 * 1024;
 const TTL: Duration = Duration::from_mins(30);
@@ -117,15 +122,19 @@ impl CatalogKey {
     /// Opaque position namespace. Never use a peer-provided cursor here.
     pub(crate) fn cursor_domain(self, reading_scope: &[u8]) -> String {
         use std::fmt::Write as _;
+        let mut result = String::with_capacity(64);
+        for byte in self.cursor_digest(reading_scope) {
+            let _ = write!(result, "{byte:02x}");
+        }
+        result
+    }
+
+    pub(crate) fn cursor_digest(self, reading_scope: &[u8]) -> [u8; 32] {
         let mut fingerprint = Fingerprint::new();
         fingerprint.add(&self.source.0);
         fingerprint.add(&self.inputs);
         fingerprint.add(reading_scope);
-        let mut result = String::with_capacity(64);
-        for byte in fingerprint.finish() {
-            let _ = write!(result, "{byte:02x}");
-        }
-        result
+        fingerprint.finish()
     }
 }
 
@@ -194,6 +203,8 @@ impl McpCatalogSnapshot {
 #[derive(Default)]
 struct McpCatalogStore {
     entries: VecDeque<(CatalogKey, Arc<McpCatalogSnapshot>)>,
+    spills: VecDeque<(CatalogKey, Arc<pages::Spill>)>,
+    inventories: VecDeque<(CatalogKey, Arc<inventory::Spill>)>,
     encoded_bytes: usize,
     gates: BTreeMap<CatalogKey, Weak<AsyncMutex<()>>>,
     tickets: BTreeMap<CatalogKey, u64>,
@@ -220,6 +231,8 @@ impl McpCatalogStore {
     }
 
     fn remove(&mut self, key: CatalogKey) {
+        self.inventories.retain(|(stored, _)| *stored != key);
+        self.spills.retain(|(stored, _)| *stored != key);
         if let Some(index) = self.entries.iter().position(|(stored, _)| *stored == key) {
             let (_, snapshot) = self.entries.remove(index).expect("located snapshot");
             self.encoded_bytes -= snapshot.encoded_bytes;
@@ -307,8 +320,7 @@ impl CatalogPublication {
     /// started after this revocation can supply the replacement snapshot.
     pub(crate) fn capture_refresh(key: CatalogKey) -> Option<Self> {
         let mut store = store().lock().expect("MCP catalog store");
-        store.remove(key);
-        store.tickets.remove(&key);
+        store.invalidate(key);
         Self::capture_locked(key, &mut store)
     }
 
@@ -332,8 +344,7 @@ impl CatalogPublication {
     pub(crate) fn invalidate(&self) {
         let mut store = store().lock().expect("MCP catalog store");
         if !self.revoked.load(Ordering::Relaxed) {
-            store.remove(self.key);
-            store.tickets.remove(&self.key);
+            store.invalidate(self.key);
         }
     }
 
@@ -405,6 +416,8 @@ pub(crate) fn invalidate_definition(
     }
     store.tickets.retain(|key, _| key.source != source);
     store.entries.retain(|(key, _)| key.source != source);
+    store.spills.retain(|(key, _)| key.source != source);
+    store.inventories.retain(|(key, _)| key.source != source);
     store.encoded_bytes = store
         .entries
         .iter()
@@ -472,6 +485,68 @@ mod tests {
         assert!(store.get(key(2), Instant::now()).is_none());
         assert_eq!(store.encoded_bytes, BYTE_BUDGET - 1);
         assert!(store.get(key(1), Instant::now()).is_some());
+    }
+
+    #[tokio::test]
+    async fn oversized_management_snapshot_keeps_the_same_pages_until_revocation() {
+        let key = key(189);
+        let publication = CatalogPublication::capture(key).unwrap();
+        let tools = (0..5).map(|i| super::super::CanonicalMcpTool {
+            name: format!("tool{i}"),
+            description: "界".repeat(9000),
+            title: None,
+            icons: Vec::new(),
+            input_schema: serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}),
+            output_schema: Some(serde_json::json!({"type":"object"})),
+        }).collect();
+        let mut snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            capabilities: super::super::McpNegotiatedCapabilities {
+                tools: true,
+                resources: false,
+            },
+            server: McpServerDisplay::default(),
+            tools,
+        }));
+        Arc::get_mut(&mut snapshot).unwrap().encoded_bytes = BYTE_BUDGET + 1;
+        publication
+            .begin()
+            .unwrap()
+            .publish_management(snapshot.clone(), || false)
+            .await
+            .unwrap();
+        assert!(get(key).is_none());
+        let window = first(key).await.unwrap().unwrap();
+        assert_eq!(window.version, snapshot.version);
+        assert_eq!(window.tools, snapshot.discovery.tools[..2]);
+        let middle = continuation(key, window.version, 2).await.unwrap().unwrap();
+        assert_eq!(middle.tools, snapshot.discovery.tools[2..4]);
+        let end = continuation(key, window.version, 4).await.unwrap().unwrap();
+        assert_eq!(end.tools, snapshot.discovery.tools[4..]);
+        for (version, offset) in [
+            (window.version, 0),
+            (window.version, 5),
+            (window.version + 1, 1),
+        ] {
+            assert!(continuation(key, version, offset).await.unwrap().is_none());
+        }
+        let late = publication.begin().unwrap();
+        publication.invalidate();
+        late.publish_management(snapshot.clone(), || false)
+            .await
+            .unwrap();
+        assert!(
+            continuation(key, window.version, 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        publication
+            .begin()
+            .unwrap()
+            .publish_management(snapshot, || true)
+            .await
+            .unwrap();
+        assert!(first(key).await.unwrap().is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Modal } from '../../../../presentation/primitives/Modal';
 import { useTranslation } from '../../../../locale/react';
-import type { WorkflowFileDocument } from '../../../../../../protocol/app-server/v89';
+import type { WorkflowFileDocument } from '../../../../../../protocol/app-server/v90';
 import type { LibraryConfirmation, WorkflowLibraryActor } from '../../machines/library';
 import { setDisplay } from '../../document/presentation';
 import { classifyFailure, type WorkflowFailure } from '../../port';

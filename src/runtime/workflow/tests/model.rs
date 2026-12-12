@@ -156,6 +156,72 @@ async fn classifier_uses_one_auxiliary_call_and_only_the_validated_class_path() 
 }
 
 #[tokio::test]
+async fn wide_classifier_accepts_the_last_id_in_one_structured_call() {
+    for count in [32, 33] {
+        let plane = workflow_test_plane(1);
+        let classes = (1..=count)
+            .map(|i| WorkflowClassifierClass {
+                id: format!("class_{i}"),
+                label: format!("Label {i}"),
+                description: vec![text(&format!("Topic {i}"))],
+            })
+            .collect::<Vec<_>>();
+        let edges = classes
+            .iter()
+            .map(|class| branch_edge("classify", "done", WorkflowPort::case(&class.id)))
+            .collect();
+        let definition = base_definition(
+            "classify",
+            BTreeMap::from([
+                (
+                    "classify".into(),
+                    WorkflowNodeDefinition::Classifier {
+                        model: WorkflowModelPolicy::Session,
+                        input: reference("args.task"),
+                        instruction: vec![],
+                        classes,
+                    },
+                ),
+                (
+                    "done".into(),
+                    return_node(BTreeMap::from([(
+                        "label".into(),
+                        reference("classify.class_label"),
+                    )])),
+                ),
+            ]),
+            edges,
+        );
+        let program = compile_test(definition).unwrap();
+        let answer = json!({"class_id":format!("class_{count}")}).to_string();
+        let (context, executor, mut entries, _) = setup(
+            &plane,
+            &program,
+            completed(&answer, ModelFinishReason::Stop),
+            true,
+        );
+        let runtime = workflow_runtime(&plane);
+        let run = start(&runtime, context, workflow_cancellation().1);
+        let request = entry(&mut entries).await;
+        assert!(
+            request
+                .request
+                .response_schema
+                .as_ref()
+                .unwrap()
+                .is_native()
+        );
+        request.release.send(()).unwrap();
+        assert_eq!(
+            run.await.unwrap().unwrap(),
+            json!({"label":format!("Label {count}")})
+        );
+        assert!(entries.try_recv().is_err());
+        executor.drain().await;
+    }
+}
+
+#[tokio::test]
 async fn classifier_renders_numeric_input_and_topic_variables_in_one_native_call() {
     let plane = workflow_test_plane(1);
     let mut definition = base_definition(
@@ -1528,6 +1594,64 @@ async fn a_failed_call_retries_then_takes_its_fail_branch_or_default_value() {
         assert!(entries.try_recv().is_err(), "no call after the last retry");
         executor.drain().await;
     }
+}
+
+#[tokio::test]
+async fn cancellation_during_retry_wait_prevents_another_logical_call() {
+    let plane = workflow_test_plane(1);
+    let program = failing_program(json!({"type":"stop"}));
+    let (context, executor, mut entries, _) = setup(
+        &plane,
+        &program,
+        completed("", ModelFinishReason::Stop),
+        false,
+    );
+    let (waiting, release) = hook(&context, ModelFrontier::RetryWait);
+    let runtime = workflow_runtime(&plane);
+    let (signal, cancellation) = workflow_cancellation();
+    let run = start(&runtime, context, cancellation);
+    entry(&mut entries).await.release.send(()).unwrap();
+    waiting.await.unwrap();
+    signal.cancel();
+    release.send(()).unwrap();
+    assert!(run.await.unwrap().unwrap_err().is_cancelled());
+    assert!(entries.try_recv().is_err());
+    assert_no_successor(&runtime);
+    executor.drain().await;
+}
+
+#[tokio::test]
+async fn business_retry_stops_before_provider_when_owner_budget_is_exhausted() {
+    let plane = workflow_test_plane(1);
+    let source = failing_program(json!({"type":"default_value","text":"fallback"}));
+    let mut policy = WorkflowPolicy::default();
+    policy.run.model_calls = 1;
+    let program = WorkflowProgram::compile_with_policy(
+        source.id().clone(),
+        source.run_snapshot().document.definition.clone(),
+        policy,
+    )
+    .unwrap();
+    let (context, executor, mut entries, _) = setup(
+        &plane,
+        &program,
+        completed("", ModelFinishReason::Stop),
+        false,
+    );
+    let runtime = workflow_runtime(&plane);
+    let run = start(&runtime, context, workflow_cancellation().1);
+    entry(&mut entries).await.release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        result,
+        Err(WorkflowRunError::LimitExceeded(WorkflowLimit::ModelCalls))
+    );
+    assert!(entries.try_recv().is_err());
+    assert_no_successor(&runtime);
+    executor.drain().await;
 }
 
 #[tokio::test]

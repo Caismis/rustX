@@ -107,6 +107,10 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await fixture.gate('goal-round');
     await expect(goal).toContainText('Active Goal');
     await expect(goal).toContainText('Verify the composer docks');
+    await expect(goal).toContainText('1/10 rounds');
+    await goal.getByRole('button', { name: 'Edit round budget' }).click();
+    const budget = goal.getByRole('spinbutton', { name: 'Autonomous round budget' });
+    await budget.fill('1'); await budget.press('Enter');
     await expect(goal).toContainText('1/1 rounds');
     const activity = page.locator('[data-goal-activity]').filter({ hasText: 'Goal started' });
     await expect(activity).toHaveCount(1);
@@ -126,7 +130,7 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(details).toBeVisible();
     await details.click();
     await expect(activity.locator('[data-tool-details]')).toContainText('Verify the composer docks');
-    await expect(activity.locator('[data-tool-details]')).toContainText('0 / 1');
+    await expect(activity.locator('[data-tool-details]')).toContainText('0 / 10');
     await expect(activity).not.toContainText('Execution details');
     await expect(activity).not.toContainText('native.create_goal');
     await page.screenshot({ path: '/tmp/rustx-native-goal-app.png' });
@@ -204,9 +208,8 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal).toContainText('Paused Goal');
     before = await revision();
     await goal.getByRole('button', { name: 'Edit round budget' }).click();
-    const budget = goal.getByRole('spinbutton', { name: 'Autonomous round budget' });
-    await expect(budget).toBeFocused(); await budget.fill('3'); await budget.press('Enter');
-    await expect(goal).toContainText('1/3 rounds'); expect(await revision()).toBe(before + 1n);
+    await expect(budget).toBeFocused(); await budget.fill('200'); await budget.press('Enter');
+    await expect(goal).toContainText('1/200 rounds'); expect(await revision()).toBe(before + 1n);
     await goal.getByRole('button', { name: 'Edit goal objective' }).click();
     const objective = goal.getByRole('textbox', { name: 'Goal objective' });
     await objective.fill('Verify the composer docks end to end'); await objective.press('Enter');
@@ -250,7 +253,7 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal.getByRole('button', { name: 'Resume goal' })).toBeDisabled();
     await connectionAction(page, 'Reconnect');
     await expect(page.getByLabel('Access token')).toBeHidden();
-    await expect(goal).toContainText('Paused Goal'); await expect(goal).toContainText('1/3 rounds');
+    await expect(goal).toContainText('Paused Goal'); await expect(goal).toContainText('1/200 rounds');
     expect(await revision()).toBe(settled);
     // The authoritative list survives reconnection; an unmounted disclosure
     // is presentation-local and may return collapsed, just as after reload.

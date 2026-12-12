@@ -3,8 +3,10 @@ use crate::process::ProcessOperationKey;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Maximum retained paths in a summary.
-pub const MAX_CHANGE_FILES: usize = 500;
+/// Maximum paths per immutable summary page.
+pub const CHANGE_PAGE_FILES: usize = 32;
+/// Serialized summary budget, independent of the comparison budget.
+pub const CHANGE_PAGE_BYTES: usize = 96 * 1024;
 /// Maximum encoded bytes for one completed summary or comparison.
 pub const MAX_CHANGE_BYTES: usize = 896 * 1024;
 
@@ -23,8 +25,11 @@ pub enum ChangeRequest {
     },
     /// Take the final snapshot and compare it with the baseline.
     Finish { key: ProcessOperationKey },
-    /// Observe the final bounded summary.
-    Summary { key: ProcessOperationKey },
+    /// Read one page at a previously published boundary.
+    Summary {
+        key: ProcessOperationKey,
+        offset: usize,
+    },
     /// Begin one comparison for a previously returned summary index.
     Compare {
         key: ProcessOperationKey,
@@ -48,7 +53,7 @@ impl ChangeRequest {
             | Self::Baseline { key }
             | Self::Capture { key, .. }
             | Self::Finish { key }
-            | Self::Summary { key }
+            | Self::Summary { key, .. }
             | Self::Compare { key, .. }
             | Self::Comparison { key, .. }
             | Self::Release { key } => key,
@@ -93,6 +98,10 @@ pub struct ChangedFile {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangesSummary {
+    /// Absolute index of the first file. Comparisons use offset + row.
+    pub offset: usize,
+    pub previous_offset: Option<usize>,
+    pub next_offset: Option<usize>,
     pub files: Vec<ChangedFile>,
     pub total: usize,
     pub added: usize,

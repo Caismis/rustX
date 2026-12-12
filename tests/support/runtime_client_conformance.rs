@@ -2121,11 +2121,12 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
 /// internals are exposed.
 pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory) {
     let mut base = ToolRegistry::new();
-    FakeTool::new(
-        common::tool_policies("ls", "tool-ls", ToolExecutionPolicy::ForegroundOnly),
-        success_result("listed"),
-    )
-    .register(&mut base);
+    // Make one declaration exceed the page item budget independently of the
+    // native catalog. Its description still fits a single selected-value read.
+    let description = "x".repeat(rustx::observation::bounded::CHECKPOINT_ITEM_BYTES);
+    let mut ls = common::tool_policies("ls", "tool-ls", ToolExecutionPolicy::ForegroundOnly);
+    ls.description.clone_from(&description);
+    FakeTool::new(ls, success_result("listed")).register(&mut base);
 
     let fixture = ConformanceFixture::builder(&conversation(factory, "capability"))
         .tools(base)
@@ -2173,18 +2174,24 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
     .await;
     assert_eq!(revision, capabilities.revision);
     assert!(revision.get() >= 1, "an activated revision");
-    assert!(
-        page.items[0].deferred,
-        "the aggregate declaration body is an explicit original source, not an assumed inline header"
-    );
-    assert_eq!(
-        page.collections
-            .iter()
-            .find(|frontier| frontier.domain == "capabilities.tools")
-            .expect("native tools frontier")
-            .total,
-        2
-    );
+    let item = &page.items[0];
+    assert!(!item.deferred);
+    assert_eq!(item.body_complete, Some(false));
+    let header: rustx::observation::capability_source::CapabilityView =
+        rustx::observation::bounded::decode_domain_value(
+            item.value.clone().expect("inline capability header"),
+        )
+        .expect("typed capability header");
+    assert_eq!(&header, capabilities.as_ref());
+    let tools = page
+        .collections
+        .iter()
+        .find(|frontier| frontier.domain == "capabilities.tools")
+        .expect("native tools frontier");
+    assert_eq!(tools.total, 2);
+    assert_eq!(tools.loaded, header.tools.len() as u64);
+    assert!(tools.loaded < tools.total);
+    assert_eq!(tools.next_offset, Some(0));
     assert_eq!(
         page.collections
             .iter()
@@ -2193,6 +2200,38 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
             .total,
         1
     );
+    let RuntimeClientResult::CheckpointPage { page: rows } = result(
+        driver
+            .request(RuntimeClientRequest::CheckpointPageGet {
+                id: RequestId::new(16),
+                cut: page.read_cut.clone(),
+                domain: tools.domain.clone(),
+                offset: 0,
+                limit: 1,
+            })
+            .await,
+    ) else {
+        panic!("original tool declaration page");
+    };
+    assert_eq!(rows.read_cut, page.read_cut);
+    assert_eq!(rows.domain, tools.domain);
+    assert_eq!(rows.total, tools.total);
+    assert_eq!(rows.next_offset, Some(1));
+    assert_eq!(rows.items.len(), 1);
+    assert_eq!(rows.items[0].offset, 0);
+    assert!(rows.items[0].deferred);
+    assert!(rows.items[0].value.is_none());
+    let original: String = capability_field(
+        &mut *driver,
+        17,
+        &page.read_cut,
+        &tools.domain,
+        0,
+        "description",
+    )
+    .await;
+    assert_eq!(original, description);
+
     let mut names = Vec::new();
     for index in 0..2 {
         names.push(

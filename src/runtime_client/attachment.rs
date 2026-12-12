@@ -94,9 +94,13 @@ impl RuntimeAttachment {
     }
     /// Read the finite Job listing through the native owner.
     /// # Errors
-    /// A closed attachment is explicit.
-    pub fn job_list(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
-        self.access(false)?.job_list()
+    /// Closed attachments and invalid or mismatched cursors are explicit.
+    pub fn job_list(
+        &self,
+        active_only: bool,
+        cursor: Option<&str>,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        self.access(false)?.job_list(active_only, cursor)
     }
     native_control!(agent_status, false, id: &crate::runtime::identity::AgentId);
     native_control!(agent_list, false);
@@ -451,7 +455,11 @@ impl RuntimeAttachment {
             RuntimeClientRequest::ModelGet { .. } => inner.domain_page("model", 0, 32),
             RuntimeClientRequest::ModelSet { config, .. } => inner.model_set(*config),
             RuntimeClientRequest::JobStatus { job_id, .. } => inner.job_status_page(&job_id),
-            RuntimeClientRequest::JobList { .. } => inner.domain_page("jobs", 0, 32),
+            RuntimeClientRequest::JobList {
+                active_only,
+                cursor,
+                ..
+            } => inner.job_list(active_only, cursor.as_deref()),
             RuntimeClientRequest::AgentStatus { agent_id, .. } => inner.agent_status(&agent_id),
             RuntimeClientRequest::AgentList { .. } => inner.domain_page("agents", 0, 32),
             RuntimeClientRequest::ObserveEvents { .. }

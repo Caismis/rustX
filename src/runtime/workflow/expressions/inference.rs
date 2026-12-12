@@ -340,9 +340,6 @@ impl<'a> SchemaInference<'a> {
 
     /// A template is a string; its parts are text or references in scope.
     fn template(&mut self, parts: &[WorkflowValue]) -> Result<Schema<'a>, InferenceError> {
-        if parts.len() > super::super::MAX_MODEL_MESSAGE_PARTS {
-            return Err(invalid("template exceeds its part bound").into());
-        }
         for (index, part) in parts.iter().enumerate() {
             match part {
                 WorkflowValue::Literal {
@@ -385,7 +382,11 @@ impl<'a> SchemaInference<'a> {
             budget: &mut self.budget,
             exhausted: false,
         };
-        if serde_json::to_writer(&mut writer, expression).is_err() {
+        // A literal's tag and authoring syntax belong to the source budget.
+        // Measure the JSON that actually enters the execution scope.
+        if let WorkflowValue::Literal { value } = expression
+            && serde_json::to_writer(&mut writer, value).is_err()
+        {
             return Err(if writer.exhausted {
                 InferenceError::Budget
             } else {

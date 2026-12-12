@@ -4,10 +4,7 @@ use super::{
     ToolDefinition, ToolExecutionContext, ToolExecutionHandle, ToolExecutionResult,
     ToolExecutionStatus, ToolExecutor, ToolInvocation, ToolOrigin, ToolRegistry,
 };
-use crate::runtime::{
-    cancellation::ExecutionCancellation,
-    identity::{AttemptId, ConversationId},
-};
+use crate::runtime::{cancellation::ExecutionCancellation, identity::AttemptId};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,7 +27,7 @@ pub struct HostToolDefinition {
 pub trait HostToolDispatcher: Send + Sync {
     fn call<'a>(
         &'a self,
-        conversation: &'a ConversationId,
+        artifacts: &'a super::ArtifactStore,
         attempt: &'a AttemptId,
         definition: &'a HostToolDefinition,
         invocation: ToolInvocation,
@@ -97,9 +94,6 @@ pub(crate) fn validate_definitions(definitions: &[HostToolDefinition]) -> Result
     if definitions.is_empty() {
         return Ok(());
     }
-    if definitions.len() > 64 {
-        return Err("at most 64 Host Tools may be declared".into());
-    }
     let mut identities = std::collections::BTreeSet::new();
     let builtins = super::native::definitions(
         super::native::NativeToolPolicies::default(),
@@ -117,13 +111,6 @@ pub(crate) fn validate_definitions(definitions: &[HostToolDefinition]) -> Result
         if !identities.insert(definition.identity()) {
             return Err("duplicate Host Tool identity".into());
         }
-    }
-    if serde_json::to_vec(definitions)
-        .map_err(|e| e.to_string())?
-        .len()
-        > 256 * 1024
-    {
-        return Err("Host Tool declarations exceed aggregate limit".into());
     }
     Ok(())
 }
@@ -211,7 +198,7 @@ impl ToolExecutor for Executor {
                 };
                 dispatcher
                     .call(
-                        context.conversation_id,
+                        context.artifacts,
                         attempt,
                         &self.definition,
                         invocation,
@@ -296,6 +283,26 @@ mod tests {
             permissions: None,
         }
     }
+    #[test]
+    fn catalog_validates_each_declaration_across_count_and_byte_boundaries() {
+        let mut tools: Vec<_> = (0..65)
+            .map(|i| {
+                let mut tool = named_definition(Some("business"), &format!("lookup_{i}"));
+                tool.description = "x".repeat(4096);
+                tool
+            })
+            .collect();
+        assert!(serde_json::to_vec(&tools[..64]).unwrap().len() > 256 * 1024);
+        validate_definitions(&tools[..64]).unwrap();
+        validate_definitions(&tools).unwrap();
+        tools[64].name = tools[0].name.clone();
+        assert!(
+            validate_definitions(&tools)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+    }
+
     #[test]
     fn declarations_validate_full_identity_schema_and_reserved_collisions() {
         let business = named_definition(Some("business"), "lookup");

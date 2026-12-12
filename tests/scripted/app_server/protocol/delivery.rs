@@ -26,6 +26,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
             &connection,
             801,
             Method::ArtifactRead {
+                continuation: None,
                 target: target.clone(),
                 artifact_id: artifact_id.clone(),
             },
@@ -34,6 +35,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         assert_eq!(
             read,
             MethodResult::ArtifactBytes {
+                page: None,
                 data: "Y2Fub25pY2FsIGJ5dGVz".into()
             }
         );
@@ -42,6 +44,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         rejected(
             &connection,
             Method::ArtifactRead {
+                continuation: None,
                 target: other.clone(),
                 artifact_id: artifact_id.clone(),
             },
@@ -50,6 +53,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         rejected(
             &connection,
             Method::ArtifactRead {
+                continuation: None,
                 target: target.clone(),
                 artifact_id: crate::runtime::identity::ArtifactId::new("../conversation.sqlite"),
             },
@@ -101,6 +105,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         rejected(
             &connection,
             Method::ArtifactRead {
+                continuation: None,
                 target,
                 artifact_id: artifact_id.clone(),
             },
@@ -112,6 +117,7 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
                 &connection,
                 803,
                 Method::ArtifactRead {
+                    continuation: None,
                     target: reopened,
                     artifact_id: artifact_id.clone()
                 }
@@ -130,6 +136,147 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
                 .unwrap()
         };
         assert_ne!(artifact_id, next);
+        product_host.close().await;
+        connection.close();
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn artifact_pages_and_single_use_download_deliver_the_same_large_original() {
+    use crate::app_server::protocol::ArtifactContinuation;
+    use crate::tools::session_files::preview::{ByteRange, FILE_BYTES, ReadOptions};
+    use base64::Engine as _;
+    use std::io::Write as _;
+    bounded(async {
+        let f = Fixture::new().await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &f, 0).await;
+        let expected: Vec<u8> = (0..251u8).cycle().take(1_048_579).collect();
+        let artifact_id = {
+            let managed = f.load(0).await.unwrap().unwrap();
+            let runtime = managed.inspect_runtime().unwrap();
+            let store = runtime.tool_runtime().artifacts();
+            let id = store.create_artifact().unwrap();
+            let mut writer = store.open_writer(&id).unwrap();
+            writer.write_all(&expected).unwrap();
+            writer.finish().unwrap();
+            id
+        };
+        let read = |continuation| Method::ArtifactRead {
+            target: target.clone(),
+            artifact_id: artifact_id.clone(),
+            continuation,
+        };
+        let mut version = None::<String>;
+        let mut actual = Vec::new();
+        let mut request_id = 900;
+        while actual.len() < expected.len() {
+            let next = version.clone().map(|version| ArtifactContinuation {
+                version,
+                offset: actual.len().to_string(),
+                download_name: None,
+            });
+            let result = call(&connection, request_id, read(next)).await;
+            request_id += 1;
+            let MethodResult::ArtifactBytes {
+                data,
+                page: Some(page),
+            } = result
+            else {
+                panic!("expected artifact page");
+            };
+            assert_eq!(page.offset, actual.len().to_string());
+            assert_eq!(page.bytes, expected.len().to_string());
+            assert_eq!(
+                &page.version,
+                version.get_or_insert_with(|| page.version.clone())
+            );
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap();
+            assert_eq!(bytes.len(), (expected.len() - actual.len()).min(65536));
+            actual.extend(bytes);
+        }
+        assert_eq!(actual, expected);
+        let version = version.unwrap();
+        for (version, offset) in [
+            ("stale".to_owned(), "65536"),
+            (version.clone(), "00"),
+            (version.clone(), "1048580"),
+        ] {
+            rejected(
+                &connection,
+                read(Some(ArtifactContinuation {
+                    version,
+                    offset: offset.into(),
+                    download_name: None,
+                })),
+            )
+            .await;
+        }
+        let result = call(
+            &connection,
+            request_id,
+            read(Some(ArtifactContinuation {
+                version,
+                offset: "0".into(),
+                download_name: Some("original.bin".into()),
+            })),
+        )
+        .await;
+        let MethodResult::ArtifactDownload { download } = result else {
+            panic!("expected download");
+        };
+        let url = format!(
+            "http://127.0.0.1:{}{}",
+            download.loopback_port.unwrap(),
+            download.path
+        );
+        let response = reqwest::get(&url)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            expected.as_slice()
+        );
+        assert!(
+            !reqwest::get(&url)
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        );
+        // A Product Host range may cross several native verification chunks.
+        let product_host = TrustedFileHost::new(&f).await;
+        let request = crate::app_server::product_host::FileRead {
+            read: ReadOptions::Bytes {
+                max_bytes: FILE_BYTES,
+                range: Some(ByteRange {
+                    offset: 65_535,
+                    length: 300_000,
+                }),
+            },
+            target,
+            source: crate::app_server::product_host::ReadSource::Artifact {
+                agent_id: None,
+                artifact_id,
+            },
+            roots: vec![],
+        };
+        assert_eq!(
+            product_host.success(request).await,
+            MethodResult::ArtifactBytes {
+                data: base64::engine::general_purpose::STANDARD.encode(&expected[65_535..365_535]),
+                page: None,
+            }
+        );
         product_host.close().await;
         connection.close();
         f.close().await;
@@ -471,6 +618,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
             rejected(
                 &browser,
                 Method::ArtifactRead {
+                continuation: None,
                     target: target.clone(),
                     artifact_id: crate::runtime::ArtifactId::new(file.path.clone())
                 }
@@ -904,8 +1052,6 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 reason: FileFailure::Unavailable
             }
         );
-        // Mutable source: reopening observes current bytes; oversize remains
-        // declarable and locatable but fails a byte read explicitly.
         std::fs::write(
             &path,
             vec![b'x'; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1],
@@ -917,6 +1063,45 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 reason: FileFailure::TooLarge
             }
         );
+        let range = |offset, length| Method::DeliveryRange {
+            target: own.clone(),
+            agent_id: None,
+            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                message_id: tool.id.clone(),
+            },
+            delivery_index: 0,
+            offset,
+            length,
+        };
+        for invalid in [range(0, 0), range(0, 65_537), range(u64::MAX, 1)] {
+            assert_eq!(rejected(&trusted, invalid).await, ErrorData::InvalidParams);
+        }
+        let mut version = None;
+        let mut received = 0;
+        for page in 0..9 {
+            let MethodResult::SessionFileRange {
+                bytes,
+                offset,
+                data,
+                eof,
+                version: current,
+                ..
+            } = call(&trusted, 44_000 + page, range(received, 65_536)).await
+            else {
+                panic!("delivery range")
+            };
+            assert_eq!(bytes, 524_289);
+            assert_eq!(offset, received);
+            assert_eq!(version.get_or_insert_with(|| current.clone()), &current);
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap();
+            assert_eq!(decoded.len(), if page == 8 { 1 } else { 65_536 });
+            assert!(decoded.iter().all(|byte| *byte == b'x'));
+            received += decoded.len() as u64;
+            assert_eq!(eof, received == bytes);
+        }
+        assert_eq!(received, 524_289);
         assert!(matches!(
             call(
                 &trusted,

@@ -92,12 +92,10 @@ pub struct WorkflowBlockInstance {
 }
 
 impl WorkflowBlockInstance {
-    /// True when block nesting matches the compiler/executor contract: root plus up to
-    /// `MAX_BLOCK_DEPTH` two-segment nested bodies (`invocations.len() == blocks.len() / 2 + 1`).
+    /// Structural identity only. The frozen compiler policy bounds each run's depth.
     #[must_use]
     pub fn has_valid_nesting(&self) -> bool {
         self.definition.blocks.len().is_multiple_of(2)
-            && self.definition.blocks.len() <= 2 * MAX_BLOCK_DEPTH
             && self.invocations.len() == self.definition.blocks.len() / 2 + 1
     }
 }
@@ -221,35 +219,74 @@ pub fn test_body(block: &Value) -> Value {
 
 /// The maximum serialized executable definition, excluding file presentation.
 pub const MAX_WORKFLOW_BYTES: usize = 16 * 1024 * 1024;
-/// The maximum number of nodes in one workflow program.
+/// Deployment defaults. Workflow source and Tool arguments cannot set policy.
 pub const MAX_WORKFLOW_NODES: usize = 256;
-/// Admitted node and iteration steps across the entire run.
-pub const MAX_WORKFLOW_STEPS: usize = 4096;
-/// Native `AgentRuns` across the entire run, never replenished by a block.
-pub const MAX_WORKFLOW_AGENTS: usize = 256;
-/// Logical Auxiliary Model Calls across the entire run, separate from Agents.
-pub const MAX_WORKFLOW_MODEL_CALLS: usize = 256;
-/// Prompt messages accepted by a Model node, the system message included.
-pub const MAX_MODEL_MESSAGES: usize = 32;
-/// Fixed text bytes accepted in one Model prompt message.
-pub const MAX_MODEL_MESSAGE_BYTES: usize = 32 * 1024;
-/// Text and reference parts accepted in one Model prompt message.
-pub const MAX_MODEL_MESSAGE_PARTS: usize = 64;
-/// Dify's `LOOP_NODE_MAX_COUNT`: the most rounds one Loop may run.
-pub const LOOP_NODE_MAX_COUNT: u32 = 100;
-/// Dify's `MAX_PARALLEL_LIMIT`: the most Iteration rounds run at once.
-pub const MAX_PARALLEL_LIMIT: u32 = 10;
-/// The maximum number of discovered workflow definitions in one generation.
-pub const MAX_WORKFLOW_DEFINITIONS: usize = 64;
+/// Default nesting budget, with the root at depth zero.
+pub const MAX_BLOCK_DEPTH: usize = 8;
+
+/// Trusted compiler capacity, independent of dynamic execution cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowCompilePolicy {
+    pub nodes: usize,
+    pub block_depth: usize,
+    /// Maximum nodes in an activation proof operation.
+    pub activation_nodes: usize,
+}
+
+impl Default for WorkflowCompilePolicy {
+    fn default() -> Self {
+        Self {
+            nodes: MAX_WORKFLOW_NODES,
+            block_depth: MAX_BLOCK_DEPTH,
+            activation_nodes: 65_536,
+        }
+    }
+}
+
+/// Cumulative admissions for one run. Parallelism is shared across ready
+/// graph nodes and nested Iteration rounds.
+/// A zero call budget forbids that class of effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRunPolicy {
+    pub steps: u32,
+    pub agent_runs: u32,
+    pub model_calls: u32,
+    pub rendered_prompt_bytes: u32,
+    pub parallel: u32,
+}
+
+impl Default for WorkflowRunPolicy {
+    fn default() -> Self {
+        Self {
+            steps: 4096,
+            agent_runs: 256,
+            model_calls: 256,
+            rendered_prompt_bytes: 1024 * 1024,
+            parallel: 10,
+        }
+    }
+}
+
+/// Frozen by the native owner when compiling a resource generation. Workflow
+/// documents and invocation arguments never grant or override this policy.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowPolicy {
+    pub compile: WorkflowCompilePolicy,
+    pub run: WorkflowRunPolicy,
+}
+
 /// The maximum number of path components in one explicit reference.
 pub const MAX_REFERENCE_COMPONENTS: usize = 32;
-/// Aggregate nested block depth, with root at zero.
-pub const MAX_BLOCK_DEPTH: usize = 8;
 /// Maximum expression/schema/value nesting.
 pub const MAX_VALUE_DEPTH: usize = 32;
-/// Maximum serialized construction or value at a commit boundary.
-pub const MAX_VALUE_BYTES: usize = 64 * 1024;
-/// Aggregate retained inputs, locals and exported branch results in one run.
+/// Inline value budget in UTF-8 bytes of compact JSON, including escapes and punctuation.
+pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
+/// Live inputs, locals, exports and overlapping constructions across one run.
 pub const MAX_LOCAL_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on each native run identity component; static keys have separate bounds.
 pub const MAX_RUN_ID_COMPONENT_BYTES: usize = 256;
@@ -381,6 +418,7 @@ pub mod read_model {
     #[serde(rename_all = "snake_case")]
     #[derive(JsonSchema)]
     pub enum WorkflowNodeKind {
+        ReadContent,
         Template,
         List,
         Aggregate,

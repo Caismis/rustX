@@ -900,9 +900,8 @@ pub enum ManagedOutputContinuation {
         /// bounded whenever the continuation is rendered.
         diagnostic: String,
     },
-    /// No managed-output file exists for the result — output storage
-    /// failed before or without allocation — so the bounded result content
-    /// is the only record.
+    /// No managed-output file exists. Separate Session artifacts may still
+    /// contain the complete result.
     Unavailable {
         /// The output-storage failure diagnostic. Advisory only: it is
         /// bounded whenever the continuation is rendered.
@@ -911,6 +910,8 @@ pub enum ManagedOutputContinuation {
 }
 
 impl ManagedOutputContinuation {
+    const UNAVAILABLE_GUIDANCE: &'static str = "Managed output capture did not complete and no complete output file is available through the Execution Client.";
+
     /// The fixed guidance sentence of a complete-output continuation.
     const COMPLETE_GUIDANCE: &'static str =
         "Use Read or Grep with this absolute path to inspect the complete output.";
@@ -950,8 +951,8 @@ impl ManagedOutputContinuation {
                 bound_diagnostic(diagnostic)
             ),
             Self::Unavailable { diagnostic } => format!(
-                "The output capture did not complete; the bounded result content is the only \
-                 record and no complete output file is available.\nDiagnostic: {}",
+                "{}\nDiagnostic: {}",
+                Self::UNAVAILABLE_GUIDANCE,
                 bound_diagnostic(diagnostic)
             ),
         }
@@ -1018,7 +1019,7 @@ impl ManagedOutputContinuation {
                 format!("{structural_with_locator}{diagnostic_prefix}{bounded}")
             }
             Self::Unavailable { diagnostic } => {
-                let prefix = "The output capture did not complete; the bounded result content is the only record and no complete output file is available.";
+                let prefix = Self::UNAVAILABLE_GUIDANCE;
                 if bound < prefix.len() {
                     return crate::tools::limits::bound_utf8_text(prefix.to_owned(), bound);
                 }
@@ -1037,11 +1038,19 @@ impl ManagedOutputContinuation {
 
     fn minimum_render_len(&self) -> usize {
         match self {
-            Self::Complete { locator } =>
-                "Complete output: ".len() + locator.to_string_lossy().len() + 1 + Self::COMPLETE_GUIDANCE.len(),
-            Self::Partial { locator, .. } =>
-                "Partial output only: ".len() + locator.to_string_lossy().len() + 1 + Self::PARTIAL_GUIDANCE.len(),
-            Self::Unavailable { .. } => "The output capture did not complete; the bounded result content is the only record and no complete output file is available.".len(),
+            Self::Complete { locator } => {
+                "Complete output: ".len()
+                    + locator.to_string_lossy().len()
+                    + 1
+                    + Self::COMPLETE_GUIDANCE.len()
+            }
+            Self::Partial { locator, .. } => {
+                "Partial output only: ".len()
+                    + locator.to_string_lossy().len()
+                    + 1
+                    + Self::PARTIAL_GUIDANCE.len()
+            }
+            Self::Unavailable { .. } => Self::UNAVAILABLE_GUIDANCE.len(),
         }
     }
 }

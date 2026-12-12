@@ -41,10 +41,6 @@ pub const DEFAULT_GREP_MATCHES: u64 = 100;
 /// omits `limit`.
 pub const DEFAULT_GLOB_RESULTS: u64 = 1_000;
 
-/// The maximum number of context lines Grep returns on each side of a
-/// matching line — the shared wire bound.
-pub const MAX_GREP_CONTEXT_LINES: u32 = rustx_execution_protocol::MAX_SEARCH_CONTEXT_LINES;
-
 /// The maximum length of one progress message text.
 pub const MAX_PROGRESS_MESSAGE_BYTES: usize = 512;
 

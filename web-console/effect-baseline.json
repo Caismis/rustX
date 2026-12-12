@@ -288,12 +288,6 @@
         "hash": "7ae9e61e9c95"
       }
     ],
-    "src/app/agent/TurnChanges.tsx": [
-      {
-        "owner": "TurnChanges",
-        "hash": "bba07e0306cf"
-      }
-    ],
     "src/app/agent/TurnDeliveries.tsx": [
       {
         "owner": "NativeTurnDeliveries",
@@ -442,12 +436,6 @@
         "hash": "ff51936b8df1"
       }
     ],
-    "src/app/components/ChangesReview.tsx": [
-      {
-        "owner": "ChangeComparison",
-        "hash": "9470594c1f50"
-      }
-    ],
     "src/app/components/Workbench.tsx": [
       {
         "owner": "Workbench",
@@ -494,14 +482,6 @@
       {
         "owner": "WorkspaceFiles",
         "hash": "7a433a787c3d"
-      },
-      {
-        "owner": "WorkspaceFiles",
-        "hash": "3a72d031a47e"
-      },
-      {
-        "owner": "Directory",
-        "hash": "f3a3d90778ce"
       },
       {
         "owner": "WorkspaceFile",
@@ -724,10 +704,6 @@
       {
         "owner": "ResourcePage",
         "hash": "1fa269585ce9"
-      },
-      {
-        "owner": "ResourcePage",
-        "hash": "6d44f9a8b394"
       },
       {
         "owner": "ResourcePage",

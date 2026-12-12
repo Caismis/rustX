@@ -1,8 +1,5 @@
 //! Typed Python/JavaScript main functions over the admitted workspace Bash tool.
-use super::{
-    BTreeMap, SchemaMap, Value, WorkflowCompileError, WorkflowRunError, WorkflowValue,
-    WorkflowVarType,
-};
+use super::{BTreeMap, SchemaMap, Value, WorkflowCompileError, WorkflowValue, WorkflowVarType};
 
 pub use rustx_workflow::code_language::WorkflowCodeLanguage;
 
@@ -66,33 +63,15 @@ pub(super) fn validate(
     Ok(())
 }
 
-pub(super) fn arguments(
-    language: WorkflowCodeLanguage,
-    variables: &BTreeMap<String, WorkflowValue>,
-    code: &str,
-    mut evaluate: impl FnMut(&WorkflowValue) -> Result<Value, WorkflowRunError>,
-) -> Result<Value, WorkflowRunError> {
-    let inputs = variables
-        .iter()
-        .map(|(name, value)| evaluate(value).map(|value| (name.clone(), value)))
-        .collect::<Result<serde_json::Map<_, _>, _>>()?;
-    // A compact JSON line in a quoted heredoc keeps source and inputs as data
-    // until their language interpreter receives them; no argv-size limitation
-    // or shell interpolation is introduced. The line always starts with `{`,
-    // so it cannot terminate this fixed, standalone heredoc delimiter.
-    let payload = serde_json::json!({"code":code,"inputs":inputs}).to_string();
+/// The approved command is the fixed runner. The complete stdin object is
+/// part of the same review and audit subject, never part of the shell text.
+pub(super) fn arguments(language: WorkflowCodeLanguage, inputs: Value, code: &str) -> Value {
     let (interpreter, runner) = match language {
         WorkflowCodeLanguage::Python3 => ("python3 -X utf8 -c", PYTHON_RUNNER),
         WorkflowCodeLanguage::JavaScript => ("node --input-type=commonjs -e", JAVASCRIPT_RUNNER),
     };
-    let command = format!(
-        "{interpreter} '{}' <<'RUSTX_CODE_PAYLOAD'\n{payload}\nRUSTX_CODE_PAYLOAD\n",
-        runner.replace('\'', "'\\''")
-    );
-    if command.len() > super::MAX_VALUE_BYTES {
-        return Err(WorkflowRunError::InvalidValue(
-            "Code command exceeds Workflow value bound".into(),
-        ));
-    }
-    Ok(serde_json::json!({"command":command}))
+    let command = format!("{interpreter} '{}'", runner.replace('\'', "'\\''"));
+    let mut review = serde_json::json!({"command": command, "stdin": {"code": code}});
+    review["stdin"]["inputs"] = inputs;
+    review
 }

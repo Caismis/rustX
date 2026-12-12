@@ -83,8 +83,8 @@ projected call/result.
 
 ## Resource bounds
 
-Default CompactionResources pages are at most64 items/4MiB, individual source
-records at most1MiB, and cumulative reads at most8192 items/16MiB. SQLite checks
+The selected history keeps up to 16 MiB of message bodies resident. Further
+bodies spill to a temporary file shared by the live history snapshots. SQLite checks
 raw sizes before allocating or decoding oversized records. Checkpoint content,
 Derived bodies and inline provenance have independent finite compiler budgets.
 Serialization accounting writes to bounded sinks rather than allocating another
@@ -213,10 +213,11 @@ without starting a primary request or invoking dynamic contributors.
 Session-owned upload resolution runs once for newly needed references. Capture
 validates the returned identity set and absolute paths, rejects duplicate/unresolved
 results, and budgets paths and expanded text before rendering. ArtifactStore owns
-bounded, conversation-scoped PNG reads and validation. Only the union of images
-selected by the historical-only and complete-primary accounting views is captured:
-at most 32 unique images, each at most 256 KiB. The two views are necessary because
-fixed staged Context can occupy primary image slots absent from keep-recent pricing.
+bounded, conversation-scoped source reads and validation. Each accounting view
+captures the newest suffix that fits its frozen image budget and, when needed,
+one more measured candidate to reproduce the omission reason. Both views share
+PNG owners. Fixed staged Context can consume primary budget absent from
+keep-recent pricing.
 Pure candidate materialization performs no artifact/catalog I/O.
 
 Both prices and actual request staging call the same materializer: apply the existing
@@ -234,9 +235,10 @@ The monotonicity proof covers each transform independently:
   Upload rendering preserves the order of image occurrences.
 - Text-only image omission is message-local and uses the same bounded reference text
   as request staging.
-- For newest-16 retention, an omitted occurrence has at least sixteen newer image
-  occurrences. A historical prefix deletion that retains that occurrence also
-  retains all its newer occurrences. It therefore cannot promote the omitted image.
+- Selection stops at the first occurrence that would exceed the frozen count,
+  base64 byte, pixel or token budget. A prefix deletion retaining an omitted
+  image also retains that boundary and all newer charges, so the image stays
+  omitted for the same reason.
   A retained occurrence remains retained. Fixed Context and carryover preserve the
   surviving order, and a protected before-message anchor cannot be retired.
 - Validated PNG dimensions give immutable nonnegative per-occurrence charges.
@@ -672,10 +674,10 @@ provenance and operation receipts. Existing payload and cumulative limits remain
 
 ### Auxiliary Summary retry allowance
 
-A finite source plan must be admitted before any Summary start, with at most 256
-planned starts. Twelve exceptional recovery actions are shared across technical
+A finite source plan must be admitted before any Summary start. Its source coverage bounds
+planned starts. Seven exceptional recovery actions are shared across technical
 retries, semantic replanning, fallback, carryover degradation and reductions;
-at most three input reductions are allowed. For blocking and manual work, the absolute deadline starts at the
+at most two input reductions are allowed. For blocking and manual work, the absolute deadline starts at the
 original operation creation and is `min(2 hours, 5 minutes + 30 seconds *
 (planned starts - 1))`. Re-entry cannot expand the plan or renew its budget.
 Blocking compactions in one logical Agent step share the authority; manual

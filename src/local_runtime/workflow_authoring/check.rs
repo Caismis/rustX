@@ -195,6 +195,7 @@ impl UserConfigManager {
             Err(reason) => return unavailable(workspace, &reason),
         };
         let id = program.id().clone();
+        let diagnostic_limit = program.policy().compile.nodes;
         let mut model_diagnostics = Vec::new();
         let mut model_nodes = Vec::new();
         for node in program.model_policy_nodes() {
@@ -257,7 +258,7 @@ impl UserConfigManager {
             );
         }
         if !model_diagnostics.is_empty() {
-            model_diagnostics.truncate(crate::runtime::workflow::MAX_WORKFLOW_NODES);
+            model_diagnostics.truncate(diagnostic_limit);
             return WorkflowDependencies::Blocked {
                 context: workspace,
                 diagnostics: model_diagnostics,

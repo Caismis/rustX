@@ -36,7 +36,8 @@ pub use mounts::NestedMounts;
 pub use mutation::{CommitUnknown, Expectation, PublishedWrite, StagedWrite, WriteTarget};
 pub use text::{PageEnd, PageLimits, TextPage, validate_utf8};
 
-use std::ffi::OsStr;
+use std::collections::BinaryHeap;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::OwnedFd;
@@ -178,6 +179,64 @@ impl PackageDirectory {
         Ok(directory)
     }
 
+    /// Visit raw names in filesystem order without buffering the directory.
+    /// Callers that mutate the directory must finish the scan before doing so.
+    ///
+    /// # Errors
+    /// Propagates traversal, callback and retained chain verification errors.
+    pub fn visit_names(&self, mut visit: impl FnMut(&OsStr) -> io::Result<()>) -> io::Result<()> {
+        self.verify()?;
+        for entry in rustix::fs::Dir::read_from(self.fd.as_ref())? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                visit(OsStr::from_bytes(name))?;
+            }
+        }
+        self.verify()
+    }
+
+    /// Select the next sorted UTF-8 names using only one page of storage.
+    /// The exclusive key remains usable after deleting entries on that page.
+    ///
+    /// # Errors
+    /// Fails for a zero limit or when [`Self::visit_names`] fails.
+    pub fn names_after(&self, after: Option<&str>, limit: usize) -> io::Result<Vec<String>> {
+        self.names_after_matching(after, limit, |name| Ok(name.to_str().is_some()))
+    }
+
+    /// Filter before selecting a page, so unrelated names never consume page slots.
+    ///
+    /// # Errors
+    /// Propagates traversal and filter failures and rejects non-UTF-8 candidates.
+    pub fn names_after_matching(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+        mut include: impl FnMut(&OsStr) -> io::Result<bool>,
+    ) -> io::Result<Vec<String>> {
+        if limit == 0 {
+            return Err(invalid("empty directory page"));
+        }
+        let mut names = std::collections::BTreeSet::<String>::new();
+        self.visit_names(|name| {
+            if !include(name)? {
+                return Ok(());
+            }
+            let name = name.to_str().ok_or_else(|| invalid("non-UTF-8 filename"))?;
+            if after.is_none_or(|key| name > key)
+                && (names.len() < limit || names.last().is_some_and(|last| name < last.as_str()))
+            {
+                names.insert(name.to_owned());
+                if names.len() > limit {
+                    names.pop_last();
+                }
+            }
+            Ok(())
+        })?;
+        Ok(names.into_iter().collect())
+    }
+
     /// Lists entry names, failing closed at `limit` entries.
     ///
     /// # Errors
@@ -185,23 +244,17 @@ impl PackageDirectory {
     /// Returns an [`io::Error`] when the chain was replaced, the directory
     /// exceeds `limit` entries, or reading it fails.
     pub fn names(&self, limit: usize) -> io::Result<Vec<PathBuf>> {
-        self.verify()?;
         let mut names = Vec::new();
-        for entry in rustix::fs::Dir::read_from(self.fd.as_ref())? {
-            let entry = entry?;
-            let name = entry.file_name().to_bytes();
-            if name == b"." || name == b".." {
-                continue;
-            }
+        self.visit_names(|name| {
             if names.len() == limit {
                 return Err(io::Error::new(
                     io::ErrorKind::FileTooLarge,
                     format!("package directory exceeds {limit} entries"),
                 ));
             }
-            names.push(PathBuf::from(OsStr::from_bytes(name)));
-        }
-        self.verify()?;
+            names.push(PathBuf::from(name));
+            Ok(())
+        })?;
         names.sort();
         Ok(names)
     }
@@ -354,14 +407,77 @@ impl PackageDirectory {
         Ok(metadata)
     }
 
+    // Locate an ordinal in raw Unix name order without retaining the entire
+    // prefix of the listing. Each pass discards whole byte buckets before
+    // the desired rank. NUL sorts an exact name before its extensions and
+    // cannot occur in a filename. Pass count depends on name length, never
+    // on the number of preceding pages.
+    fn page_names(
+        &self,
+        mut skip: usize,
+        limit: usize,
+        page_cap: usize,
+        before: &FileMetadata,
+    ) -> io::Result<(Vec<OsString>, bool)> {
+        let mut prefix = Vec::new();
+        while skip > page_cap {
+            let mut counts = [0_usize; 256];
+            self.visit_names(|name| {
+                if let Some(rest) = name.as_bytes().strip_prefix(prefix.as_slice()) {
+                    let byte = rest.first().copied().unwrap_or(0);
+                    let count = &mut counts[usize::from(byte)];
+                    *count = count.checked_add(1).ok_or(io::ErrorKind::FileTooLarge)?;
+                }
+                Ok(())
+            })?;
+            if self.entry_metadata(Path::new(""))? != *before {
+                return Err(conflict());
+            }
+            let Some(byte) = (0..=u8::MAX).find(|&byte| {
+                let count = counts[usize::from(byte)];
+                if skip < count {
+                    return true;
+                }
+                skip -= count;
+                false
+            }) else {
+                return Ok((Vec::new(), false));
+            };
+            prefix.push(byte);
+        }
+
+        // Keep up to two pages. Include names beyond the selected bucket
+        // so a page crossing a prefix boundary still fills completely.
+        let keep = skip
+            .checked_add(limit)
+            .ok_or_else(|| invalid("invalid directory page"))?;
+        let mut names = BinaryHeap::<OsString>::new();
+        let mut more = false;
+        self.visit_names(|name| {
+            if name.as_bytes() >= prefix.as_slice() {
+                if names.len() == keep {
+                    more = true;
+                    if names.peek().is_some_and(|last| name >= last.as_os_str()) {
+                        return Ok(());
+                    }
+                    names.pop();
+                }
+                names.push(name.to_owned());
+            }
+            Ok(())
+        })?;
+        let mut names = names.into_sorted_vec();
+        names.drain(..skip.min(names.len()));
+        Ok((names, more))
+    }
+
     /// One bounded, revision-checked page of the directory `relative`
     /// names — an empty path lists this directory itself.
     ///
-    /// `limit` must be within `1..=page_cap` and `offset` must not exceed
-    /// `name_cap`; the directory is enumerated fail-closed at `name_cap`
-    /// entries. A supplied `expected` revision must match the directory's
-    /// current revision. Entry metadata is stat'ed without following —
-    /// a symlinked member reports `is_symlink`. The directory is stat'ed
+    /// `limit` must be within `1..=page_cap`. The offset counts raw sorted
+    /// names, including hidden entries. A supplied `expected` revision must
+    /// match the directory's current revision. Entry metadata is stat'ed
+    /// without following symlinks. A symlink reports `is_symlink`. The directory is stat'ed
     /// before and after the listing; a change in between is
     /// [`io::ErrorKind::AlreadyExists`], never published.
     ///
@@ -378,18 +494,10 @@ impl PackageDirectory {
         offset: usize,
         limit: usize,
         expected: Option<&str>,
-        name_cap: usize,
         page_cap: usize,
     ) -> io::Result<DirectoryPage> {
-        self.scan_directory(
-            relative,
-            offset..offset.saturating_add(limit),
-            expected,
-            name_cap,
-            page_cap,
-            false,
-        )
-        .map(|(page, _)| page)
+        self.scan_directory(relative, offset, limit, expected, page_cap, false)
+            .map(|(page, _)| page)
     }
 
     /// Lists one page for Skill discovery. Hidden names consume the scan budget
@@ -403,31 +511,21 @@ impl PackageDirectory {
         offset: usize,
         limit: usize,
         expected: Option<&str>,
-        name_cap: usize,
         page_cap: usize,
     ) -> io::Result<(DirectoryPage, usize)> {
-        self.scan_directory(
-            relative,
-            offset..offset.saturating_add(limit),
-            expected,
-            name_cap,
-            page_cap,
-            true,
-        )
+        self.scan_directory(relative, offset, limit, expected, page_cap, true)
     }
 
     fn scan_directory(
         &self,
         relative: &Path,
-        range: std::ops::Range<usize>,
+        offset: usize,
+        limit: usize,
         expected: Option<&str>,
-        name_cap: usize,
         page_cap: usize,
         skip_hidden: bool,
     ) -> io::Result<(DirectoryPage, usize)> {
-        let offset = range.start;
-        let limit = range.len();
-        if !(1..=page_cap).contains(&limit) || offset > name_cap {
+        if !(1..=page_cap).contains(&limit) {
             return Err(invalid("invalid directory page"));
         }
         // `before` describes the directory this page is read from — the
@@ -438,24 +536,19 @@ impl PackageDirectory {
         if expected.is_some_and(|expected| expected != before.revision) {
             return Err(conflict());
         }
-        let names = directory.names(name_cap)?;
-        let mut entries = Vec::new();
-        let mut scanned = 0;
-        for name in names.iter().skip(offset).take(limit) {
-            scanned += 1;
-            if skip_hidden
-                && (name.as_os_str().as_bytes().starts_with(b".")
-                    || name == Path::new("node_modules"))
-            {
+        let (names, more) = directory.page_names(offset, limit, page_cap, &before)?;
+        let scanned = names.len();
+        let mut entries = Vec::with_capacity(scanned);
+        for name in names {
+            if skip_hidden && (name.as_bytes().starts_with(b".") || name == "node_modules") {
                 continue;
             }
             let file_name = name
-                .to_str()
-                .ok_or_else(|| invalid("non-UTF-8 filename"))?
-                .to_owned();
+                .into_string()
+                .map_err(|_| invalid("non-UTF-8 filename"))?;
             let member = nix::sys::stat::fstatat(
                 directory.fd.as_ref(),
-                name.as_os_str(),
+                OsStr::new(&file_name),
                 nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
             )?;
             entries.push(DirectoryEntry {
@@ -474,10 +567,13 @@ impl PackageDirectory {
         {
             return Err(conflict());
         }
+        let end = offset
+            .checked_add(scanned)
+            .ok_or(io::ErrorKind::FileTooLarge)?;
         let skipped = scanned - entries.len();
         Ok((
             DirectoryPage {
-                next_offset: (offset + scanned < names.len()).then_some(offset + scanned),
+                next_offset: more.then_some(end),
                 entries,
                 revision: before.revision,
             },
@@ -660,6 +756,41 @@ mod tests {
         let path = temporary.path().canonicalize().unwrap();
         let directory = PackageDirectory::open(&path).unwrap();
         (temporary, directory)
+    }
+
+    #[test]
+    fn directory_offsets_cross_exact_names_and_shared_prefixes_in_byte_order() {
+        let (temporary, directory) = root();
+        let names = [
+            ".hidden", "a", "a-", "aa", "aaa", "aaaa", "aaab", "aab", "ab", "b", "z",
+        ];
+        for name in names.iter().rev() {
+            std::fs::write(temporary.path().join(name), []).unwrap();
+        }
+        let path = Path::new("");
+        let revision = directory.entry_metadata(path).unwrap().revision;
+        for offset in 0..=names.len() {
+            for limit in 1..=3 {
+                let page = directory
+                    .directory_page(path, offset, limit, Some(&revision), 3)
+                    .unwrap();
+                let end = (offset + limit).min(names.len());
+                assert_eq!(page.revision, revision);
+                assert_eq!(
+                    page.entries
+                        .iter()
+                        .map(|entry| entry.file_name.as_str())
+                        .collect::<Vec<_>>(),
+                    &names[offset..end]
+                );
+                assert_eq!(page.next_offset, (end < names.len()).then_some(end));
+            }
+        }
+        let empty = directory
+            .directory_page(path, usize::MAX, 1, Some(&revision), 3)
+            .unwrap();
+        assert_eq!(empty.entries.len(), 0);
+        assert_eq!(empty.next_offset, None);
     }
 
     #[test]

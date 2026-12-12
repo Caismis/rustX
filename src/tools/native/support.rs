@@ -95,11 +95,10 @@ pub use super::mutation::{BoundMutationTarget, PreparedRemoteMutation};
 /// with [`interpret_file_path`], applies the lexical managed-output guard,
 /// and sends the full planned operation — the write payload or the edit
 /// replacements — to the Session's admitted Client as a `Current`
-/// expectation prepare *before* authorization: the Client retains the
-/// target and the bounded payload in memory, nothing is staged or
-/// published, and the later commit or abort consumes the ticket exactly
-/// once. A prepare failure is deferred into the bound target so the
-/// tool renders it with its own stable wording.
+/// expectation prepare *before* authorization. The Client retains the
+/// target with inline write bytes or an anonymous edit result. The later
+/// commit or abort consumes the ticket exactly once. A prepare failure is
+/// deferred into the bound target so the tool can render it.
 ///
 /// # Errors
 ///
@@ -169,7 +168,8 @@ pub async fn bind_invocation_mutation_target(
             // is refused before more old/new texts are cloned, not after.
             if edits.is_empty() || edits.len() > rustx_execution_protocol::MAX_EDIT_REPLACEMENTS {
                 return Err(format!(
-                    "cannot read {requested}: edit request outside the bounded replacement policy"
+                    "cannot read {requested}: edit requires 1 to {} replacements",
+                    rustx_execution_protocol::MAX_EDIT_REPLACEMENTS
                 ));
             }
             let mut request_bytes = 0_usize;
@@ -186,7 +186,8 @@ pub async fn bind_invocation_mutation_target(
                     .saturating_add(new.len());
                 if request_bytes > rustx_execution_protocol::MAX_EDIT_REQUEST_BYTES {
                     return Err(format!(
-                        "cannot read {requested}: edit request outside the bounded replacement policy"
+                        "cannot read {requested}: combined oldText and newText exceed {} UTF-8 bytes",
+                        rustx_execution_protocol::MAX_EDIT_REQUEST_BYTES
                     ));
                 }
                 replacements.push(rustx_execution_protocol::TextReplacement {

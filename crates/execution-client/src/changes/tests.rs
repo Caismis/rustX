@@ -222,14 +222,30 @@ async fn no_tools_missing_attempt_and_bounded_file_lists_have_no_fabricated_stat
     record.finish().await;
     let summary = store.summary("many").unwrap();
     assert_eq!(summary.total, 503);
-    assert_ne!(summary.files, [] as [ChangedFile; 0]);
-    assert!(summary.files.len() <= MAX_CHANGE_FILES);
-    assert!(serde_json::to_vec(&summary).unwrap().len() <= 96 * 1024);
-    assert_eq!(summary.added, 503);
-    for (index, file) in summary.files.iter().enumerate() {
-        assert_eq!(file.display, format!("file-{index:03}"));
+    let mut page = summary;
+    let mut index = 0;
+    let mut previous = None;
+    loop {
+        assert_eq!(page.offset, index);
+        assert_eq!(page.previous_offset, previous);
+        assert_eq!((page.total, page.added, page.deleted), (503, 503, 0));
+        assert!((1..=32).contains(&page.files.len()));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 96 * 1024);
+        for file in &page.files {
+            assert_eq!(file.display, format!("file-{index:03}"));
+            index += 1;
+        }
+        let Some(next) = page.next_offset else { break };
+        assert_eq!(next, index);
+        previous = Some(page.offset);
+        page = store.page("many", next).unwrap().unwrap();
     }
-    assert!(store.comparison("many", summary.files.len()).await.is_err());
+    assert_eq!(index, 503);
+    assert!(store.page("many", 1).is_err());
+    assert!(store.comparison("many", 503).await.is_err());
+    fs::write(root.join("file-500"), "another turn\n").unwrap();
+    let tail = store.comparison("many", 500).await.unwrap().unwrap();
+    assert_eq!(tail.hunks[0].new_text, "x\n");
 }
 
 #[tokio::test]
@@ -915,13 +931,67 @@ async fn external_temporary_edits_are_excluded_while_workspace_files_are_kept() 
     assert_eq!((summary.added, summary.deleted), (1, 1));
 }
 
+#[test]
+fn escaped_manifest_pages_obey_the_exact_serialized_byte_budget() {
+    use rustx_execution_protocol::changes::CHANGE_PAGE_BYTES;
+    let dir = tempdir();
+    let row = ChangedFile {
+        path: "/x".into(),
+        display: "\"\n".repeat(8_000),
+        added: 1,
+        deleted: 0,
+        binary: false,
+        oversized: false,
+    };
+    let two = ChangesSummary {
+        offset: 0,
+        previous_offset: None,
+        next_offset: None,
+        total: 2,
+        added: 2,
+        deleted: 0,
+        files: vec![row.clone(), row.clone()],
+    };
+    let spare = CHANGE_PAGE_BYTES - serde_json::to_vec(&two).unwrap().len();
+    for extra in [spare - 1, spare, spare + 1] {
+        let mut second = row.clone();
+        second.display.push_str(&"x".repeat(extra));
+        let manifest = Manifest::write(
+            dir.path(),
+            [row.clone(), second.clone()]
+                .into_iter()
+                .map(|file| {
+                    (
+                        file,
+                        FileSource::Captured(Capture::Missing, Capture::Missing),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+        let page = manifest.page(0).unwrap();
+        if extra <= spare {
+            assert_eq!(page.next_offset, None);
+            assert_eq!(
+                serde_json::to_vec(&page).unwrap().len(),
+                CHANGE_PAGE_BYTES - spare + extra
+            );
+        } else {
+            assert_eq!(page.next_offset, Some(1));
+            let tail = manifest.page(1).unwrap();
+            assert_eq!(tail.previous_offset, Some(0));
+            assert_eq!(tail.files, [second]);
+        }
+    }
+}
+
 #[tokio::test]
-async fn long_paths_bound_summary_bytes_without_losing_total_change_counts() {
+async fn explicit_capture_keeps_the_501st_file_and_releases_its_snapshot() {
     let dir = tempdir();
     let store = Arc::default();
     let record = start(dir.path(), &store, "long-paths");
     record.before_tools().await;
-    for index in 0..256 {
+    for index in 0..501 {
         let path = dir
             .path()
             .join(format!("{index:03}-{}.txt", "x".repeat(180)));
@@ -930,22 +1000,20 @@ async fn long_paths_bound_summary_bytes_without_losing_total_change_counts() {
     }
     record.finish().await;
     let summary = store.summary("long-paths").unwrap();
-    assert_eq!(summary.total, 256);
-    assert_eq!((summary.added, summary.deleted), (256, 0));
+    assert_eq!(summary.total, 501);
+    assert_eq!((summary.added, summary.deleted), (501, 0));
     assert_ne!(summary.files, [] as [ChangedFile; 0]);
-    assert!(
-        summary.files.len() < summary.total,
-        "the byte budget truncates before the 500-file limit"
-    );
-    assert!(serde_json::to_vec(&summary).unwrap().len() <= 96 * 1024);
-    let comparison = store.comparison("long-paths", 0).await.unwrap().unwrap();
+    assert_eq!(summary.next_offset, Some(32));
+    let page = store.page("long-paths", 480).unwrap().unwrap();
+    assert_eq!(page.files.len(), 21);
+    assert_eq!(page.next_offset, None);
+    assert!(page.files[20].display.starts_with("500-"));
+    fs::remove_file(&page.files[20].path).unwrap();
+    let comparison = store.comparison("long-paths", 500).await.unwrap().unwrap();
     assert_eq!(comparison.hunks[0].new_text, "created\n");
-    assert!(
-        store
-            .comparison("long-paths", summary.files.len())
-            .await
-            .is_err()
-    );
+    store.release("long-paths");
+    assert!(store.page("long-paths", 480).unwrap().is_none());
+    assert!(store.comparison("long-paths", 500).await.unwrap().is_none());
 }
 
 #[cfg(unix)]

@@ -1,11 +1,18 @@
 //! The shared root and body executor. Native children settle inline.
+mod locals;
+use super::expressions::{bounded_value_bytes, construction_bytes, reference_value};
 use super::read_model::{WorkflowInstanceView, WorkflowState};
 use super::{
-    BTreeMap, MAX_VALUE_BYTES, MAX_WORKFLOW_AGENTS, MAX_WORKFLOW_MODEL_CALLS, MAX_WORKFLOW_STEPS,
-    RuntimeEvent, Value, WorkflowBlockInstance, WorkflowBlockProgram, WorkflowDefinitionPath,
-    WorkflowExecutionOutcome, WorkflowNodeInstance, WorkflowNodeProgram, WorkflowPort, WorkflowRun,
-    WorkflowRunError, WorkflowRuntime, evaluate_predicate, evaluate_value,
+    BTreeMap, MAX_VALUE_BYTES, RuntimeEvent, Value, WorkflowBlockInstance, WorkflowBlockProgram,
+    WorkflowDefinitionPath, WorkflowExecutionOutcome, WorkflowNodeInstance, WorkflowNodeProgram,
+    WorkflowPort, WorkflowRun, WorkflowRunError, WorkflowRunPolicy, WorkflowRuntime,
+    evaluate_value,
 };
+pub(super) use locals::Variables;
+#[cfg(test)]
+pub(super) use locals::test_variables;
+use locals::{Liveness, Local, LocalReservation, capacity};
+use std::sync::Arc;
 
 #[cfg(test)]
 pub(super) struct NodeFrontierHook {
@@ -45,83 +52,59 @@ pub(super) fn iteration_result_schema(
     serde_json::json!({"type": "object", "properties": {"output": array}, "required": ["output"], "additionalProperties": false})
 }
 
-/// Deliberate worst-case expansion, including round admission steps. Each
-/// recursion is checked before multiplication, so overflow is not a bound.
-/// An Iteration's rounds follow its array, so only the run's own limits
-/// bound a program that has one.
+/// Conservative *admissible* maxima, not an up-front bill. A branch may be
+/// inactive and even a `u32::MAX` Loop may break immediately. Saturating an
+/// expansion above the finite run policy cannot change the admitted maximum.
 pub(super) fn static_execution_bound(
     block: &WorkflowBlockProgram,
-) -> Result<(usize, usize, usize), super::WorkflowCompileError> {
-    let bounds = execution_counts(block)?;
-    Ok((
-        bounds[0].maximum(MAX_WORKFLOW_STEPS),
-        bounds[1].maximum(MAX_WORKFLOW_AGENTS),
-        bounds[2].maximum(MAX_WORKFLOW_MODEL_CALLS),
-    ))
-}
-
-/// Fixed expansion and runtime-bounded repetition are separate facts. Adding
-/// or multiplying a dynamic bound must never add to a numeric sentinel.
-#[derive(Clone, Copy, Default)]
-struct ExecutionCount {
-    fixed: usize,
-    dynamic: bool,
-}
-impl ExecutionCount {
-    fn maximum(self, limit: usize) -> usize {
-        if self.dynamic { limit } else { self.fixed }
-    }
-}
-
-fn execution_counts(
-    block: &WorkflowBlockProgram,
-) -> Result<[ExecutionCount; 3], super::WorkflowCompileError> {
-    let mut counts = [ExecutionCount::default(); 3];
-    counts[0].fixed = block.nodes.len();
+    policy: WorkflowRunPolicy,
+) -> (usize, usize, usize) {
+    let mut steps = block.nodes.len();
+    let mut agents = 0usize;
+    let mut calls = 0usize;
     for node in block.nodes.values() {
         match node {
-            WorkflowNodeProgram::Agent(_) => counts[1].fixed += 1,
+            WorkflowNodeProgram::Agent(_) => agents = agents.saturating_add(1),
             WorkflowNodeProgram::Model(model) => {
-                counts[2].fixed += 1 + model.retry.map_or(0, |retry| retry.max_retries as usize);
+                calls = calls
+                    .saturating_add(1 + model.retry.map_or(0, |retry| retry.max_retries as usize));
             }
             WorkflowNodeProgram::Loop {
                 body, loop_count, ..
             } => {
-                let mut child = execution_counts(body)?;
-                child[0].fixed += 1; // round admission
-                for (total, child) in counts.iter_mut().zip(child) {
-                    total.fixed += child.fixed * *loop_count as usize;
-                    total.dynamic |= child.dynamic;
-                }
+                let (nested_steps, nested_agents, nested_calls) =
+                    static_execution_bound(body, policy);
+                let rounds = *loop_count as usize;
+                // Each round has its own admission before the body starts.
+                steps = steps.saturating_add(nested_steps.saturating_add(1).saturating_mul(rounds));
+                agents = agents.saturating_add(nested_agents.saturating_mul(rounds));
+                calls = calls.saturating_add(nested_calls.saturating_mul(rounds));
             }
             WorkflowNodeProgram::Iteration { body, .. } => {
-                let child = execution_counts(body)?;
-                counts[0].dynamic = true;
-                for (total, child) in counts.iter_mut().zip(child) {
-                    total.dynamic |= child.dynamic || child.fixed > 0;
+                // Array length is dynamic. Only dimensions used by this body
+                // become runtime-bounded, independent of sibling traversal order.
+                let (_, nested_agents, nested_calls) = static_execution_bound(body, policy);
+                steps = policy.steps as usize;
+                if nested_agents != 0 {
+                    agents = policy.agent_runs as usize;
+                }
+                if nested_calls != 0 {
+                    calls = policy.model_calls as usize;
                 }
             }
             _ => {}
         }
     }
-    if counts
-        .iter()
-        .zip([
-            MAX_WORKFLOW_STEPS,
-            MAX_WORKFLOW_AGENTS,
-            MAX_WORKFLOW_MODEL_CALLS,
-        ])
-        .any(|(count, limit)| count.fixed > limit)
-    {
-        return Err(super::WorkflowCompileError::InvalidField(
-            "aggregate expanded execution bound exceeded".into(),
-        ));
-    }
-    Ok(counts)
+    (
+        steps.min(policy.steps as usize),
+        agents.min(policy.agent_runs as usize),
+        calls.min(policy.model_calls as usize),
+    )
 }
 
 #[derive(Debug, Default)]
 pub(super) struct RunBudgets {
+    policy: WorkflowRunPolicy,
     steps: usize,
     agents: usize,
     model_calls: usize,
@@ -129,13 +112,18 @@ pub(super) struct RunBudgets {
     reserved_bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepCharge {
+    StepOnly,
+    Agent,
+    Model,
+}
+
 impl RunBudgets {
-    #[cfg(test)]
-    pub(super) fn exhaust(&mut self, limit: super::WorkflowLimit) {
-        match limit {
-            super::WorkflowLimit::ModelCalls => self.model_calls = MAX_WORKFLOW_MODEL_CALLS,
-            super::WorkflowLimit::Agents => self.agents = MAX_WORKFLOW_AGENTS,
-            _ => panic!("test exhausts native call admission"),
+    pub(super) fn for_program(program: &super::WorkflowProgram) -> Self {
+        Self {
+            policy: program.policy().run,
+            ..Self::reserved(program.retained_bound)
         }
     }
 
@@ -146,46 +134,49 @@ impl RunBudgets {
         }
     }
 
-    /// Called only under the run mutex. A successful final cancellation read
-    /// commits the reservation; its counter installation cannot fail or await.
-    /// One more call of a node already admitted, for its retry.
-    fn admit_model_retry(
-        &mut self,
+    /// A preflight check never reserves a call across a retry delay.
+    fn check_model_retry(
+        &self,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        if self.model_calls + 1 > MAX_WORKFLOW_MODEL_CALLS {
+        if self.model_calls >= self.policy.model_calls as usize {
             return Err(WorkflowRunError::LimitExceeded(
                 super::WorkflowLimit::ModelCalls,
             ));
         }
+        Ok(())
+    }
+
+    /// Charge a new logical call without admitting the same node twice.
+    fn admit_model_retry(
+        &mut self,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    ) -> Result<(), WorkflowRunError> {
+        self.check_model_retry(cancellation)?;
         self.model_calls += 1;
         Ok(())
     }
 
     fn admit(
         &mut self,
-        bound: usize,
-        agent: bool,
-        model: bool,
+        charge: StepCharge,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        if self.steps >= bound || self.steps >= MAX_WORKFLOW_STEPS {
+        if self.steps >= self.policy.steps as usize {
             return Err(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps));
         }
-        let agent = usize::from(agent);
-        let model = usize::from(model);
-        if self.model_calls + model > MAX_WORKFLOW_MODEL_CALLS {
+        if charge == StepCharge::Model && self.model_calls >= self.policy.model_calls as usize {
             return Err(WorkflowRunError::LimitExceeded(
                 super::WorkflowLimit::ModelCalls,
             ));
         }
-        if self.agents + agent > MAX_WORKFLOW_AGENTS {
+        if charge == StepCharge::Agent && self.agents >= self.policy.agent_runs as usize {
             return Err(WorkflowRunError::LimitExceeded(
                 super::WorkflowLimit::Agents,
             ));
@@ -194,74 +185,116 @@ impl RunBudgets {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
         self.steps += 1;
-        self.agents += agent;
-        self.model_calls += model;
+        self.agents += usize::from(charge == StepCharge::Agent);
+        self.model_calls += usize::from(charge == StepCharge::Model);
         Ok(())
     }
 }
 
-/// Reserve a completion-order-independent upper bound for every possible
-/// private input, node local and export. Mutually exclusive paths may be
-/// overcounted deliberately. Actual byte accounting still follows lifetimes.
-pub(super) fn static_retained_bound(block: &WorkflowBlockProgram) -> usize {
-    retained_bound(block, 0)
+/// Only reserve peers that can construct their results together. Dynamic
+/// containers run their own frontier against the same run budget.
+fn result_bound(node: &WorkflowNodeProgram) -> usize {
+    match node {
+        WorkflowNodeProgram::Start
+        | WorkflowNodeProgram::Branch { .. }
+        | WorkflowNodeProgram::LoopEnd
+        | WorkflowNodeProgram::Assigner { .. }
+        | WorkflowNodeProgram::Iteration { .. } => 0,
+        WorkflowNodeProgram::ReadContent { limit, .. } => super::content::page_bound(*limit),
+        WorkflowNodeProgram::Review { actions, .. } => {
+            schema_value_bound(&super::review::result_schema(actions))
+        }
+        WorkflowNodeProgram::Agent(agent) if agent.on_error.is_stop() => {
+            schema_value_bound(&agent.value_schema())
+        }
+        WorkflowNodeProgram::Tool {
+            result, on_error, ..
+        } if on_error.is_stop() => schema_value_bound(&result.schema()),
+        WorkflowNodeProgram::Loop { output_schema, .. }
+        | WorkflowNodeProgram::Aggregate { output_schema, .. } => schema_value_bound(output_schema),
+        _ => MAX_VALUE_BYTES,
+    }
 }
 
-fn retained_bound(block: &WorkflowBlockProgram, loop_value_bytes: usize) -> usize {
-    let mut bytes =
-        schema_value_bound(&block.input_schema) + schema_value_bound(&block.output_schema);
-    for node in block.nodes.values() {
-        bytes = bytes.saturating_add(match node {
-            WorkflowNodeProgram::Template { .. } => {
-                schema_value_bound(&super::transform::text_schema())
+/// Charge copies that coexist with a result. A Model transfers its final
+/// prompt to the provider before constructing the output, so only a saved
+/// retry prompt needs additional space beside its result reservation.
+fn scratch_bytes(
+    node: &WorkflowNodeProgram,
+    values: &Variables,
+) -> Result<usize, WorkflowRunError> {
+    let input = values
+        .get("args")
+        .map_or(&Value::Null, |local| &local.value);
+    let size = |value: &super::WorkflowValue| construction_bytes(value, input, values);
+    let rendered = |parts: &[super::WorkflowValue]| {
+        parts.iter().try_fold(0_usize, |total, part| {
+            Ok::<_, WorkflowRunError>((total + size(part)?).min(MAX_VALUE_BYTES))
+        })
+    };
+    match node {
+        WorkflowNodeProgram::Tool {
+            arguments: super::tool::WorkflowToolArguments::Value(value),
+            ..
+        } => size(value),
+        WorkflowNodeProgram::Tool { .. } => Ok(MAX_VALUE_BYTES),
+        WorkflowNodeProgram::ReadContent { source, limit, .. } => {
+            Ok(size(source)? + *limit as usize)
+        }
+        WorkflowNodeProgram::Template { variables, .. } => {
+            let mut bytes = 2;
+            for (index, (key, value)) in variables.iter().enumerate() {
+                bytes += super::defaults::serialized_bytes(key)?
+                    + 1
+                    + usize::from(index != 0)
+                    + size(value)?;
+                if bytes >= MAX_VALUE_BYTES {
+                    return Ok(MAX_VALUE_BYTES);
+                }
             }
-            WorkflowNodeProgram::List { output_schema, .. }
-            | WorkflowNodeProgram::Aggregate { output_schema, .. } => {
-                schema_value_bound(output_schema)
-            }
-            WorkflowNodeProgram::Agent(agent) => schema_value_bound(&agent.value_schema()),
-            WorkflowNodeProgram::Model(model) => schema_value_bound(&model.output.schema()),
-            WorkflowNodeProgram::Tool { result, .. } => schema_value_bound(&result.schema()),
-            WorkflowNodeProgram::Start
-            | WorkflowNodeProgram::Branch { .. }
-            | WorkflowNodeProgram::LoopEnd => 0,
-            WorkflowNodeProgram::Assigner { items, types } => {
-                let writes = items
-                    .iter()
-                    .zip(types)
-                    .map(|(item, var_type)| (&item.variable, var_type))
-                    .collect::<BTreeMap<_, _>>()
-                    .values()
-                    .map(|var_type| schema_value_bound(&var_type.schema()))
-                    .sum::<usize>()
-                    .min(loop_value_bytes);
-                // Working snapshots and pending writes overlap their replacements.
-                2 * loop_value_bytes + 2 * writes
-            }
-            WorkflowNodeProgram::Loop {
-                body,
-                output_schema,
-                ..
-            } => {
-                // One live round, the variables it started from and the Loop's value.
-                retained_bound(body, schema_value_bound(output_schema))
-                    + 2 * schema_value_bound(output_schema)
-            }
-            WorkflowNodeProgram::Iteration {
-                body,
-                parallel,
-                output_schema,
-                ..
-            } => (retained_bound(body, 0) + MAX_VALUE_BYTES)
-                .saturating_mul(*parallel as usize)
-                .saturating_add(schema_value_bound(output_schema)),
-            WorkflowNodeProgram::Review { actions, .. } => {
-                schema_value_bound(&super::review::result_schema(actions))
-            }
-            WorkflowNodeProgram::Return { .. } => schema_value_bound(&block.output_schema),
-        });
+            Ok(bytes)
+        }
+        WorkflowNodeProgram::Review { content, .. } => rendered(content),
+        WorkflowNodeProgram::Agent(agent) => rendered(&agent.task),
+        WorkflowNodeProgram::Model(model) if model.retry.is_some() => {
+            model.messages.iter().try_fold(0_usize, |total, message| {
+                Ok((total + rendered(&message.content)?).min(MAX_VALUE_BYTES))
+            })
+        }
+        WorkflowNodeProgram::List {
+            filter, extract, ..
+        } => {
+            let filter = filter.as_ref().filter(|filter| {
+                !matches!(
+                    filter.operator,
+                    super::WorkflowListOperator::Empty | super::WorkflowListOperator::NotEmpty
+                )
+            });
+            let filter_bytes = filter
+                .map(|filter| size(&filter.value))
+                .transpose()?
+                .unwrap_or_default();
+            Ok(filter_bytes.max(extract.as_ref().map(size).transpose()?.unwrap_or_default()))
+        }
+        _ => Ok(0),
     }
-    bytes
+}
+
+fn reserve_node(
+    run: &WorkflowRun,
+    node: &WorkflowNodeProgram,
+    values: &Variables,
+) -> Result<LocalReservation, WorkflowRunError> {
+    let input = values
+        .get("args")
+        .map_or(&Value::Null, |local| &local.value);
+    let bytes = match node {
+        WorkflowNodeProgram::Return { output } => construction_bytes(output, input, values)?,
+        _ => result_bound(node),
+    };
+    let mut reservation = LocalReservation::reserve(run, bytes)?;
+    reservation.retain_bytes(scratch_bytes(node, values)?)?;
+    Ok(reservation)
 }
 
 fn schema_value_bound(schema: &Value) -> usize {
@@ -306,116 +339,57 @@ fn schema_value_bound(schema: &Value) -> usize {
     }
 }
 
-/// Accounting follows the actual lifetime of private state and exported values.
-struct LocalReservation<'a> {
-    run: &'a WorkflowRun,
-    bytes: usize,
-}
-
-impl<'a> LocalReservation<'a> {
-    fn new(run: &'a WorkflowRun) -> Self {
-        Self { run, bytes: 0 }
-    }
-    fn absorb(&mut self, mut other: Self) {
-        self.bytes += other.bytes;
-        other.bytes = 0;
-    }
-    fn release(&mut self, bytes: usize) {
-        self.bytes = self
-            .bytes
-            .checked_sub(bytes)
-            .expect("owned reservation release");
-        self.run.budgets.lock().expect("run budgets").retained_bytes -= bytes;
-    }
-    fn shrink_to(&mut self, bytes: usize) {
-        self.release(
-            self.bytes
-                .checked_sub(bytes)
-                .expect("reservation only shrinks"),
-        );
-    }
-    fn retain(&mut self, value: &Value) -> Result<(), WorkflowRunError> {
-        let bytes = super::expressions::bounded_value_bytes(value)?;
-        self.retain_bytes(bytes)
-    }
-    fn retain_bytes(&mut self, bytes: usize) -> Result<(), WorkflowRunError> {
-        let mut budgets = self.run.budgets.lock().expect("run budgets");
-        if bytes > MAX_VALUE_BYTES || budgets.retained_bytes + bytes > budgets.reserved_bytes {
-            return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::RetainedData,
-            ));
-        }
-        budgets.retained_bytes += bytes;
-        self.bytes += bytes;
-        Ok(())
-    }
-}
-
-impl Drop for LocalReservation<'_> {
-    fn drop(&mut self) {
-        self.run.budgets.lock().expect("run budgets").retained_bytes -= self.bytes;
-    }
-}
-
-/// Merge completed Assigner writes against the current graph state, not the
-/// snapshot each writer captured. Reserve and validate every complete owner
-/// before publishing any of them or releasing successor edges.
-fn merge_writes<'a>(
-    run: &'a WorkflowRun,
-    values: &mut imbl::OrdMap<String, Value>,
+/// Prepare every changed owner before publishing any write. The old versions
+/// stay charged for as long as any admitted reader still holds its snapshot.
+fn merge_writes(
+    run: &WorkflowRun,
+    values: &mut Variables,
     writes: Vec<(String, String, Value)>,
-) -> Result<LocalReservation<'a>, WorkflowRunError> {
+) -> Result<(), WorkflowRunError> {
     let mut updates = BTreeMap::<String, BTreeMap<String, Value>>::new();
     for (owner, label, value) in writes {
         updates.entry(owner).or_default().insert(label, value);
     }
-    let mut retained = LocalReservation::new(run);
     let mut prepared = Vec::new();
     for (owner, fields) in updates {
         let current = values
             .get(&owner)
             .ok_or_else(|| WorkflowRunError::InvalidProgram("assigned owner is missing".into()))?;
-        let Value::Object(variables) = current else {
+        let Value::Object(variables) = &current.value else {
             return Err(WorkflowRunError::InvalidProgram(
                 "assigned owner is not an object".into(),
             ));
         };
-        let previous_bytes = super::expressions::bounded_value_bytes(current)?;
+        let previous_bytes = current.reservation.bytes;
         let mut bytes = previous_bytes;
         for (label, value) in &fields {
             let previous = variables.get(label).ok_or_else(|| {
                 WorkflowRunError::InvalidProgram("assigned variable is missing".into())
             })?;
-            bytes = bytes - super::expressions::bounded_value_bytes(previous)?
-                + super::expressions::bounded_value_bytes(value)?;
+            bytes = bytes - bounded_value_bytes(previous)? + bounded_value_bytes(value)?;
         }
-        let peak = previous_bytes.max(bytes);
-        retained.retain_bytes(peak)?;
+        let mut reservation = LocalReservation::reserve(run, previous_bytes.max(bytes))?;
         let mut merged = variables.clone();
         merged.extend(fields);
-        let merged = Value::Object(merged);
-        super::expressions::bounded_value_bytes(&merged)?;
-        retained.release(peak - bytes);
-        prepared.push((owner, merged));
+        let value = Value::Object(merged);
+        reservation.commit(&value)?;
+        prepared.push((owner, Arc::new(Local { value, reservation })));
     }
     for (owner, value) in prepared {
         values.insert(owner, value);
     }
-    Ok(retained)
+    Ok(())
 }
 
-pub(super) struct BlockOutput<'a> {
+pub(super) struct BlockOutput {
     pub(super) value: Value,
-    _reservation: LocalReservation<'a>,
+    _reservation: LocalReservation,
 }
 
-/// A settled block: its variables, its Returns' values and whether an Exit
-/// Loop node ran. The reservation holds the block's own locals.
-pub(super) struct GraphOutcome<'a> {
-    values: imbl::OrdMap<String, Value>,
-    returned: BTreeMap<String, Value>,
+struct GraphOutcome {
+    values: Variables,
+    returned: BTreeMap<String, Local>,
     ended: bool,
-    _reservation: LocalReservation<'a>,
 }
 
 impl WorkflowRuntime {
@@ -428,19 +402,32 @@ impl WorkflowRuntime {
         mut input: Value,
         invocations: Vec<u32>,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
-    ) -> Result<BlockOutput<'a>, WorkflowRunError> {
+    ) -> Result<BlockOutput, WorkflowRunError> {
+        let original = LocalReservation::reserve(run, bounded_value_bytes(&input)?)?;
+        let mut reservation = LocalReservation::reserve(run, MAX_VALUE_BYTES)?;
         super::apply_schema_defaults(&block.input_schema, &mut input)?;
+        drop(original);
         validate_commit(&block.input_schema, &input)?;
-        let mut reservation = LocalReservation::new(run);
-        reservation.retain(&input)?;
+        context
+            .authorize_content(&block.input_schema, &input, cancellation)
+            .await?;
+        reservation.commit(&input)?;
+        let mut values = Variables::new();
+        values.insert(
+            "args".into(),
+            Arc::new(Local {
+                value: input,
+                reservation,
+            }),
+        );
         let graph = self
             .execute_graph(
                 run,
                 block,
                 context,
-                &input,
-                imbl::OrdMap::new(),
+                values,
                 invocations,
+                run.program.policy().run.parallel as usize,
                 cancellation,
             )
             .await?;
@@ -449,24 +436,32 @@ impl WorkflowRuntime {
                 "no active Return node".into(),
             ));
         }
+        // Move fields and transfer their leases. No second copy of each Return
+        // or of the merged object has to fit beside the originals.
         let mut result = serde_json::Map::new();
-        for value in graph.returned.values() {
-            let object = value.as_object().ok_or_else(|| {
-                WorkflowRunError::InvalidValue("Return output must be an object".into())
-            })?;
+        let mut exported = LocalReservation::new(run);
+        for local in graph.returned.into_values() {
+            let Value::Object(object) = local.value else {
+                return Err(WorkflowRunError::InvalidValue(
+                    "Return output must be an object".into(),
+                ));
+            };
+            exported.absorb(local.reservation);
             for (key, value) in object {
-                if result.get(key).is_some_and(|previous| previous != value) {
+                if result.get(&key).is_some_and(|previous| previous != &value) {
                     return Err(WorkflowRunError::InvalidValue(format!(
                         "active Return nodes conflict on output {key:?}"
                     )));
                 }
-                result.insert(key.clone(), value.clone());
+                result.insert(key, value);
             }
         }
         let value = Value::Object(result);
+        exported.commit(&value)?;
         validate_commit(&block.output_schema, &value)?;
-        let mut exported = LocalReservation::new(run);
-        exported.retain(&value)?;
+        context
+            .authorize_content(&block.output_schema, &value, cancellation)
+            .await?;
         Ok(BlockOutput {
             value,
             _reservation: exported,
@@ -475,24 +470,19 @@ impl WorkflowRuntime {
 
     /// Every block instance, root or body round, enters and exits here.
     /// Boxed only because bodies recursively invoke the same executor. A body
-    /// starts from the variables around it and ends with every variable it
-    /// set; its own locals retire with the returned reservation.
+    /// exports only the variables consumed by its enclosing exit expression.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn execute_graph<'a>(
+    fn execute_graph<'a>(
         &'a self,
         run: &'a WorkflowRun,
         block: &'a WorkflowBlockProgram,
         context: &'a super::WorkflowExecutionContext,
-        input: &'a Value,
-        values: imbl::OrdMap<String, Value>,
+        values: Variables,
         invocations: Vec<u32>,
+        width: usize,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<GraphOutcome<'a>, WorkflowRunError>>
-                + Send
-                + 'a,
-        >,
+        Box<dyn std::future::Future<Output = Result<GraphOutcome, WorkflowRunError>> + Send + 'a>,
     > {
         Box::pin(async move {
             let instance = WorkflowBlockInstance {
@@ -515,8 +505,8 @@ impl WorkflowRuntime {
                 block,
                 &instance,
                 context,
-                input,
                 values,
+                width,
                 cancellation,
             ))
             .await;
@@ -549,12 +539,12 @@ impl WorkflowRuntime {
         block: &'a WorkflowBlockProgram,
         instance: &WorkflowBlockInstance,
         context: &'a super::WorkflowExecutionContext,
-        input: &'a Value,
-        mut values: imbl::OrdMap<String, Value>,
+        mut values: Variables,
+        width: usize,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
-    ) -> Result<GraphOutcome<'a>, WorkflowRunError> {
+    ) -> Result<GraphOutcome, WorkflowRunError> {
         use futures_util::{StreamExt, stream::FuturesUnordered};
-        let mut reservation = LocalReservation::new(run);
+        let mut live = Liveness::new(block, &mut values);
         let mut waiting = block
             .nodes
             .keys()
@@ -574,33 +564,69 @@ impl WorkflowRuntime {
         let mut returned = BTreeMap::new();
         let mut ended = false;
         loop {
-            while failures.is_empty()
-                && let Some(id) = ready.pop_first()
-            {
-                let scope = values.clone();
-                let failed_outputs = failed_outputs.clone();
-                let admitting = &admitting;
-                pending.push(async move {
-                    #[cfg(test)]
-                    self.node_frontier(&id).await;
-                    if !admitting.load(std::sync::atomic::Ordering::Acquire) {
-                        return (id, None);
+            // Choose a stable wave before polling any of its futures. Refill
+            // only after the wave drains, so a fast sibling cannot win memory
+            // needed by an earlier ordinal. A smaller ready consumer may make
+            // progress and release a producer that a blocked node needs.
+            if pending.is_empty() && failures.is_empty() && !ready.is_empty() {
+                context.check_workflow_deadline(cancellation);
+                if cancellation.is_cancelled() {
+                    return Err(WorkflowRunError::from_cancellation(cancellation));
+                }
+                let mut blocked = None;
+                let mut candidates = std::mem::take(&mut ready).into_iter();
+                while let Some(id) = candidates.next() {
+                    let node = &block.nodes[&id];
+                    // A dynamic node acquires more leases during execution.
+                    // Keep its ordinal between waves so neither a sibling's
+                    // release nor a racing write can decide if it fits.
+                    let dynamic = dynamic_reservations(node);
+                    if pending.len() >= width || (dynamic && !pending.is_empty()) {
+                        ready.insert(id);
+                        ready.extend(candidates);
+                        break;
                     }
-                    let result = self
-                        .execute_node(
-                            run,
-                            block,
-                            instance,
-                            context,
-                            input,
-                            scope,
-                            &failed_outputs,
-                            &id,
-                            cancellation,
-                        )
-                        .await;
-                    (id, Some(result))
-                });
+                    let scope = live.scope(&id, &values);
+                    let reservation = match reserve_node(run, node, &scope) {
+                        Ok(reservation) => reservation,
+                        Err(error) => {
+                            blocked.get_or_insert(error);
+                            ready.insert(id);
+                            continue;
+                        }
+                    };
+                    let failed_outputs = failed_outputs.clone();
+                    let admitting = &admitting;
+                    pending.push(async move {
+                        #[cfg(test)]
+                        self.node_frontier(&id).await;
+                        if !admitting.load(std::sync::atomic::Ordering::Acquire) {
+                            return (id, None);
+                        }
+                        let result = self
+                            .execute_node(
+                                run,
+                                block,
+                                instance,
+                                context,
+                                scope,
+                                &failed_outputs,
+                                &id,
+                                width,
+                                cancellation,
+                                reservation,
+                            )
+                            .await;
+                        (id, Some(result))
+                    });
+                    if dynamic {
+                        ready.extend(candidates);
+                        break;
+                    }
+                }
+                if pending.is_empty() {
+                    return Err(blocked.unwrap_or_else(capacity));
+                }
             }
             let Some((id, settled)) = pending.next().await else {
                 break;
@@ -622,13 +648,6 @@ impl WorkflowRuntime {
                     } = output;
                     let assigner = matches!(block.nodes[&id], WorkflowNodeProgram::Assigner { .. });
                     let merged = merge_writes(run, &mut values, writes);
-                    if assigner {
-                        // Pending writes now belong to the merged snapshot, or
-                        // were rejected and dropped. Their old lease retires.
-                        drop(completed);
-                    } else {
-                        reservation.absorb(completed);
-                    }
                     if merged.is_err() {
                         admitting.store(false, std::sync::atomic::Ordering::Release);
                     }
@@ -642,7 +661,7 @@ impl WorkflowRuntime {
                                     visit: 0,
                                 },
                                 value: match &merged {
-                                    Ok(_) => node_trace_json(&TraceVariables(&values)),
+                                    Ok(()) => node_trace_json(&TraceVariables(&values)),
                                     Err(error) => node_trace_json(&error.to_string()),
                                 },
                             },
@@ -657,12 +676,9 @@ impl WorkflowRuntime {
                             outcome(&merged),
                         );
                     }
-                    match merged {
-                        Ok(merged) => reservation.absorb(merged),
-                        Err(error) => {
-                            failures.insert(id, error);
-                            continue;
-                        }
+                    if let Err(error) = merged {
+                        failures.insert(id, error);
+                        continue;
                     }
                     if let Some(value) = value {
                         values.insert(id.clone(), value);
@@ -673,12 +689,14 @@ impl WorkflowRuntime {
                     if let Some(value) = result {
                         returned.insert(id.clone(), value);
                     }
+                    drop(completed);
                     ended |= exit;
                     // Resolve every edge, including inactive outcomes. A join is
                     // admitted once all incoming paths are settled, and runs once
                     // if at least one incoming path was selected.
                     let mut resolved = std::collections::VecDeque::from([(id, Some(port))]);
                     while let Some((from, port)) = resolved.pop_front() {
+                        live.resolve(&from, &mut values);
                         for edge in &block.outgoing[&from] {
                             if port.as_ref() == Some(&edge.port) {
                                 active.insert(edge.to.clone());
@@ -709,7 +727,6 @@ impl WorkflowRuntime {
             values,
             returned,
             ended,
-            _reservation: reservation,
         })
     }
 
@@ -760,7 +777,7 @@ impl WorkflowRuntime {
     ) -> Result<(WorkflowBlockInstance, Vec<u32>), WorkflowRunError> {
         {
             let mut budgets = run.budgets.lock().expect("run budgets");
-            budgets.admit(run.program.execution_bound, false, false, cancellation)?;
+            budgets.admit(StepCharge::StepOnly, cancellation)?;
             self.read_model.update(&run.run_id, |view| {
                 view.steps_consumed = budgets.steps;
                 view.agents_consumed = budgets.agents;
@@ -802,13 +819,15 @@ impl WorkflowRuntime {
         block: &'a WorkflowBlockProgram,
         instance: &WorkflowBlockInstance,
         context: &'a super::WorkflowExecutionContext,
-        input: &'a Value,
-        mut values: imbl::OrdMap<String, Value>,
+        mut values: Variables,
         failed_outputs: &imbl::OrdSet<String>,
         node_id: &str,
+        width: usize,
         cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
-    ) -> Result<NodeCompletion<'a>, WorkflowRunError> {
-        let mut reservation = LocalReservation::new(run);
+        mut reservation: LocalReservation,
+    ) -> Result<NodeCompletion, WorkflowRunError> {
+        let args = values.get("args").cloned();
+        let input = args.as_ref().map_or(&Value::Null, |local| &local.value);
         let mut selected = WorkflowPort::Next;
         let mut ended = false;
         let mut writes = Vec::new();
@@ -826,7 +845,12 @@ impl WorkflowRuntime {
             // count reservation are synchronous, before any child preparation.
             {
                 let mut budgets = run.budgets.lock().expect("run budgets");
-                budgets.admit(run.program.execution_bound, matches!(node, WorkflowNodeProgram::Agent(_)), matches!(node, WorkflowNodeProgram::Model(_)), cancellation)?;
+                let charge = match node {
+                    WorkflowNodeProgram::Agent(_) => StepCharge::Agent,
+                    WorkflowNodeProgram::Model(_) => StepCharge::Model,
+                    _ => StepCharge::StepOnly,
+                };
+                budgets.admit(charge, cancellation)?;
                 // Both locks belong to Workflow; no callback or await enters
                 // another owner. Admission and its bounded native cut commit
                 // together before the first poll of any descendant work.
@@ -861,23 +885,27 @@ impl WorkflowRuntime {
             } else {
                 None
             };
-            if let Some(effects)=&run.effects && let Some(kind)=super::scheduled::effects::ScheduledEffects::kind(node) {
-                effects.begin(&node_instance,kind)?;
-                effect_started=true;
-            }
+            // Construct and validate effect inputs before opening a durable
+            // scheduled receipt. Retry attempts share the same funded owner.
+            let mut begin_effect = || -> Result<(), WorkflowRunError> {
+                if let Some(effects) = &run.effects && let Some(kind) = super::scheduled::effects::ScheduledEffects::kind(node) {
+                    effects.begin(&node_instance, kind)?;
+                    effect_started = true;
+                }
+                Ok(())
+            };
             match node {
                 WorkflowNodeProgram::Start => Ok(None),
                 WorkflowNodeProgram::Loop { loop_variables, break_condition, loop_count, body, output_schema } => {
-                    let mut current = super::expressions::evaluate_object(
+                    let current = super::expressions::evaluate_object(
                         loop_variables.iter().map(|variable| (variable.label.as_str(), &variable.value)), input, &values,
                     )?;
                     validate_commit(output_schema, &current)?;
-                    let mut carried = LocalReservation::new(run);
-                    carried.retain(&current)?;
-                    values.insert(node_id.to_owned(), current.clone());
+                    reservation.commit(&current)?;
+                    values.insert(node_id.to_owned(), Arc::new(Local { value: current, reservation: reservation.take() }));
                     // As Dify, a condition on what no round has set yet does
                     // not break before the first round.
-                    let breaks = |values: &imbl::OrdMap<String, Value>| break_condition.as_ref().map_or(Ok(false), |condition| evaluate_predicate(condition, input, values));
+                    let breaks = |values: &Variables| break_condition.as_ref().map_or(Ok(false), |condition| super::expressions::evaluate_condition(condition, input, values, |bytes| LocalReservation::reserve(run, bytes)));
                     let mut status = match breaks(&values) {
                         Ok(true) => Some(super::WorkflowLoopExit::LoopBreak),
                         Ok(false) => None,
@@ -885,22 +913,22 @@ impl WorkflowRuntime {
                             if path.first().is_some_and(|producer| body.nodes.contains_key(producer) && !values.contains_key(producer)) => None,
                         Err(error) => return Err(error),
                     };
-                    let mut round = 0;
+                    let mut round = 0u32;
                     while status.is_none() {
-                        round += 1;
+                        round = round.checked_add(1).ok_or(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps))?;
                         #[cfg(test)]
                         self.round_frontier(round).await;
+                        context.check_workflow_deadline(cancellation);
                         let (body_instance, invocations) = self.admit_round(run, instance, &node_instance, body, round, cancellation)?;
-                        let settled = self.execute_graph(run, body, context, input, values.clone(), invocations, cancellation).await;
+                        let scope = values.clone();
+                        values.remove(node_id);
+                        let settled = self.execute_graph(run, body, context, scope, invocations, width, cancellation).await;
                         self.emit_observability(run, RuntimeEvent::WorkflowLoopIterationSettled {
                             node: node_instance.clone(), body: body_instance, iteration: round, outcome: outcome(&settled),
                         });
                         let graph = settled?;
-                        current = graph.values.get(node_id).cloned().ok_or_else(|| WorkflowRunError::InvalidProgram("Loop variables left the round".into()))?;
-                        validate_commit(output_schema, &current)?;
-                        let mut next = LocalReservation::new(run);
-                        next.retain(&current)?;
-                        carried = next;
+                        let current = graph.values.get(node_id).cloned().ok_or_else(|| WorkflowRunError::InvalidProgram("Loop variables left the round".into()))?;
+                        validate_commit(output_schema, &current.value)?;
                         if graph.ended || breaks(&graph.values)? {
                             status = Some(super::WorkflowLoopExit::LoopBreak);
                         } else if round == *loop_count {
@@ -908,11 +936,9 @@ impl WorkflowRuntime {
                         }
                         // The round's own locals retire here; its variables carry on.
                         drop(graph);
-                        values.insert(node_id.to_owned(), current.clone());
+                        values.insert(node_id.to_owned(), current);
                     }
                     let status = status.expect("a Loop ends with a reason");
-                    reservation.retain(&current)?;
-                    drop(carried);
                     if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
                     self.emit_observability(run, RuntimeEvent::WorkflowLoopExited { node: node_instance.clone(), iterations: round, status });
                     self.read_model.node(&node_instance, |view| view.loop_exit = Some(status));
@@ -920,70 +946,109 @@ impl WorkflowRuntime {
                 }
                 WorkflowNodeProgram::Iteration { iterator, output, parallel, error_handle_mode, flatten_output, body, output_schema } => {
                     use futures_util::{StreamExt, stream::FuturesUnordered};
-                    let Value::Array(items) = evaluate_value(iterator, input, &values)? else {
+                    let (super::WorkflowValue::Reference { path: iterator_path }, super::WorkflowValue::Reference { path: output_path }) = (iterator, output) else {
+                        return Err(WorkflowRunError::InvalidProgram("Iteration requires reference selectors".into()));
+                    };
+                    let Value::Array(items) = reference_value(iterator_path, input, &values)? else {
                         return Err(WorkflowRunError::InvalidValue("Iteration input must be an array".into()));
                     };
-                    let mut rounds = FuturesUnordered::new();
                     let mut produced = BTreeMap::new();
+                    let mut size = IterationSize::default();
                     let mut failures = BTreeMap::new();
-                    let mut produced_reservation = LocalReservation::new(run);
                     let mut next = 0;
-                    loop {
-                        while failures.is_empty() && rounds.len() < *parallel as usize && next < items.len() {
+                    reservation.retain_bytes(br#"{"output":[]}"#.len())?;
+                    while next < items.len() && failures.is_empty() {
+                        let mut rounds = FuturesUnordered::new();
+                        let mut outstanding = 0usize;
+                        let mut planned = size;
+                        // Containers run alone in a graph wave. Divide its width
+                        // among sibling rounds so nested graphs cannot multiply
+                        // concurrency or hold permits while awaiting children.
+                        let fanout = width.min(*parallel as usize).min(items.len() - next);
+                        let body_width = width / fanout;
+                        while rounds.len() < fanout && next < items.len() {
                             let index = next;
-                            next += 1;
                             let round = u32::try_from(index + 1).map_err(|_| WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps))?;
                             #[cfg(test)]
                             self.round_frontier(round).await;
+                            // Never return past an admitted sibling. A full wave
+                            // drains before retrying this same ordinal.
+                            let prepare = (|| {
+                                #[derive(serde::Serialize)]
+                                struct Item<'a> { item: &'a Value, index: usize }
+                                let bytes = super::defaults::serialized_bytes(&Item { item: &items[index], index })?;
+                                let item = LocalReservation::reserve(run, bytes)?;
+                                let mut scope = values.clone();
+                                scope.insert(node_id.to_owned(), Arc::new(Local { value: serde_json::json!({"item":items[index], "index":index}), reservation: item }));
+                                // A selector of an item or an outer value is known
+                                // before the body runs. Fund that export and check
+                                // its encoded aggregate before admitting effects.
+                                let mut copy_bytes = 0;
+                                if !body.nodes.contains_key(&output_path[0]) {
+                                    let selected = reference_value(output_path, input, &scope)?;
+                                    let bytes = bounded_value_bytes(selected)?;
+                                    planned.add(selected, bytes);
+                                    if planned.bytes(*flatten_output) > MAX_VALUE_BYTES { return Err(capacity()); }
+                                    if output_path[0] != node_id { copy_bytes = bytes; }
+                                }
+                                let copy = LocalReservation::reserve(run, copy_bytes)?;
+                                let peak = round_working_set(body, &scope);
+                                let budgets = run.budgets.lock().expect("run budgets");
+                                if !rounds.is_empty() && outstanding.saturating_add(peak) > budgets.reserved_bytes - budgets.retained_bytes {
+                                    return Err(capacity());
+                                }
+                                Ok((scope, copy, peak))
+                            })();
+                            let (scope, copy, peak) = match prepare {
+                                Ok(prepared) => prepared,
+                                Err(_) if !rounds.is_empty() => break,
+                                Err(error) => { failures.insert(round_key(index), error); break; }
+                            };
+                            context.check_workflow_deadline(cancellation);
                             let (body_instance, invocations) = match self.admit_round(run, instance, &node_instance, body, round, cancellation) {
                                 Ok(admitted) => admitted,
                                 Err(error) => { failures.insert(round_key(index), error); break; }
                             };
-                            let mut scope = values.clone();
-                            scope.insert(node_id.to_owned(), serde_json::json!({"item": items[index], "index": index}));
+                            outstanding = outstanding.saturating_add(peak);
+                            next += 1;
                             rounds.push(async move {
-                                let settled = self.execute_graph(run, body, context, input, scope, invocations, cancellation).await;
-                                let outcome = outcome(&settled);
-                                let result = settled.and_then(|graph| {
-                                    let value = evaluate_value(output, input, &graph.values)?;
-                                    // Retain the export before retiring the body's locals.
-                                    let mut retained = LocalReservation::new(run);
-                                    retained.retain(&value)?;
-                                    Ok((value, retained))
-                                });
-                                (index, body_instance, outcome, result)
+                                let settled = self.execute_graph(run, body, context, scope, invocations, body_width, cancellation).await;
+                                let result = settled.and_then(|graph| export_round(graph, output_path, copy));
+                                (index, body_instance, result)
                             });
                         }
-                        let Some((index, body_instance, settled, result)) = rounds.next().await else { break };
-                        self.emit_observability(run, RuntimeEvent::WorkflowLoopIterationSettled {
-                            node: node_instance.clone(), body: body_instance, iteration: u32::try_from(index + 1).unwrap_or(u32::MAX), outcome: settled,
-                        });
-                        match result {
-                            Ok((value, retained)) => {
-                                produced_reservation.absorb(retained);
-                                produced.insert(index, value);
-                            }
-                            Err(error) if round_failed(&error) && !cancellation.is_cancelled() => match error_handle_mode {
-                                super::WorkflowIterationErrorMode::Terminated => { failures.insert(round_key(index), error); }
-                                super::WorkflowIterationErrorMode::ContinueOnError => {
-                                    match produced_reservation.retain(&Value::Null) {
-                                        Ok(()) => { produced.insert(index, Value::Null); }
-                                        Err(error) => { failures.insert(round_key(index), error); }
-                                    }
-                                }
-                                super::WorkflowIterationErrorMode::RemoveAbnormalOutput => {}
-                            },
-                            Err(error) => { failures.insert(round_key(index), error); }
+                        while let Some((index, body_instance, result)) = rounds.next().await {
+                            self.emit_observability(run, RuntimeEvent::WorkflowLoopIterationSettled {
+                                node: node_instance.clone(), body: body_instance, iteration: u32::try_from(index + 1).unwrap_or(u32::MAX), outcome: outcome(&result),
+                            });
+                            let local = match result {
+                                Ok(local) => local,
+                                Err(error) if round_failed(&error) && !cancellation.is_cancelled() => match error_handle_mode {
+                                    super::WorkflowIterationErrorMode::Terminated => { failures.insert(round_key(index), error); continue; }
+                                    super::WorkflowIterationErrorMode::ContinueOnError => Local { value: Value::Null, reservation: LocalReservation::new(run) },
+                                    super::WorkflowIterationErrorMode::RemoveAbnormalOutput => continue,
+                                },
+                                Err(error) => { failures.insert(round_key(index), error); continue; }
+                            };
+                            size.add(&local.value, local.reservation.bytes);
+                            reservation.absorb(local.reservation);
+                            produced.insert(index, local.value);
+                        }
+                        // Charge punctuation and continued nulls only after a
+                        // deterministic wave, never in completion order.
+                        if failures.is_empty() {
+                            let bytes = size.bytes(*flatten_output);
+                            if bytes > MAX_VALUE_BYTES { return Err(capacity()); }
+                            if bytes > reservation.bytes { reservation.retain_bytes(bytes - reservation.bytes)?; }
                         }
                     }
                     if let Some(error) = merged_failures(failures) { return Err(error); }
                     let outputs = flatten(produced.into_values().collect(), *flatten_output);
-                    let value = serde_json::json!({"output": outputs});
+                    let value = Value::Object(serde_json::Map::from_iter([("output".to_owned(), Value::Array(outputs))]));
                     validate_commit(output_schema, &value)?;
-                    reservation.retain(&value)?;
-                    drop(produced_reservation);
+                    reservation.commit(&value)?;
                     if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
-                    values.insert(node_id.to_owned(), value);
+                    values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() }));
                     Ok(None)
                 }
                 WorkflowNodeProgram::LoopEnd => {
@@ -991,7 +1056,6 @@ impl WorkflowRuntime {
                     Ok(None)
                 }
                 WorkflowNodeProgram::Assigner { items, types } => {
-                    let mut working = BTreeMap::new();
                     let mut retained_writes = BTreeMap::new();
                     for (item, var_type) in items.iter().zip(types) {
                         let [owner, label] = item.variable.as_slice() else {
@@ -999,31 +1063,30 @@ impl WorkflowRuntime {
                         };
                         // Earlier writes of this node are already visible to later ones.
                         let variables = values.get(owner).ok_or_else(|| WorkflowRunError::InvalidValue("Loop variables are missing".into()))?;
-                        let current = variables.get(label)
+                        let current = variables.value.get(label)
                             .ok_or_else(|| WorkflowRunError::InvalidValue(format!("Loop variable {label:?} is missing")))?;
+                        let operand_bytes = item.value.as_ref().map(|value| construction_bytes(value, input, &values)).transpose()?.unwrap_or_default();
+                        let operand_lease = LocalReservation::reserve(run, operand_bytes)?;
                         let operand = item.value.as_ref().map(|value| evaluate_value(value, input, &values)).transpose()?;
                         let mut retained = LocalReservation::new(run);
                         let value = assign(item.operation, *var_type, current, operand, &mut retained)?;
+                        drop(operand_lease);
                         validate_commit(&var_type.schema(), &value)?;
-                        let previous_bytes = super::expressions::bounded_value_bytes(variables)?;
+                        let previous_bytes = variables.reservation.bytes;
                         let bytes = previous_bytes - super::expressions::bounded_value_bytes(current)?
                             + super::expressions::bounded_value_bytes(&value)?;
                         // Reserve the complete copy-on-write owner before cloning it.
                         let mut snapshot = LocalReservation::new(run);
                         snapshot.retain_bytes(previous_bytes.max(bytes))?;
-                        if let Some(Value::Object(variables)) = values.get_mut(owner) {
-                            variables.insert(label.clone(), value.clone());
-                        }
+                        let mut updated = variables.value.clone();
+                        updated[label.as_str()] = value.clone();
                         snapshot.shrink_to(bytes);
-                        working.insert(owner.clone(), snapshot);
+                        values.insert(owner.clone(), Arc::new(Local { value: updated, reservation: snapshot }));
                         retained_writes.insert((owner.clone(), label.clone()), (value, retained));
                     }
                     // The private working copies retire here. Only the final write
                     // to each variable transfers to the graph's merge owner.
-                    for owner in working.keys() {
-                        values.remove(owner);
-                    }
-                    drop(working);
+                    values.clear();
                     for ((owner, label), (value, retained)) in retained_writes {
                         reservation.absorb(retained);
                         writes.push((owner, label, value));
@@ -1032,6 +1095,7 @@ impl WorkflowRuntime {
                 }
                 WorkflowNodeProgram::Review { content: parts, actions, timeout_ms } => {
                     let shown = super::review::render_content(parts, |part| evaluate_value(part, input, &values))?;
+                    begin_effect()?;
                     let (value, port) = self
                         .review(context, &node_instance, shown, actions, *timeout_ms, cancellation)
                         .await?;
@@ -1042,23 +1106,37 @@ impl WorkflowRuntime {
                             node_id: node_instance.clone(), port: selected.clone(), successor: successor.to.clone(),
                         });
                     }
-                    reservation.retain(&value)?;
-                    values.insert(node_id.to_owned(), value);
+                    reservation.commit(&value)?;
+                    values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() }));
+                    Ok(None)
+                }
+                WorkflowNodeProgram::ReadContent { source, offset, limit } => {
+                    let offset = evaluate_value(offset, input, &values)?.as_u64().ok_or_else(|| WorkflowRunError::InvalidValue("invalid content offset".into()))?;
+                    let source = match source {
+                        super::WorkflowValue::Reference { path } => super::expressions::reference_value(path, input, &values)?,
+                        super::WorkflowValue::Literal { value } => value,
+                        _ => return Err(WorkflowRunError::InvalidProgram("invalid content source".into())),
+                    };
+                    let value = context.read_content(super::content::parse(source)?, offset, *limit, cancellation).await?;
+                    validate_commit(&super::content::page_schema(), &value)?;
+                    reservation.commit(&value)?;
+                    let _previous = cancellation.with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
+                        .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
                 }
                 WorkflowNodeProgram::Template { variables,template } => {
                     let value = super::transform::render_isolated(template,variables,|part| evaluate_value(part,input,&values),cancellation).await?;
                     validate_commit(&super::transform::text_schema(),&value)?;
-                    reservation.retain(&value)?;
-                    let _previous = cancellation.child_signal().with_active(|| values.insert(node_id.to_owned(),value))
+                    reservation.commit(&value)?;
+                    let _previous = cancellation.child_signal().with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
                         .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
                 }
                 WorkflowNodeProgram::List {input:source,filter,sort,limit,extract,output_schema} => {
                     let value = super::transform::list(evaluate_value(source,input,&values)?,filter.as_ref(),sort.as_ref(),*limit,extract.as_ref(),|part|evaluate_value(part,input,&values))?;
                     validate_commit(output_schema,&value)?;
-                    reservation.retain(&value)?;
-                    values.insert(node_id.to_owned(),value);
+                    reservation.commit(&value)?;
+                    values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() }));
                     Ok(None)
                 }
                 WorkflowNodeProgram::Aggregate {groups,grouped,output_schema} => {
@@ -1069,7 +1147,7 @@ impl WorkflowRuntime {
                             let Some(producer) = path.first() else { return Err(WorkflowRunError::InvalidValue("empty aggregate selector".into())); };
                             let source = if producer == "args" { Some(input) }
                                 else if failed_outputs.contains(producer) { None }
-                                else { values.get(producer) };
+                                else { values.get(producer).map(|local| &local.value) };
                             if path[1..].iter().fold(source, |value, key| value.and_then(|value| value.get(key))).is_none() { continue; }
                             chosen = Some(path.clone());
                             break;
@@ -1079,16 +1157,31 @@ impl WorkflowRuntime {
                     }
                     let value = evaluate_value(&super::WorkflowValue::Object {fields},input,&values)?;
                     validate_commit(output_schema,&value)?;
-                    reservation.retain(&value)?;
-                    values.insert(node_id.to_owned(),value);
+                    reservation.commit(&value)?;
+                    values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() }));
                     Ok(None)
                 }
                 WorkflowNodeProgram::Model(model) => {
-                    let prompt = super::model::render_prompt(&model.messages, |part| evaluate_value(part, input, &values))?;
+                    let mut prompt = Some(super::model::render_prompt(&model.messages, run.program.policy().run.rendered_prompt_bytes as usize, |part| evaluate_value(part, input, &values))?);
+                    begin_effect()?;
                     let mut retries = 0;
                     let outcome = loop {
-                        match self.invoke_model(run, context, &node_instance, model, prompt.clone(), cancellation).await {
-                            Ok(value) => break Ok(value),
+                        let request = if model.retry.is_some_and(|retry| retries < retry.max_retries) {
+                            prompt.as_ref().expect("retry prompt").clone()
+                        } else {
+                            prompt.take().expect("final prompt")
+                        };
+                        match self.invoke_model(run, context, &node_instance, model, request, cancellation).await {
+                            Ok(value) => {
+                                // A deterministic local projection error can use the
+                                // declared fallback, but must not buy another call.
+                                if let Err(error) = bounded_value_bytes(&value) {
+                                    if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
+                                    if model.on_error.is_stop() { return Err(error); }
+                                    break Err(crate::tools::types::ToolExecutionStatus::Failed { error: error.to_string() });
+                                }
+                                break Ok(value);
+                            }
                             // Only a settled failure or timeout is handled;
                             // cancellation and unknown outcomes stop the run.
                             Err(WorkflowRunError::ModelFailed { status: status @ (crate::tools::types::ToolExecutionStatus::Failed { .. } | crate::tools::types::ToolExecutionStatus::TimedOut), .. })
@@ -1096,11 +1189,22 @@ impl WorkflowRuntime {
                             {
                                 if let Some(retry) = model.retry && retries < retry.max_retries {
                                     retries += 1;
+                                    // Fail promptly when no retry can fit. Siblings may
+                                    // consume the last call while we wait, so recheck
+                                    // under the run lock when charging the retry.
+                                    context.check_workflow_deadline(cancellation);
+                                    run.budgets.lock().expect("run budgets").check_model_retry(cancellation)?;
+                                    let delay = tokio::time::sleep(std::time::Duration::from_millis(retry.interval_ms.into()));
+                                    #[cfg(test)]
+                                    if let Some(capability) = &context.agent.workflow_model {
+                                        capability.frontier(super::model::ModelFrontier::RetryWait).await;
+                                    }
                                     tokio::select! {
                                         biased;
                                         () = cancellation.cancelled() => return Err(WorkflowRunError::from_cancellation(cancellation)),
-                                        () = tokio::time::sleep(std::time::Duration::from_millis(retry.interval_ms.into())) => {}
+                                        () = delay => {}
                                     }
+                                    context.check_workflow_deadline(cancellation);
                                     let mut budgets = run.budgets.lock().expect("run budgets");
                                     budgets.admit_model_retry(cancellation)?;
                                     self.read_model.update(&run.run_id, |view| view.model_calls_consumed = budgets.model_calls);
@@ -1118,11 +1222,7 @@ impl WorkflowRuntime {
                                 return Err(WorkflowRunError::ModelFailed { node: node_instance.to_string(), status });
                             }
                             super::WorkflowModelErrorStrategy::DefaultValue { text, structured_output } => {
-                                let mut value = serde_json::json!({"text": text, "reasoning_content": "", "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}});
-                                if let Some(structured) = structured_output {
-                                    value["structured_output"] = structured.clone();
-                                }
-                                (value, model.output.schema())
+                                (super::defaults::model_value(text, structured_output.as_ref()), model.output.schema())
                             }
                             super::WorkflowModelErrorStrategy::FailBranch => {
                                 let (kind, message) = match status {
@@ -1136,6 +1236,7 @@ impl WorkflowRuntime {
                         },
                     };
                     validate_commit(&schema, &value)?;
+                    context.authorize_content(&schema, &value, cancellation).await?;
                     let mut value = value;
                     if !model.classes.is_empty() {
                         let class_id = value.get("structured_output").and_then(|v| v.get("class_id")).and_then(Value::as_str).ok_or_else(|| WorkflowRunError::InvalidValue("Classifier returned no class ID".into()))?;
@@ -1148,7 +1249,7 @@ impl WorkflowRuntime {
                             self.emit_observability(run, RuntimeEvent::WorkflowBranchSelected {workflow_id:run.program.id.clone(),run_id:run.run_id.clone(),node_id:node_instance.clone(),port:selected.clone(),successor:successor.to.clone()});
                         }
                     }
-                    reservation.retain(&value)?;
+                    reservation.commit(&value)?;
                     #[cfg(test)]
                     if let Some(capability) = &context.agent.workflow_model {
                         capability.frontier(super::model::ModelFrontier::BeforeCommit).await;
@@ -1156,7 +1257,7 @@ impl WorkflowRuntime {
                     // Share the ancestor cancellation gate with the sole
                     // local value insertion. A late settled answer cannot
                     // become a successful node after cancellation won.
-                    let _previous = cancellation.child_signal().with_active(|| values.insert(node_id.to_owned(), value))
+                    let _previous = cancellation.child_signal().with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
                         .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
                 }
@@ -1168,33 +1269,38 @@ impl WorkflowRuntime {
                     on_error,
                 } => {
                     let arguments = arguments.evaluate(input, &values)?;
+                    begin_effect()?;
                     let mut retries = 0;
                     // Only a proven-settled failure or timeout is retried or
                     // handled; anything else is projected and stops as before.
                     let outcome = loop {
-                        // The runner reserves stdout for its JSON return;
-                        // user logs go to stderr. Capture full bounded bytes
-                        // per invocation, independently of Bash's preview.
-                        let stdout = matches!(result, super::tool::WorkflowToolProjection::Code { .. })
-                            .then(|| crate::tools::output::BoundedStdoutCapture::new(super::MAX_VALUE_BYTES));
+                        // Every retry gets a fresh channel. Native diagnostics
+                        // and the Workflow's complete stdout have distinct owners.
+                        let stdout = result.stdout_capture(selector);
                         let (native, settled) = self
-                            .invoke_tool(run, context, &node_instance, selector, arguments.clone(), stdout.clone(), retries, cancellation)
+                            .invoke_tool(run, context, &node_instance, selector, &arguments, stdout.clone(), retries, cancellation)
                             .await?;
-                        let projected = result.project(&native, &node_instance, stdout.as_ref());
-                        let output_error = matches!(result, super::tool::WorkflowToolProjection::Code { .. })
-                            && native.status == crate::tools::types::ToolExecutionStatus::Success && projected.is_err();
+                        let projected = async {
+                            let value = result.project(&native, &node_instance, stdout.as_ref(), context, cancellation).await?;
+                            context.authorize_content(&result.schema(), &value, cancellation).await?;
+                            Ok::<_, WorkflowRunError>(value)
+                        }.await;
+                        let output_error = native.status == crate::tools::types::ToolExecutionStatus::Success && projected.is_err();
                         let handled = settled && !cancellation.is_cancelled()
                             && (output_error || matches!(native.status, crate::tools::types::ToolExecutionStatus::Failed { .. } | crate::tools::types::ToolExecutionStatus::TimedOut));
                         if !handled {
                             break Ok(projected?);
                         }
-                        if let Some(retry) = retry && retries < retry.max_retries {
+                        if let Some(retry) = retry && retries < retry.max_retries
+                            && (!output_error || matches!(result, super::tool::WorkflowToolProjection::Code { .. })) {
                             retries += 1;
                             tokio::select! {
                                 biased;
                                 () = cancellation.cancelled() => return Err(WorkflowRunError::from_cancellation(cancellation)),
                                 () = tokio::time::sleep(std::time::Duration::from_millis(retry.interval_ms.into())) => {}
                             }
+                            context.check_workflow_deadline(cancellation);
+                            if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
                             continue;
                         }
                         if on_error.is_stop() { break Ok(projected?); }
@@ -1202,7 +1308,11 @@ impl WorkflowRuntime {
                     };
                     let (value, schema) = match (outcome, on_error) {
                         (Ok(value), _) => (value, result.schema()),
-                        (Err(_), super::WorkflowValueErrorStrategy::DefaultValue { value }) => (value.clone(), result.schema()),
+                        (Err(_), super::WorkflowValueErrorStrategy::DefaultValue { value }) => {
+                            let schema = result.schema();
+                            context.authorize_content(&schema, value, cancellation).await?;
+                            (value.clone(), schema)
+                        }
                         (Err(status), _) => {
                             let (kind, message) = match status {
                                 crate::tools::types::ToolExecutionStatus::Failed { error } => ("failed", super::bound_workflow_diagnostic(error)),
@@ -1216,20 +1326,22 @@ impl WorkflowRuntime {
                     self.read_model.node(&node_instance, |view| {
                         view.checks_passed = value.get("passed").and_then(Value::as_bool);
                     });
-                    reservation.retain(&value)?;
+                    reservation.commit(&value)?;
                     // Physical settlement precedes this sole local commit.
                     // The value reports what the leaf observed, not a
                     // durable certification of current workspace bytes.
-                    values.insert(node_id.to_owned(), value);
+                    let _previous = cancellation.with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
+                        .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
                 }
                 WorkflowNodeProgram::Agent(agent) => {
+                    let task = super::model::render_parts(&agent.task, |part| evaluate_value(part, input, &values))?;
+                    begin_effect()?;
                     let child = self
                         .admit_agent(
                             run,
                             context,
-                            input,
-                            &values,
+                            task,
                             &node_instance,
                             agent,
                             cancellation,
@@ -1254,6 +1366,7 @@ impl WorkflowRuntime {
                         }
                     };
                     validate_commit(&schema, &value)?;
+                    context.authorize_content(&schema, &value, cancellation).await?;
                     // As a Branch, a routed Agent records which exit it chose.
                     if selected != WorkflowPort::Fail && !agent.routes.is_empty() {
                         selected = super::WorkflowAgentProgram::chosen_route(&value);
@@ -1264,14 +1377,14 @@ impl WorkflowRuntime {
                             });
                         }
                     }
-                    reservation.retain(&value)?;
-                    values.insert(node_id.to_owned(), value);
+                    reservation.commit(&value)?;
+                    values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() }));
                     Ok(None)
                 }
                 WorkflowNodeProgram::Branch { cases } => {
                     selected = WorkflowPort::False;
                     for case in cases {
-                        if evaluate_predicate(&case.condition, input, &values)? {
+                        if super::expressions::evaluate_condition(&case.condition, input, &values, |bytes| LocalReservation::reserve(run, bytes))? {
                             selected = WorkflowPort::case(&case.id);
                             break;
                         }
@@ -1293,7 +1406,13 @@ impl WorkflowRuntime {
         })
         .await
         .and_then(|returned| {
-            if let Some(value) = &returned { reservation.retain(value)?; }
+            let returned = match returned {
+                Some(value) => {
+                    reservation.commit(&value)?;
+                    Some(Local { value, reservation: reservation.take() })
+                }
+                None => None,
+            };
             Ok(NodeCompletion { value: values.remove(node_id), returned, port: selected, ended, writes, reservation })
         });
         if effect_started && let Some(effects) = &run.effects {
@@ -1325,7 +1444,7 @@ impl WorkflowRuntime {
         instance: &WorkflowNodeInstance,
         node: &WorkflowNodeProgram,
         input: &Value,
-        values: &imbl::OrdMap<String, Value>,
+        values: &Variables,
     ) {
         #[derive(serde::Serialize)]
         struct Scope<'a> {
@@ -1349,18 +1468,18 @@ impl WorkflowRuntime {
         &self,
         run: &WorkflowRun,
         instance: &WorkflowNodeInstance,
-        result: &Result<NodeCompletion<'_>, WorkflowRunError>,
+        result: &Result<NodeCompletion, WorkflowRunError>,
     ) {
         #[derive(serde::Serialize)]
         struct Output<'a> {
-            value: &'a Option<Value>,
-            returned: &'a Option<Value>,
+            value: Option<&'a Value>,
+            returned: Option<&'a Value>,
             port: &'a WorkflowPort,
         }
         let value = match result {
             Ok(output) => node_trace_json(&Output {
-                value: &output.value,
-                returned: &output.returned,
+                value: output.value.as_ref().map(|local| &local.value),
+                returned: output.returned.as_ref().map(|local| &local.value),
                 port: &output.port,
             }),
             Err(error) => node_trace_json(&error.execution_status()),
@@ -1380,22 +1499,27 @@ fn node_trace_json(value: &impl serde::Serialize) -> Option<String> {
     rustx_types::observation::bounded::bounded_bytes(value, 65_536)
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
-struct TraceVariables<'a>(&'a imbl::OrdMap<String, Value>);
+struct TraceVariables<'a>(&'a Variables);
 impl serde::Serialize for TraceVariables<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter())
+        serializer.collect_map(
+            self.0
+                .iter()
+                .filter(|(name, _)| name.as_str() != "args")
+                .map(|(name, local)| (name, &local.value)),
+        )
     }
 }
 
-struct NodeCompletion<'a> {
-    value: Option<Value>,
-    returned: Option<Value>,
+struct NodeCompletion {
+    value: Option<Arc<Local>>,
+    returned: Option<Local>,
     port: WorkflowPort,
     /// An Exit Loop node ran.
     ended: bool,
     /// Loop variables an Assigner wrote: owner, label and value.
     writes: Vec<(String, String, Value)>,
-    reservation: LocalReservation<'a>,
+    reservation: LocalReservation,
 }
 
 /// Every admitted failure participates in deterministic certainty aggregation.
@@ -1431,6 +1555,101 @@ fn round_failed(error: &WorkflowRunError) -> bool {
     }
 }
 
+/// An Iteration output is always a reference. Move a private producer's
+/// selected field out of the body, or copy a shared outer value against the
+/// reservation made before this round was admitted.
+fn export_round(
+    mut graph: GraphOutcome,
+    path: &[String],
+    mut copy: LocalReservation,
+) -> Result<Local, WorkflowRunError> {
+    let source = graph
+        .values
+        .remove(&path[0])
+        .ok_or_else(|| WorkflowRunError::UncommittedReference(path.to_vec()))?;
+    if copy.bytes != 0 {
+        let value = path[1..]
+            .iter()
+            .try_fold(&source.value, |v, key| v.get(key))
+            .ok_or_else(|| WorkflowRunError::UncommittedReference(path.to_vec()))?
+            .clone();
+        copy.commit(&value)?;
+        return Ok(Local {
+            value,
+            reservation: copy,
+        });
+    }
+    let mut local = Arc::try_unwrap(source)
+        .map_err(|_| WorkflowRunError::InvalidProgram("Iteration export still shared".into()))?;
+    if path.len() > 1 {
+        let selected = path[1..]
+            .iter()
+            .try_fold(&mut local.value, |v, key| v.get_mut(key))
+            .ok_or_else(|| WorkflowRunError::UncommittedReference(path.to_vec()))?
+            .take();
+        local.value = selected;
+        local.reservation.commit(&local.value)?;
+    }
+    Ok(local)
+}
+
+fn dynamic_reservations(node: &WorkflowNodeProgram) -> bool {
+    matches!(
+        node,
+        WorkflowNodeProgram::Loop { .. }
+            | WorkflowNodeProgram::Iteration { .. }
+            | WorkflowNodeProgram::Assigner { .. }
+            | WorkflowNodeProgram::Branch { .. }
+    )
+}
+
+/// This estimate determines concurrency only. A single round always gets to
+/// run against actual liveness, even if the estimate includes disjoint paths.
+fn round_working_set(body: &WorkflowBlockProgram, scope: &Variables) -> usize {
+    let mut peak = 0usize;
+    for node in body.nodes.values() {
+        if dynamic_reservations(node) {
+            return usize::MAX;
+        }
+        let scratch = scratch_bytes(node, scope).unwrap_or(MAX_VALUE_BYTES);
+        peak = peak.saturating_add(scratch + result_bound(node));
+    }
+    peak
+}
+
+/// Running encoded sizes include array separators. Flattening is only valid
+/// if every non-null export is an array, which may change on a later round.
+#[derive(Clone, Copy, Default)]
+struct IterationSize {
+    regular: usize,
+    flat: usize,
+    arrays: bool,
+    scalar: bool,
+}
+impl IterationSize {
+    fn add(&mut self, value: &Value, bytes: usize) {
+        self.regular += if value.is_null() { 4 } else { bytes } + 1;
+        match value {
+            Value::Array(items) => {
+                self.arrays = true;
+                if !items.is_empty() {
+                    self.flat += bytes - 1;
+                }
+            }
+            Value::Null => {}
+            _ => self.scalar = true,
+        }
+    }
+    fn bytes(&self, flatten: bool) -> usize {
+        let items = if flatten && self.arrays && !self.scalar {
+            self.flat
+        } else {
+            self.regular
+        };
+        br#"{"output":[]}"#.len() + items.saturating_sub(1)
+    }
+}
+
 /// As Dify: when every round that produced a value produced an array,
 /// their items form one array.
 fn flatten(outputs: Vec<Value>, flatten: bool) -> Vec<Value> {
@@ -1453,7 +1672,7 @@ fn reserve_array_write(
     operation: super::WorkflowWriteMode,
     current: &Value,
     operand: Option<&Value>,
-    reservation: &mut LocalReservation<'_>,
+    reservation: &mut LocalReservation,
 ) -> Result<bool, WorkflowRunError> {
     use super::WorkflowWriteMode as Mode;
     let array_bytes = match operation {
@@ -1496,7 +1715,7 @@ fn assign(
     var_type: super::WorkflowVarType,
     current: &Value,
     operand: Option<Value>,
-    reservation: &mut LocalReservation<'_>,
+    reservation: &mut LocalReservation,
 ) -> Result<Value, WorkflowRunError> {
     use super::WorkflowWriteMode as Mode;
     let number = |value: &Value| {
@@ -1584,7 +1803,7 @@ pub(super) fn validate_commit(schema: &Value, value: &Value) -> Result<(), Workf
             "block commit violates frozen schema".into(),
         ));
     }
-    Ok(())
+    super::content::visit(schema, value, &mut |_| {})
 }
 
 pub(super) fn outcome<T>(result: &Result<T, WorkflowRunError>) -> WorkflowExecutionOutcome {
@@ -1649,26 +1868,25 @@ mod tests {
             crate::runtime::types::CancellationReason::UserRequested,
         );
         let mut budgets = RunBudgets::default();
-        for _ in 0..MAX_WORKFLOW_MODEL_CALLS {
-            budgets
-                .admit(MAX_WORKFLOW_STEPS, false, true, &cancellation)
-                .unwrap();
+        budgets.policy.model_calls = 301;
+        for _ in 0..300 {
+            budgets.admit(StepCharge::Model, &cancellation).unwrap();
         }
+        budgets.admit_model_retry(&cancellation).unwrap();
+        assert_eq!(budgets.steps, 300);
         assert_eq!(budgets.agents, 0);
         let before = (budgets.steps, budgets.agents, budgets.model_calls);
         assert_eq!(
-            budgets.admit(MAX_WORKFLOW_STEPS, false, true, &cancellation),
+            budgets.admit(StepCharge::Model, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
                 super::super::WorkflowLimit::ModelCalls
             ))
         );
         assert_eq!((budgets.steps, budgets.agents, budgets.model_calls), before);
-        budgets
-            .admit(MAX_WORKFLOW_STEPS, true, false, &cancellation)
-            .unwrap();
+        budgets.admit(StepCharge::Agent, &cancellation).unwrap();
         assert_eq!(
             (budgets.agents, budgets.model_calls),
-            (1, MAX_WORKFLOW_MODEL_CALLS)
+            (1, budgets.policy.model_calls as usize)
         );
     }
 
@@ -1680,17 +1898,14 @@ mod tests {
             crate::runtime::types::CancellationReason::UserRequested,
         );
         let mut budgets = RunBudgets::default();
-        for _ in 0..MAX_WORKFLOW_AGENTS {
-            budgets
-                .admit(MAX_WORKFLOW_STEPS, true, false, &cancellation)
-                .unwrap();
+        budgets.policy.agent_runs = 300;
+        for _ in 0..budgets.policy.agent_runs as usize {
+            budgets.admit(StepCharge::Agent, &cancellation).unwrap();
         }
-        budgets
-            .admit(MAX_WORKFLOW_STEPS, false, false, &cancellation)
-            .unwrap(); // an iteration is not an Agent
+        budgets.admit(StepCharge::StepOnly, &cancellation).unwrap();
         let before = (budgets.steps, budgets.agents);
         assert_eq!(
-            budgets.admit(MAX_WORKFLOW_STEPS, true, false, &cancellation),
+            budgets.admit(StepCharge::Agent, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
                 super::super::WorkflowLimit::Agents
             ))
@@ -1699,7 +1914,7 @@ mod tests {
         signal.cancel();
         assert!(
             budgets
-                .admit(MAX_WORKFLOW_STEPS, false, false, &cancellation)
+                .admit(StepCharge::StepOnly, &cancellation)
                 .unwrap_err()
                 .is_cancelled()
         );
@@ -1721,9 +1936,7 @@ mod tests {
             WorkflowProgram::compile(WorkflowId::parse("budget").unwrap(), definition).unwrap(),
         );
         let run = WorkflowRun::new(program, test_instance("budget", "done").block.run);
-        // Exercise the counter at its global limit independently of the
-        // compiler's tighter reservation for this tiny fixture.
-        run.budgets.lock().unwrap().reserved_bytes = MAX_LOCAL_BYTES;
+        assert_eq!(run.budgets.lock().unwrap().reserved_bytes, MAX_LOCAL_BYTES);
         let value = serde_json::json!("x".repeat(MAX_VALUE_BYTES - 2));
         let mut scopes = Vec::new();
         for _ in 0..MAX_LOCAL_BYTES / MAX_VALUE_BYTES {

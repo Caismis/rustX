@@ -24,7 +24,7 @@ use crate::{
         auxiliary::{
             delivery::{
                 AuxiliaryResult, ConsumerFailure, ConsumerResult, DeliveryOwner,
-                RESULT_TEXT_BYTES_MAX, ResultAvailability, ResultCopy,
+                ResultAvailability, ResultCopy,
             },
             executor::{
                 AuxiliaryConsumer, AuxiliaryExecutor, AuxiliaryScope, ConfirmedExecution,
@@ -300,6 +300,7 @@ struct Consumer {
     owner: Arc<ExternalAuxiliary>,
     receipt: AuxiliarySubmissionReceipt,
     labels: Option<Vec<String>>,
+    generated_bytes: u64,
     permit: SubmissionPermit,
     inference_stopped: Arc<std::sync::atomic::AtomicBool>,
     stream: Mutex<Option<(crate::runtime::identity::RequestId, u32, u64)>>,
@@ -310,10 +311,10 @@ impl AuxiliaryConsumer for Consumer {
     }
 
     fn output_limit(&self) -> usize {
-        RESULT_TEXT_BYTES_MAX
+        usize::try_from(self.generated_bytes).unwrap_or(usize::MAX)
     }
     fn generation_limit(&self) -> u64 {
-        262_144
+        self.generated_bytes
     }
     fn stopped(&self) {
         self.inference_stopped
@@ -583,10 +584,7 @@ impl ExternalAuxiliary {
         )?;
         engine.set_image_projection(
             self.tool_runtime.artifacts().clone(),
-            invocation
-                .capabilities()
-                .input_modalities
-                .contains(&crate::model::catalog::Modality::Image),
+            invocation.capabilities().request_image_budget(),
         );
         if let Some(uploads) = &self.tool_runtime.uploads {
             engine.set_upload_resolver(uploads.clone());
@@ -605,6 +603,7 @@ impl ExternalAuxiliary {
             receipt: receipt.clone(),
             permit: permit.clone(),
             stream: Mutex::new(None),
+            generated_bytes: invocation.generation_safety_policy().max_generated_bytes,
             labels: match &input {
                 Input::Classify(value) => Some(value.labels.clone()),
                 Input::Btw(_) => None,
@@ -686,9 +685,7 @@ impl ExternalAuxiliary {
                 prompt_fallback_authorization:
                     crate::model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
-                response_byte_limit: Some(
-                    crate::model::adapter::response_budget::AUXILIARY_RESPONSE_BYTES,
-                ),
+                response_byte_limit: None,
                 images,
                 invocation: invocation.invocation_config(),
                 messages,
@@ -697,14 +694,13 @@ impl ExternalAuxiliary {
                 continuation: None,
                 continuation_source: None,
             };
-            crate::context::resources::bounded_encoded_len(&request, 64 * 1024 * 1024).map_err(
-                |_| {
+            crate::context::resources::bounded_encoded_len(&request, super::PROVIDER_BODY_BYTES)
+                .map_err(|_| {
                     ContextError::new(
                         ContextErrorKind::CannotFit,
                         "auxiliary frozen request exceeds 64 MiB",
                     )
-                },
-            )?;
+                })?;
             if engine.estimate_frozen_request(&request)
                 > engine.admissible_input_limit(invocation.max_output_tokens())?
             {
@@ -738,7 +734,7 @@ impl ExternalAuxiliary {
             Ok(FrozenCall {
                 start,
                 request,
-                provider_body_limit: Some(64 * 1024 * 1024),
+                provider_body_limit: Some(super::PROVIDER_BODY_BYTES),
                 invocation,
                 timeout,
                 resource_revision: resources.revision().get(),
@@ -884,8 +880,9 @@ impl ExternalAuxiliary {
     pub(crate) fn auxiliary_result(
         &self,
         call: &AuxiliaryCallId,
+        page: u32,
     ) -> Result<Option<ResultCopy>, ContextError> {
-        self.delivery.read(call).map_err(failure)
+        self.delivery.read(call, page).map_err(failure)
     }
     pub(crate) fn auxiliary_cancel(&self, call: &AuxiliaryCallId) -> bool {
         let active = self.active.lock().expect("auxiliary submissions");

@@ -32,6 +32,8 @@ pub(crate) enum SubagentTranscriptError {
 pub mod activity;
 pub mod catalog;
 pub(crate) mod catalog_binding;
+mod input;
+pub use input::{ActivationContext, ActivationTask, ActivationText};
 pub mod invocation;
 mod registry;
 pub mod resolver;
@@ -124,10 +126,10 @@ pub use activity::{
     SubagentWaitReason,
 };
 pub use catalog::{
-    AgentCatalog, MAX_SUBAGENT_DEFINITIONS, MAX_SUBAGENT_EXECUTION_DEADLINE_MS,
-    NamedAgentDefinition, NamedAgentDefinitionDigest, NamedAgentDefinitionError,
-    SUBAGENT_DEFINITION_DIGEST_VERSION, SubagentAdmissionError, SubagentExecutionDeadline,
-    SubagentExecutionDeadlineError, SubagentName, SubagentNameError,
+    AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE_MS, NamedAgentDefinition,
+    NamedAgentDefinitionDigest, NamedAgentDefinitionError, SUBAGENT_DEFINITION_DIGEST_VERSION,
+    SubagentAdmissionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
+    SubagentName, SubagentNameError,
 };
 pub use invocation::{
     MAX_OVERRIDE_SKILLS, MAX_OVERRIDE_TOOLS, SubagentInvocationOverride, SubagentOverrideError,
@@ -555,12 +557,13 @@ impl NativeExecutionContext {
     }
 }
 
-/// The bounded result content bounds of the child/parent result path.
-pub(crate) use rustx_types::runtime::subagent::MAX_RESULT_CONTENT_BYTES;
-/// The bounded delegated-task size.
-pub(crate) const MAX_TASK_BYTES: usize = 32 * 1024;
-/// The bounded explicit context-package size.
-pub(crate) const MAX_CONTEXT_PACKAGE_BYTES: usize = 64 * 1024;
+pub(crate) use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
+/// Failure diagnostics have no successful report body to retrieve.
+pub(crate) const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
+
+pub(crate) mod report;
+/// Short steering messages share one budget across live and resumed delivery.
+pub(crate) const MAX_GUIDANCE_BYTES: usize = 32 * 1024;
 
 /// The runtime-owned final-report instruction of every normal child
 /// subagent child (Issue #192).
@@ -678,8 +681,12 @@ mod tests {
     #[test]
     fn the_terminal_notice_correlates_the_exact_execution_handle() {
         let subagent_id = SubagentId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18-subagent-2");
-        let plain =
-            super::terminal_notice_text(&AgentId::new("agent-child"), &subagent_id, "explore");
+        let plain = super::terminal_notice_text(
+            &AgentId::new("agent-child"),
+            &subagent_id,
+            "explore",
+            None,
+        );
         assert_eq!(
             plain,
             "Agent agent-child activation conv_36524fd8-f674-7fc2-8125-06d01fee0e18-subagent-2 \
@@ -692,6 +699,7 @@ mod tests {
             &AgentId::new("agent-child"),
             &subagent_id,
             &agent,
+            None,
             timestamp,
         );
         assert_eq!(draft.source, UserSource::Runtime);

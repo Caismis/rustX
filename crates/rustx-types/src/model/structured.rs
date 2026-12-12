@@ -11,11 +11,8 @@ use serde_json::Value;
 
 use super::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
 
-pub const RESPONSE_SCHEMA_BYTES_MAX: usize = 16 * 1024;
-/// Shared annotation ceiling; annotations never change structural assertions.
-pub const SCHEMA_DESCRIPTION_BYTES_MAX: usize = 4096;
-pub const RESPONSE_SCHEMA_DEPTH_MAX: usize = 8;
-pub const RESPONSE_SCHEMA_ENUM_VALUES_MAX: usize = 1000;
+pub const RESPONSE_SCHEMA_BYTES_MAX: usize = 64 * 1024;
+pub const RESPONSE_SCHEMA_DEPTH_MAX: usize = 32;
 pub const STRUCTURED_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
 
 /// Validated once at construction, including deserialization of frozen input.
@@ -84,11 +81,10 @@ impl ResponseSchema {
         serde_json::to_writer(&mut budget, &schema).map_err(|_| {
             invalid(
                 "response_schema.schema",
-                "encoded schema exceeds 16384 bytes",
+                "encoded schema exceeds 65536 bytes",
             )
         })?;
-        let mut enum_remaining = RESPONSE_SCHEMA_ENUM_VALUES_MAX;
-        validate_schema(&schema, "response_schema.schema", 0, &mut enum_remaining)?;
+        validate_schema(&schema, "response_schema.schema", 0)?;
         if schema["type"] != "object" {
             return Err(invalid(
                 "response_schema.schema.type",
@@ -232,7 +228,7 @@ impl std::io::Write for EncodedBudget {
 }
 
 /// A cheap lower bound on encoded size, with no path allocation. The JSON
-/// containers used by depth-eight schemas need at most 18 levels. This also
+/// containers used by depth-32 schemas need at most 66 levels. This also
 /// bounds malformed values before serde's recursive serializer sees them.
 fn bound_schema_value(
     value: &Value,
@@ -249,7 +245,7 @@ fn bound_schema_value(
         *remaining = remaining.checked_sub(size).ok_or_else(|| {
             invalid(
                 "response_schema.schema",
-                "encoded schema exceeds 16384 bytes",
+                "encoded schema exceeds 65536 bytes",
             )
         })?;
         Ok::<(), ModelError>(())
@@ -276,14 +272,9 @@ fn bound_schema_value(
 }
 
 #[allow(clippy::too_many_lines)] // One recursive, closed schema vocabulary.
-fn validate_schema(
-    schema: &Value,
-    path: &str,
-    depth: usize,
-    enum_remaining: &mut usize,
-) -> Result<(), ModelError> {
+fn validate_schema(schema: &Value, path: &str, depth: usize) -> Result<(), ModelError> {
     if depth > RESPONSE_SCHEMA_DEPTH_MAX {
-        return Err(invalid(path, "schema nesting exceeds depth 8"));
+        return Err(invalid(path, "schema nesting exceeds depth 32"));
     }
     let object = schema
         .as_object()
@@ -320,16 +311,6 @@ fn validate_schema(
         if object.get(key).is_some_and(|value| !value.is_string()) {
             return Err(invalid(&format!("{path}.{key}"), "expected a string"));
         }
-    }
-    if object
-        .get("description")
-        .and_then(Value::as_str)
-        .is_some_and(|text| text.len() > SCHEMA_DESCRIPTION_BYTES_MAX)
-    {
-        return Err(invalid(
-            &format!("{path}.description"),
-            "description exceeds 4096 UTF-8 bytes",
-        ));
     }
     for key in ["properties", "required", "additionalProperties"] {
         if kind != "object" && object.contains_key(key) {
@@ -384,19 +365,14 @@ fn validate_schema(
             ));
         }
         for (name, child) in properties {
-            validate_schema(
-                child,
-                &format!("{path}.properties.{name}"),
-                depth + 1,
-                enum_remaining,
-            )?;
+            validate_schema(child, &format!("{path}.properties.{name}"), depth + 1)?;
         }
     }
     if kind == "array" {
         let items = object
             .get("items")
             .ok_or_else(|| invalid(&format!("{path}.items"), "expected one item schema"))?;
-        validate_schema(items, &format!("{path}.items"), depth + 1, enum_remaining)?;
+        validate_schema(items, &format!("{path}.items"), depth + 1)?;
     }
     if let Some(values) = object.get("enum") {
         let values = values
@@ -408,25 +384,7 @@ fn validate_schema(
                 "expected a nonempty scalar array",
             ));
         }
-        *enum_remaining = enum_remaining.checked_sub(values.len()).ok_or_else(|| {
-            invalid(
-                &format!("{path}.enum"),
-                "schema exceeds 1000 total enum values",
-            )
-        })?;
-        if values.len() > 250
-            && values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::len)
-                .sum::<usize>()
-                > 15_000
-        {
-            return Err(invalid(
-                &format!("{path}.enum"),
-                "large string enum exceeds 15000 UTF-8 bytes",
-            ));
-        }
+        let mut seen = std::collections::HashSet::with_capacity(values.len());
         for (i, value) in values.iter().enumerate() {
             let matches = match kind {
                 "string" => value.is_string(),
@@ -436,7 +394,7 @@ fn validate_schema(
                 "null" => value.is_null(),
                 _ => false,
             };
-            if !matches || values[..i].contains(value) {
+            if !matches || !seen.insert(value) {
                 return Err(invalid(
                     &format!("{path}.enum[{i}]"),
                     "enum values must be unique and match the declared type",

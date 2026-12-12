@@ -3,7 +3,7 @@ import { chooseCossOption } from './coss-select';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v89';
+import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v90';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
@@ -66,6 +66,13 @@ function controlledAnalysis() {
   };
   return { analyze, requests, complete };
 }
+
+it('adds a 33rd Model message without losing the existing prompt', async () => {
+  const messages = [modelNode.messages[0], ...Array.from({ length: 31 }, () => structuredClone(modelNode.messages[1]))];
+  const actor = await open(undefined, { ...modelNode, messages });
+  fireEvent.click(inspector().getByRole('button', { name: 'Add message' }));
+  expect(actor.getSnapshot().context.document!.block.nodes.model).toMatchObject({ messages: [...messages, { role: 'assistant', content: [] }] });
+});
 
 describe('native candidate analysis presentation', () => {
   it('disables native array-construction mismatches while retaining broader element choices', async () => {
@@ -337,8 +344,10 @@ describe('Model native editing document', () => {
     expect(read()).toMatchObject({ break_condition: { type: 'and', predicates: [{ type: 'equal' }] } });
     fireEvent.click(inspector().getByRole('button', { name: 'Remove condition 1' }));
     expect(read()).not.toHaveProperty('break_condition');
-    fireEvent.change(inspector().getByRole('spinbutton', { name: 'Maximum Loop Count' }), { target: { value: '30' } });
-    expect(read()).toMatchObject({ loop_count: 30 });
+    const count = inspector().getByRole('textbox', { name: 'Maximum Loop Count' });
+    fireEvent.change(count, { target: { value: '4294967295' } });
+    fireEvent.blur(count);
+    expect(read()).toMatchObject({ loop_count: 4294967295 });
     fireEvent.click(inspector().getByRole('button', { name: 'Remove var_1' }));
     expect(read()).not.toHaveProperty('loop_variables');
   });
@@ -347,11 +356,13 @@ describe('Model native editing document', () => {
     const iteration: NodeDefinition = { type: 'iteration', iterator: { type: 'reference', path: [] }, output: { type: 'reference', path: [] }, parallel_nums: 10, body: { nodes: { model_start: { type: 'start' } }, edges: [] } };
     const actor = await open(undefined, iteration);
     const read = () => actor.getSnapshot().context.document!.block.nodes.model;
-    expect(inspector().queryByRole('spinbutton', { name: 'Maximum parallelism' })).toBeNull();
+    expect(inspector().queryByRole('textbox', { name: 'Maximum parallelism' })).toBeNull();
     fireEvent.click(inspector().getByRole('switch', { name: 'Parallel Mode' }));
     expect(read()).toMatchObject({ is_parallel: true });
-    fireEvent.change(inspector().getByRole('spinbutton', { name: 'Maximum parallelism' }), { target: { value: '4' } });
-    expect(read()).toMatchObject({ parallel_nums: 4 });
+    const count = inspector().getByRole('textbox', { name: 'Maximum parallelism' });
+    fireEvent.change(count, { target: { value: '11' } });
+    fireEvent.blur(count);
+    expect(read()).toMatchObject({ parallel_nums: 11 });
     await act(async () => fireEvent.click(inspector().getByRole('button', { name: 'Error response method' })));
     await act(async () => fireEvent.click(await screen.findByRole('menuitem', { name: 'Continue on Error' })));
     expect(read()).toMatchObject({ error_handle_mode: 'continue_on_error' });

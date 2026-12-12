@@ -19,7 +19,7 @@ fn value<'a>(input: &'a WorkflowValue, reads: &mut Vec<&'a [String]>) {
     }
 }
 
-fn predicate<'a>(input: &'a WorkflowPredicate, reads: &mut Vec<&'a [String]>) {
+pub(super) fn predicate<'a>(input: &'a WorkflowPredicate, reads: &mut Vec<&'a [String]>) {
     match input {
         WorkflowPredicate::Boolean { value: input }
         | WorkflowPredicate::Empty { value: input }
@@ -70,6 +70,10 @@ pub(super) fn node(input: &WorkflowNodeDefinition) -> Vec<&[String]> {
     let mut reads = Vec::new();
     match input {
         WorkflowNodeDefinition::Start {} | WorkflowNodeDefinition::LoopEnd {} => {}
+        WorkflowNodeDefinition::ReadContent { source, offset, .. } => {
+            value(source, &mut reads);
+            value(offset, &mut reads);
+        }
         WorkflowNodeDefinition::Template { variables, .. }
         | WorkflowNodeDefinition::Code { variables, .. } => {
             for input in variables.values() {
@@ -97,11 +101,8 @@ pub(super) fn node(input: &WorkflowNodeDefinition) -> Vec<&[String]> {
             }
         }
         WorkflowNodeDefinition::Aggregate { groups, grouped } => {
-            let active = super::transform::active_groups(groups, *grouped);
-            for group in active {
-                for path in &group.variables {
-                    reads.push(path.as_slice());
-                }
+            for group in super::transform::active_groups(groups, *grouped) {
+                reads.extend(group.variables.iter().map(Vec::as_slice));
             }
         }
         WorkflowNodeDefinition::Model { messages, .. } => {
@@ -124,16 +125,16 @@ pub(super) fn node(input: &WorkflowNodeDefinition) -> Vec<&[String]> {
             }
         }
         WorkflowNodeDefinition::Assigner { items } => {
-            for item in items {
-                if let Some(input) = &item.value {
-                    value(input, &mut reads);
-                }
+            for input in items.iter().filter_map(|item| item.value.as_ref()) {
+                value(input, &mut reads);
             }
         }
         WorkflowNodeDefinition::Return { outputs } => {
-            for output in outputs {
-                reads.push(output.value_selector.as_slice());
-            }
+            reads.extend(
+                outputs
+                    .iter()
+                    .map(|output| output.value_selector.as_slice()),
+            );
         }
         WorkflowNodeDefinition::Loop {
             loop_variables,

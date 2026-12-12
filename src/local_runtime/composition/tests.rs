@@ -656,14 +656,11 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
     tokio::time::timeout(std::time::Duration::from_secs(15), gate.wait_entered())
         .await
         .unwrap();
-    tokio::time::pause();
+    // The real execution client uses std::time deadlines, including during
+    // shutdown. Advancing Tokio's clock leaves those deadlines in the past
+    // even after resume. Count composition time toward the same ten seconds.
     let elapsed_wait = std::time::Duration::from_secs(10);
-    // Composition and real HTTP discovery already consumed the same native
-    // first-submission budget before the server reached its held tools/list.
-    // Advance only the remainder to ten seconds, rather than ten more seconds
-    // that can legitimately cross the fifteen-second initialization deadline.
-    tokio::time::advance(elapsed_wait.saturating_sub(submitted_at.elapsed())).await;
-    tokio::task::yield_now().await;
+    tokio::time::sleep_until(submitted_at + elapsed_wait).await;
     assert!(submitted_at.elapsed() >= elapsed_wait);
     assert!(
         !loading.is_finished(),
@@ -671,7 +668,6 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         loading.await
     );
     assert_eq!(provider.request_bodies(), [] as [std::string::String; 0]);
-    tokio::time::resume();
     gate.release();
     let runtime = tokio::time::timeout(std::time::Duration::from_secs(15), loading)
         .await

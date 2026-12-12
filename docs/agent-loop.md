@@ -3,8 +3,10 @@
 The current Human request owns one consumable model Goal-creation authorization
 in `AgentExecution::goal_creation_authorization`. After validating a fresh inbound
 batch, preparation installs its newest Human ordinary Message identity in native
-order with the current AttemptId, replacing the previous authorization. A
-safe-boundary Human batch can authorize later steps even in a continuation attempt.
+order with the current AttemptId and the default budget of 10 autonomous rounds,
+replacing the previous authorization. The model supplies only the objective.
+Explicit creation budgets and later budget edits belong to Human controls.
+A safe-boundary Human batch can authorize later steps even in a continuation attempt.
 Runtime/background input alone does not replace or erase Human authority.
 
 Request retries preserve frozen request state; logical model steps consume their

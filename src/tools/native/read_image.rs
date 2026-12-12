@@ -1,23 +1,30 @@
-//! Read a bounded PNG snapshot into the existing managed artifact owner.
+//! Read one pinned image source, retaining a managed original and a bounded model view.
+use std::io::Write as _;
 use std::sync::Arc;
+
+use tokio::sync::Semaphore;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::message::content::ImageReference;
+use crate::message::content::{FileReference, ImageReference};
+use crate::model::images::{PreparedImage, prepare_image};
+use crate::tools::artifacts::{ArtifactError, ArtifactStore};
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
 use crate::tools::native::support::{
     cancelled_result, failed_result, interpret_path, success_text,
 };
 use crate::tools::types::{
-    ToolDefinition, ToolInvocation, ToolInvocationPolicy, ToolResultContent,
+    ToolDefinition, ToolExecutionResult, ToolInvocation, ToolInvocationPolicy, ToolResultContent,
 };
+
+static IMAGE_SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// PNG file path. Relative paths resolve from the execution cwd; absolute
+    /// PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute
     /// paths must stay within the Session's admitted Client workspace.
     #[schemars(length(min = 1))]
     path: String,
@@ -28,7 +35,7 @@ pub(super) fn definition() -> ToolDefinition {
     native_definition::<Input>(
         "tool-read-image",
         "read_image",
-        "Read a static PNG image and return the image itself. Maximum encoded size 256 KiB, dimension 4096 pixels, total pixels 4,194,304. Animated PNG and other formats are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
+        "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
         ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
     )
 }
@@ -88,34 +95,20 @@ impl ReadImage {
                     return cancelled_result(context.cancellation.reason());
                 }
                 let path = interpret_path(context.workspace.root(), &input.path);
-                if path
-                    .extension()
-                    .is_some_and(|ext| !ext.eq_ignore_ascii_case("png"))
-                {
-                    return failed_result("read_image supports only PNG files");
-                }
                 let Some(scope) = context.workspace.execution_scope().cloned() else {
                     return failed_result(
                         "Session execution unavailable: no admitted Execution Client",
                     );
                 };
-                // The physical bytes cross the Session's admitted
-                // Execution Client boundary in bounded range chunks; the
-                // PNG constraint itself is validated Agent-side on the
-                // assembled bytes, off the async reactor.
-                let read = scope.image_bytes(&path, &context.cancellation).await;
-                let read = match read {
-                    Ok(bytes) => {
-                        match tokio::task::spawn_blocking(move || {
-                            crate::model::images::validate_png(&bytes).map(|()| bytes)
-                        })
-                        .await
-                        {
-                            Ok(Ok(bytes)) => Ok(bytes),
-                            Ok(Err(error)) => Err(error),
-                            Err(_) => Err("image validation failed".to_owned()),
-                        }
-                    }
+                // Admit before fetching source bytes. The blocking worker owns the
+                // permit until conversion and artifact settlement actually finish.
+                let permit = tokio::select! {
+                    biased;
+                    () = context.cancellation.cancelled() => return cancelled_result(context.cancellation.reason()),
+                    permit = IMAGE_SLOTS.acquire() => permit.expect("image semaphore never closes"),
+                };
+                let bytes = match scope.image_bytes(&path, &context.cancellation).await {
+                    Ok(bytes) => bytes,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
                         return cancelled_result(context.cancellation.reason());
                     }
@@ -123,50 +116,121 @@ impl ReadImage {
                         return failed_result(format!("cannot read {}: {error}", path.display()));
                     }
                 };
-                #[cfg(test)]
-                before_commit();
-                if context.cancellation.is_cancelled() {
-                    return cancelled_result(context.cancellation.reason());
-                }
-                let bytes = match read {
-                    Ok(bytes) => bytes,
-                    Err(error) => return failed_result(error),
-                };
-                // The durable store is atomic with the cancellation
-                // grant: `with_active` admits the commit on the physical
-                // writer thread or it never happens.
                 let artifacts = context.artifacts.clone();
-                let commit_cancellation = context.cancellation.clone();
+                let worker = context.cancellation.clone();
                 let committed = tokio::task::spawn_blocking(move || {
-                    commit_cancellation.with_active(|| artifacts.put_bounded(&bytes))
+                    let _permit = permit;
+                    if worker.is_cancelled() {
+                        return cancelled_result(worker.reason());
+                    }
+                    let prepared = prepare_image(bytes.clone(), path.extension());
+                    #[cfg(test)]
+                    before_commit();
+                    // Both identities are published together in the Tool result.
+                    // Only settled files may be referenced, even on cancellation.
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                    match worker.with_active(|| match prepared {
+                        Ok(prepared) => commit_image(&artifacts, prepared, name),
+                        Err(error) => {
+                            let mut result = failed_result(format!(
+                                "Image unavailable for vision: {error}. Original attached."
+                            ));
+                            result.artifacts.push(store_original(
+                                &artifacts,
+                                &bytes,
+                                name,
+                                "application/octet-stream",
+                                "Original file without a vision preview".into(),
+                            )?);
+                            Ok(result)
+                        }
+                    }) {
+                        Some(Ok(result)) => {
+                            #[cfg(test)]
+                            after_commit();
+                            result
+                        }
+                        Some(Err(_)) => failed_result("image artifact storage failed"),
+                        None => cancelled_result(worker.reason()),
+                    }
                 })
                 .await;
-                #[cfg(test)]
-                after_commit();
                 if context.cancellation.is_cancelled() {
-                    // A reserved artifact remains owned by normal conversation retention;
-                    // cancellation never publishes a successful image reference.
                     return cancelled_result(context.cancellation.reason());
                 }
-                let artifact_id = match committed {
-                    Ok(Some(Ok(id))) => id,
-                    Ok(Some(Err(_))) | Err(_) => {
-                        return failed_result("image artifact storage failed");
-                    }
-                    Ok(None) => return cancelled_result(context.cancellation.reason()),
-                };
-                let mut result = success_text("Read static PNG image", None);
-                result
-                    .content
-                    .push(ToolResultContent::Image(ImageReference {
-                        artifact_id,
-                        alt: None,
-                    }));
-                result
+                committed.unwrap_or_else(|_| failed_result("image worker failed"))
             }),
             cancellation,
         )
     }
+}
+
+fn store_original(
+    artifacts: &ArtifactStore,
+    bytes: &[u8],
+    name: Option<String>,
+    mime: &str,
+    description: String,
+) -> Result<FileReference, ArtifactError> {
+    let artifact_id = artifacts.create_artifact()?;
+    let mut writer = artifacts.open_writer(&artifact_id)?;
+    writer
+        .write_all(bytes)
+        .map_err(|error| ArtifactError::WriteFailed(error.to_string()))?;
+    writer.finish()?;
+    Ok(FileReference {
+        artifact_id,
+        name,
+        mime_type: Some(mime.into()),
+        description: Some(description),
+    })
+}
+
+fn commit_image(
+    artifacts: &ArtifactStore,
+    prepared: PreparedImage,
+    name: Option<String>,
+) -> Result<ToolExecutionResult, ArtifactError> {
+    let mut result = if let Some(bytes) = prepared.original {
+        let source = prepared.source;
+        let view = prepared
+            .image
+            .measurement()
+            .map_err(ArtifactError::WriteFailed)?;
+        let description = format!(
+            "Original {} {}×{} pixels. Model view: PNG {}×{} pixels.",
+            prepared.mime_type, source.width, source.height, view.width, view.height,
+        );
+        let mut result = success_text(description.clone(), None);
+        result.artifacts.push(store_original(
+            artifacts,
+            &bytes,
+            name,
+            prepared.mime_type,
+            description,
+        )?);
+        result
+    } else {
+        success_text("Read static PNG image", None)
+    };
+    let artifact_id = match artifacts.put_bounded(prepared.image.as_bytes()) {
+        Ok(id) => id,
+        Err(error) if result.artifacts.is_empty() => return Err(error),
+        Err(_) => {
+            let mut failed = failed_result("Image preview storage failed. Original attached.");
+            failed.artifacts = result.artifacts;
+            return Ok(failed);
+        }
+    };
+    result
+        .content
+        .push(ToolResultContent::Image(ImageReference {
+            artifact_id,
+            alt: None,
+        }));
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -258,13 +322,16 @@ mod tests {
             move || {
                 // put_bounded returned: the durable snapshot is already
                 // readable through the settled-writer admission boundary.
-                let lengths = crate::tools::artifacts::ArtifactStore::archive_lengths(
+                let count = crate::tools::artifacts::ArtifactStore::visit_archive(
                     artifacts.root(),
                     || Ok(()),
+                    |_, seal| {
+                        assert!(seal.is_some());
+                        Ok(())
+                    },
                 )
                 .unwrap();
-                assert!(!lengths.is_empty());
-                assert!(lengths.values().all(Option::is_some));
+                assert!(count > 0);
                 if cancel_after_commit {
                     signal.cancel();
                 }
@@ -461,7 +528,7 @@ mod tests {
             bytes.len() > rustx_execution_protocol::MAX_RAW_CHUNK_BYTES,
             "the fixture image spans multiple wire chunks"
         );
-        assert!(bytes.len() <= crate::tools::artifacts::ARTIFACT_TRANSFER_MAX);
+        assert!(bytes.len() <= crate::tools::artifacts::ARTIFACT_INLINE_MAX);
         std::fs::write(root.join("large.png"), &bytes).unwrap();
         let result = run(&fixture, &model, "large.png", false).await;
         assert_eq!(result.status, ToolExecutionStatus::Success);
@@ -500,6 +567,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn twelve_megapixel_jpeg_preserves_source_and_freezes_only_the_model_view() {
+        use crate::message::types::{
+            ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+        };
+        use crate::model::{
+            images::ImageRequestBudget, input::ModelInputMessage, media::MediaSnapshot,
+        };
+        use crate::runtime::identity::{MessageId, ToolCallId};
+
+        let fixture = common::native_fixture_with_execution(Vec::new());
+        let path = fixture.runtime.workspace().root().join("photo.JPG");
+        // Deterministic RGB stripes exercise an actual 12 MP entropy stream,
+        // without a checked-in binary fixture or padding after the JPEG end.
+        let row: Vec<_> = (0..4000_u32)
+            .flat_map(|x| {
+                let value = x.to_le_bytes()[0].wrapping_mul(9);
+                [value, value / 2, 255 - value]
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode(
+                &row.repeat(3000),
+                4000,
+                3000,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        assert!(bytes.len() > crate::model::images::MAX_REQUEST_PNG_BYTES);
+        std::fs::write(&path, &bytes).unwrap();
+        let result = run(&fixture, &invocation(true), "photo.JPG", false).await;
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        std::fs::remove_file(path).unwrap();
+        let [original] = result.artifacts.as_slice() else {
+            panic!("managed original")
+        };
+        assert_eq!(original.name.as_deref(), Some("photo.JPG"));
+        assert_eq!(original.mime_type.as_deref(), Some("image/jpeg"));
+        assert!(
+            original
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("4000×3000")
+        );
+        let artifacts = fixture.runtime.artifacts();
+        let mut archived = Vec::new();
+        ArtifactStore::open_archive_reader(artifacts.root(), &original.artifact_id)
+            .unwrap()
+            .read_to_end(&mut archived)
+            .unwrap();
+        assert_eq!(archived, bytes);
+        let ToolResultContent::Image(view) = &result.content[1] else {
+            panic!("model view")
+        };
+        let id = view.artifact_id.clone();
+        assert_ne!(id, original.artifact_id);
+        let png = artifacts.read_bounded(&id).unwrap();
+        let measured = crate::model::images::measure_png(&png).unwrap();
+        assert!(measured.width <= 2000 && measured.height <= 1500);
+        let mut messages = vec![ModelInputMessage::canonical(MessageBlock::Tool(
+            ToolMessageBlock {
+                occurrence: ToolCallOccurrenceRef::new(
+                    MessageId::new("assistant"),
+                    ContentBlockIndex::new(0),
+                ),
+                id: MessageId::new("result"),
+                tool_call_id: ToolCallId::new("call"),
+                tool_id: definition().id,
+                result: result.into(),
+            },
+        ))];
+        let snapshot = MediaSnapshot::capture(
+            None,
+            &messages,
+            &messages,
+            Some(artifacts),
+            Some(ImageRequestBudget::default()),
+            None,
+            &crate::runtime::CancellationSignal::new(),
+        )
+        .unwrap();
+        snapshot.materialize(&mut messages).unwrap();
+        let selected = snapshot.selected_images(&messages).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[&id].as_bytes(), png);
+        assert_eq!(selected[&id].input_tokens(), Some(measured.input_tokens()));
+    }
+
+    #[tokio::test]
     async fn native_validation_cancellation_storage_and_immutable_snapshot() {
         let fixture = common::native_fixture_with_execution(Vec::new());
         let image = invocation(true);
@@ -519,10 +676,19 @@ mod tests {
             ("wrong.jpg", &bytes),
         ] {
             std::fs::write(root.join(path), data).unwrap();
-            assert!(matches!(
-                run(&fixture, &image, path, false).await.status,
-                ToolExecutionStatus::Failed { .. }
-            ));
+            let failed = run(&fixture, &image, path, false).await;
+            assert!(matches!(failed.status, ToolExecutionStatus::Failed { .. }));
+            let [original] = failed.artifacts.as_slice() else {
+                panic!("missing original for {path}")
+            };
+            assert_eq!(
+                fixture
+                    .runtime
+                    .artifacts()
+                    .read_bounded(&original.artifact_id)
+                    .unwrap(),
+                data
+            );
         }
         std::fs::create_dir(root.join("directory.png")).unwrap();
         for path in ["missing.png", "directory.png"] {
@@ -538,14 +704,6 @@ mod tests {
         assert_ne!(
             run(&fixture, &image, "image.png", true).await.status,
             ToolExecutionStatus::Success
-        );
-        assert_eq!(
-            std::fs::read_dir(fixture.runtime.artifacts().root())
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("artifact_"))
-                .count(),
-            0
         );
         let result = run(&fixture, &image, "image.png", false).await;
         assert_eq!(result.status, ToolExecutionStatus::Success);
@@ -570,16 +728,12 @@ mod tests {
                 .unwrap(),
             bytes
         );
-        std::fs::write(root.join("image.png"), &bytes).unwrap();
-        // Exhaust the owner's finite capacity without destroying its live SQLite/output roots.
-        while fixture.runtime.artifacts().create_artifact().is_ok() {}
-        let failed = run(&fixture, &image, "image.png", false).await;
-        assert!(matches!(failed.status, ToolExecutionStatus::Failed { .. }));
-        assert!(
-            failed
-                .content
-                .iter()
-                .all(|block| !matches!(block, ToolResultContent::Image(_)))
-        );
+        // Use an unavailable isolated store so this check is independent of
+        // any lifetime artifact quota and leaves the active runtime intact.
+        let dir = tempfile::tempdir().unwrap();
+        let unavailable =
+            ArtifactStore::new(fixture.runtime.conversation_id().clone(), dir.path()).unwrap();
+        dir.close().unwrap();
+        assert!(commit_image(&unavailable, prepare_image(bytes, None).unwrap(), None).is_err());
     }
 }

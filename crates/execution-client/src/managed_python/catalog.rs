@@ -1,6 +1,8 @@
 //! A binding owns frozen Python sources until their Server candidate releases them.
 
-use super::{PythonToolPackage, PythonToolStore, discover_package, validate_identifier};
+use super::{
+    PythonToolPackage, PythonToolStore, ScannedPackage, scan_package, validate_identifier,
+};
 use crate::process::Operations;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustx_confined_fs::PackageDirectory;
@@ -19,7 +21,6 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
-const COLLECTION_CAP: usize = 128;
 const MAX_CAPTURE_OWNERS: usize = 256;
 const MAX_CAPTURE_WORKERS: usize = 4;
 
@@ -37,7 +38,8 @@ struct Capture {
     scope: PythonSourceScope,
     name: String,
     signal: ProcessSignal,
-    result: Arc<Mutex<Option<Result<Frozen, ReadError>>>>,
+    inspect: bool,
+    result: Arc<Mutex<Option<Result<ScannedPackage, ReadError>>>>,
     preparation: Arc<Mutex<Preparation>>,
 }
 
@@ -73,6 +75,17 @@ impl SourceCleanup {
             .cloned()
     }
 
+    fn observe(&self, id: OperationId) -> PythonSourceReply {
+        let Some(capture) = self.get(id) else {
+            return PythonSourceReply::Refused(ReadError::NotFound);
+        };
+        let reply = capture.observe();
+        if capture.inspect && !matches!(reply, PythonSourceReply::Capturing) {
+            self.release(id);
+        }
+        reply
+    }
+
     fn release(&self, id: OperationId) {
         let removed = self
             .captures
@@ -91,11 +104,6 @@ enum Preparation {
     Running,
     Failed,
     Ready(InteractiveProcessSpec),
-}
-
-struct Frozen {
-    package: PythonToolPackage,
-    permissions: Option<String>,
 }
 
 struct SourceLaunch {
@@ -170,33 +178,60 @@ impl Catalog {
         }
     }
 
-    fn names(&self, scope: PythonSourceScope) -> PythonSourceReply {
+    fn names(
+        &self,
+        scope: PythonSourceScope,
+        after: Option<&str>,
+        expected: Option<&str>,
+    ) -> PythonSourceReply {
+        let unavailable = || PythonSourceReply::Refused(ReadError::Unavailable);
+        let absent = || {
+            if expected.is_some() {
+                unavailable()
+            } else {
+                PythonSourceReply::Names {
+                    names: Vec::new(),
+                    revision: None,
+                }
+            }
+        };
         let Some(root) = self.root(scope) else {
-            return PythonSourceReply::Names(Vec::new());
+            return absent();
         };
         let directory = match PackageDirectory::open(&root) {
             Ok(directory) => directory,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return PythonSourceReply::Names(Vec::new());
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return absent(),
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory && expected.is_none() => {
                 return PythonSourceReply::CollectionInvalid;
             }
-            Err(_) => return PythonSourceReply::Refused(ReadError::Unavailable),
+            Err(_) => return unavailable(),
         };
-        let Ok(entries) = directory.names(COLLECTION_CAP) else {
-            return PythonSourceReply::Refused(ReadError::Unavailable);
+        let Ok(before) = directory.entry_metadata(Path::new("")) else {
+            return unavailable();
         };
-        PythonSourceReply::Names(
-            entries
-                .into_iter()
-                .filter_map(|path| {
-                    let name = path.to_str()?;
-                    (name.len() <= 128 && validate_identifier(name).is_ok())
-                        .then(|| name.to_owned())
-                })
-                .collect(),
-        )
+        if expected.is_some_and(|value| value != before.revision) {
+            return unavailable();
+        }
+        let Ok(names) = directory.names_after_matching(
+            after,
+            rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES,
+            |name| {
+                Ok(name
+                    .to_str()
+                    .is_some_and(|name| name.len() <= 128 && validate_identifier(name).is_ok()))
+            },
+        ) else {
+            return unavailable();
+        };
+        if directory.entry_metadata(Path::new("")).as_ref().ok() != Some(&before)
+            || directory.verify().is_err()
+        {
+            return unavailable();
+        }
+        PythonSourceReply::Names {
+            names,
+            revision: Some(before.revision),
+        }
     }
 
     pub(crate) fn exchange(
@@ -205,15 +240,19 @@ impl Catalog {
         operations: &Arc<Operations>,
     ) -> PythonSourceReply {
         match request {
-            PythonSourceRequest::List { scope } => self.names(scope),
+            PythonSourceRequest::List {
+                scope,
+                after,
+                expected_revision,
+            } => self.names(scope, after.as_deref(), expected_revision.as_deref()),
+            PythonSourceRequest::Inspect { key, scope, name } if operations.own_key(&key) => {
+                self.capture(key.operation, scope, name, operations, true)
+            }
             PythonSourceRequest::Capture { key, scope, name } if operations.own_key(&key) => {
-                self.capture(key.operation, scope, name, operations)
+                self.capture(key.operation, scope, name, operations, false)
             }
             PythonSourceRequest::State { key } if operations.own_key(&key) => {
-                self.captures.get(key.operation).as_deref().map_or(
-                    PythonSourceReply::Refused(ReadError::NotFound),
-                    Capture::observe,
-                )
+                self.captures.observe(key.operation)
             }
             PythonSourceRequest::Prepare { key } if operations.own_key(&key) => {
                 self.prepare(key.operation, operations)
@@ -232,6 +271,7 @@ impl Catalog {
         scope: PythonSourceScope,
         name: String,
         operations: &Arc<Operations>,
+        inspect: bool,
     ) -> PythonSourceReply {
         if name.len() > 128 || validate_identifier(&name).is_err() {
             return PythonSourceReply::Refused(ReadError::Invalid);
@@ -241,8 +281,12 @@ impl Catalog {
             return PythonSourceReply::Refused(ReadError::Unavailable);
         }
         if let Some(existing) = captures.entries.get(&id) {
-            return if existing.scope == scope && existing.name == name {
-                existing.observe()
+            return if existing.scope == scope
+                && existing.name == name
+                && existing.inspect == inspect
+            {
+                drop(captures);
+                self.captures.observe(id)
             } else {
                 PythonSourceReply::Refused(ReadError::Invalid)
             };
@@ -261,6 +305,7 @@ impl Catalog {
         captures.entries.insert(
             id,
             Arc::new(Capture {
+                inspect,
                 scope,
                 name: name.clone(),
                 signal: signal.clone(),
@@ -275,18 +320,15 @@ impl Catalog {
         if !operations.start_auxiliary_owned(move |mut worker| async move {
             worker.physical_settlement(false);
             let _ = tokio::task::spawn_blocking(move || {
-                let outcome = match discover_package(
+                let outcome = match scan_package(
                     &root.join(&name),
                     &name,
                     &signal,
-                    quota,
+                    (!inspect).then_some(quota),
                     #[cfg(test)]
                     hold,
                 ) {
-                    Ok((package, permissions)) => Ok(Frozen {
-                        package,
-                        permissions: permissions.map(|document| STANDARD.encode(document)),
-                    }),
+                    Ok(scan) => Ok(scan),
                     Err(super::PythonToolError::InvalidPackage(_)) => Err(ReadError::Invalid),
                     Err(_) => Err(ReadError::Unavailable),
                 };
@@ -326,7 +368,10 @@ impl Catalog {
             .expect("Python source capture")
             .as_ref()
         {
-            Some(Ok(frozen)) => frozen.package.clone(),
+            Some(Ok(scan)) => match &scan.frozen {
+                Some(package) => package.clone(),
+                None => return PythonSourceReply::Refused(ReadError::Invalid),
+            },
             Some(Err(error)) => return PythonSourceReply::Refused(*error),
             None => return PythonSourceReply::Capturing,
         };
@@ -378,13 +423,126 @@ impl Catalog {
 impl Capture {
     fn observe(&self) -> PythonSourceReply {
         match self.result.lock().expect("Python source capture").as_ref() {
-            Some(Ok(frozen)) => PythonSourceReply::Captured {
-                digest: frozen.package.source_digest.clone(),
-                permissions_base64: frozen.permissions.clone(),
-                watch_directories: frozen.package.watch_directories.clone(),
+            Some(Ok(scan)) => PythonSourceReply::Captured {
+                digest: scan.digest.clone(),
+                permissions_base64: scan
+                    .permissions
+                    .as_ref()
+                    .map(|bytes| STANDARD.encode(bytes)),
+                watch_directories: scan.watch_directories.clone(),
             },
             Some(Err(error)) => PythonSourceReply::Refused(*error),
             None => PythonSourceReply::Capturing,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_pages_resume_exclusively_and_reject_a_changed_generation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().canonicalize().unwrap();
+        let root = workspace.join(".agents/tools");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in (0..257).rev() {
+            std::fs::create_dir(root.join(format!("tool-{index:03}"))).unwrap();
+        }
+        std::fs::write(root.join("README.md"), []).unwrap();
+        let catalog = Catalog::new(&workspace);
+        let scope = PythonSourceScope::Workspace;
+        let mut names = Vec::<String>::new();
+        let mut revision = None::<String>;
+        loop {
+            let PythonSourceReply::Names {
+                names: page,
+                revision: observed,
+            } = catalog.names(scope, names.last().map(String::as_str), revision.as_deref())
+            else {
+                panic!("expected a page of Python identifiers");
+            };
+            assert!(observed.is_some());
+            let complete = page.len() < rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES;
+            names.extend(page);
+            revision = observed;
+            if complete {
+                break;
+            }
+        }
+        assert_eq!(
+            names,
+            (0..257).map(|i| format!("tool-{i:03}")).collect::<Vec<_>>()
+        );
+        std::fs::create_dir(root.join("another")).unwrap();
+        assert!(matches!(
+            catalog.names(scope, None, revision.as_deref()),
+            PythonSourceReply::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn inspection_releases_each_terminal_result_but_keeps_a_capture_until_release() {
+        let cleanup = SourceCleanup::default();
+        for index in 0..=MAX_CAPTURE_OWNERS + 1 {
+            let id = OperationId::new();
+            let inspect = index <= MAX_CAPTURE_OWNERS;
+            let result = Arc::new(Mutex::new(None));
+            cleanup.captures.lock().unwrap().entries.insert(
+                id,
+                Arc::new(Capture {
+                    scope: PythonSourceScope::Workspace,
+                    name: format!("tool-{index}"),
+                    signal: ProcessSignal::new(),
+                    inspect,
+                    result: result.clone(),
+                    preparation: Arc::default(),
+                }),
+            );
+            assert_eq!(cleanup.observe(id), PythonSourceReply::Capturing);
+            assert!(cleanup.get(id).is_some());
+            let invalid = index == 0;
+            *result.lock().unwrap() = Some(if invalid {
+                Err(ReadError::Invalid)
+            } else {
+                Ok(ScannedPackage {
+                    digest: format!("sha256:{index:064x}"),
+                    permissions: None,
+                    watch_directories: None,
+                    frozen: None,
+                })
+            });
+            let reply = cleanup.observe(id);
+            if invalid {
+                assert_eq!(reply, PythonSourceReply::Refused(ReadError::Invalid));
+            } else {
+                assert!(matches!(reply, PythonSourceReply::Captured { .. }));
+            }
+            assert_eq!(cleanup.get(id).is_some(), !inspect);
+            if !inspect {
+                cleanup.release(id);
+            }
+        }
+        assert!(cleanup.captures.lock().unwrap().entries.is_empty());
+        assert!(cleanup.close());
+    }
+
+    #[test]
+    fn inspection_and_capture_agree_without_reserving_snapshot_bytes_for_inspection() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        std::fs::write(root.join("server.py"), b"mcp = None").unwrap();
+        std::fs::write(root.join("requirements.txt"), b"httpx\n").unwrap();
+        let signal = ProcessSignal::new();
+        let observed = scan_package(&root, "example", &signal, None, None).unwrap();
+        assert!(observed.frozen.is_none());
+        let captured = scan_package(&root, "example", &signal, Some(Arc::default()), None).unwrap();
+        assert!(captured.frozen.is_some());
+        assert_eq!(observed.digest, captured.digest);
+        assert_eq!(observed.permissions, captured.permissions);
+        std::fs::write(root.join("server.py"), b"mcp = 1").unwrap();
+        let changed = scan_package(&root, "example", &signal, Some(Arc::default()), None).unwrap();
+        assert_ne!(observed.digest, changed.digest);
     }
 }

@@ -98,28 +98,11 @@ impl TraceProjection<'_> {
                         limit: 1,
                     })?
                     .pop()
-                    && let E::CompactionCompleted { checkpoint_id, .. } = &event.event
+                    && matches!(&event.event, E::CompactionCompleted { .. })
                 {
-                    let checkpoint = self.store.projection_checkpoint(checkpoint_id)?;
-                    for item in checkpoint
-                        .candidate
-                        .items
-                        .iter()
-                        .take(crate::observation::trace::bounds::TRACE_DETAIL_BLOCKS)
-                    {
-                        let input = match &item.message {
-                            crate::context::checkpoint::CheckpointMessage::Original(source) => crate::model::ModelInputMessage::Canonical(self.store.load_messages(std::slice::from_ref(&source.message_id))?.into_iter().next().ok_or_else(||crate::durable::ConversationStoreError::InvalidReference("missing projection Original".into()))?),
-                            crate::context::checkpoint::CheckpointMessage::Derived(derived) => crate::model::ModelInputMessage::Derived(derived.as_ref().clone()),
-                        };
-                        detail.projected_messages.push(
-                            crate::observation::trace::request::request_message(
-                                &input,
-                                self.store.conversation_id(),
-                            ),
-                        );
-                    }
-                    detail.truncated |= checkpoint.candidate.items.len()
-                        > crate::observation::trace::bounds::TRACE_DETAIL_BLOCKS;
+                    let (messages, truncated) = self.store.projection_trace(&event)?;
+                    detail.projected_messages = messages;
+                    detail.truncated |= truncated;
                 }
             }
             E::ToolCallRequested {

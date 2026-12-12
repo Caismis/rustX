@@ -75,9 +75,9 @@ async fn isolated_rendering_keeps_jinja_methods_unicode_and_full_sized_inputs() 
         .unwrap(),
         json!({"output":"你好|3|6"}),
     );
-    let padding = " ".repeat(transform::MAX_VALUE_BYTES - 30);
+    let padding = " ".repeat(transform::MAX_TEMPLATE_SOURCE_BYTES - 30);
     let source = format!("{{# {padding} #}}{{{{ text | length }}}}");
-    let text = "x".repeat(transform::MAX_VALUE_BYTES - 32);
+    let text = "x".repeat(transform::MAX_VALUE_BYTES - br#"{"output":""}"#.len());
     let (_, cancellation) = cancellation();
     let result = transform::render_isolated(
         &source,
@@ -88,6 +88,15 @@ async fn isolated_rendering_keeps_jinja_methods_unicode_and_full_sized_inputs() 
     .await
     .unwrap();
     assert_eq!(result, json!({"output":text.len().to_string()}));
+    let echoed = transform::render_isolated(
+        "{{ text }}",
+        &BTreeMap::from([("text".into(), WorkflowValue::Literal { value: json!(text) })]),
+        |_| Ok(json!({"text":text})),
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(echoed["output"], text);
 }
 
 #[tokio::test]

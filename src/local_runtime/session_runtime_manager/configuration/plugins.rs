@@ -127,33 +127,29 @@ impl SessionRuntimeManager {
         &self,
         target: &SourceTarget,
         endpoint: &LocalExecutionEndpoint,
-        native: Option<
-            &std::collections::BTreeMap<crate::runtime::identity::McpServerId, settings::McpView>,
+        source: &settings::SourceView<
+            std::collections::BTreeMap<crate::runtime::identity::McpServerId, settings::McpView>,
         >,
-    ) -> (
-        Vec<crate::runtime::capability_inspection::ResourceDefinition>,
-        bool,
-    ) {
-        let Ok((catalogs, bindings)) = self
+        cursor: Option<&str>,
+    ) -> Result<
+        (
+            Vec<crate::runtime::capability_inspection::ResourceDefinition>,
+            Option<String>,
+        ),
+        SettingsError,
+    > {
+        let (catalogs, bindings) = self
             .configuration
-            .configured_plugin_components(target, Some(endpoint))
-        else {
-            return (Vec::new(), false);
-        };
-        let mut plugins = Vec::new();
-        for definition in
-            crate::local_runtime::plugin_management::mcp_definitions(&catalogs, &bindings)
-        {
-            if native.is_some_and(|native| native.keys().any(|id| id.as_str() == definition.name)) {
-                continue;
-            }
-            plugins.push(definition);
-            if plugins.len() > 32 || !rustx_bounded_file::json_fits(&plugins, 65_536) {
-                plugins.pop();
-                return (plugins, true);
-            }
-        }
-        (plugins, false)
+            .configured_plugin_components(target, Some(endpoint))?;
+        let definitions =
+            crate::local_runtime::plugin_management::mcp_definitions(&catalogs, &bindings).filter(
+                |definition| {
+                    !source.authored.as_ref().is_some_and(|native| {
+                        native.keys().any(|id| id.as_str() == definition.name)
+                    })
+                },
+            );
+        plugin_page(&source.revision, definitions, cursor)
     }
 
     pub(crate) fn write_plugin_config(
@@ -448,14 +444,16 @@ impl SessionRuntimeManager {
             .strip_prefix(endpoint.workspace())
             .map_err(io::Error::other)?;
         let snapshot = endpoint.workspace_document(relative)?;
-        let mut state = snapshot
-            .document
-            .as_ref()
-            .map(|(bytes, _)| PluginRefreshState::decode(bytes))
-            .transpose()?
-            .unwrap_or_default();
-        let revision = state.advance(reference, expected, &collection, Some(endpoint))?;
-        let bytes = state.encode()?;
+        let (revision, bytes) = PluginRefreshState::prepare_refresh(
+            snapshot
+                .document
+                .as_ref()
+                .map(|(bytes, _)| bytes.as_slice()),
+            agents,
+            Some(endpoint),
+            reference,
+            expected,
+        )?;
         let original = snapshot
             .document
             .as_ref()
@@ -669,6 +667,70 @@ impl From<super::super::SessionInputError> for PluginRefreshError {
     fn from(error: super::super::SessionInputError) -> Self {
         Self::Session(error)
     }
+}
+
+fn plugin_page<T: serde::Serialize>(
+    revision: &str,
+    definitions: impl Iterator<Item = T>,
+    cursor: Option<&str>,
+) -> Result<(Vec<T>, Option<String>), SettingsError> {
+    use sha2::{Digest, Sha256};
+    let (offset, expected) = match cursor {
+        None => (0, None),
+        Some(value) => {
+            let (hash, index) = value.split_once(':').ok_or(SettingsError::Invalid)?;
+            let index = index.parse::<usize>().map_err(|_| SettingsError::Invalid)?;
+            if index == 0 || hash.len() != 64 {
+                return Err(SettingsError::Invalid);
+            }
+            (index, Some(hash))
+        }
+    };
+    let mut hash = Sha256::new();
+    hash.update(revision.as_bytes());
+    let mut page = Vec::new();
+    let mut more = false;
+    for (index, item) in definitions.enumerate() {
+        hash.update([0]);
+        serde_json::to_writer(&mut hash, &item).map_err(|_| SettingsError::Invalid)?;
+        if index < offset || more {
+            continue;
+        }
+        page.push(item);
+        if page.len() > 32 || !rustx_bounded_file::json_fits(&page, 65_536) {
+            page.pop();
+            if page.is_empty() {
+                return Err(SettingsError::CatalogItemTooLarge);
+            }
+            more = true;
+        }
+    }
+    let digest = format!("{:x}", hash.finalize());
+    if expected.is_some_and(|value| value != digest || page.is_empty()) {
+        return Err(SettingsError::CatalogExpired);
+    }
+    let next = more.then(|| format!("{digest}:{}", offset + page.len()));
+    Ok((page, next))
+}
+
+#[test]
+fn plugin_page_checks_the_whole_cut_and_delivers_the_tail() {
+    let (page, cursor) = plugin_page("a", 0..33, None).unwrap();
+    assert_eq!(page.len(), 32);
+    let next = cursor.as_deref();
+    assert_eq!(plugin_page("a", 0..33, next).unwrap(), (vec![32], None));
+    assert!(matches!(
+        plugin_page("a", 0..34, next),
+        Err(SettingsError::CatalogExpired)
+    ));
+    assert!(matches!(
+        plugin_page("b", 0..33, next),
+        Err(SettingsError::CatalogExpired)
+    ));
+    assert!(matches!(
+        plugin_page("a", std::iter::once("x".repeat(65_536)), None),
+        Err(SettingsError::CatalogItemTooLarge)
+    ));
 }
 
 pub(crate) fn is_plugin_config(mutation: &ConfigMutation) -> bool {

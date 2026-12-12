@@ -196,17 +196,15 @@ pub fn retry_event_id(request_id: &RequestId) -> EventId {
 pub fn validate_compaction_ranges(
     ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
 ) -> Result<(), ConversationStoreError> {
-    use rustx_types::model::auxiliary::AUXILIARY_SOURCE_RANGE_LIMIT_MAX;
     let limits = crate::context_resources::ResourceLimits::default();
-    if ranges.is_empty() || ranges.len() > AUXILIARY_SOURCE_RANGE_LIMIT_MAX {
+    if ranges.is_empty() {
         return Err(ConversationStoreError::InvalidReference(
-            "compaction source ranges must contain 1..=32 occurrences".into(),
+            "compaction source ranges must contain at least one occurrence".into(),
         ));
     }
     let mut previous = None;
     for range in ranges {
-        if range.projection_index as usize >= limits.total_items
-            || range.byte_start > range.byte_end
+        if range.byte_start > range.byte_end
             || range.byte_end as usize > limits.record_bytes
             || (range.byte_start == range.byte_end && range.byte_start != 0)
             || previous
@@ -218,6 +216,44 @@ pub fn validate_compaction_ranges(
             ));
         }
         previous = Some(range.projection_index);
+    }
+    Ok(())
+}
+
+/// Validate a single accepted fragment against the preceding durable or live progress.
+/// # Errors
+/// Rejects skipped, repeated or overflowing ordinals and discontinuous coverage.
+pub fn validate_compaction_advance(
+    previous_count: u32,
+    previous_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+    accepted_fragments: u32,
+    source_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+) -> Result<(), ConversationStoreError> {
+    validate_compaction_ranges(source_ranges)?;
+    if (previous_count == 0) != previous_ranges.is_empty()
+        || previous_count.checked_add(1) != Some(accepted_fragments)
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "compaction accepted-fragment count must advance exactly once".into(),
+        ));
+    }
+    let first = &source_ranges[0];
+    let contiguous = match previous_ranges.last() {
+        None => first.projection_index == 0 && first.byte_start == 0,
+        Some(last) if first.projection_index == last.projection_index => {
+            last.byte_end > last.byte_start
+                && first.byte_start == last.byte_end
+                && first.byte_end > first.byte_start
+        }
+        Some(last) => {
+            last.projection_index.checked_add(1) == Some(first.projection_index)
+                && first.byte_start == 0
+        }
+    };
+    if !contiguous {
+        return Err(ConversationStoreError::InvalidReference(
+            "compaction progress must advance through contiguous source ranges".into(),
+        ));
     }
     Ok(())
 }
@@ -237,9 +273,27 @@ mod compaction_range_tests {
     }
 
     #[test]
+    fn compaction_ordinals_end_at_u32_max_without_wrapping_or_repeating() {
+        let prior = [range(0, 0, 1)];
+        let next = [range(0, 1, 2)];
+        assert!(validate_compaction_advance(u32::MAX - 1, &prior, u32::MAX, &next).is_ok());
+        for invalid in [0, 1, u32::MAX] {
+            assert!(validate_compaction_advance(u32::MAX, &prior, invalid, &next).is_err());
+        }
+        assert!(validate_compaction_advance(256, &prior, 257, &next).is_ok());
+        for invalid in [range(0, 0, 2), range(0, 2, 3), range(2, 0, 1)] {
+            assert!(validate_compaction_advance(256, &prior, 257, &[invalid]).is_err());
+        }
+    }
+
+    #[test]
     fn bounded_ranges_require_order_and_valid_offsets() {
         assert!(validate_compaction_ranges(&[range(3, 4, 9), range(4, 0, 10)]).is_ok());
         assert!(validate_compaction_ranges(&[range(0, 0, 0)]).is_ok());
+        assert!(
+            validate_compaction_ranges(&(0..1025).map(|i| range(i, 0, 1)).collect::<Vec<_>>())
+                .is_ok()
+        );
         for invalid in [
             vec![],
             vec![range(0, 3, 2)],
@@ -247,9 +301,7 @@ mod compaction_range_tests {
             vec![range(1, 0, 1), range(1, 0, 1)],
             vec![range(1, 0, 1), range(3, 0, 1)],
             vec![range(0, 0, 1), range(1, 1, 2)],
-            vec![range(8192, 0, 1)],
             vec![range(0, 0, 1_048_577)],
-            (0..33).map(|i| range(i, 0, 1)).collect(),
         ] {
             assert!(validate_compaction_ranges(&invalid).is_err());
         }

@@ -167,10 +167,16 @@ pub(crate) struct ClientSource {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) endpoint: Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     pub(crate) key: rustx_execution_protocol::process::ProcessOperationKey,
+    pub(crate) scope: rustx_execution_protocol::mcp::PythonSourceScope,
+    pub(crate) started: std::sync::atomic::AtomicBool,
+    verified: tokio::sync::OnceCell<()>,
 }
 
 impl Drop for ClientSource {
     fn drop(&mut self) {
+        if !self.started.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let endpoint = self.endpoint.clone();
         let key = self.key.clone();
         self.runtime
@@ -179,6 +185,23 @@ impl Drop for ClientSource {
 }
 
 impl ClientSource {
+    pub(crate) fn new(
+        endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+        scope: rustx_execution_protocol::mcp::PythonSourceScope,
+    ) -> Result<Arc<Self>, PythonToolError> {
+        let unavailable = || PythonToolError::Storage("Client source authority unavailable".into());
+        Ok(Arc::new(Self {
+            runtime: tokio::runtime::Handle::try_current().map_err(|_| unavailable())?,
+            endpoint: endpoint.clone(),
+            key: endpoint
+                .process_key(rustx_execution_protocol::process::OperationId::new())
+                .map_err(|_| unavailable())?,
+            scope,
+            started: std::sync::atomic::AtomicBool::new(false),
+            verified: tokio::sync::OnceCell::new(),
+        }))
+    }
+
     async fn prepare(
         &self,
         cancellation: &crate::runtime::CancellationSignal,
@@ -339,6 +362,10 @@ impl PythonToolPackage {
         })
     }
 
+    pub(crate) fn defer_client_source(&mut self, owner: Arc<ClientSource>) {
+        self.source = PackageSource::Client(owner);
+    }
+
     pub(crate) fn client_binding(&self) -> Option<McpServerBinding> {
         let PackageSource::Client(source) = &self.source else {
             return None;
@@ -366,6 +393,46 @@ impl PythonToolPackage {
         let PackageSource::Client(owner) = &self.source else {
             return None;
         };
+        let verified = owner
+            .verified
+            .get_or_try_init(|| async {
+                let source = owner.clone();
+                let name = self.name.clone();
+                let path = self.root.clone();
+                let signal = cancellation.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::local_runtime::managed_python_resources::read_bound_package(
+                        source,
+                        name,
+                        path,
+                        std::time::Instant::now() + std::time::Duration::from_secs(20),
+                        &signal,
+                        false,
+                    )
+                })
+                .await;
+                let error = match result {
+                    Ok(Ok(observed)) if &observed == self => return Ok(()),
+                    Ok(Ok(_)) => "Managed Python source changed since discovery".to_owned(),
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                // Serialize cleanup with verification so a retry cannot reuse a
+                // rejected snapshot or race a delayed release of its key.
+                owner
+                    .endpoint
+                    .clone()
+                    .release_managed_python_source(owner.key.clone())
+                    .await;
+                owner
+                    .started
+                    .store(false, std::sync::atomic::Ordering::Release);
+                Err(error)
+            })
+            .await;
+        if let Err(error) = verified {
+            return Some(Err(error));
+        }
         Some(
             owner
                 .prepare(cancellation)

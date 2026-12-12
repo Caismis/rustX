@@ -64,11 +64,13 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v89.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v89.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v90.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v90.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v89.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v89.ts').CheckpointPage>();
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v90.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v90.ts').CheckpointPage>();
+  #jobRead?: object;
+  readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
   #context: DispatcherContext;
   // A retained command is one submission until its response is classified.
   // Other controls and commands (including on a replacement attachment) remain usable.
@@ -352,12 +354,13 @@ export class CommandDispatcher {
           return inspect("Agent Status", renderStatus(state));
         case "/context": {
           const [action = "history", value] = argument.trim().split(/\s+/);
+          if (/^input\s+trace:[1-9]\d*$/.test(argument.trim())) return { kind: 'request_input', history: false, traceId: value };
           if (/^input(?:\s+history)?$/.test(argument.trim())) return { kind: 'request_input', history: value === 'history' };
           if (action === "history") {
             const page = await session.projections(value ?? "0");
             return inspect("Historical model projections", page.records.map(head => `${head.activation_id} · ${head.checkpoint_id} · base ${head.base_frontier} · activation Ledger ${head.activation_ledger} · ${head.destination_installation == null ? "local" : "inherited"} from ${head.origin.conversation_id}/${head.origin.activation}\n${head.summary_preview?.text ?? ""}`).join("\n\n") + (page.next_activation ? `\n\n/context history ${page.next_activation}` : ""));
           }
-          return usage("/context input [history] | history [activation]");
+          return usage("/context input [history | trace:<id>] | history [activation]");
         }
         case "/compact":
           return await this.#compact(session, argument);
@@ -411,9 +414,18 @@ export class CommandDispatcher {
             : `${target.agent_id}: interruption intent accepted for ${target.activation_id}; settlement remains observable through /wait-agent.`);
         }
         case "/jobs": {
-          const listing = await session.listJobs();
+          if (argument && argument !== 'next' && argument !== 'active') return usage('/jobs [active|next]');
+          const previous = argument === 'next' ? this.#jobPages.get(session) : undefined;
+          if (argument === 'next' && !previous) return transient('info', 'No next page. Start with /jobs or /jobs active.');
+          const activeOnly = previous?.activeOnly ?? (argument === 'active');
+          const read = this.#jobRead = {};
+          const listing = await session.listJobs(activeOnly, previous?.cursor);
+          if (this.#context.session !== session || this.#jobRead !== read) return { kind: 'none' };
+          if (listing.next_cursor) this.#jobPages.set(session, { activeOnly, cursor: listing.next_cursor });
+          else this.#jobPages.delete(session);
           const rows = listing.jobs.map(job => `- ${job.job_id} · ${job.tool_name} · ${job.state}${job.deferred_fields?.length ? "; fields deferred: " + (job.deferred_fields ?? []).map(path => path.join(".")).join(", ") + "; /observation loads bounded original bytes" : ""}`).join("\n") || "No Jobs.";
-          return inspect("Jobs", `${rows}\nReturned ${listing.returned} of ${listing.matched} Jobs (limit ${listing.limit})${listing.truncated ? "; older Jobs omitted" : ""}.`);
+          const more = listing.next_cursor ? '/jobs next loads older Jobs.' : 'End of Jobs.';
+          return inspect('Jobs', `${rows}\nReturned ${listing.returned} of ${listing.matched} Jobs (limit ${listing.limit}). ${more}${activeOnly ? " Active at first page, current states shown." : ""}`);
         }
         case "/job-status":
         case "/job-wait":
@@ -544,13 +556,27 @@ export class CommandDispatcher {
 
   async #goal(session: AppServerSession, argument: string): Promise<CommandOutcome> {
     const [action = "show", ...words] = argument.trim().split(/\s+/);
-    const text = words.join(" ");
+    const hasBudget = action === "create" && words[0] === "--budget";
+    const budgetText = hasBudget ? words[1] : action === "budget" ? words.join(" ") : undefined;
+    let rounds: number | undefined;
+    if (hasBudget || action === "budget") {
+      if (!budgetText || !/^[1-9]\d{0,9}$/.test(budgetText) || Number(budgetText) > 0xffff_ffff) {
+        return transient("error", "Goal budget must be a positive integer through 4294967295.");
+      }
+      rounds = Number(budgetText);
+    }
+    const text = (hasBudget ? words.slice(2) : words).join(" ");
     if (action === "create") {
-      if (!text) return transient("error", "usage: /goal create <objective>");
+      if (!text) return transient("error", "usage: /goal create [--budget <rounds>] <objective>");
       // A typed native Goal control. Creating a Goal never sends a model
       // request, and nothing follows it: an Active Goal continues on its own
       // whenever the runtime reaches an eligible idle boundary.
-      return inspect("Goal", goalSummary(await session.goal({ action: "create", objective: text, budget: 10 })));
+      const view = await session.goal({
+        action: "create",
+        objective: text,
+        ...(rounds === undefined ? {} : { budget: rounds }),
+      });
+      return inspect("Goal", goalSummary(view));
     }
     const view = await session.goal({ action: "show" });
     if (!action || action === "show") return inspect("Goal", goalSummary(view));
@@ -558,8 +584,8 @@ export class CommandDispatcher {
     let mutation: import("../protocol/app-server.ts").GoalMutation;
     if ((action === "pause" || action === "resume") && !text) mutation = { action };
     else if (action === "edit" && text) mutation = { action: "edit", objective: text };
-    else if (action === "budget" && /^\d+$/.test(text)) mutation = { action: "budget", rounds: Number(text) };
-    else return transient("error", "usage: /goal [show | create <objective> | pause | resume | edit <objective> | budget <rounds>]");
+    else if (action === "budget" && rounds !== undefined) mutation = { action: "budget", rounds };
+    else return transient("error", "usage: /goal [show | create [--budget <rounds>] <objective> | pause | resume | edit <objective> | budget <rounds>]");
     const updated = await session.goal({ action: "mutate", expected: view.current.reference, mutation });
     return inspect("Goal", goalSummary(updated));
   }
@@ -571,7 +597,7 @@ export class CommandDispatcher {
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
     const client = host.client;
-    let target: import("../../../protocol/app-server/v89.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v90.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && words[0] === "source-policy") {
@@ -616,10 +642,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v89.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v90.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v89.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v90.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

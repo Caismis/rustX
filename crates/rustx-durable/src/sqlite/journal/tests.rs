@@ -794,6 +794,34 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         );
     };
 
+    // Both the source and exact inline bytes are part of the success receipt.
+    let (subagent_id, child) = owned(30);
+    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let RuntimeEvent::SubagentTerminalPublished {
+        report: delivery, ..
+    } = &mut event.event
+    else {
+        panic!("terminal event")
+    };
+    *delivery = None;
+    reject(
+        store.accept_subagent_terminal(Some(notice), report, event),
+        0,
+    );
+    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let RuntimeEvent::SubagentTerminalPublished {
+        report: Some(delivery),
+        ..
+    } = &mut event.event
+    else {
+        panic!("terminal event")
+    };
+    delivery.source.bytes += 1;
+    reject(
+        store.accept_subagent_terminal(Some(notice), report, event),
+        0,
+    );
+
     // A success without its runtime-authored terminal notice.
     let (subagent_id, child) = owned(1);
     let (_, report, event) = success_publication(&store, &subagent_id, &child, "report");
@@ -874,6 +902,7 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
             &subagent_id,
             &rustx_types::runtime::subagent::SubagentName::parse("explore")
                 .expect("canonical name"),
+            None,
             Utc.with_ymd_and_hms(2026, 8, 7, 12, 0, 0).unwrap(),
         );
         reject(
@@ -962,6 +991,16 @@ fn subagent_terminal_pair_retry_must_be_unambiguous() {
     report.content = vec![UserContentBlock::Text(TextBlock {
         text: "a conflicting report body".to_owned(),
     })];
+    assert!(matches!(
+        store.accept_subagent_terminal(Some(notice), report, event),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    let (notice, report, event) = success_publication(
+        &store,
+        &subagent_id,
+        &child_agent_id,
+        "a conflicting report body",
+    );
     assert!(matches!(
         store.accept_subagent_terminal(Some(notice), report, event),
         Err(ConversationStoreError::CorrelationConflict { .. })

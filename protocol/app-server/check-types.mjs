@@ -10,12 +10,12 @@ try {
   const fixtures = join(dir, 'fixtures.ts');
   const uploads = join(dir, 'host-upload-fixtures.ts');
   const messages = await readFile(new URL('fixtures.json', import.meta.url), 'utf8');
-  await writeFile(fixtures, `import type { ProtocolMessage } from ${source('v89.ts')};
+  await writeFile(fixtures, `import type { ProtocolMessage } from ${source('v90.ts')};
 import type { Fixture } from ${source('test-support/fixtures.ts')};
 export default ${messages.trim()} satisfies Fixture[] satisfies ProtocolMessage[];
 `);
   const requests = await readFile(new URL('host-upload-fixtures.json', import.meta.url), 'utf8');
-  await writeFile(uploads, `import type { HostUploadEnvelope } from ${source('v89.ts')};
+  await writeFile(uploads, `import type { HostUploadEnvelope } from ${source('v90.ts')};
 export default ${requests.trim()} satisfies HostUploadEnvelope[];
 `);
   execFileSync(process.execPath, [fileURLToPath(import.meta.resolve('typescript/bin/tsc')),

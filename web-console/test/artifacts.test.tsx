@@ -1,10 +1,10 @@
 import { AttachmentIntake } from '../src/client/uploads';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ArtifactResources, ARTIFACT_MAX_BYTES } from '../src/client/artifacts';
+import { ArtifactResources, ARTIFACT_CHUNK_BYTES } from '../src/client/artifacts';
 import { Artifact, ArtifactContext } from '../src/app/components/Artifact';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
-import type { UploadedFile } from '../../protocol/app-server/v89';
+import type { UploadedFile } from '../../protocol/app-server/v90';
 import { Server, capabilities, TOKEN } from './fixture';
 let server: Server;
 let sequence = 0;
@@ -32,11 +32,69 @@ it('oversized payload is rejected before decoding and URLs are disposed once', a
   await server.attached('A'); server.held.add('artifact/read');
   const resources = new ArtifactResources(server.client, 'A');
   const huge = resources.read('huge');
-  server.socket.success(server.requests.at(-1)!.request, { type: 'artifact_bytes', data: 'A'.repeat(ARTIFACT_MAX_BYTES * 2) });
-  await expect(huge).rejects.toThrow('256 KiB');
+  server.socket.success(server.requests.at(-1)!.request, { type: 'artifact_bytes', data: 'A'.repeat(ARTIFACT_CHUNK_BYTES * 2) });
+  await expect(huge).rejects.toThrow('64 KiB');
   const work = resources.read('valid'); server.socket.success(server.requests.at(-1)!.request, { type: 'artifact_bytes', data: 'aGk=' });
   const url = await work; resources.release(url); resources.dispose();
   expect(create).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
+});
+it('assembles a 1 MiB child original in order and rejects a changed seal', async () => {
+  await server.attached('A');
+  const resources = new ArtifactResources(server.client, 'A', 'child');
+  const original = Uint8Array.from({ length: 1024 * 1024 + 3 }, (_, i) => i % 251);
+  const version = 'a'.repeat(64);
+  let changed = false;
+  const offsets: number[] = [];
+  server.handlers.set('agent/artifactRead', request => {
+    if (request.method !== 'agent/artifactRead') throw new Error('Unexpected method');
+    expect(request.params.agent_id).toBe('child');
+    const continuation = request.params.continuation;
+    const offset = Number(continuation?.offset ?? 0);
+    if (offset) expect(continuation?.version).toBe(version);
+    offsets.push(offset);
+    return { type: 'artifact_bytes', data: Buffer.from(original.subarray(offset, offset + ARTIFACT_CHUNK_BYTES)).toString('base64'),
+      page: { version: changed && offset ? 'b'.repeat(64) : version, offset: String(offset), bytes: String(original.length) } };
+  });
+  const actual = await resources.readBytes('artifact_257', new AbortController().signal);
+  expect(Buffer.from(actual).equals(Buffer.from(original))).toBe(true);
+  expect(offsets).toEqual(Array.from({ length: 17 }, (_, i) => i * ARTIFACT_CHUNK_BYTES));
+  changed = true;
+  await expect(resources.read('artifact_257')).rejects.toThrow('source changed');
+  expect(create).not.toHaveBeenCalled();
+});
+it('stops paging after cancellation while the second chunk is in flight', async () => {
+  await server.attached('A'); server.held.add('artifact/read');
+  const resources = new ArtifactResources(server.client, 'A'), abort = new AbortController();
+  const pending = resources.readBytes('artifact_257', abort.signal);
+  const page = (offset: number) => ({ type: 'artifact_bytes' as const, data: Buffer.alloc(ARTIFACT_CHUNK_BYTES).toString('base64'),
+    page: { version: 'a'.repeat(64), offset: String(offset), bytes: '1048576' } });
+  server.socket.success(await server.waitFor('artifact/read', 1), page(0));
+  const second = await server.waitFor('artifact/read', 2);
+  abort.abort();
+  server.socket.success(second, page(ARTIFACT_CHUNK_BYTES));
+  await expect(pending).rejects.toThrow();
+  expect(server.requests.filter(({ request }) => request.method === 'artifact/read')).toHaveLength(2);
+  expect(create).not.toHaveBeenCalled();
+});
+it('hands large downloads to the native stream without allocating a preview or a Blob', async () => {
+  await server.attached('A');
+  const resources = new ArtifactResources(server.client, 'A');
+  const version = 'c'.repeat(64), path = '/session-archive/' + 'd'.repeat(43);
+  server.handlers.set('artifact/read', request => {
+    if (request.method !== 'artifact/read') throw new Error('Unexpected method');
+    if (request.params.continuation) {
+      expect(request.params.continuation).toEqual({ version, offset: '0', download_name: 'original.bin' });
+      return { type: 'artifact_download', download: { path, filename: 'original.bin', expires_in_seconds: 60, loopback_port: null } };
+    }
+    return { type: 'artifact_bytes', data: Buffer.alloc(ARTIFACT_CHUNK_BYTES).toString('base64'), page: { version, offset: '0', bytes: '9007199254740993' } };
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    await resources.download('artifact_1', 'original.bin', new AbortController().signal, () => true);
+    expect(click).toHaveBeenCalledOnce();
+    expect((click.mock.instances[0] as HTMLAnchorElement).href).toBe('http://127.0.0.1:8080' + path);
+    expect(create).not.toHaveBeenCalled();
+  } finally { click.mockRestore(); }
 });
 it('decode failure does not reload and repeated mount/unmount releases every URL', async () => {
   await server.attached('A'); server.held.add('artifact/read');

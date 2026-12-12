@@ -595,7 +595,7 @@ async fn run_bash_unix(
         stdout_task = Some(tokio::spawn(capture_stream(
             pipe,
             stdout_capture.clone(),
-            context.stdout_capture.clone(),
+            context.stdout_capture.as_ref().map(|io| io.stdout.clone()),
             combined_tx.clone(),
             0,
             "stdout",

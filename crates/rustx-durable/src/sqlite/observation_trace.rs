@@ -20,8 +20,7 @@ pub use inspection::{adoption_page, tool_definition};
 pub(super) use request::previous_primary;
 pub use request::{context, predecessor, retry_failure};
 
-/// Count and seek at most 1,025 operation-owned source rows. Native
-/// compaction admits at most 256 planned starts and 12 recovery starts.
+/// Count at the journal cut and seek the requested page on the same operation index.
 pub(super) fn compaction_call_ids(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -54,16 +53,13 @@ pub(super) fn compaction_call_ids(
         }
     }
     let sql = format!(
-        "SELECT count(*) FROM (SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence<=?2 LIMIT 1025)"
+        "SELECT count(*) FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence<=?2"
     );
     let total: u64 = connection
         .query_row(&sql, params![operation.as_str(), cut.read.journal], |row| {
             row.get(0)
         })
         .map_err(|error| storage(error.to_string()))?;
-    if total > 1024 {
-        return Err(ConversationStoreError::ObservationCapacityExceeded);
-    }
     let sql = format!(
         "SELECT wire_sequence, json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT ?4"
     );

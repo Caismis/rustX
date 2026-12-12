@@ -36,7 +36,7 @@ function nativeAppServer() {
     const accept = createHash('sha1')
       .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: rustx.app-server.v89\r\n\r\n`);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: rustx.app-server.v90\r\n\r\n`);
     socket.on('data', data => socket.write(data));
   });
   return { server, upgrades };
@@ -94,7 +94,7 @@ it('relays a claimed same-origin upgrade to the native App Server and rewrites H
   const native = nativeAppServer();
   const nativePort = await listen(native.server);
   const webPort = await listen(webServer(`ws://127.0.0.1:${nativePort}/`));
-  const protocols = 'rustx.app-server.v89, rustx-token.dGVzdC10b2tlbg';
+  const protocols = 'rustx.app-server.v90, rustx-token.dGVzdC10b2tlbg';
   const response = (await attempt(webPort, {
     host: `127.0.0.1:${webPort}`, origin: `http://127.0.0.1:${webPort}`, protocols, payload: 'proxy-echo-bytes',
   })).toString();
@@ -112,7 +112,7 @@ it('refuses claimed upgrades without the exact same origin, Host, and root path'
   const native = nativeAppServer();
   const nativePort = await listen(native.server);
   const webPort = await listen(webServer(`ws://127.0.0.1:${nativePort}/`));
-  const host = `127.0.0.1:${webPort}`, origin = `http://127.0.0.1:${webPort}`, protocols = 'rustx.app-server.v89';
+  const host = `127.0.0.1:${webPort}`, origin = `http://127.0.0.1:${webPort}`, protocols = 'rustx.app-server.v90';
   const attempts: Attempt[] = [
     { host, origin: 'http://evil.example', protocols },
     { host, protocols },
@@ -130,7 +130,7 @@ it('accepts an IPv6 loopback Host and connects to the bracketed native endpoint'
   const webPort = await listen(webServer(`ws://[::1]:${nativePort}/`));
   const authority = `[::1]:${webPort}`;
   const response = (await attempt(webPort, {
-    host: authority, origin: `http://${authority}`, protocols: 'rustx.app-server.v89', payload: 'ipv6-echo',
+    host: authority, origin: `http://${authority}`, protocols: 'rustx.app-server.v90', payload: 'ipv6-echo',
   })).toString();
   expect(response).toMatch(/^HTTP\/1\.1 101/);
   expect(response).toContain('ipv6-echo');
@@ -143,11 +143,11 @@ it('canonicalizes Host and Origin before relaying and rejects bracketed IPv4', a
   const nativePort = await listen(native.server);
   const webPort = await listen(webServer(`ws://127.0.0.1:${nativePort}/`));
   const rejected = await attempt(webPort, {
-    host: `[127.0.0.1]:${webPort}`, origin: `http://127.0.0.1:${webPort}`, protocols: 'rustx.app-server.v89',
+    host: `[127.0.0.1]:${webPort}`, origin: `http://127.0.0.1:${webPort}`, protocols: 'rustx.app-server.v90',
   });
   expect(rejected.toString()).toContain('403 Forbidden');
   const accepted = await attempt(webPort, {
-    host: '127.0.0.1:80', origin: 'http://127.0.0.1:80', protocols: 'rustx.app-server.v89', payload: 'canonical-echo',
+    host: '127.0.0.1:80', origin: 'http://127.0.0.1:80', protocols: 'rustx.app-server.v90', payload: 'canonical-echo',
   });
   expect(accepted.toString()).toMatch(/^HTTP\/1\.1 101/);
   expect(accepted.toString()).toContain('canonical-echo');
@@ -163,7 +163,7 @@ it('accepts an expanded IPv6 Host on a ::1 socket', async () => {
   try { webPort = await listenAt(webServer(`ws://[::1]:${nativePort}/`), '::1'); } catch { return; }
   const expanded = `[0:0:0:0:0:0:0:1]:${webPort}`;
   const response = (await attempt(webPort, {
-    host: expanded, origin: `http://${expanded}`, protocols: 'rustx.app-server.v89', payload: 'expanded-echo',
+    host: expanded, origin: `http://${expanded}`, protocols: 'rustx.app-server.v90', payload: 'expanded-echo',
   }, '::1')).toString();
   expect(response).toMatch(/^HTTP\/1\.1 101/);
   expect(response).toContain('expanded-echo');

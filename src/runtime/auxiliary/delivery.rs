@@ -5,13 +5,18 @@ use crate::runtime::identity::{AuxiliaryCallId, RequestId};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const RESULT_RECORD_BYTES_MAX: usize = 65_536;
-pub const RESULT_TEXT_BYTES_MAX: usize = 8_192;
+// Reserve envelope and result metadata, then budget worst-case JSON escapes.
+// A page owns every scalar whose first byte falls in its grid cell.
+const ENVELOPE_BYTES: usize = 4096;
+const PAGE_BYTES: usize = (RESULT_RECORD_BYTES_MAX - 2 * ENVELOPE_BYTES) / 6 - 3;
 pub const CONVERSATION_RESULT_SLOTS: usize = 16;
 pub const PROCESS_RESULT_SLOTS: usize = 128;
 pub const RESULT_RETENTION: Duration = Duration::from_secs(300);
@@ -19,9 +24,21 @@ pub const RESULT_RETENTION: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConsumerResult {
-    Classification { label: String },
-    Btw { text: String },
-    Rejected { reason: ConsumerFailure },
+    Classification {
+        label: String,
+    },
+    Btw {
+        text: String,
+    },
+    /// Zero-based page of an immutable temporary answer, addressed by `CallId`.
+    BtwPage {
+        text: String,
+        page: u32,
+        pages: u32,
+    },
+    Rejected {
+        reason: ConsumerFailure,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -109,8 +126,90 @@ impl Budgets {
         self.conversation.shrink(bytes);
     }
 }
+/// The retained record holds only inline text or a small page descriptor.
+/// Each spill belongs to a reserved slot and is bounded by that invocation's
+/// generation policy. No durable content identity or filesystem path escapes.
+#[derive(Clone)]
+struct Retained {
+    result: AuxiliaryResult,
+    body: Option<Arc<Body>>,
+}
+struct Body {
+    file: Mutex<File>,
+    bytes: usize,
+}
+impl Retained {
+    fn new(mut result: AuxiliaryResult) -> Self {
+        let mut body = None;
+        if let ConsumerResult::Btw { text } = &result.value
+            && (text.len() > RESULT_RECORD_BYTES_MAX || encoded_len(&result).is_err())
+        {
+            let pages = u32::try_from(
+                text.floor_char_boundary(text.len().saturating_sub(1)) / PAGE_BYTES + 1,
+            );
+            let spill = tempfile::tempfile().and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                Ok(file)
+            });
+            result.value = match (spill, pages) {
+                (Ok(file), Ok(pages)) => {
+                    body = Some(Arc::new(Body {
+                        file: Mutex::new(file),
+                        bytes: text.len(),
+                    }));
+                    ConsumerResult::BtwPage {
+                        text: String::new(),
+                        page: 0,
+                        pages,
+                    }
+                }
+                _ => ConsumerResult::Rejected {
+                    reason: ConsumerFailure::Unavailable,
+                },
+            };
+        }
+        Self { result, body }
+    }
+
+    fn page(mut self, index: u32) -> Result<AuxiliaryResult, &'static str> {
+        if let ConsumerResult::BtwPage { text, page, pages } = &mut self.result.value {
+            if index >= *pages {
+                return Err("auxiliary result page is out of range");
+            }
+            let body = self.body.as_ref().ok_or("missing auxiliary body")?;
+            *text = read_page(body, index).map_err(|_| "auxiliary body read failed")?;
+            *page = index;
+        } else if index != 0 {
+            return Err("inline auxiliary result has only one page");
+        }
+        Ok(self.result)
+    }
+}
+
+fn read_page(body: &Body, index: u32) -> std::io::Result<String> {
+    // The page index has already been checked against this body's page count.
+    let start = index as usize * PAGE_BYTES;
+    let mut bytes = vec![0; (body.bytes - start).min(PAGE_BYTES + 3)];
+    let mut file = body.file.lock().expect("auxiliary body");
+    file.seek(SeekFrom::Start(start as u64))?;
+    file.read_exact(&mut bytes)?;
+    // Up to three continuation bytes overlap the adjacent physical read.
+    let boundary = |mut at: usize| {
+        while bytes.get(at).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            at += 1;
+        }
+        at
+    };
+    let range = boundary(0)..boundary(PAGE_BYTES.min(bytes.len()));
+    let text = std::str::from_utf8(&bytes[range]).map_err(std::io::Error::other)?;
+    if text.is_empty() {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(text.to_owned())
+}
+
 struct Entry {
-    result: Option<AuxiliaryResult>,
+    result: Option<Retained>,
     completed: Option<tokio::time::Instant>,
     budgets: Budgets,
 }
@@ -195,17 +294,25 @@ impl DeliveryOwner {
             },
         )
     }
-    pub(crate) fn read(&self, call: &AuxiliaryCallId) -> Result<Option<ResultCopy>, &'static str> {
+    pub(crate) fn read(
+        &self,
+        call: &AuxiliaryCallId,
+        page: u32,
+    ) -> Result<Option<ResultCopy>, &'static str> {
         let mut entries = self.0.entries.lock().expect("auxiliary results");
         expire(&self.0, &mut entries, call);
         let Some(result) = entries.get(call).and_then(|entry| entry.result.as_ref()) else {
             return Ok(None);
         };
         let mut budgets = Budgets::reserve(process_copies(), &self.0.copies)?;
-        let bytes = encoded_len(result)?;
-        budgets.shrink(bytes);
+        let retained = result.clone();
+        drop(entries);
+        // No disk IO under the registry lock. The copy permit bounds reads
+        // already admitted when discard or TTL drops the retained owner.
+        let result = retained.page(page)?;
+        budgets.shrink(encoded_len(&result)?);
         Ok(Some(ResultCopy {
-            result: Some(result.clone()),
+            result: Some(result),
             _budgets: budgets,
         }))
     }
@@ -220,8 +327,18 @@ impl DeliveryOwner {
         removed
     }
     pub(crate) fn complete(&self, result: AuxiliaryResult) -> Result<(), &'static str> {
-        let bytes = encoded_len(&result)?;
         let call = result.call_id.clone();
+        if !self
+            .0
+            .entries
+            .lock()
+            .expect("auxiliary results")
+            .contains_key(&call)
+        {
+            return Ok(());
+        }
+        let result = Retained::new(result);
+        let bytes = encoded_len(&result.result)?;
         let mut entries = self.0.entries.lock().expect("auxiliary results");
         let Some(entry) = entries.get_mut(&call) else {
             return Ok(());
@@ -330,7 +447,7 @@ fn encoded_len(result: &AuxiliaryResult) -> Result<usize, &'static str> {
             self.0 = self
                 .0
                 .checked_add(bytes.len())
-                .filter(|n| *n <= RESULT_RECORD_BYTES_MAX - 4096)
+                .filter(|n| *n <= RESULT_RECORD_BYTES_MAX - ENVELOPE_BYTES)
                 .ok_or_else(|| {
                     std::io::Error::other(
                         "auxiliary encoded result exceeds its envelope reservation",
@@ -345,7 +462,7 @@ fn encoded_len(result: &AuxiliaryResult) -> Result<usize, &'static str> {
     let mut count = Counter(0);
     serde_json::to_writer(&mut count, result)
         .map_err(|_| "auxiliary encoded result exceeds its envelope reservation")?;
-    Ok(count.0 + 4096)
+    Ok(count.0 + ENVELOPE_BYTES)
 }
 
 #[cfg(test)]
@@ -367,17 +484,17 @@ mod tests {
         let call = AuxiliaryCallId::generate();
         owner.reserve().unwrap().install(call.clone()).unwrap();
         owner.complete(result(call.clone())).unwrap();
-        let copy = owner.read(&call).unwrap().unwrap();
+        let copy = owner.read(&call, 0).unwrap().unwrap();
         tokio::time::advance(
             RESULT_RETENTION
                 .checked_sub(Duration::from_secs(1))
                 .unwrap(),
         )
         .await;
-        assert!(owner.read(&call).unwrap().is_some());
+        assert!(owner.read(&call, 0).unwrap().is_some());
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(owner.availability(&call), ResultAvailability::Expired);
-        assert!(owner.read(&call).unwrap().is_none());
+        assert!(owner.read(&call, 0).unwrap().is_none());
         assert_eq!(copy.result, Some(result(call)));
         assert_eq!(
             owner.0.retained.slots.available_permits(),
@@ -406,14 +523,85 @@ mod tests {
         let call = &calls[0];
         assert!(owner.discard(call));
         owner.complete(result(call.clone())).unwrap();
-        assert!(owner.read(call).unwrap().is_none());
+        assert!(owner.read(call, 0).unwrap().is_none());
         assert!(owner.reserve().is_ok());
     }
+    #[tokio::test(start_paused = true)]
+    async fn temporary_pages_reassemble_exact_utf8_and_share_original_expiry() {
+        let owner = DeliveryOwner::new();
+        let call = AuxiliaryCallId::generate();
+        owner.reserve().unwrap().install(call.clone()).unwrap();
+        let mut answer = result(call.clone());
+        // The final scalar straddles the last grid boundary. There must be
+        // no extra empty page and no duplicated continuation bytes.
+        let body = "\0".repeat(PAGE_BYTES - 1) + "🦀" + &"界".repeat(PAGE_BYTES * 3 - 2) + "🦀";
+        answer.value = ConsumerResult::Btw { text: body.clone() };
+        owner.complete(answer).unwrap();
+        let mut rebuilt = String::new();
+        for index in 0..10 {
+            let copy = owner.read(&call, index).unwrap().unwrap();
+            let value = copy.result().unwrap();
+            assert!(encoded_len(value).unwrap() <= RESULT_RECORD_BYTES_MAX);
+            let ConsumerResult::BtwPage { text, page, pages } = &value.value else {
+                panic!("missing page")
+            };
+            assert_eq!((*page, *pages), (index, 10));
+            rebuilt.push_str(text);
+        }
+        assert_eq!(rebuilt, body);
+        assert!(owner.read(&call, 10).is_err());
+        tokio::time::advance(
+            RESULT_RETENTION
+                .checked_sub(Duration::from_secs(1))
+                .unwrap(),
+        )
+        .await;
+        let copy = owner.read(&call, 0).unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(owner.read(&call, 1).unwrap().is_none());
+        assert_eq!(owner.availability(&call), ResultAvailability::Expired);
+        assert!(copy.result().is_some());
+        assert_eq!(
+            owner.0.retained.bytes.available_permits(),
+            CONVERSATION_RESULT_SLOTS * RESULT_RECORD_BYTES_MAX
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_inline_boundary_counts_json_escapes_and_preserves_spilled_bytes() {
+        let owner = DeliveryOwner::new();
+        for extra in 0..=1 {
+            let call = AuxiliaryCallId::generate();
+            owner.reserve().unwrap().install(call.clone()).unwrap();
+            let mut answer = result(call.clone());
+            answer.value = ConsumerResult::Btw {
+                text: String::new(),
+            };
+            let room = RESULT_RECORD_BYTES_MAX - encoded_len(&answer).unwrap() + extra;
+            let text = "\0".repeat(room / 6) + &"x".repeat(room % 6);
+            answer.value = ConsumerResult::Btw { text: text.clone() };
+            owner.complete(answer).unwrap();
+            let copy = owner.read(&call, 0).unwrap().unwrap();
+            if extra == 0 {
+                assert_eq!(copy.result().unwrap().value, ConsumerResult::Btw { text });
+                assert!(owner.read(&call, 1).is_err());
+            } else {
+                let ConsumerResult::BtwPage { text: first, .. } = &copy.result().unwrap().value
+                else {
+                    panic!("missing spill")
+                };
+                assert!(text.starts_with(first));
+            }
+            assert!(owner.discard(&call));
+            assert!(owner.read(&call, 0).unwrap().is_none());
+        }
+    }
+
     #[test]
     fn escaped_output_and_metadata_obey_complete_record_bound() {
         let mut result = result(AuxiliaryCallId::generate());
         result.value = ConsumerResult::Btw {
-            text: "\u{0000}".repeat(RESULT_TEXT_BYTES_MAX),
+            text: "\u{0000}".repeat(PAGE_BYTES),
         };
         assert!(encoded_len(&result).unwrap() <= RESULT_RECORD_BYTES_MAX);
         result.value = ConsumerResult::Btw {

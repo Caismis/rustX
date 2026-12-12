@@ -1,5 +1,5 @@
 //! Bounded resource definition collections read through the admitted Client.
-use super::{MAX_DIRECTORY_ENTRIES, MAX_RESOURCE_FILES};
+
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use rustx_execution_protocol::{EntryKind, EntryStamp, MAX_DIRECTORY_PAGE_ENTRIES, PageEntry};
@@ -7,12 +7,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const CAPTURE_BUDGET: Duration = Duration::from_secs(5);
+const READ_BUDGET: Duration = Duration::from_secs(5);
 
 pub(in crate::local_runtime) struct BoundDefinitions<'a> {
     endpoint: &'a LocalExecutionEndpoint,
     collections: Vec<CapturedCollection>,
-    deadline: Instant,
 }
 
 struct CapturedCollection {
@@ -69,11 +68,10 @@ impl<'a> BoundDefinitions<'a> {
         endpoint: &'a LocalExecutionEndpoint,
         descriptors: &[(&str, &'static str)],
     ) -> Result<Self, RuntimeResourceLoadError> {
-        let deadline = Instant::now() + CAPTURE_BUDGET;
         let mut collections = Vec::with_capacity(descriptors.len());
         for &(name, extension) in descriptors {
             let root = endpoint.workspace().join(name);
-            let observation = list(endpoint, &root, extension, deadline)?;
+            let observation = list(endpoint, &root, extension)?;
             collections.push(CapturedCollection {
                 root,
                 observation,
@@ -83,7 +81,6 @@ impl<'a> BoundDefinitions<'a> {
         Ok(Self {
             endpoint,
             collections,
-            deadline,
         })
     }
 
@@ -129,7 +126,11 @@ impl<'a> BoundDefinitions<'a> {
             let Observation::Directory(collection) = &captured.observation else {
                 return None;
             };
-            collection.entries.iter().find(|entry| entry.name == name)
+            let index = collection
+                .entries
+                .binary_search_by(|entry| entry.name.as_str().cmp(name))
+                .ok()?;
+            collection.entries.get(index)
         });
         let Some(entry) = stamp.filter(|entry| entry.metadata.kind == EntryKind::RegularFile)
         else {
@@ -138,10 +139,11 @@ impl<'a> BoundDefinitions<'a> {
                 "resource must be a regular file, not a symlink",
             ));
         };
+        let deadline = Instant::now() + READ_BUDGET;
         let (bytes, actual) = self
             .endpoint
-            .read_workspace_source(path, self.deadline, |connection, relative| {
-                connection.read_bounded_file(relative, byte_limit, self.deadline, || Ok(()))
+            .read_workspace_source(path, deadline, |connection, relative| {
+                connection.read_bounded_file(relative, byte_limit, deadline, || Ok(()))
             })
             .map_err(|error| io_failure(path, error))?;
         if actual != entry.metadata.stamp {
@@ -154,13 +156,8 @@ impl<'a> BoundDefinitions<'a> {
     }
 
     pub(in crate::local_runtime) fn verify(&self) -> Result<(), RuntimeResourceLoadError> {
-        // Verification follows unrelated resource preparation. Bound this
-        // complete pass independently of the earlier discovery/read pass.
-        let deadline = Instant::now() + CAPTURE_BUDGET;
         for captured in &self.collections {
-            if list(self.endpoint, &captured.root, captured.extension, deadline)?
-                != captured.observation
-            {
+            if list(self.endpoint, &captured.root, captured.extension)? != captured.observation {
                 return Err(failure(
                     &captured.root,
                     "resource definitions changed during capture; rescan to retry",
@@ -205,8 +202,8 @@ fn list(
     endpoint: &LocalExecutionEndpoint,
     root: &Path,
     extension: &str,
-    deadline: Instant,
 ) -> Result<Observation, RuntimeResourceLoadError> {
+    let deadline = Instant::now() + READ_BUDGET;
     let directory = match endpoint.read_workspace_source(root, deadline, |connection, relative| {
         connection.entry_metadata_until(relative, deadline)
     }) {
@@ -222,24 +219,19 @@ fn list(
     };
     let mut entries = Vec::new();
     let mut previous = None::<String>;
-    let mut offset = 0;
-    let mut count = 0;
     loop {
-        // Count every authored entry even when its extension is unused. Allow
-        // one excluded lock directory and one entry to prove overflow.
-        let limit = (MAX_DIRECTORY_ENTRIES + 2 - usize::try_from(offset).unwrap_or(usize::MAX))
-            .min(MAX_DIRECTORY_PAGE_ENTRIES);
-        let limit = u32::try_from(limit).expect("bounded directory page");
+        let deadline = Instant::now() + READ_BUDGET;
         let page = endpoint.read_workspace_source(root, deadline, |connection, relative| {
-            connection.directory_page_until(
+            connection.resource_directory_page_until(
                 relative,
-                offset,
-                limit,
+                Some(extension),
+                previous.as_deref(),
                 Some(&directory.stamp.revision),
                 deadline,
             )
         });
         let page = page.map_err(|error| io_failure(root, error))?;
+        let complete = page.entries.len() < MAX_DIRECTORY_PAGE_ENTRIES;
         for entry in page.entries {
             if previous.as_ref().is_some_and(|name| name >= &entry.name) {
                 return Err(failure(
@@ -251,33 +243,20 @@ fn list(
             if crate::local_runtime::settings::is_lock_directory(entry.name.as_ref()) {
                 continue;
             }
-            count += 1;
-            if count > MAX_DIRECTORY_ENTRIES {
-                return Ok(Observation::Invalid {
-                    entry: directory,
-                    reason: "canonical resource root exceeds 1024 entries",
-                });
-            }
+
             if Path::new(&entry.name)
                 .extension()
                 .is_some_and(|value| value == extension)
             {
                 entries.push(entry);
-                if entries.len() > MAX_RESOURCE_FILES {
-                    return Ok(Observation::Invalid {
-                        entry: directory,
-                        reason: "canonical catalog exceeds 128 resources",
-                    });
-                }
             }
         }
-        let Some(next) = page.next_offset else {
+        if complete {
             return Ok(Observation::Directory(Collection {
                 identity: directory.stamp.identity,
                 entries,
             }));
-        };
-        offset = next;
+        }
     }
 }
 

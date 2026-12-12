@@ -1,5 +1,7 @@
 //! Persistent ordered input using a skew-binary append forest.
 //! A leaf is an occurrence, not an identity set.
+mod history;
+use history::{BorrowedBodies, HistoryStorage, StoredBody};
 use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -122,6 +124,7 @@ fn record_node_work(kind: usize) {
 pub struct InputNode {
     pub kind: InputNodeKind,
     pub actual: Option<Arc<ModelInputMessage>>,
+    stored: Option<Arc<StoredBody>>,
     pub count: usize,
     pub height: u8,
     // A complete skew tree has 2^k-1 occurrences; other nodes link the forest.
@@ -129,7 +132,7 @@ pub struct InputNode {
     pub frozen_count: usize,
     metrics: OnceLock<InputMetrics>,
     pub digest: OnceLock<[u8; 32]>,
-    pub budget: OnceLock<Result<(usize, usize), ()>>,
+    pub budget: OnceLock<Result<usize, ()>>,
 }
 #[derive(Debug, Clone)]
 pub enum InputNodeKind {
@@ -150,6 +153,7 @@ impl Clone for InputNode {
         Self {
             kind: self.kind.clone(),
             actual: self.actual.clone(),
+            stored: self.stored.clone(),
             count: self.count,
             height: self.height,
             skew: self.skew,
@@ -198,7 +202,8 @@ fn node_metrics(node: &InputNode) -> InputMetrics {
         InputNodeKind::Leaf(_) => {
             #[cfg(any(test, feature = "issue-387-profile", feature = "test-fixtures"))]
             record_actual_visit();
-            let message = node.actual.as_deref().expect("materialized model input");
+            let lease = node.lease().expect("materialized model input");
+            let message = lease.as_ref();
             let visible = crate::context::tokens::model_visible_item_bytes(message);
             let media = match message.view() {
                 super::projected::ModelMessageView::User(content) => {
@@ -335,11 +340,13 @@ fn prefix_equal(
                 let (nodes, leaves) = work.get();
                 work.set((nodes, leaves + 1));
             });
-            let same_owner =
-                || matches!((&x.actual, &y.actual), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+            let same_owner = || {
+                matches!((&x.actual, &y.actual), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+                    || matches!((&x.stored, &y.stored), (Some(a), Some(b)) if Arc::ptr_eq(a,b))
+            };
             let equal = match evidence {
                 PrefixEvidence::Value => {
-                    matches!((&x.actual, &y.actual), (Some(a), Some(b)) if a == b)
+                    same_owner() || matches!((x.lease(),y.lease()),(Ok(a),Ok(b)) if a == b)
                 }
                 PrefixEvidence::Owner => same_owner(),
                 PrefixEvidence::Frozen => match (x.frozen_input(), y.frozen_input()) {
@@ -404,7 +411,7 @@ impl InputNode {
             return true;
         }
         match &self.kind {
-            InputNodeKind::Leaf(_) => self.actual.as_deref().is_some_and(check),
+            InputNodeKind::Leaf(_) => self.lease().is_ok_and(|value| check(&value)),
             InputNodeKind::Branch { left, right } => {
                 left.cached_metrics_confirm_all_media(check)
                     && right.cached_metrics_confirm_all_media(check)
@@ -420,6 +427,7 @@ impl InputNode {
         Arc::new(Self {
             kind: InputNodeKind::Leaf(None),
             actual: Some(Arc::new(value)),
+            stored: None,
             count: 1,
             height: 1,
             skew: true,
@@ -439,6 +447,7 @@ impl InputNode {
         Arc::new(Self {
             kind: InputNodeKind::Leaf(Some(Box::new(value))),
             actual,
+            stored: None,
             count: 1,
             height: 1,
             skew: true,
@@ -461,6 +470,7 @@ impl InputNode {
             metrics: OnceLock::new(),
             kind: InputNodeKind::Branch { left, right },
             actual: None,
+            stored: None,
             digest: OnceLock::new(),
             budget: OnceLock::new(),
         })
@@ -609,6 +619,7 @@ impl InputNode {
         node.budget.take();
         node.metrics.take();
         node.actual = None;
+        node.stored = None;
         match &mut node.kind {
             InputNodeKind::Leaf(value) => {
                 value.as_deref_mut().expect("native frozen input evidence")
@@ -641,6 +652,7 @@ pub enum SelectionEdit {
 pub struct SelectedInputManifest {
     pub root: Option<Arc<InputNode>>,
     semantic: Option<Sha256>,
+    history: HistoryStorage,
     invalid_budget: bool,
     pub origin: Option<Arc<SelectionOrigin>>,
     pub edits: imbl::Vector<SelectionEdit>,
@@ -663,6 +675,7 @@ impl SelectedInputManifest {
         let mut selected = Self {
             root: None,
             semantic: Some(Sha256::new()),
+            history: HistoryStorage::default(),
             invalid_budget: false,
             origin: None,
             edits: imbl::Vector::new(),
@@ -681,7 +694,7 @@ impl SelectedInputManifest {
     #[must_use]
     pub fn append_shared(&self, scope: &ConversationId, message: Arc<ModelInputMessage>) -> Self {
         let mut selected = self.clone();
-        if !admit_change(self, &message, None) || self.len() >= 8192 {
+        if !admit_change(self, &message, None) {
             selected.invalid_budget = true;
             return selected;
         }
@@ -690,17 +703,60 @@ impl SelectedInputManifest {
             crate::model::types::append_semantic_message(sha, &message);
         }
         let leaf = InputNode::leaf(freeze(scope, &message), Some(message));
-        selected.root = Some(self.root.as_ref().map_or_else(
-            || leaf.clone(),
-            |root| InputNode::append(root.clone(), leaf.clone()),
-        ));
-        if selected.origin.is_some() {
-            selected.edits.push_back(SelectionEdit::Append {
-                index: self.len(),
-                node: leaf,
-            });
-        }
+        selected.append_leaf(leaf);
         selected
+    }
+    /// Freeze one validated history occurrence. Keep small histories hot and
+    /// store additional canonical bodies on disk before publishing their leaf.
+    pub fn append_history(
+        &mut self,
+        scope: &ConversationId,
+        value: Arc<ModelInputMessage>,
+    ) -> std::io::Result<()> {
+        let ModelInputMessage::Canonical(message) = value.as_ref() else {
+            // A checkpoint can cover more Derived bytes than one frozen request.
+            if let Some(sha) = &mut self.semantic {
+                crate::model::types::append_semantic_message(sha, &value);
+            }
+            self.append_leaf(InputNode::leaf(freeze(scope, &value), Some(value)));
+            return Ok(());
+        };
+        let (length, digest) = super::projected::canonical_body_identity(message);
+        let stored = self.history.admit(message, length)?;
+        let reference = CanonicalMessageRef {
+            conversation_id: scope.clone(),
+            message_id: message.id().clone(),
+            content_digest: format!("{digest:x}"),
+        };
+        if let Some(sha) = &mut self.semantic {
+            crate::model::types::append_semantic_message(sha, &value);
+        }
+        let mut leaf = InputNode::leaf(FrozenModelInput::Original(reference), Some(value));
+        if stored.is_some() {
+            node_metrics(&leaf);
+            let node = Arc::get_mut(&mut leaf).expect("unpublished history leaf");
+            node.stored = stored;
+            node.actual = None;
+        }
+        self.append_leaf(leaf);
+        Ok(())
+    }
+    /// Encoded canonical bytes admitted to the resident history working set.
+    /// This excludes the manifest, Derived budget and caller-owned leases.
+    #[must_use]
+    pub fn resident_history_bytes(&self) -> usize {
+        self.history.resident_bytes
+    }
+    fn append_leaf(&mut self, leaf: Arc<InputNode>) {
+        let index = self.len();
+        self.root = Some(self.root.take().map_or_else(
+            || leaf.clone(),
+            |root| InputNode::append(root, leaf.clone()),
+        ));
+        if self.origin.is_some() {
+            self.edits
+                .push_back(SelectionEdit::Append { index, node: leaf });
+        }
     }
     /// Replaces one actual occurrence; semantic SHA is recomputed at final freeze.
     #[must_use]
@@ -746,7 +802,7 @@ impl SelectedInputManifest {
             return self.append(scope, message);
         }
         let mut selected = self.clone();
-        if !admit_change(self, message, None) || self.len() >= 8192 {
+        if !admit_change(self, message, None) {
             selected.invalid_budget = true;
             return selected;
         }
@@ -904,37 +960,14 @@ fn set_actual(node: &mut Arc<InputNode>, index: usize, value: Arc<ModelInputMess
         }
     }
 }
-#[cfg(any(test, feature = "test-fixtures"))]
-fn shared_actual(node: &InputNode, index: usize) -> Arc<ModelInputMessage> {
+fn actual_leaf(node: &InputNode, index: usize) -> &InputNode {
     match &node.kind {
-        InputNodeKind::Leaf(_) => Arc::clone(
-            node.actual
-                .as_ref()
-                .expect("materialized native selected input"),
-        ),
+        InputNodeKind::Leaf(_) => node,
         InputNodeKind::Branch { left, right } => {
             if index < left.count {
-                shared_actual(left, index)
+                actual_leaf(left, index)
             } else {
-                shared_actual(right, index - left.count)
-            }
-        }
-    }
-}
-fn actual(node: &InputNode, index: usize) -> &ModelInputMessage {
-    match &node.kind {
-        InputNodeKind::Leaf(_) => {
-            #[cfg(any(test, feature = "issue-387-profile", feature = "test-fixtures"))]
-            record_actual_visit();
-            node.actual
-                .as_deref()
-                .expect("materialized native selected input")
-        }
-        InputNodeKind::Branch { left, right } => {
-            if index < left.count {
-                actual(left, index)
-            } else {
-                actual(right, index - left.count)
+                actual_leaf(right, index - left.count)
             }
         }
     }
@@ -976,7 +1009,17 @@ impl std::fmt::Debug for InputPreparation {
 /// Cold provider requests may own actual-only leaves; native persistence requires
 /// their explicit scoped freeze before accepting them as immutable evidence.
 #[derive(Debug, Clone, Default)]
-pub struct SelectedModelInput(pub SelectedInputManifest, Arc<Mutex<InputPreparation>>);
+pub struct SelectedModelInput(
+    pub(crate) SelectedInputManifest,
+    Arc<Mutex<InputPreparation>>,
+    BorrowedBodies,
+);
+impl SelectedModelInput {
+    #[must_use]
+    pub fn into_manifest(self) -> SelectedInputManifest {
+        self.0
+    }
+}
 impl PartialEq for SelectedModelInput {
     fn eq(&self, other: &Self) -> bool {
         self.same_input(other)
@@ -998,7 +1041,13 @@ impl SelectedModelInput {
         if !cache.prefix.matches(self) {
             *cache = ContinuationIndex::default();
         }
-        for (index, message) in self.iter().enumerate().skip(cache.prefix.len()) {
+        for (index, message) in self
+            .range(cache.prefix.len()..self.len())
+            .shared_iter()
+            .enumerate()
+        {
+            let index = index + cache.prefix.len();
+            let message = message.as_ref();
             if let Some(canonical) = message.canonical_id() {
                 cache
                     .positions
@@ -1034,8 +1083,8 @@ impl SelectedModelInput {
         if !cache.prefix.matches(&prefix) {
             *cache = SemanticPrefix::default();
         }
-        for message in prefix.iter().skip(cache.prefix.len()) {
-            crate::model::types::append_semantic_message(&mut cache.sha, message);
+        for message in prefix.range(cache.prefix.len()..prefix.len()).shared_iter() {
+            crate::model::types::append_semantic_message(&mut cache.sha, &message);
         }
         cache.prefix = crate::model::adapter::correlation::Prefix::capture(&prefix);
         format!("{:x}", cache.sha.clone().finalize())
@@ -1046,29 +1095,49 @@ impl SelectedModelInput {
     #[must_use]
     pub fn shared(&self, index: usize) -> Arc<ModelInputMessage> {
         assert!(index < self.len(), "native input index");
-        shared_actual(self.0.root.as_ref().expect("nonempty input"), index)
+        self.try_shared(index).expect("read selected history body")
     }
-    /// Lease an ordered native input page without a keyed tree walk per item.
-    pub fn shared_iter(&self) -> impl Iterator<Item = Arc<ModelInputMessage>> + '_ {
+    /// Inspect original occurrence identities without resolving their bodies.
+    pub fn canonical_ids(
+        &self,
+    ) -> impl Iterator<Item = Option<&crate::runtime::identity::MessageId>> {
         let mut pending = self.0.root.iter().map(Arc::as_ref).collect::<Vec<_>>();
         std::iter::from_fn(move || {
-            loop {
-                let node = pending.pop()?;
-                match &node.kind {
-                    InputNodeKind::Leaf(_) => {
-                        return Some(Arc::clone(
-                            node.actual
-                                .as_ref()
-                                .expect("materialized native selected input"),
-                        ));
-                    }
-                    InputNodeKind::Branch { left, right } => {
-                        pending.push(right);
-                        pending.push(left);
-                    }
-                }
-            }
+            let leaf = next_model_leaf(&mut pending, false)?;
+            Some(match leaf.frozen_input() {
+                Some(FrozenModelInput::Original(reference)) => Some(&reference.message_id),
+                _ => leaf
+                    .actual
+                    .as_deref()
+                    .and_then(ModelInputMessage::canonical_id),
+            })
         })
+    }
+    #[must_use]
+    pub fn canonical_position(&self, id: &crate::runtime::identity::MessageId) -> Option<usize> {
+        self.canonical_ids()
+            .position(|candidate| candidate == Some(id))
+    }
+    /// Read one occurrence without pinning the decoded value in a shared root.
+    pub fn try_shared(&self, index: usize) -> std::io::Result<Arc<ModelInputMessage>> {
+        let root = self
+            .0
+            .root
+            .as_ref()
+            .filter(|node| index < node.count)
+            .ok_or_else(|| std::io::Error::other("selected history index out of bounds"))?;
+        actual_leaf(root, index).lease()
+    }
+    /// Traverse with only the current decoded body and a depth-bounded stack.
+    pub fn try_shared_iter(
+        &self,
+    ) -> impl Iterator<Item = std::io::Result<Arc<ModelInputMessage>>> + '_ {
+        let mut pending = self.0.root.iter().map(Arc::as_ref).collect::<Vec<_>>();
+        std::iter::from_fn(move || next_model_leaf(&mut pending, false).map(InputNode::lease))
+    }
+    pub fn shared_iter(&self) -> impl Iterator<Item = Arc<ModelInputMessage>> + '_ {
+        self.try_shared_iter()
+            .map(|value| value.expect("read selected history body"))
     }
     /// Original ranks that contain media, skipping immutable media-free subtrees.
     #[must_use]
@@ -1139,28 +1208,37 @@ impl SelectedModelInput {
         }
         SelectedInputManifest {
             root: self.0.root.as_ref().map(|node| bind(node, scope)),
+            history: self.0.history.clone(),
             semantic: None,
             invalid_budget: false,
             origin: None,
             edits: imbl::Vector::new(),
         }
     }
-    /// Borrows ordered model-visible values without copying bodies.
+    /// Borrows ordered values, pinning spilled bodies in this view. Use
+    /// `try_shared_iter` for a scan that releases bodies as it advances.
     pub fn iter(&self) -> ModelManifestIter<'_> {
         ModelManifestIter {
             pending: self.0.root.iter().map(AsRef::as_ref).collect(),
             back_pending: self.0.root.iter().map(AsRef::as_ref).collect(),
             remaining: self.len(),
             reverse: false,
+            borrowed: &self.2,
+            len: self.len(),
+            front: 0,
         }
     }
-    /// Borrows the newest occurrences first with depth-bounded traversal state.
+    /// Borrows newest first. Like indexing, this pins spilled values for the
+    /// lifetime of this view. Use `try_shared_iter` for full history scans.
     pub fn iter_rev(&self) -> ModelManifestIter<'_> {
         ModelManifestIter {
             pending: self.0.root.iter().map(AsRef::as_ref).collect(),
             back_pending: self.0.root.iter().map(AsRef::as_ref).collect(),
             remaining: self.len(),
             reverse: true,
+            borrowed: &self.2,
+            len: self.len(),
+            front: 0,
         }
     }
     #[must_use]
@@ -1177,10 +1255,15 @@ impl SelectedModelInput {
             .root
             .as_ref()
             .filter(|root| index < root.count)
-            .map(|root| actual(root, index))
+            .map(|root| {
+                #[cfg(any(test, feature = "issue-387-profile", feature = "test-fixtures"))]
+                record_actual_visit();
+                self.2.get(actual_leaf(root, index), index, self.len())
+            })
     }
     /// Borrows mutable actual values, revoking affected frozen evidence.
     pub fn iter_mut(&mut self) -> ModelManifestIterMut<'_> {
+        self.2 = BorrowedBodies::default();
         self.0.semantic = None;
         self.0.origin = None;
         self.0.edits.clear();
@@ -1199,13 +1282,11 @@ impl SelectedModelInput {
     /// Explicit complete disclosure for slice-based external consumers.
     #[must_use]
     pub fn to_vec(&self) -> Vec<ModelInputMessage> {
-        let values = self.iter();
-        #[cfg(any(test, feature = "test-fixtures"))]
-        let values = values.inspect(|value| record_value(value, true));
-        values.cloned().collect()
+        self.clone().into_iter().collect()
     }
     /// Appends an actual value, without manufacturing frozen provenance.
     pub fn push(&mut self, value: ModelInputMessage) {
+        self.2 = BorrowedBodies::default();
         let leaf = InputNode::actual_leaf(value);
         self.0.root = Some(self.0.root.take().map_or_else(
             || leaf.clone(),
@@ -1222,6 +1303,7 @@ impl SelectedModelInput {
     /// # Panics
     /// Panics when `index` is outside this input.
     pub fn replace(&mut self, index: usize, value: ModelInputMessage) {
+        self.2 = BorrowedBodies::default();
         assert!(index < self.len(), "model input replacement bounds");
         self.0.root = Some(InputNode::replace(
             self.0.root.as_ref().unwrap(),
@@ -1244,6 +1326,7 @@ impl SelectedModelInput {
     /// # Panics
     /// Panics when `index` exceeds this input's length.
     pub fn insert(&mut self, index: usize, value: ModelInputMessage) {
+        self.2 = BorrowedBodies::default();
         assert!(index <= self.len(), "model input insertion bounds");
         if index == self.len() {
             self.push(value);
@@ -1305,12 +1388,14 @@ impl SelectedModelInput {
                     .root
                     .as_ref()
                     .and_then(|node| select_range(node, range.start, range.end)),
+                history: self.0.history.clone(),
                 semantic: None,
                 invalid_budget: false,
                 origin: None,
                 edits: imbl::Vector::new(),
             },
             self.1.clone(),
+            BorrowedBodies::default(),
         )
     }
     /// Exact model-visible JSON array bytes, without constructing the array.
@@ -1363,7 +1448,12 @@ impl Extend<ModelInputMessage> for SelectedModelInput {
 }
 impl Serialize for SelectedModelInput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.iter())
+        use serde::ser::SerializeSeq as _;
+        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        for value in self.try_shared_iter() {
+            seq.serialize_element(value.map_err(serde::ser::Error::custom)?.as_ref())?;
+        }
+        seq.end()
     }
 }
 impl<'de> Deserialize<'de> for SelectedModelInput {
@@ -1383,12 +1473,12 @@ impl SelectedInputManifest {
     /// Shares the actual selected values with their exact frozen provenance.
     #[must_use]
     pub fn messages(&self) -> SelectedModelInput {
-        SelectedModelInput(self.clone(), Arc::default())
+        SelectedModelInput(self.clone(), Arc::default(), BorrowedBodies::default())
     }
     /// Keep active execution caches out of frozen manifest/snapshot owners.
     #[must_use]
     pub fn messages_with_preparation(&self, previous: &SelectedModelInput) -> SelectedModelInput {
-        SelectedModelInput(self.clone(), previous.1.clone())
+        SelectedModelInput(self.clone(), previous.1.clone(), BorrowedBodies::default())
     }
 }
 impl IndexMut<usize> for SelectedModelInput {
@@ -1397,6 +1487,7 @@ impl IndexMut<usize> for SelectedModelInput {
         self.0.semantic = None;
         self.0.origin = None;
         self.0.edits.clear();
+        self.2 = BorrowedBodies::default();
         actual_mut(self.0.root.as_mut().unwrap(), index)
     }
 }
@@ -1405,12 +1496,16 @@ fn actual_mut(node: &mut Arc<InputNode>, index: usize) -> &mut ModelInputMessage
     node.metrics.take();
     node.digest.take();
     node.budget.take();
-    match &mut node.kind {
-        InputNodeKind::Leaf(evidence) => {
-            *evidence = None;
-            node.frozen_count = 0;
-            Arc::make_mut(node.actual.as_mut().expect("actual input"))
+    if matches!(node.kind, InputNodeKind::Leaf(_)) {
+        if node.stored.is_some() {
+            node.restore_mut();
         }
+        node.kind = InputNodeKind::Leaf(None);
+        node.frozen_count = 0;
+        return Arc::make_mut(node.actual.as_mut().expect("actual input"));
+    }
+    match &mut node.kind {
+        InputNodeKind::Leaf(_) => unreachable!(),
         InputNodeKind::Branch { left, right } => {
             node.frozen_count = 0;
             if index < left.count {
@@ -1425,7 +1520,7 @@ impl Index<usize> for SelectedModelInput {
     type Output = ModelInputMessage;
     fn index(&self, index: usize) -> &Self::Output {
         assert!(index < self.len(), "native selected model index");
-        actual(self.0.root.as_ref().unwrap(), index)
+        self.get(index).expect("native selected model index")
     }
 }
 
@@ -1436,6 +1531,9 @@ pub struct ModelManifestIter<'a> {
     back_pending: Vec<&'a InputNode>,
     remaining: usize,
     reverse: bool,
+    borrowed: &'a BorrowedBodies,
+    len: usize,
+    front: usize,
 }
 impl<'a> Iterator for ModelManifestIter<'a> {
     type Item = &'a ModelInputMessage;
@@ -1443,9 +1541,15 @@ impl<'a> Iterator for ModelManifestIter<'a> {
         if self.remaining == 0 {
             return None;
         }
-        let value = next_model_leaf(&mut self.pending, self.reverse)?;
+        let node = next_model_leaf(&mut self.pending, self.reverse)?;
+        let index = if self.reverse {
+            self.len - 1 - self.front
+        } else {
+            self.front
+        };
+        self.front += 1;
         self.remaining -= 1;
-        Some(value)
+        Some(self.borrowed.get(node, index, self.len))
     }
     fn nth(&mut self, mut n: usize) -> Option<Self::Item> {
         if n >= self.remaining {
@@ -1453,6 +1557,7 @@ impl<'a> Iterator for ModelManifestIter<'a> {
             return None;
         }
         self.remaining -= n;
+        self.front += n;
         while n != 0 {
             let node = self.pending.pop().expect("remaining model input");
             if node.count <= n {
@@ -1471,21 +1576,14 @@ impl<'a> Iterator for ModelManifestIter<'a> {
         (self.remaining, Some(self.remaining))
     }
 }
-fn next_model_leaf<'a>(
-    pending: &mut Vec<&'a InputNode>,
-    reverse: bool,
-) -> Option<&'a ModelInputMessage> {
+fn next_model_leaf<'a>(pending: &mut Vec<&'a InputNode>, reverse: bool) -> Option<&'a InputNode> {
     loop {
         let node = pending.pop()?;
         match &node.kind {
             InputNodeKind::Leaf(_) => {
                 #[cfg(any(test, feature = "issue-387-profile", feature = "test-fixtures"))]
                 record_actual_visit();
-                return Some(
-                    node.actual
-                        .as_deref()
-                        .expect("materialized native selected input"),
-                );
+                return Some(node);
             }
             InputNodeKind::Branch { left, right } => {
                 if reverse {
@@ -1504,9 +1602,15 @@ impl DoubleEndedIterator for ModelManifestIter<'_> {
         if self.remaining == 0 {
             return None;
         }
-        let value = next_model_leaf(&mut self.back_pending, !self.reverse)?;
+        let node = next_model_leaf(&mut self.back_pending, !self.reverse)?;
         self.remaining -= 1;
-        Some(value)
+        let rank = self.front + self.remaining;
+        let index = if self.reverse {
+            self.len - 1 - rank
+        } else {
+            rank
+        };
+        Some(self.borrowed.get(node, index, self.len))
     }
 }
 /// Explicit mutable traversal revokes all affected native evidence before exposing values.
@@ -1523,6 +1627,9 @@ impl<'a> Iterator for ModelManifestIterMut<'a> {
             node.digest.take();
             node.budget.take();
             node.frozen_count = 0;
+            if node.stored.is_some() {
+                node.restore_mut();
+            }
             match &mut node.kind {
                 InputNodeKind::Leaf(evidence) => {
                     *evidence = None;
@@ -1562,10 +1669,10 @@ impl Iterator for OwnedModelManifestIter {
             match &node.kind {
                 InputNodeKind::Leaf(_) => {
                     self.remaining -= 1;
-                    let value = node.actual.as_deref().expect("actual input");
+                    let value = node.lease().expect("read selected history body");
                     #[cfg(any(test, feature = "test-fixtures"))]
-                    record_value(value, true);
-                    return Some(value.clone());
+                    record_value(&value, true);
+                    return Some(Arc::unwrap_or_clone(value));
                 }
                 InputNodeKind::Branch { left, right } => {
                     self.pending.push(right.clone());
@@ -1612,18 +1719,10 @@ impl std::io::Write for BudgetCounter {
         Ok(())
     }
 }
-fn derived_budget(value: &super::projected::DerivedModelMessage) -> Result<(usize, usize), ()> {
-    let refs = value
-        .sources
-        .len()
-        .checked_add(value.checkpoint_sources.len())
-        .ok_or(())?;
-    if refs > 1024 {
-        return Err(());
-    }
+fn derived_budget(value: &super::projected::DerivedModelMessage) -> Result<usize, ()> {
     let mut bytes = BudgetCounter(0);
     serde_json::to_writer(&mut bytes, value).map_err(|_| ())?;
-    Ok((bytes.0, refs))
+    Ok(bytes.0)
 }
 fn admit_change(
     selected: &SelectedInputManifest,
@@ -1635,10 +1734,10 @@ fn admit_change(
             Ok(n) => n,
             Err(()) => return false,
         },
-        _ => (0, 0),
+        _ => 0,
     };
     let prior = match selected.root.as_ref().map(|n| node_budget(n)).transpose() {
-        Ok(n) => n.unwrap_or((0, 0)),
+        Ok(n) => n.unwrap_or(0),
         Err(()) => return false,
     };
     let removed = match replaced.and_then(|i| selected.get(i)) {
@@ -1646,47 +1745,36 @@ fn admit_change(
             Ok(n) => n,
             Err(()) => return false,
         },
-        _ => (0, 0),
+        _ => 0,
     };
     prior
-        .0
-        .checked_sub(removed.0)
-        .and_then(|n| n.checked_add(added.0))
+        .checked_sub(removed)
+        .and_then(|n| n.checked_add(added))
         .is_some_and(|n| n <= 8 * 1024 * 1024)
-        && prior
-            .1
-            .checked_sub(removed.1)
-            .and_then(|n| n.checked_add(added.1))
-            .is_some_and(|n| n <= 1024)
 }
-fn node_budget(node: &InputNode) -> Result<(usize, usize), ()> {
+fn node_budget(node: &InputNode) -> Result<usize, ()> {
     *node.budget.get_or_init(|| match &node.kind {
         InputNodeKind::Leaf(value) => match value.as_deref().ok_or(())? {
             FrozenModelInput::Derived(value) => derived_budget(value),
-            FrozenModelInput::Original(_) | FrozenModelInput::RequestOnly(_) => Ok((0, 0)),
+            FrozenModelInput::Original(_) | FrozenModelInput::RequestOnly(_) => Ok(0),
         },
         InputNodeKind::Branch { left, right } => {
             let a = node_budget(left)?;
             let b = node_budget(right)?;
-            let bytes = a.0.checked_add(b.0).ok_or(())?;
-            let refs = a.1.checked_add(b.1).ok_or(())?;
-            if bytes > 8 * 1024 * 1024 || refs > 1024 {
-                Err(())
-            } else {
-                Ok((bytes, refs))
-            }
+            a.checked_add(b)
+                .filter(|bytes| *bytes <= 8 * 1024 * 1024)
+                .ok_or(())
         }
     })
 }
 impl SelectedInputManifest {
     pub fn validate_budget(&self) -> Result<(), String> {
-        if self.invalid_budget || self.len() > 8192 {
-            return Err("frozen input exceeds item or Derived budget".into());
+        if self.invalid_budget {
+            return Err("frozen input exceeds Derived byte budget".into());
         }
         if let Some(root) = &self.root {
-            node_budget(root).map_err(|()| {
-                "frozen input exceeds Derived byte or provenance budget".to_owned()
-            })?;
+            node_budget(root)
+                .map_err(|()| "frozen input exceeds Derived byte budget".to_owned())?;
         }
         Ok(())
     }
@@ -1762,13 +1850,11 @@ pub fn assemble_selected_model_input(
             .ok_or_else(|| "request-only carryover has no frozen insertion anchor".to_owned())?;
         let position = match anchor {
             crate::model::input::RequestOnlyInsertionAnchor::AfterCanonical => historical.len(),
-            crate::model::input::RequestOnlyInsertionAnchor::BeforeMessage(id) => selected
-                .messages()
-                .iter()
-                .position(|message| message.canonical_id() == Some(id))
-                .ok_or_else(|| {
+            crate::model::input::RequestOnlyInsertionAnchor::BeforeMessage(id) => {
+                selected.messages().canonical_position(id).ok_or_else(|| {
                     format!("request-only carryover anchor message {id} is absent from the request")
-                })?,
+                })?
+            }
         };
         selected = selected.insert(
             scope,
@@ -1808,6 +1894,46 @@ mod selected_input_tests {
                 text: format!("body {id}"),
             })],
         })
+    }
+
+    #[test]
+    fn spilled_ranges_preserve_wire_bytes_metrics_and_copy_on_write() {
+        let scope = ConversationId::generate();
+        let expected: Vec<ModelInputMessage> = (0..5)
+            .map(|n| original(&format!("id-{n}")).into())
+            .collect();
+        let mut manifest = SelectedInputManifest::from_messages(&scope, std::iter::empty());
+        manifest.history.resident_bytes = crate::context::resources::COMPACTION_RESOURCE_BYTES_MAX;
+        for value in &expected {
+            manifest
+                .append_history(&scope, Arc::new(value.clone()))
+                .unwrap();
+        }
+        let input = manifest.messages();
+        let hot: SelectedModelInput = expected.clone().into();
+        assert_eq!(input.semantic_fingerprint(), hot.semantic_fingerprint());
+        assert_eq!(input.visible_bytes(1..4), hot.visible_bytes(1..4));
+        assert_eq!(
+            serde_json::to_vec(&input).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        assert!(input.same_input(&hot));
+        assert_eq!(input.canonical_position(original("id-3").id()), Some(3));
+        let range = input.range(1..4);
+        let mut iter = range.iter_rev();
+        assert_eq!(iter.next_back(), Some(&expected[1]));
+        assert_eq!(iter.next(), Some(&expected[3]));
+        assert_eq!(iter.next(), Some(&expected[2]));
+        assert!(iter.next().is_none());
+        assert_eq!(range.to_vec(), expected[1..4]);
+        let mut edited = input.clone();
+        assert_eq!(edited.iter().nth(2), Some(&expected[2]));
+        edited[2] = original("replacement").into();
+        edited.insert(1, original("inserted").into());
+        assert_eq!(edited[3].canonical_id(), Some(original("replacement").id()));
+        assert_eq!(edited[2], expected[1]);
+        assert_eq!(input.try_shared(2).unwrap().as_ref(), &expected[2]);
+        assert_eq!(input.to_vec(), expected);
     }
 
     #[test]

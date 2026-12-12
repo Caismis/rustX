@@ -5779,7 +5779,7 @@ rules while native operation, receipt, activation and read-cut facts retain
 all lifecycle and installation authority.
 
 The Inspector adds native bounded Call/physical-request metadata and its exact
-committed checkpoint header through App Server v82 / Runtime Client v89.
+committed checkpoint header through App Server v82 / Runtime Client v90.
 No intermediate summary, trusted input or reasoning text becomes a Chat
 summary. [The archived reference map, hashes, visual evidence and validation](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/compaction-presentation/README.md)
 describe the adapters and necessary native differences, including separate

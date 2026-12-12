@@ -12,12 +12,15 @@ use tokio::sync::watch;
 use crate::observation::{content::CanonicalContentLocator, tool::RuntimeClientToolOccurrence};
 
 const RESULT_LIMIT: usize = 1_000;
+const RESULT_BYTES: usize = 256 * 1024;
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
     revision: u64,
     first_output: Option<(RequestId, u64)>,
-    results: VecDeque<(ToolObservationOccurrence, Arc<serde_json::Value>)>,
+    retained: usize,
+    results: VecDeque<(ToolObservationOccurrence, Box<[u8]>)>,
 }
 
 pub(crate) struct LiveInspection(watch::Sender<State>);
@@ -64,15 +67,21 @@ impl LiveInspection {
         if let RuntimeEvent::ToolExecutionCompleted { result, .. } = event
             && matches!(result.status, ToolExecutionStatus::Success)
             && let Some(occurrence) = occurrence
-            && let Ok(value) = serde_json::to_value(&result.content)
         {
+            let bytes = rustx_bounded_json::encode_capped_bytes(&result.content, RESULT_BYTES)
+                .unwrap_or_else(|_| br#"{"omitted":"Live raw result exceeds the observation budget. Open the recorded tool output."}"#.to_vec())
+                .into_boxed_slice();
             self.update(|state| {
-                if state.results.len() == RESULT_LIMIT {
-                    state.results.pop_front();
+                while state.results.len() >= RESULT_LIMIT
+                    || state.retained + bytes.len() > CACHE_BYTES
+                {
+                    let Some((_, oldest)) = state.results.pop_front() else {
+                        break;
+                    };
+                    state.retained -= oldest.len();
                 }
-                state
-                    .results
-                    .push_back((occurrence.clone(), Arc::new(value)));
+                state.retained += bytes.len();
+                state.results.push_back((occurrence.clone(), bytes));
             });
         }
     }
@@ -103,10 +112,16 @@ impl LiveInspection {
             let CanonicalContentLocator::ByLedgerPosition { position } = tool.locator else {
                 return None;
             };
-            state.results.iter().rev().find_map(|(owner, result)| {
-                (owner.ledger_position == position && owner.block_index == tool.block_index)
-                    .then(|| Arc::clone(result))
-            })
+            state
+                .results
+                .iter()
+                .rev()
+                .find_map(|(owner, result)| {
+                    (owner.ledger_position == position && owner.block_index == tool.block_index)
+                        .then_some(result)
+                })
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .map(Arc::new)
         });
         TraceLiveInspection {
             revision: state.revision,
@@ -126,7 +141,7 @@ mod tests {
     };
 
     #[test]
-    fn retains_successful_results_by_count_only() {
+    fn retains_successful_results_by_count_and_encoded_bytes() {
         let live = LiveInspection::default();
         let mut result = ToolExecutionResult {
             workflow: None,
@@ -159,13 +174,40 @@ mod tests {
                 Some(&occurrence),
             );
         }
-        let results = &live.0.borrow().results;
+        let state = live.0.borrow();
+        let results = &state.results;
         assert_eq!(results.len(), RESULT_LIMIT);
         assert_eq!(results.front().unwrap().0.ledger_position, 1);
         assert_eq!(
             results.back().unwrap().0.ledger_position,
             RESULT_LIMIT as u64
         );
+        drop(state);
+        for position in 1..=130 {
+            live.event(
+                &RuntimeEvent::ToolExecutionCompleted {
+                    tool_call_id: ToolCallId::new("call"),
+                    tool_id: ToolId::new("tool"),
+                    result: Arc::new(result.clone()),
+                },
+                Some(&ToolObservationOccurrence {
+                    ledger_position: position,
+                    block_index: ContentBlockIndex::new(0),
+                    tool_ordinal: position,
+                }),
+            );
+        }
+        let state = live.0.borrow();
+        assert!(state.retained <= CACHE_BYTES);
+        assert_eq!(
+            state.retained,
+            state
+                .results
+                .iter()
+                .map(|(_, bytes)| bytes.len())
+                .sum::<usize>()
+        );
+        assert!(state.results.len() < 130);
     }
 
     #[tokio::test]

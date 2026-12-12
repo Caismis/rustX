@@ -93,16 +93,18 @@ def lean_checks(directory, name):
     print(result.strip())
     if name == "Summary":
         witnesses = [
-            ("reset per block", "keep n (join blocks)", "join (blocks.map (keep n))",
-             "preview 2 [['a'], ['b']] = ['a', '\\n']"),
+            ("reset per block", "splitBody n (join blocks)", "splitBody n (join (blocks.map (keep n)))",
+             "(preview 1 [['a','b'], ['c','d']]).tail = ['d']"),
+            ("lose tail", "else ⟨keep n xs, (keep n xs.reverse).reverse⟩", "else ⟨keep n xs, []⟩",
+             "(preview 1 [['a','b','c']]).tail = ['c']"),
             ("lose typed feedback", "notice lost, feedback⟩", "notice lost, []⟩",
              "(render 0 [['a']] [] ['f'] (fun _ => ['!'])).feedback = ['f']"),
             ("mark intact text", "if lost = 0 then [] else notice lost", "if lost = 0 then ['!'] else notice lost",
              "(render 1 [['a']] [] [] (fun _ => ['!'])).marker = []"),
             ("omit wrapper", "r.wrapper ++ r.body", "r.body",
-             "bytes (material ⟨['w'], ['b'], [], []⟩) = 2"),
-            ("omit marker", "r.marker ++ r.feedback", "r.feedback",
-             "bytes (material ⟨[], ['b'], ['!'], []⟩) = 2"),
+             "bytes (material ⟨['w'], ⟨['b'], []⟩, [], []⟩) = 2"),
+            ("omit marker", "r.marker ++ r.body.tail", "r.body.tail",
+             "bytes (material ⟨[], ⟨['b'], []⟩, ['!'], []⟩) = 2"),
         ]
         for label, before, after, witness in witnesses:
             original = source.split("theorem charged")[0] + f"\nexample : {witness} := by decide\nend Summary\n"

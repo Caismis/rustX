@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { isComposedTraceId } from '../../client/trace';
-import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v89';
+import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v90';
 
 export type TraceSearch = (query: string, before: string | null, current: () => boolean) => Promise<TracePage | undefined>;
 

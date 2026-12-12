@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon, ClockIcon } from 'lucide-react';
-import type { ScheduleHeader, ScheduledWorkflowRecovery } from '../../../../protocol/app-server/v89';
+import type { ScheduleHeader, ScheduledWorkflowRecovery } from '../../../../protocol/app-server/v90';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useLocale } from '../../locale/react';

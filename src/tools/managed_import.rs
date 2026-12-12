@@ -1,4 +1,5 @@
-//! Bounded Server-side producer for Client-owned normalized output.
+//! Hosted output streams to its Client. MCP text is already on the Server
+//! and is published directly to the owning Session.
 
 use std::{
     path::{Path, PathBuf},
@@ -9,7 +10,10 @@ use std::{
 use base64::Engine as _;
 use rustx_execution_protocol::{
     MAX_RAW_CHUNK_BYTES, OPTIONAL_SAVE_DEADLINE,
-    save::{ContentFormat, Locator, SaveExtent, SaveKey, SaveReply, SaveRequest, Sha256Hex},
+    save::{
+        ContentFormat, Locator, MAX_ACTIVE_SAVES, MAX_SAVE_BYTES, SaveExtent, SaveKey, SaveReply,
+        SaveRequest, Sha256Hex,
+    },
 };
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -31,7 +35,6 @@ use super::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 
 const OUTPUT_ROOT: &str = "/.rustx-output/import";
 const SAVE_WINDOW: usize = 4;
-const MAX_ACTIVE_SAVES: usize = 16;
 const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
 
 pub(crate) fn locator_at(path: &Path) -> Option<Locator> {
@@ -47,9 +50,7 @@ pub(crate) enum Import {
         prefix: Vec<u8>,
     },
     Active(Writer),
-    Unavailable {
-        selected: bool,
-    },
+    Unavailable,
 }
 
 pub(crate) struct Writer {
@@ -85,10 +86,6 @@ impl Import {
     }
 
     pub(crate) fn push(&mut self, fragment: &str) {
-        self.feed(fragment, Writer::push);
-    }
-
-    fn feed(&mut self, fragment: &str, send: fn(&Writer, Vec<u8>) -> bool) {
         if fragment.is_empty() {
             return;
         }
@@ -104,7 +101,6 @@ impl Import {
                     return;
                 }
                 let binding = scope.bind_output(conversation.as_str());
-                let selected = binding.is_some();
                 let writer = binding.and_then(|binding| {
                     if cancellation.is_cancelled() {
                         return None;
@@ -114,24 +110,20 @@ impl Import {
                 if let Some(writer) = writer {
                     let mut first = std::mem::take(prefix);
                     first.extend_from_slice(fragment.as_bytes());
-                    if send(&writer, first) {
+                    if writer.push(first) {
                         *self = Self::Active(writer);
                         return;
                     }
                 }
-                *self = Self::Unavailable { selected };
+                *self = Self::Unavailable;
             }
             Self::Active(writer) => {
-                if !send(writer, fragment.as_bytes().to_vec()) {
-                    *self = Self::Unavailable { selected: true };
+                if !writer.push(fragment.as_bytes().to_vec()) {
+                    *self = Self::Unavailable;
                 }
             }
-            Self::Unavailable { .. } => {}
+            Self::Unavailable => {}
         }
-    }
-
-    pub(crate) fn selected(&self) -> bool {
-        matches!(self, Self::Active(_) | Self::Unavailable { selected: true })
     }
 
     pub(crate) async fn publish(self) -> Option<PathBuf> {
@@ -154,12 +146,7 @@ impl Import {
 
 impl Writer {
     fn start(binding: OutputBinding, cancellation: &ExecutionCancellation) -> Option<Self> {
-        static SAVES: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let permit = SAVES
-            .get_or_init(|| Arc::new(Semaphore::new(MAX_ACTIVE_SAVES)))
-            .clone()
-            .try_acquire_owned()
-            .ok()?;
+        let permit = save_permit()?;
         let now = Instant::now();
         let deadline = now + OPTIONAL_SAVE_DEADLINE;
         let deadline = cancellation
@@ -202,60 +189,96 @@ impl Writer {
     fn push(&self, bytes: Vec<u8>) -> bool {
         Instant::now() < self.deadline && self.messages.try_send(Message::Text(bytes)).is_ok()
     }
-
-    fn push_blocking(&self, bytes: Vec<u8>) -> bool {
-        // The managed receiver stops reading at the same absolute deadline
-        // and drops the receive side before cleanup.
-        Instant::now() < self.deadline && self.messages.blocking_send(Message::Text(bytes)).is_ok()
-    }
 }
 
-/// Coalesces the MCP serializer's tiny fragments in one raw-chunk window.
-/// It is used on the blocking pool after the complete remote result arrives.
+/// MCP already owns the normalized fragments on the Server. Coalesce them on
+/// the serializer's blocking thread and publish only after normalizing the
+/// complete result. No Client transfer or second business call is involved.
 pub(crate) struct BufferedImport {
-    import: Import,
-    buffer: String,
+    store: super::artifacts::ArtifactStore,
+    cancellation: ExecutionCancellation,
+    buffer: Vec<u8>,
+    active: Option<(
+        tokio::sync::OwnedSemaphorePermit,
+        super::capture::Publication,
+    )>,
+    length: usize,
+    failed: bool,
 }
 
 impl BufferedImport {
-    pub(crate) fn new(import: Import) -> Self {
+    pub(crate) fn new(
+        store: super::artifacts::ArtifactStore,
+        cancellation: ExecutionCancellation,
+    ) -> Self {
         Self {
-            import,
-            buffer: String::new(),
+            store,
+            cancellation,
+            buffer: Vec::new(),
+            active: None,
+            length: 0,
+            failed: false,
         }
     }
 
-    pub(crate) fn push(&mut self, mut text: &str) {
-        while !text.is_empty() {
-            match self.import {
-                Import::Unavailable { .. } => return,
-                Import::Prefix { .. } => {
-                    let split = text.floor_char_boundary(MAX_RAW_CHUNK_BYTES.min(text.len()));
-                    self.import.feed(&text[..split], Writer::push_blocking);
-                    text = &text[split..];
-                }
-                Import::Active(_) => {
-                    let remaining = MAX_RAW_CHUNK_BYTES - self.buffer.len();
-                    let split = text.floor_char_boundary(remaining.min(text.len()));
-                    self.buffer.push_str(&text[..split]);
-                    text = &text[split..];
-                    if !text.is_empty() {
-                        self.flush();
-                    }
-                }
+    pub(crate) fn push(&mut self, text: &str) {
+        if self.failed || text.is_empty() {
+            return;
+        }
+        self.length = self.length.saturating_add(text.len());
+        if self.length as u64 > MAX_SAVE_BYTES
+            || self.cancellation.is_cancelled()
+            || self.append(text.as_bytes()).is_none()
+        {
+            self.failed = true;
+            self.active = None;
+        }
+    }
+
+    fn append(&mut self, mut bytes: &[u8]) -> Option<()> {
+        if self.active.is_none() && self.length > FOREGROUND_TOOL_RESULT_PREVIEW_BYTES {
+            let permit = save_permit()?;
+            self.active = Some((
+                permit,
+                super::capture::Publication::start(self.store.clone()).ok()?,
+            ));
+        }
+        if self.active.is_none() {
+            self.buffer.extend_from_slice(bytes);
+            return Some(());
+        }
+        let (_, writer) = self.active.as_mut()?;
+        while !bytes.is_empty() {
+            let count = bytes.len().min(MAX_RAW_CHUNK_BYTES - self.buffer.len());
+            self.buffer.extend_from_slice(&bytes[..count]);
+            bytes = &bytes[count..];
+            if self.buffer.len() == MAX_RAW_CHUNK_BYTES {
+                writer.append(&self.buffer).ok()?;
+                self.buffer.clear();
             }
         }
+        Some(())
     }
 
-    fn flush(&mut self) {
-        self.import.feed(&self.buffer, Writer::push_blocking);
-        self.buffer.clear();
+    pub(crate) fn finish(self) -> Option<PathBuf> {
+        let (_permit, mut writer) = self.active?;
+        if self.cancellation.is_cancelled() {
+            return None;
+        }
+        writer.append(&self.buffer).ok()?;
+        let locator = Path::new(OUTPUT_ROOT).join(format!("mcp-{}", uuid::Uuid::new_v4().simple()));
+        writer.finish(&locator, None, true).ok()?;
+        Some(locator)
     }
+}
 
-    pub(crate) fn finish(mut self) -> Import {
-        self.flush();
-        self.import
-    }
+fn save_permit() -> Option<tokio::sync::OwnedSemaphorePermit> {
+    static SAVES: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SAVES
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_ACTIVE_SAVES)))
+        .clone()
+        .try_acquire_owned()
+        .ok()
 }
 
 async fn receive(
@@ -381,20 +404,29 @@ async fn publish(
     {
         return Ok(None);
     }
-    match binding
-        .exchange(
-            SaveRequest::Publish {
-                key: key.clone(),
-                length,
-                sha256,
-                extent,
-            },
-            deadline.into_std(),
-            cancellation,
-        )
-        .await?
-    {
-        SaveReply::Published { locator, .. } => Ok(Some(locator)),
-        _ => Ok(None),
+    let request = SaveRequest::Publish {
+        key: key.clone(),
+        length,
+        sha256,
+        extent,
+    };
+    // Only replay Publish on the originally selected binding. Its retired
+    // receipt survives a lane replacement, even after the candidate expires.
+    loop {
+        match binding
+            .exchange(request.clone(), deadline.into_std(), cancellation)
+            .await
+        {
+            Ok(SaveReply::Published { locator, .. }) => return Ok(Some(locator)),
+            Ok(_) => return Ok(None),
+            Err(error)
+                if rustx_execution_protocol::transport::recoverable_lane_loss(&error)
+                    && !cancellation.is_cancelled()
+                    && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => return Err(error),
+        }
     }
 }

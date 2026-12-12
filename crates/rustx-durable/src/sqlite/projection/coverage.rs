@@ -166,20 +166,20 @@ fn validate_current_suffix(
         })?;
     let current_history = compile_history(connection, scope, &candidate.read_cut, current)?;
     complete_boundary(&current_history, offset)?;
-    let current_items = current_history.checkpoint_items(current)?;
-    if candidate.items.len() != 1 + current_items.len() - offset {
+    let current_items = current_history.checkpoint_occurrences(current, offset)?;
+    if candidate.items.len() != 1 + (current_history.messages.len() - offset) {
         return Err(invalid(
             "native coverage candidate omits or duplicates retained history",
         ));
     }
-    for (actual, existing) in candidate
-        .items
-        .iter()
-        .skip(1)
-        .zip(current_items.iter().skip(offset))
-    {
-        let mut expected = existing.clone();
-        if let Some(call) = &mut expected.result_call {
+    for (actual, existing) in candidate.items.iter().skip(1).zip(current_items) {
+        let mut expected = existing?;
+        if expected.result_call.is_some() {
+            let call = expected
+                .to_mut()
+                .result_call
+                .as_mut()
+                .expect("present result coordinate");
             call.message.checkpoint_id = candidate.checkpoint_id.clone();
             call.message.item_index = call
                 .message
@@ -191,7 +191,7 @@ fn validate_current_suffix(
                 .and_then(|index| index.checked_add(1))
                 .ok_or_else(|| invalid("retained Tool result crosses coverage boundary"))?;
         }
-        if actual != &expected || is_summary(actual) {
+        if actual != expected.as_ref() || is_summary(actual) {
             return Err(invalid(
                 "native coverage retained suffix differs from current history",
             ));
@@ -257,14 +257,12 @@ pub(super) fn validate_commit(
         ));
     }
     if let Some(generation) = generation {
-        let mut records = ResourceLimits::default().total_items;
         let mut bytes = ResourceLimits::default().total_bytes;
         let call = auxiliary_lineage::progress_call(
             connection,
             scope,
             &input.operation_id,
             generation,
-            &mut records,
             &mut bytes,
         )?;
         if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { cut: source, .. } if source == cut)

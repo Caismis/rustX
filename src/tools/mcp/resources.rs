@@ -4,9 +4,8 @@ use std::time::Instant;
 
 use base64::Engine as _;
 use rmcp::model::{
-    CallToolResult, ClientRequest, ListResourceTemplatesRequest, ListResourcesRequest,
-    PaginatedRequestParams, ReadResourceRequest, ReadResourceRequestParams, ResourceContents,
-    ServerResult,
+    ClientRequest, ListResourceTemplatesRequest, ListResourcesRequest, PaginatedRequestParams,
+    ReadResourceRequest, ReadResourceRequestParams, ResourceContents, ServerResult,
 };
 
 use crate::tools::executor::ToolExecutionContext;
@@ -16,16 +15,16 @@ use crate::tools::types::{
 
 use super::outcome::{McpPhysicalOutcome, McpResponseOutcome, post_dispatch_cancellation_status};
 use super::request::McpRequestOwnership;
-use super::result::{failed_mcp, mcp_empty_terminal, translate_result, write_artifact};
+use super::result::{failed_mcp, mcp_empty_terminal, write_artifact};
 use super::{McpConnection, McpServerRuntime, bound_error};
 
 const MAX_CURSOR_BYTES: usize = 4096;
 const MAX_URI_BYTES: usize = 8192;
 const MAX_PAGE_ITEMS: usize = 256;
 const MAX_METADATA_BYTES: usize = 16 * 1024;
-const MAX_RESOURCE_BLOCKS: usize = 64;
-const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_BLOB_BYTES: usize = 8 * 1024 * 1024;
+const RESOURCE_PREVIEW_BLOCKS: usize = 64;
+pub(super) const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_BLOB_BYTES: usize = 8 * 1024 * 1024;
 
 /// Exactly one protocol page or resource read. No operation traverses pages or replays.
 #[derive(Debug, Clone)]
@@ -261,7 +260,7 @@ fn translate_resource_response(
             &page,
         ),
         (McpResourceOperation::Read { .. }, ServerResult::ReadResourceResult(page)) => {
-            return match translate_resource_contents(page.contents, context, started) {
+            return match translate_resource_page(&page, context, started) {
                 Ok(result) => result,
                 Err(error) => failed_mcp(&error, started),
             };
@@ -316,23 +315,27 @@ fn bounded_json<T: serde::Serialize>(value: &T, limit: usize) -> Result<(), Stri
     serde_json::to_writer(Counter { remaining: limit }, value).map_err(|error| error.to_string())
 }
 
-/// The complete peer response is checked before the first persistent identity
-/// is allocated. Invalid later blocks cannot consume earlier artifact slots.
-struct ValidatedResourceContent {
-    descriptor: serde_json::Value,
-    blob: Option<Vec<u8>>,
-    uri: String,
-    mime_type: Option<String>,
+/// Validate the entire response before allocating identities. The index borrows
+/// at most one preview page. Later blobs are validated one at a time and their
+/// original base64 remains in the peer response until the result is sealed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceDescriptor<'a> {
+    uri: &'a str,
+    mime_type: &'a Option<String>,
+    #[serde(rename = "_meta")]
+    meta: &'a Option<rmcp::model::MetaObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<usize>,
 }
 
 fn validate_resource_contents(
-    contents: Vec<ResourceContents>,
-) -> Result<Vec<ValidatedResourceContent>, String> {
-    if contents.len() > MAX_RESOURCE_BLOCKS {
-        return Err("MCP resource read exceeds the 64 content block limit".into());
-    }
+    contents: &[ResourceContents],
+) -> Result<Vec<ResourceDescriptor<'_>>, String> {
     let mut remaining = MAX_RESOURCE_BYTES;
-    let mut validated = Vec::with_capacity(contents.len());
+    let mut preview = Vec::with_capacity(contents.len().min(RESOURCE_PREVIEW_BLOCKS));
     for content in contents {
         let (uri, mime_type, meta, text, blob) = match content {
             ResourceContents::TextResourceContents {
@@ -340,7 +343,7 @@ fn validate_resource_contents(
                 mime_type,
                 meta,
                 text,
-            } => (uri, mime_type, meta, Some(text), None),
+            } => (uri, mime_type, meta, Some(text.as_str()), None),
             ResourceContents::BlobResourceContents {
                 uri,
                 mime_type,
@@ -352,100 +355,136 @@ fn validate_resource_contents(
         if uri.len() > MAX_URI_BYTES {
             return Err("MCP resource content URI exceeds its byte limit".into());
         }
-        bounded_json(&(&mime_type, &meta), MAX_METADATA_BYTES)?;
-        let mut descriptor = serde_json::json!({"uri": uri, "mimeType": mime_type, "_meta": meta});
-        if let Some(text) = text {
-            remaining = remaining
-                .checked_sub(text.len())
-                .ok_or("MCP resource contents exceed the aggregate byte limit")?;
-            descriptor["text"] = text.into();
+        bounded_json(&(mime_type, meta), MAX_METADATA_BYTES)?;
+        let size = if let Some(blob) = blob {
+            if blob.len() > MAX_BLOB_BYTES.div_ceil(3) * 4 {
+                return Err("MCP resource blob exceeds the decoded byte limit".into());
+            }
+            let padding = if blob.ends_with("==") {
+                2
+            } else {
+                usize::from(blob.ends_with('='))
+            };
+            let decoded = (blob.len() / 4 * 3).saturating_sub(padding);
+            if decoded > MAX_BLOB_BYTES {
+                return Err("MCP resource blob exceeds the decoded byte limit".into());
+            }
+            if decoded > remaining {
+                return Err("MCP resource contents exceed the aggregate byte limit".into());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(blob)
+                .map_err(|error| format!("invalid MCP resource blob: {error}"))?;
+            if bytes.len() > MAX_BLOB_BYTES {
+                return Err("MCP resource blob exceeds the decoded byte limit".into());
+            }
+            Some(bytes.len())
+        } else {
+            None
+        };
+        remaining = remaining
+            .checked_sub(size.unwrap_or_else(|| text.map_or(0, str::len)))
+            .ok_or("MCP resource contents exceed the aggregate byte limit")?;
+        if preview.len() < RESOURCE_PREVIEW_BLOCKS {
+            preview.push(ResourceDescriptor {
+                uri,
+                mime_type,
+                meta,
+                text,
+                size,
+            });
         }
-        let blob = blob
-            .map(|blob| {
-                // Check both independent policies before allocating decoded
-                // bytes. A valid small blob may still exceed the remainder.
-                if blob.len() > MAX_BLOB_BYTES.div_ceil(3) * 4 {
-                    return Err("MCP resource blob exceeds the decoded byte limit".into());
-                }
-                let padding = if blob.ends_with("==") {
-                    2
-                } else {
-                    usize::from(blob.ends_with('='))
-                };
-                let decoded_length = (blob.len() / 4 * 3).saturating_sub(padding);
-                if decoded_length > MAX_BLOB_BYTES {
-                    return Err("MCP resource blob exceeds the decoded byte limit".into());
-                }
-                if decoded_length > remaining {
-                    return Err("MCP resource contents exceed the aggregate byte limit".into());
-                }
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(blob)
-                    .map_err(|error| format!("invalid MCP resource blob: {error}"))?;
-                if bytes.len() > MAX_BLOB_BYTES {
-                    return Err("MCP resource blob exceeds the decoded byte limit".into());
-                }
-                remaining = remaining
-                    .checked_sub(bytes.len())
-                    .ok_or("MCP resource contents exceed the aggregate byte limit")?;
-                descriptor["size"] = bytes.len().into();
-                Ok::<_, String>(bytes)
-            })
-            .transpose()?;
-        validated.push(ValidatedResourceContent {
-            descriptor,
-            blob,
-            uri,
-            mime_type,
-        });
     }
-    Ok(validated)
+    Ok(preview)
 }
 
-fn translate_resource_contents(
-    contents: Vec<ResourceContents>,
+#[derive(serde::Serialize)]
+struct ResourceResult<'a, T> {
+    contents: &'a [T],
+}
+
+fn translate_resource_page(
+    page: &rmcp::model::ReadResourceResult,
     context: &ToolExecutionContext<'_>,
     started: Instant,
 ) -> Result<ToolExecutionResult, String> {
-    let validated = validate_resource_contents(contents)?;
-    let mut blocks = Vec::with_capacity(validated.len());
-    let mut artifacts = Vec::new();
-    let mut storage_error = None;
-    for content in validated {
-        if let Some(bytes) = content.blob {
-            let artifact_id = match write_artifact(context.artifacts, &bytes) {
-                Ok(id) => id,
-                Err(error) => {
-                    storage_error = Some(format!("MCP resource artifact storage failed: {error}"));
-                    break;
-                }
-            };
-            // IDs belong only to typed runtime references. Lineage remaps these
-            // references, and model projection renders their current identity.
-            artifacts.push(crate::message::content::FileReference {
+    use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+    use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
+    use crate::tools::types::TruncationState;
+    let contents = &page.contents;
+    let descriptors = validate_resource_contents(contents)?;
+    let mut capture = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
+    let mut writer = ToolOutputWriter::over_sink(|text| {
+        capture.push(text);
+        Ok(())
+    });
+    serde_json::to_writer(
+        &mut writer,
+        &ResourceResult {
+            contents: &descriptors,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    writer.finish()?;
+    let (preview, truncated) = capture.finish();
+    let mut result = mcp_empty_terminal(ToolExecutionStatus::Success, started);
+    result.content.push(if truncated {
+        ToolResultContent::Text(crate::message::content::TextBlock { text: preview })
+    } else {
+        ToolResultContent::Json {
+            value: serde_json::from_str(&preview).map_err(|error| error.to_string())?,
+        }
+    });
+    let mut omitted = truncated
+        || descriptors.len() < contents.len()
+        || page.meta.is_some()
+        || page.ttl_ms.is_some()
+        || page.cache_scope.is_some();
+    let mut ref_bytes = FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+    for (descriptor, content) in descriptors.iter().zip(contents) {
+        let ResourceContents::BlobResourceContents { blob, .. } = content else {
+            continue;
+        };
+        let Some(remaining) = ref_bytes.checked_sub(
+            descriptor.uri.len() + descriptor.mime_type.as_ref().map_or(0, String::len),
+        ) else {
+            omitted = true;
+            break;
+        };
+        ref_bytes = remaining;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .map_err(|error| format!("invalid MCP resource blob: {error}"))?;
+        let artifact_id = match write_artifact(context.artifacts, &bytes) {
+            Ok(id) => id,
+            Err(error) => {
+                result.status = ToolExecutionStatus::Failed {
+                    error: bound_error(&format!("MCP resource artifact storage failed: {error}")),
+                };
+                return Ok(result);
+            }
+        };
+        result
+            .artifacts
+            .push(crate::message::content::FileReference {
                 artifact_id,
-                name: Some(content.uri),
-                mime_type: content.mime_type,
+                name: Some(descriptor.uri.to_owned()),
+                mime_type: descriptor.mime_type.clone(),
                 description: Some(format!("MCP resource content ({} bytes)", bytes.len())),
             });
-        }
-        blocks.push(content.descriptor);
     }
-    let mut call = CallToolResult::success(Vec::new());
-    call.structured_content = Some(serde_json::json!({"contents": blocks}));
-    let mut result = translate_result(call, context, started);
-    result.artifacts = artifacts;
-    if let Some(mut error) = storage_error {
-        if let ToolExecutionStatus::Failed {
-            error: output_error,
-        } = &result.status
-        {
-            error.push_str("; ");
-            error.push_str(output_error);
-        }
-        result.status = ToolExecutionStatus::Failed {
-            error: bound_error(&error),
-        };
+    if omitted {
+        let original = crate::tools::artifacts::result_json(
+            context.artifacts,
+            "mcp-resource.json",
+            |writer| serde_json::to_writer(writer, page).map_err(std::io::Error::other),
+        )
+        .map_err(|error| format!("MCP resource original storage failed: {error}"))?;
+        result.artifacts.insert(0, original);
+        result.truncation = Some(TruncationState {
+            truncated: true,
+            original_bytes: None,
+        });
     }
     Ok(result)
 }

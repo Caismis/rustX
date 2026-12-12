@@ -438,7 +438,6 @@ pub enum ScheduleCommandResult {
     Invalid {
         reason: String,
     },
-    Capacity,
     MutationBudgetExhausted,
 }
 #[derive(Debug, Clone)]

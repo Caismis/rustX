@@ -977,7 +977,7 @@ impl SupervisedCommandRunner {
         ),
         RunnerSpawnError,
     > {
-        Self::spawn_program(spec, control, None)
+        Self::spawn_program(spec, control, None, None)
     }
 
     #[cfg(unix)]
@@ -986,6 +986,7 @@ impl SupervisedCommandRunner {
         spec: &SupervisedCommandSpec,
         control: Option<RunnerTestControl>,
         program: Option<&ProgramInvocation>,
+        private_stdin: Option<OwnedFd>,
     ) -> Result<
         (
             Self,
@@ -1009,6 +1010,11 @@ impl SupervisedCommandRunner {
         }
         let (stream_a, stream_b) = std::os::unix::net::UnixStream::pair()
             .map_err(|error| RunnerSpawnError::ControlChannel(error.to_string()))?;
+        let has_private_stdin = private_stdin.is_some();
+        if let Some(input) = private_stdin {
+            crate::invocation::private_stdin::send(&stream_a, input)
+                .map_err(|error| RunnerSpawnError::ControlChannel(error.to_string()))?;
+        }
         // Complete every control-transport operation before the supervisor
         // exists. Once `spawn()` succeeds, ownership transfers directly
         // into the returned runner; no post-spawn setup error can strand an
@@ -1047,6 +1053,9 @@ impl SupervisedCommandRunner {
         }
         supervisor.env(SUPERVISOR_ROLE_ENV, ROLE_OUTER);
         supervisor.env(COMMAND_ENV, &spec.command);
+        if has_private_stdin {
+            supervisor.env(crate::invocation::private_stdin::ENV, "1");
+        }
         if let Some(program) = program {
             supervisor.env(
                 PROGRAM_INVOCATION_ENV,
@@ -1772,7 +1781,7 @@ pub async fn run_supervised_program(
     #[cfg(any(test, feature = "test-support"))]
     crate::effects::observe_process();
     let (mut runner, stdout_pipe, stderr_pipe) =
-        SupervisedCommandRunner::spawn_program(&spec, control, Some(&program))
+        SupervisedCommandRunner::spawn_program(&spec, control, Some(&program), None)
             .map_err(|error| error.to_string())?;
     let stdout_task = stdout_pipe.map(|pipe| tokio::spawn(capture_bounded(pipe)));
     let stderr_task = stderr_pipe.map(|pipe| tokio::spawn(capture_bounded(pipe)));

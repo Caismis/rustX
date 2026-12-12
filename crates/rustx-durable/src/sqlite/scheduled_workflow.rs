@@ -3,7 +3,7 @@ use super::{SqliteConversationStore, decode, encode, storage};
 use crate::ConversationStoreError;
 use crate::scheduler::{ScheduleBinding, ScheduleTriggerId};
 use crate::workflow::scheduled::{
-    PinnedScheduledWorkflow,
+    MAX_SCHEDULED_WORKFLOW_VALUE_BYTES, PinnedScheduledWorkflow,
     lifecycle::{
         ClaimedScheduledWorkflow, QuiescenceSource, ScheduledEffectKind, ScheduledEffectOwner,
         ScheduledWorkflowEffect, ScheduledWorkflowHead, ScheduledWorkflowOutcome,
@@ -174,7 +174,7 @@ pub fn accept_tx(
     let contract_json = encode(contract, "pinned scheduled Workflow")?;
     let args_json = encode(arguments, "scheduled Workflow arguments")?;
     if contract_json.len() > crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
-        || args_json.len() > 16384
+        || args_json.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES
     {
         return Err(ConversationStoreError::ResourceBoundExceeded(
             "scheduled Workflow contract or arguments".into(),
@@ -294,7 +294,7 @@ fn decode_payload(
     let contract_text = contract.get();
     let arguments_text = arguments.get();
     if contract_text.len() > crate::workflow::scheduled::MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES
-        || arguments_text.len() > 16384
+        || arguments_text.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES
     {
         return Err(storage(
             "nonterminal scheduled start lost its bounded contract",
@@ -304,7 +304,9 @@ fn decode_payload(
         Some(decode(contract_text, "pinned scheduled Workflow")?),
         Some(decode(arguments_text, "scheduled arguments")?),
         match result {
-            Some(result) if result.len() <= 65536 => Some(decode(&result, "scheduled result")?),
+            Some(result) if result.len() <= MAX_SCHEDULED_WORKFLOW_VALUE_BYTES => {
+                Some(decode(&result, "scheduled result")?)
+            }
             Some(_) => return Err(storage("scheduled Return exceeds native bound")),
             None => None,
         },
@@ -460,21 +462,11 @@ impl SqliteConversationStore {
             {
                 return Ok(None);
             }
-            let (contract, args) = match payload(tx, &conversation, id)? {
-                Some((
-                    Payload {
-                        contract,
-                        arguments,
-                    },
-                    _,
-                )) => (contract.to_string(), arguments.to_string()),
-                None => {
-                    return Err(storage(
-                        "nonterminal scheduled start lost its bounded contract",
-                    ));
-                }
+            let stored = payload(tx, &conversation, id)?
+                .ok_or_else(|| storage("nonterminal scheduled start lost its bounded contract"))?;
+            let (Some(persisted), Some(args), None) = decode_payload(stored)? else {
+                return Err(storage("invalid unclaimed scheduled payload"));
             };
-            let persisted: PinnedScheduledWorkflow = decode(&contract, "scheduled contract")?;
             let mut left = persisted.clone();
             left.observed_resource_revision = expected.observed_resource_revision;
             if left != *expected || persisted.binding.conversation_id != conversation {
@@ -493,7 +485,7 @@ impl SqliteConversationStore {
                 start: ScheduledWorkflowStart {
                     head: h,
                     contract: Some(persisted),
-                    arguments: Some(decode(&args, "scheduled arguments")?),
+                    arguments: Some(args),
                     result: None,
                 },
             }))
@@ -715,7 +707,7 @@ impl SqliteConversationStore {
             let blocked = !matches!(h.state, ScheduledWorkflowState::Settled { .. });
             let result = match payload(tx, &self.conversation_id, id)? {
                 Some((_, Some(result))) => {
-                    if result.len() > 65536 {
+                    if result.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES {
                         return Err(storage("scheduled Return exceeds native bound"));
                     }
                     if h.result_digest.as_deref()
@@ -935,7 +927,7 @@ impl SqliteConversationStore {
                 let value =
                     result.ok_or_else(|| storage("completed Workflow lost its Return value"))?;
                 let json = encode(value, "scheduled Workflow result")?;
-                if json.len() > 65536 {
+                if json.len() > MAX_SCHEDULED_WORKFLOW_VALUE_BYTES {
                     return Err(ConversationStoreError::ResourceBoundExceeded(
                         "scheduled Return value".into(),
                     ));

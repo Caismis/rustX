@@ -1239,7 +1239,7 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
                         },
                         admission: crate::runtime::subagent::ActivationAdmission {
                             attachments: Vec::new(),
-                            task: "pre-constructed".to_owned(),
+                            task: "pre-constructed".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                                 tool_call_id: ToolCallId::new("call-pre-constructed"),
@@ -1370,7 +1370,7 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
-                        task: "transfer race".to_owned(),
+                        task: "transfer race".into(),
                         context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                             tool_call_id: ToolCallId::new("call-transfer-race"),
@@ -1517,7 +1517,7 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
-                    task: "refused after claim".to_owned(),
+                    task: "refused after claim".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
                         tool_call_id: ToolCallId::new("call-refused"),
@@ -3409,6 +3409,7 @@ async fn finish_finite_workflow_child(
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("{}".into()),
+            report: Some(crate::runtime::subagent::report::fixture_source("{}")),
             diagnostic: None,
         }),
     )

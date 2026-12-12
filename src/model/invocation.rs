@@ -1296,7 +1296,20 @@ pub fn analyze_selection(
         Some(requested) => requested,
     };
 
-    let capabilities = effective_capabilities(&model.capabilities, protocol);
+    let mut capabilities = effective_capabilities(&model.capabilities, protocol);
+    if capabilities.input_modalities.contains(&Modality::Image) {
+        // Resolve once, including the same output and safety reserves as Context.
+        // Downstream owners and retries use only this frozen value.
+        let mut budget = capabilities.request_image_budget();
+        let input = model
+            .context_window
+            .saturating_sub(u64::from(effective_output_tokens))
+            .saturating_sub(crate::context::policy::automatic_margin(
+                model.context_window,
+            ));
+        budget.max_tokens = budget.max_tokens.min(input);
+        capabilities.image_budget = Some(budget);
+    }
     if !capabilities.supports_text_conversation() {
         return Err(ModelInvocationError::UnusableCapabilities {
             model: selection.model.clone(),

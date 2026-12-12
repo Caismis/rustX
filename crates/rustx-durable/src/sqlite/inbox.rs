@@ -173,18 +173,21 @@ impl InboxStore for SqliteConversationStore {
                     "Goal admission requires its exact typed runtime trigger".to_owned(),
                 ));
             }
+            goal.autonomous_rounds_consumed = goal
+                .autonomous_rounds_consumed
+                .checked_add(1)
+                .ok_or(ConversationStoreError::SequenceExhausted)?;
+            goal.reference.revision = goal
+                .reference
+                .revision
+                .checked_add(1)
+                .ok_or(ConversationStoreError::SequenceExhausted)?;
             let mut accepted = accept_inbound_tx(&store, tx, draft)?;
             if accepted.retried {
                 return Err(ConversationStoreError::InvalidReference(
                     "Goal round identity already accepted".to_owned(),
                 ));
             }
-            goal.autonomous_rounds_consumed += 1;
-            goal.reference.revision = goal
-                .reference
-                .revision
-                .checked_add(1)
-                .ok_or(ConversationStoreError::SequenceExhausted)?;
             goal.last_round_message_id = Some(accepted.message_id.clone());
             let event = persist_event_tx(
                 &store.conn.event_guard,

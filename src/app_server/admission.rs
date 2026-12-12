@@ -152,15 +152,17 @@ impl Associations {
                 ErrorData::RequestCapacity
             });
         }
+        // Validate shape under the association lock. Native admission hashes
+        // the full text on the blocking worker before looking up duplicates.
         match method {
-            Some(Method::AuxiliaryClassify { target, submission }) => {
+            Some(Method::AuxiliaryClassify { submission, .. }) => {
                 submission
-                    .fingerprint(&target.conversation_id)
+                    .validate()
                     .map_err(|_| ErrorData::InvalidParams)?;
             }
-            Some(Method::AuxiliaryBtw { target, submission }) => {
+            Some(Method::AuxiliaryBtw { submission, .. }) => {
                 submission
-                    .fingerprint(&target.conversation_id)
+                    .validate()
                     .map_err(|_| ErrorData::InvalidParams)?;
             }
             _ => {}

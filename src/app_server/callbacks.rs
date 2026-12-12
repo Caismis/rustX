@@ -677,7 +677,7 @@ impl Callbacks {
 impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
     fn call<'a>(
         &'a self,
-        conversation: &'a ConversationId,
+        artifacts: &'a crate::tools::ArtifactStore,
         attempt: &'a crate::runtime::identity::AttemptId,
         definition: &'a crate::tools::host::HostToolDefinition,
         invocation: crate::tools::ToolInvocation,
@@ -686,6 +686,7 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
     ) -> futures_util::future::BoxFuture<'a, crate::tools::ToolExecutionResult> {
         Box::pin(async move {
             use crate::tools::{ToolExecutionStatus as Status, host::result};
+            let conversation = artifacts.conversation_id();
             let started = std::time::Instant::now();
             let Some(call_id) = invocation.id.canonical_call_id() else {
                 return result(
@@ -753,11 +754,16 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
                 reply = &mut ticket.reply => match reply {
                     Ok(CallbackReply::Upload(mut upload)) => {
                         let locator = upload.publish().await;
-                        upload.into_result(duration(), locator)
+                        let store = artifacts.clone();
+                        let elapsed = duration();
+                        tokio::task::spawn_blocking(move || upload.into_result(elapsed, locator, &store))
+                            .await.unwrap_or_else(|_| result(Status::Failed {
+                                error: "Hosted result projection failed".into(),
+                            }, Vec::new(), duration()))
                     },
                     Ok(CallbackReply::Message(ClientReply::Success(reply))) => match serde_json::from_value::<super::protocol::HostToolResponse>(reply.result) {
                         Ok(response) => upload::complete_message(
-                            response, execution, conversation, &cancellation, duration,
+                            response, execution, artifacts, &cancellation, duration,
                         ).await,
                         Err(_) => result(unknown(), Vec::new(), duration()),
                     },
@@ -912,7 +918,11 @@ mod tests {
         match ticket.reply.try_recv().expect("exactly one winner") {
             CallbackReply::Upload(value) => {
                 assert!(end_wins);
-                assert_eq!(value.into_result(0, None).content, Vec::new());
+                let directory = tempfile::tempdir().unwrap();
+                let artifacts =
+                    crate::tools::ArtifactStore::new(ConversationId::generate(), directory.path())
+                        .unwrap();
+                assert_eq!(value.into_result(0, None, &artifacts).content, Vec::new());
             }
             CallbackReply::Message(ClientReply::Error(_)) => assert!(small_error && !end_wins),
             CallbackReply::Message(ClientReply::Success(value)) => {
@@ -939,6 +949,130 @@ mod tests {
             race_case(end_first, small_error, replace);
         }
     }
+
+    fn upload_texts(
+        callbacks: &Callbacks,
+        client: &str,
+        candidate: crate::app_server::host_upload::HostUploadCandidate,
+        texts: &[String],
+    ) {
+        use crate::app_server::host_upload::{
+            HostUploadBeginParams, HostUploadChunkParams, HostUploadEndParams, HostUploadItem,
+            HostUploadMethod, MAX_CHUNK_BYTES, canonical_digest,
+        };
+        use base64::Engine as _;
+        use sha2::{Digest as _, Sha256};
+
+        let numeric = |n: usize| n.to_string().try_into().unwrap();
+        let items: Vec<_> = texts
+            .iter()
+            .map(|text| HostUploadItem {
+                type_tag: 1,
+                length: numeric(text.len()),
+            })
+            .collect();
+        let begin = HostUploadMethod::Begin(HostUploadBeginParams {
+            candidate: candidate.clone(),
+            success: true,
+            items: items.clone(),
+        });
+        assert_eq!(callbacks.upload(client, begin), Ok(false));
+        let mut sequence = 0;
+        for (index, text) in texts.iter().enumerate() {
+            for (chunk_index, chunk) in text.as_bytes().chunks(MAX_CHUNK_BYTES).enumerate() {
+                sequence += 1;
+                let message = HostUploadMethod::Chunk(HostUploadChunkParams {
+                    candidate: candidate.clone(),
+                    item_index: u32::try_from(index).unwrap(),
+                    sequence: numeric(sequence),
+                    offset: numeric(chunk_index * MAX_CHUNK_BYTES),
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(chunk),
+                    sha256: format!("{:x}", Sha256::digest(chunk)).try_into().unwrap(),
+                });
+                assert_eq!(callbacks.upload(client, message.clone()), Ok(false));
+                assert_eq!(callbacks.upload(client, message), Ok(true));
+            }
+        }
+        let digest = canonical_digest(
+            &texts
+                .iter()
+                .map(|text| (1, text.as_bytes()))
+                .collect::<Vec<_>>(),
+        );
+        let end = HostUploadMethod::End(HostUploadEndParams {
+            candidate,
+            success: true,
+            items,
+            total: numeric(texts.iter().map(String::len).sum()),
+            digest: format!("{:x}", sha2::digest::Output::<Sha256>::from(digest))
+                .try_into()
+                .unwrap(),
+        });
+        assert_eq!(callbacks.upload(client, end), Ok(false));
+    }
+
+    #[tokio::test]
+    async fn hosted_original_preserves_empty_items_and_split_utf8_for_both_reply_paths() {
+        use crate::app_server::host_upload::{MAX_CHUNK_BYTES, PREVIEW_ITEMS};
+        use crate::app_server::protocol::{HostToolContent, HostToolResponse};
+        use crate::runtime::{
+            CancellationSignal, ExecutionCancellation, types::CancellationReason,
+        };
+        for large in [false, true] {
+            let callbacks = Arc::new(Callbacks::default());
+            let thread = ConversationId::generate();
+            let directory = tempfile::tempdir().unwrap();
+            let artifacts =
+                crate::tools::ArtifactStore::new(thread.clone(), directory.path()).unwrap();
+            let host = callbacks.connect();
+            callbacks.subscribe_test(&host.id, &thread);
+            let mut ticket = callbacks
+                .request(thread.clone(), method(thread), None)
+                .unwrap();
+            let candidate = upload_candidate(&callbacks, &host.id, &ticket.id);
+            let mut texts = vec![String::new(); PREVIEW_ITEMS + 3];
+            texts[1] = format!(
+                "{}🦀\n\"\\",
+                "a".repeat(if large { MAX_CHUNK_BYTES - 1 } else { 1 })
+            );
+            texts[PREVIEW_ITEMS + 1] = "last".into();
+            let expected = HostToolResponse {
+                success: true,
+                content_items: texts
+                    .iter()
+                    .map(|text| HostToolContent::Text { text: text.clone() })
+                    .collect(),
+            };
+            upload_texts(&callbacks, &host.id, candidate, &texts);
+            let CallbackReply::Upload(upload) = ticket.reply.try_recv().unwrap() else {
+                panic!("missing verified upload")
+            };
+            let streamed = upload.into_result(0, None, &artifacts);
+            let cancellation = ExecutionCancellation::detached(
+                CancellationSignal::new(),
+                CancellationReason::UserRequested,
+            );
+            let ordinary =
+                upload::complete_message(expected.clone(), None, &artifacts, &cancellation, || 0)
+                    .await;
+            assert_eq!(streamed.content, ordinary.content);
+            for result in [streamed, ordinary] {
+                assert_eq!(result.status, crate::tools::ToolExecutionStatus::Success);
+                assert!(result.truncation.as_ref().unwrap().truncated);
+                assert!(
+                    matches!(result.content.as_slice(), [crate::tools::ToolResultContent::Text(block)] if block.text.len() <= crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
+                );
+                let bytes = artifacts
+                    .read_bounded(&result.artifacts[0].artifact_id)
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<HostToolResponse>(&bytes).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn duplicate_chunks_do_not_refresh_idle_and_fresh_chunks_do_not_extend_total() {
         use crate::app_server::host_upload::{
@@ -1420,8 +1554,11 @@ mod tests {
                 mode: ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             };
+            let directory = tempfile::tempdir().unwrap();
+            let artifacts =
+                crate::tools::ArtifactStore::new(thread.clone(), directory.path()).unwrap();
             let mut operation = callbacks.call(
-                &thread,
+                &artifacts,
                 &attempt,
                 &definition,
                 invocation,

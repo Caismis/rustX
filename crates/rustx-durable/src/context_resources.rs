@@ -1,15 +1,11 @@
 //! Bounded detached reads of immutable compaction inputs. No execution authority.
 
-//! Bounded detached reads of immutable compaction inputs. No execution authority.
-
 use crate::{ConversationStoreError, store::canonical::TranscriptCursor};
 use rustx_types::context::occupancy::ContextBreakdown;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 
-use rustx_types::context::resources::{
-    COMPACTION_RESOURCE_BYTES_MAX, COMPACTION_RESOURCE_ITEMS_MAX,
-};
+use rustx_types::context::resources::COMPACTION_RESOURCE_BYTES_MAX;
 pub use rustx_types::context::resources::{JournalFrontier, LedgerFrontier, ResourceReadCut};
 
 /// Hard logical materialization bounds, including the sum of all pages in an operation.
@@ -18,7 +14,6 @@ pub struct ResourceLimits {
     pub page_items: usize,
     pub record_bytes: usize,
     pub page_bytes: usize,
-    pub total_items: usize,
     pub total_bytes: usize,
 }
 
@@ -28,7 +23,6 @@ impl Default for ResourceLimits {
             page_items: 64,
             record_bytes: 1024 * 1024,
             page_bytes: 4 * 1024 * 1024,
-            total_items: COMPACTION_RESOURCE_ITEMS_MAX,
             total_bytes: COMPACTION_RESOURCE_BYTES_MAX,
         }
     }
@@ -43,8 +37,6 @@ impl ResourceLimits {
             || self.record_bytes > hard.record_bytes
             || self.page_bytes == 0
             || self.page_bytes > hard.page_bytes
-            || self.total_items == 0
-            || self.total_items > hard.total_items
             || self.total_bytes == 0
             || self.total_bytes > hard.total_bytes
         {

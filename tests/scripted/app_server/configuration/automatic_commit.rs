@@ -2886,30 +2886,33 @@ fn modified(path: &std::path::Path) -> notify::Event {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn removing_a_hidden_skill_entry_recovers_collection_admission() {
-    hidden_skill_budget_change(false).await;
+async fn revealing_a_skill_after_2048_hidden_entries_updates_the_catalog() {
+    skill_visibility_change(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn creating_a_hidden_skill_entry_invalidates_collection_admission() {
-    hidden_skill_budget_change(true).await;
+async fn hiding_a_skill_after_2048_hidden_entries_updates_the_catalog() {
+    skill_visibility_change(true).await;
 }
 
-/// Only the concrete hidden child notification reaches the watch loop. The
-/// capture gate proves routing completed before checking retained source truth
-/// and the catalog published into the resident runtime.
-async fn hidden_skill_budget_change(create: bool) {
+async fn skill_visibility_change(hide: bool) {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let collection = fixture.workspaces[0].join(".agents/skills");
-        let package = collection.join("guide");
+        let visible = collection.join("guide");
+        let hidden = collection.join(".guide");
+        let (package, destination) = if hide {
+            (visible, hidden)
+        } else {
+            (hidden, visible)
+        };
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(
             package.join("SKILL.md"),
             "---\nname: guide\ndescription: Guide\n---\n",
         )
         .unwrap();
-        for index in 0..if create { 2047 } else { 2048 } {
+        for index in 0..2048 {
             std::fs::write(collection.join(format!(".hidden-{index}")), "").unwrap();
         }
         let id = &fixture.sessions[0].id;
@@ -2936,21 +2939,16 @@ async fn hidden_skill_budget_change(create: bool) {
                 .model_skill_entries()
                 .len()
         };
-        assert_eq!(catalog_size(), usize::from(create));
+        assert_eq!(catalog_size(), usize::from(hide));
         let stop = tokio_util::sync::CancellationToken::new();
         let ready = workspace_watch_ready(&fixture);
         let observe = async {
             ready.await.unwrap();
             let mut changes = fixture.manager.configuration_changes();
             let before = captured_skills();
-            assert_eq!(before.1, usize::from(create));
-            let entry = collection.join(".hidden-2047");
-            if create {
-                std::fs::write(&entry, "").unwrap();
-            } else {
-                std::fs::remove_file(&entry).unwrap();
-            }
-            while catalog_size() != usize::from(!create) {
+            assert_eq!(before.1, usize::from(hide));
+            std::fs::rename(package, destination).unwrap();
+            while catalog_size() != usize::from(!hide) {
                 changes.changed().await.unwrap();
             }
             while !fixture.manager.applications.lock().worker_idle() {
@@ -2961,10 +2959,10 @@ async fn hidden_skill_budget_change(create: bool) {
                 after.0, before.0,
                 "hidden entry did not invalidate retained source discovery"
             );
-            assert_eq!(after.1, usize::from(!create));
+            assert_eq!(after.1, usize::from(!hide));
             assert_eq!(
                 catalog_size(),
-                usize::from(!create),
+                usize::from(!hide),
                 "resident skill catalog was not published"
             );
             stop.cancel();

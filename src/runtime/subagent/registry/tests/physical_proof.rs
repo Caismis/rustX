@@ -76,6 +76,7 @@ async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() 
                     PhysicalOutcome::Completed(ResultFrame {
                         status: ChildResultStatus::Succeeded,
                         content: Some("not a settled success".into()),
+                        report: None,
                         diagnostic: None,
                     })
                 },

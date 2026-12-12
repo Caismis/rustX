@@ -11,8 +11,6 @@ use std::collections::BTreeMap;
 pub(super) const CONFIG_DOCUMENT: &str = "session:config";
 pub(super) const RESOURCES_DOCUMENT: &str = "session:resources";
 const MAX_SESSION_CONFIG_BYTES: usize = 128 * 1024;
-const MAX_SESSION_RESOURCE_BYTES: usize = 512 * 1024;
-const MAX_SESSION_RESOURCE_DEFINITIONS: usize = 128;
 
 /// Complete Session-authored definitions keyed by their resource identity.
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -86,28 +84,6 @@ pub struct SessionPluginEdit {
 
 impl SessionResources {
     pub(super) fn check_bounds(&self) -> Result<(), String> {
-        if self.agents.len() + self.workflows.len() + self.mcp.len() + self.plugins.len()
-            > MAX_SESSION_RESOURCE_DEFINITIONS
-        {
-            return Err("SessionResources exceeds 128 definitions".into());
-        }
-        let bytes = self
-            .agents
-            .values()
-            .chain(self.workflows.values())
-            .chain(self.mcp.values())
-            .map(String::len)
-            .fold(0usize, usize::saturating_add);
-        if bytes > MAX_SESSION_RESOURCE_BYTES
-            || !self.plugins.is_empty()
-                && rustx_bounded_json::encode_capped_bytes(
-                    &self.plugins,
-                    MAX_SESSION_RESOURCE_BYTES.saturating_sub(bytes),
-                )
-                .is_err()
-        {
-            return Err("SessionResources exceeds its total byte limit".into());
-        }
         for choice in self.plugins.values() {
             if let SessionPluginOverride::Bind(reference) = choice
                 && (!rustx_types::plugins::valid_plugin_name(&reference.name)
@@ -123,6 +99,24 @@ impl SessionResources {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn large_session_collections_are_validated_per_definition() {
+    let mut resources = SessionResources::default();
+    for index in 0..129 {
+        let name = SubagentName::parse(&format!("agent-{index}")).unwrap();
+        resources.agents.insert(
+            name,
+            format!(
+                "description = 'agent'\ninstructions = '{}'",
+                "a".repeat(4096)
+            ),
+        );
+    }
+    assert!(serde_json::to_vec(&resources).unwrap().len() > 512 * 1024);
+    resources.check_bounds().unwrap();
 }
 
 /// An exact revision of existing Session-owned input for the same Workspace.

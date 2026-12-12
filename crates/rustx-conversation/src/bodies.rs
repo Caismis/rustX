@@ -6,6 +6,46 @@ use std::sync::{Arc, Mutex, Weak};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::input::ModelInputMessage;
 
+/// A recovered head shares the selected input's immutable backing storage.
+/// Only an explicit borrowed lookup pins a spilled value for that head.
+#[derive(Clone)]
+pub(crate) enum CanonicalRecord {
+    Live(Arc<ModelInputMessage>),
+    Projected {
+        input: Arc<rustx_types::model::selected_input::SelectedModelInput>,
+        index: usize,
+    },
+}
+impl CanonicalRecord {
+    pub fn message(&self) -> &MessageBlock {
+        match self {
+            Self::Live(message) => message.as_ref(),
+            Self::Projected { input, index } => &input[*index],
+        }
+        .as_canonical()
+        .expect("canonical Ledger body")
+    }
+    pub fn lease(&self) -> std::io::Result<Arc<ModelInputMessage>> {
+        match self {
+            Self::Live(message) => Ok(message.clone()),
+            Self::Projected { input, index } => input.try_shared(*index),
+        }
+    }
+}
+impl std::fmt::Debug for CanonicalRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Live(body) => body.fmt(f),
+            Self::Projected { index, .. } => f.debug_tuple("Projected").field(index).finish(),
+        }
+    }
+}
+impl PartialEq for CanonicalRecord {
+    fn eq(&self, other: &Self) -> bool {
+        matches!((self.lease(), other.lease()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
 /// A bounded session-local registry of recent canonical allocations.
 /// Values enter only after native canonical validation, never through Source
 /// or Trace. Exact encoded length and digest prevent identity-only or numeric

@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v89';
+import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v90';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { settingsTransactionOwners } from '../src/app/settings/Settings';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -218,7 +218,7 @@ function siblingInventory(): CapabilityInspection {
       // defined in, and its field names `search` — neither is an attribution.
       { subject: { kind: 'resource', family: 'mcp', name: 'broken' }, file: mcp, field: 'search', reason: 'broken: missing command' },
       // A failure of the document as a whole, which no identity owns.
-      { subject: { kind: 'collection', family: 'mcp' }, file: mcp, field: 'mcp_servers', reason: 'MCP catalog exceeds 128 definitions' },
+      { subject: { kind: 'collection', family: 'mcp' }, file: mcp, field: 'mcp_servers', reason: 'MCP document cannot be parsed' },
     ],
     main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [],
   } as never;
@@ -234,16 +234,16 @@ it('S2-05 a resource diagnostic stays on the identity native attributes it to, n
   expect(row('search').queryByText('broken: missing command')).toBeNull();
   // Collection diagnostics are omitted; the actual server error stays on its identity.
   expect(screen.queryByRole('region', { name: 'Source diagnostics' })).toBeNull();
-  expect(screen.queryByText(/MCP catalog exceeds/)).toBeNull();
+  expect(screen.queryByText(/MCP document cannot be parsed/)).toBeNull();
   // The detail of each identity agrees with its row.
   await openResourceRow('search');
   expect(screen.getByRole('heading', { name: 'search' })).toBeTruthy();
-  expect(screen.queryByText(/missing command|MCP catalog exceeds/)).toBeNull();
+  expect(screen.queryByText(/missing command|MCP document cannot be parsed/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'MCP servers' }));
   await openResourceRow('broken');
   expect(screen.getByRole('heading', { name: 'broken' })).toBeTruthy();
   expect(screen.getByText('broken: missing command')).toBeTruthy();
-  expect(screen.queryByText(/MCP catalog exceeds/)).toBeNull();
+  expect(screen.queryByText(/MCP document cannot be parsed/)).toBeNull();
 });
 
 /** Every native preparation and admission status, next to one identity of each

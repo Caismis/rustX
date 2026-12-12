@@ -13,6 +13,7 @@
 //! test can assert that normal projection/compaction never enumerates the
 //! Ledger.
 
+use super::bodies::CanonicalRecord;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,7 +87,7 @@ impl LedgerAccess {
 /// are paged from that authority rather than retained here after restart.
 #[derive(Debug, Default)]
 pub struct MessageLedger {
-    records: Vec<Arc<rustx_types::model::input::ModelInputMessage>>,
+    records: Vec<CanonicalRecord>,
     bodies: Arc<super::bodies::CanonicalBodies>,
     index: HashMap<MessageId, usize>,
     access: Arc<LedgerAccess>,
@@ -115,7 +116,9 @@ impl MessageLedger {
         // the finite new tail for standalone seeds; never walk a hot prefix at
         // the per-attempt binding boundary.
         for record in self.records.iter().rev().take(64) {
-            bodies.admit(Arc::clone(record));
+            if let CanonicalRecord::Live(body) = record {
+                bodies.admit(Arc::clone(body));
+            }
         }
         self.bodies = bodies;
     }
@@ -174,6 +177,10 @@ impl MessageLedger {
             .expect("canonical Ledger body")
             .id()
             .clone();
+        self.append_record(id, CanonicalRecord::Live(message))
+    }
+
+    pub(crate) fn append_record(&mut self, id: MessageId, message: CanonicalRecord) -> MessageId {
         debug_assert!(!self.index.contains_key(&id));
         self.index.insert(id.clone(), self.records.len());
         self.records.push(message);
@@ -190,11 +197,13 @@ impl MessageLedger {
     /// Panics if the private canonical-body invariant is violated.
     pub fn get(&self, message_id: &MessageId) -> Option<&MessageBlock> {
         self.access.keyed_reads.fetch_add(1, Ordering::Relaxed);
-        self.index.get(message_id).map(|position| {
-            self.records[*position]
-                .as_canonical()
-                .expect("canonical Ledger body")
-        })
+        self.index
+            .get(message_id)
+            .map(|position| self.records[*position].message())
+    }
+
+    pub(crate) fn record(&self, id: &MessageId) -> Option<&CanonicalRecord> {
+        self.index.get(id).map(|position| &self.records[*position])
     }
 
     /// Share the immutable Ledger allocation with the canonical Surface.
@@ -203,9 +212,11 @@ impl MessageLedger {
         id: &MessageId,
     ) -> Option<Arc<rustx_types::model::input::ModelInputMessage>> {
         self.access.keyed_reads.fetch_add(1, Ordering::Relaxed);
-        self.index
-            .get(id)
-            .map(|position| Arc::clone(&self.records[*position]))
+        self.index.get(id).map(|position| {
+            self.records[*position]
+                .lease()
+                .expect("read canonical Ledger body")
+        })
     }
 
     /// Whether an identity is committed. Counted as a keyed read.
@@ -234,6 +245,8 @@ impl MessageLedger {
             .iter()
             .map(|message| {
                 message
+                    .lease()
+                    .expect("read canonical Ledger body")
                     .as_canonical()
                     .expect("canonical Ledger body")
                     .clone()

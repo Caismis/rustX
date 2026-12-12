@@ -888,7 +888,10 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
             engine(10_000, 0, 0)
         };
         if with_media {
-            e.set_image_projection(artifacts, true);
+            e.set_image_projection(
+                artifacts,
+                rustx::model::images::ImageRequestBudget::default(),
+            );
             e.prepare_media(
                 &history.clone().into(),
                 &history.clone().into(),
@@ -1190,7 +1193,10 @@ async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes()
             Arc::new(DefaultTokenEstimator),
         )
         .unwrap();
-        e.set_image_projection(artifacts, true);
+        e.set_image_projection(
+            artifacts,
+            rustx::model::images::ImageRequestBudget::default(),
+        );
         e.set_upload_resolver(Arc::new(Owner));
         crate::model::media::take_work();
         e.prepare_media(

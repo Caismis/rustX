@@ -22,7 +22,7 @@ use super::{
     WorkflowValue,
 };
 
-const MAX_RENDERED_PROMPT_BYTES: usize = 256 * 1024;
+use crate::runtime::auxiliary::PROVIDER_BODY_BYTES;
 
 /// A Model prompt with its references resolved: the system text, then the
 /// user and assistant turns in authored order.
@@ -68,9 +68,9 @@ pub(super) fn rendered_value(value: Value) -> String {
 /// Render each message with [`render_parts`].
 pub(super) fn render_prompt(
     messages: &[WorkflowModelMessage],
+    mut remaining: usize,
     mut resolve: impl FnMut(&WorkflowValue) -> Result<Value, WorkflowRunError>,
 ) -> Result<RenderedPrompt, WorkflowRunError> {
-    let mut remaining = MAX_RENDERED_PROMPT_BYTES;
     let mut rendered = messages
         .iter()
         .map(|message| {
@@ -128,6 +128,7 @@ impl WorkflowModelCapability {
 pub(super) enum ModelFrontier {
     BeforeAdmission,
     AfterReservation,
+    RetryWait,
     BeforeCommit,
 }
 
@@ -268,9 +269,7 @@ impl WorkflowRuntime {
                 prompt_fallback_authorization:
                     crate::model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
-                response_byte_limit: Some(
-                    crate::model::adapter::response_budget::AUXILIARY_RESPONSE_BYTES,
-                ),
+                response_byte_limit: None,
                 images: super::BTreeMap::default(),
                 invocation: invocation.invocation_config(),
                 messages: prompt
@@ -296,7 +295,7 @@ impl WorkflowRuntime {
         // before a permit, worker or durable start can exist.
         crate::model::adapter::validation::validate_bounded_prepared_request(
             &request,
-            MAX_RENDERED_PROMPT_BYTES,
+            PROVIDER_BODY_BYTES,
         )
         .map_err(|_| {
             failure(
@@ -426,7 +425,7 @@ impl WorkflowRuntime {
             .submit(FrozenCall {
                 start,
                 request,
-                provider_body_limit: Some(MAX_RENDERED_PROMPT_BYTES),
+                provider_body_limit: Some(PROVIDER_BODY_BYTES),
                 invocation,
                 timeout: context.agent.execution_policy().model_timeout,
                 resource_revision: context.agent.resources().revision().get(),
@@ -568,7 +567,7 @@ mod rendering_tests {
             })
             .collect::<Vec<_>>();
         let mut resolved = 0;
-        let result = render_prompt(&messages, |_| {
+        let result = render_prompt(&messages, 256 * 1024, |_| {
             resolved += 1;
             Ok(Value::String("x".repeat(60_000)))
         });
@@ -596,17 +595,19 @@ mod rendering_tests {
         ];
         for extra in [0, 1] {
             let mut index = 0;
-            let result = render_prompt(&messages, |_| {
+            let result = render_prompt(&messages, 256 * 1024, |_| {
                 index += 1;
                 Ok(Value::String(if index < 5 {
                     "界".repeat(20_000)
                 } else {
-                    "x".repeat(MAX_RENDERED_PROMPT_BYTES - 240_000 + extra)
+                    "x".repeat(256 * 1024 - 240_000 + extra)
                 }))
             });
             assert_eq!(result.is_ok(), extra == 0);
         }
-        let result = render_prompt(&messages, |_| Ok(Value::String("界".repeat(20_000))));
+        let result = render_prompt(&messages, 256 * 1024, |_| {
+            Ok(Value::String("界".repeat(20_000)))
+        });
         assert!(
             result.is_err(),
             "five 60KB parts exceed the one shared byte budget"

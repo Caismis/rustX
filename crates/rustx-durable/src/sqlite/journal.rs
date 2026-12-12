@@ -1224,8 +1224,9 @@ fn validate_compaction_status(
             "compaction lifecycle is already terminal".into(),
         ));
     }
-    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
-    if status.accepted_fragments > accepted.unwrap_or(0) {
+    if status.accepted_fragments
+        > super::projection::accepted_fragment_count(transaction, &status.operation_id)?
+    {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status exceeds accepted fragment facts".into(),
         ));
@@ -1292,13 +1293,11 @@ fn validate_compaction_progress(
     if operation_id.as_str().is_empty()
         || operation_id.as_str().len() > 256
         || *accepted_fragments == 0
-        || *accepted_fragments > 256
     {
         return Err(ConversationStoreError::InvalidReference(
             "invalid compaction progress identity or count".into(),
         ));
     }
-    crate::auxiliary::validate_compaction_ranges(source_ranges)?;
     crate::context_resources::bounded_encoded_len(&envelope.event, 8 * 1024)?;
     let active = transaction.query_row_cached(
         "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
@@ -1345,29 +1344,12 @@ fn validate_compaction_progress(
                 ));
             }
         };
-    if *accepted_fragments != previous_count + 1 {
-        return Err(ConversationStoreError::InvalidReference(
-            "compaction accepted-fragment count must advance exactly once".into(),
-        ));
-    }
-    let first = &source_ranges[0];
-    let contiguous = match previous_ranges.and_then(|ranges| ranges.last()) {
-        None => first.projection_index == 0 && first.byte_start == 0,
-        Some(last) if first.projection_index == last.projection_index => {
-            last.byte_end > last.byte_start
-                && first.byte_start == last.byte_end
-                && first.byte_end > first.byte_start
-        }
-        Some(last) => {
-            last.projection_index.checked_add(1) == Some(first.projection_index)
-                && first.byte_start == 0
-        }
-    };
-    if !contiguous {
-        return Err(ConversationStoreError::InvalidReference(
-            "compaction progress must advance through contiguous source ranges".into(),
-        ));
-    }
+    crate::auxiliary::validate_compaction_advance(
+        previous_count,
+        previous_ranges.unwrap_or_default(),
+        *accepted_fragments,
+        source_ranges,
+    )?;
     let reference = generation.as_ref().ok_or_else(|| {
         ConversationStoreError::InvalidReference(
             "accepted compaction progress requires a completed Summary generation".into(),
@@ -1388,14 +1370,12 @@ fn validate_compaction_progress(
         ));
     }
     let limits = crate::context_resources::ResourceLimits::default();
-    let mut remaining_records = limits.total_items;
     let mut remaining_bytes = limits.total_bytes;
     let mut call = super::auxiliary_lineage::progress_call(
         transaction,
         &envelope.conversation_id,
         operation_id,
         reference,
-        &mut remaining_records,
         &mut remaining_bytes,
     )?;
     let rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
@@ -1410,12 +1390,8 @@ fn validate_compaction_progress(
             "compaction progress ranges disagree with the Summary Call input".into(),
         ));
     }
-    // Reductions are real completed Summary Calls between accepted fragments.
-    // Follow their explicit previous-output links, never more than the shared
-    // operation start ceiling, until the previous accepted generation.
-    for _ in 0..(rustx_types::context::operation::MAX_PLANNED_SUMMARY_STARTS
-        + rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT)
-    {
+    // Only reductions can bridge two accepted fragments. Each consumes a recovery.
+    for _ in 0..=rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT {
         let prior = match &call.input {
             rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
                 previous_summary,
@@ -1441,7 +1417,6 @@ fn validate_compaction_progress(
             &envelope.conversation_id,
             operation_id,
             prior,
-            &mut remaining_records,
             &mut remaining_bytes,
         )?;
         if !matches!(&call.input, rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction { source_ranges, .. } if source_ranges.is_empty())

@@ -192,9 +192,9 @@ impl AuxiliaryAuthority {
     /// Admit one finite compaction plan. Re-entry can only reuse, not expand it.
     pub(crate) fn admit_work(&self, bound: usize) -> Result<(), ContextError> {
         use crate::context::compaction_budget::{
-            COMPACTION_MAX_DEADLINE_MILLIS, COMPACTION_PER_START_MILLIS, MAX_PLANNED_SUMMARY_STARTS,
+            COMPACTION_MAX_DEADLINE_MILLIS, COMPACTION_PER_START_MILLIS, COMPACTION_RECOVERY_LIMIT,
         };
-        if bound == 0 || bound > MAX_PLANNED_SUMMARY_STARTS {
+        if bound == 0 || bound.checked_add(COMPACTION_RECOVERY_LIMIT).is_none() {
             return Err(ContextError::new(
                 ContextErrorKind::CompactionBudgetExceeded,
                 "compaction plan exceeds its bounded work allowance",

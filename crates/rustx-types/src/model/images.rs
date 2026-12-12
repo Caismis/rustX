@@ -1,14 +1,26 @@
-//! Provider-neutral, request-only image data and bounded PNG validation.
+//! Provider-neutral image ingestion and immutable, bounded PNG request variants.
 //! Durable messages retain artifact references; encoded payloads never enter Trace.
 use rustx_identity::ArtifactId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+mod budget;
+use budget::Omission;
+pub use budget::{ImageRequestBudget, ImageSelection, validate_request_images};
+mod source;
+pub use source::{MAX_IMAGE_SOURCE_BYTES, PreparedImage, prepare_image};
+
+/// A request variant must fit the one-shot managed image carrier. These guards
+/// also apply when restoring snapshots, independently of source admission.
+pub const MAX_REQUEST_PNG_BYTES: usize = 256 * 1024;
+const MAX_EDGE: u32 = 4096;
+const MAX_PIXELS: u64 = 4_194_304;
+const MAX_DECODE: usize = 16 * 1024 * 1024;
+const MAX_DECODER_INTERNAL: usize = 32 * 1024 * 1024;
+
 /// Request image owners keyed by the canonical managed artifact identity.
 pub type ResolvedImages = BTreeMap<ArtifactId, FrozenImage>;
-
-pub const MAX_REQUEST_IMAGES: usize = 16;
 
 /// Immutable encoded PNG bytes and their owner-scoped validation result.
 /// Historical reads restore bytes without restoring any in-memory proof.
@@ -34,13 +46,11 @@ pub fn preserves_frozen_bindings(
     use crate::message::types::UserContentBlock;
     use crate::tools::types::ToolResultContent;
 
-    if current.len() > MAX_REQUEST_IMAGES
-        || !previous.iter().all(|(id, image)| {
-            current
-                .get(id)
-                .is_some_and(|other| image.shares_owner(other))
-        })
-    {
+    if !previous.iter().all(|(id, image)| {
+        current
+            .get(id)
+            .is_some_and(|other| image.shares_owner(other))
+    }) {
         return false;
     }
     if current.len() == previous.len() {
@@ -66,10 +76,15 @@ pub fn preserves_frozen_bindings(
 }
 
 impl FrozenImage {
-    /// Validate a fresh image capture and retain its original encoded allocation.
+    /// Freeze just the provider representation of a managed image. The artifact
+    /// owner retains the source. Restored snapshots never repeat conversion.
     /// # Errors
-    /// Rejects unsupported, corrupt, animated or oversized PNGs.
+    /// Rejects unsupported, corrupt, animated or oversized sources.
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
+        Ok(prepare_image(bytes, None)?.image)
+    }
+
+    fn from_png(bytes: Vec<u8>) -> Result<Self, String> {
         let measurement = measure_png(&bytes)?;
         Ok(Self(Arc::new(ImageBytes {
             bytes,
@@ -158,6 +173,12 @@ pub struct ImageMeasurement {
     pub height: u32,
 }
 impl ImageMeasurement {
+    fn fits_request(self) -> bool {
+        self.width <= MAX_EDGE
+            && self.height <= MAX_EDGE
+            && u64::from(self.width) * u64::from(self.height) <= MAX_PIXELS
+    }
+
     /// Conservative runtime fit charge, not provider billing.
     #[must_use]
     pub fn input_tokens(self) -> u64 {
@@ -169,9 +190,7 @@ impl ImageMeasurement {
 /// # Errors
 /// Rejects the same unsupported/corrupt/oversized inputs as `validate_png`.
 pub fn measure_png(bytes: &[u8]) -> Result<ImageMeasurement, String> {
-    const MAX_DECODE: usize = 16 * 1024 * 1024;
-    const MAX_DECODER_INTERNAL: usize = 32 * 1024 * 1024;
-    if bytes.len() > 256 * 1024 {
+    if bytes.len() > MAX_REQUEST_PNG_BYTES {
         return Err("image exceeds the 256 KiB byte limit".into());
     }
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -189,16 +208,13 @@ pub fn measure_png(bytes: &[u8]) -> Result<ImageMeasurement, String> {
     let header = decoder
         .read_header_info()
         .map_err(|_| "invalid or truncated PNG header")?;
-    if header.width > 4096
-        || header.height > 4096
-        || u64::from(header.width) * u64::from(header.height) > 4_194_304
-    {
-        return Err("image exceeds dimension or pixel limits".into());
-    }
     let measurement = ImageMeasurement {
         width: header.width,
         height: header.height,
     };
+    if !measurement.fits_request() {
+        return Err("image exceeds dimension or pixel limits".into());
+    }
     let mut reader = decoder
         .read_info()
         .map_err(|_| "invalid or truncated PNG metadata")?;
@@ -223,22 +239,14 @@ pub fn measure_png(bytes: &[u8]) -> Result<ImageMeasurement, String> {
 
 /// Project image-bearing history for a text-only request without changing its Ledger.
 pub fn omit_images(messages: &mut [crate::model::input::ModelInputMessage]) {
-    project(messages, false);
+    project_with_changes(messages, ImageSelection::TEXT_ONLY, |_, _| {});
 }
 
-/// Newest 16 User/Tool image occurrences retain image transport. Older ones
-/// become request-only textual artifact references. Canonical history is never changed.
-/// Repeated references count as occurrences because each is a provider-visible block.
-pub fn project(messages: &mut [crate::model::input::ModelInputMessage], image_input: bool) {
-    project_with_changes(messages, image_input, |_, _| {});
-}
-
-/// Report the exact items selected for image downgrade before changing them.
-/// Counting image occurrences is the transform's admission rule, not a body
-/// comparison or a serialization-based identity proof.
+/// Apply a measured occurrence suffix without changing canonical history.
+/// Report the exact downgraded messages before mutating their request copies.
 pub fn project_with_changes(
     messages: &mut [crate::model::input::ModelInputMessage],
-    image_input: bool,
+    selection: ImageSelection,
     mut changed: impl FnMut(usize, &crate::model::input::ModelInputMessage),
 ) {
     use crate::message::{
@@ -247,9 +255,10 @@ pub fn project_with_changes(
     };
     use crate::tools::types::ToolResultContent;
     let text = |id: &ArtifactId| TextBlock {
-        text: omission_text(id),
+        text: omission_text(id, selection.reason),
     };
-    let mut remaining = if image_input { 16 } else { 0 };
+    let image_input = selection.reason != Omission::Unsupported;
+    let mut remaining = selection.keep;
     for (index, message) in messages.iter_mut().enumerate().rev() {
         let (count, requires_projection) =
             image_projection_requirement(message, image_input, remaining);
@@ -262,7 +271,7 @@ pub fn project_with_changes(
             crate::model::input::ModelInputMessage::Canonical(message) => Some(message),
             crate::model::input::ModelInputMessage::RequestOnly(_) => None,
             crate::model::input::ModelInputMessage::Derived(derived) => {
-                project_derived_images(&mut derived.message, image_input, &mut remaining);
+                project_derived_images(&mut derived.message, selection.reason, &mut remaining);
                 if !derived
                     .transformations
                     .contains(&crate::model::projected::SemanticTransformation::ImageDowngrade)
@@ -348,7 +357,7 @@ fn image_projection_requirement(
 
 fn project_derived_images(
     message: &mut crate::model::projected::ProjectedMessage,
-    enabled: bool,
+    reason: Omission,
     remaining: &mut usize,
 ) {
     use crate::message::{
@@ -358,7 +367,7 @@ fn project_derived_images(
     use crate::model::projected::ProjectedMessage;
     use crate::tools::types::ToolResultContent;
     let text = |id: &ArtifactId| TextBlock {
-        text: omission_text(id),
+        text: omission_text(id, reason),
     };
     match message {
         ProjectedMessage::User { content, .. } => {
@@ -386,7 +395,7 @@ fn project_derived_images(
         ProjectedMessage::Assistant { content } => {
             for block in content {
                 if let AssistantContentBlock::Image(image) = block
-                    && !enabled
+                    && reason == Omission::Unsupported
                 {
                     *block = AssistantContentBlock::Text(text(&image.artifact_id));
                 }
@@ -395,80 +404,70 @@ fn project_derived_images(
     }
 }
 
-/// Number of provider-visible User/Tool image blocks, including repeated identities.
-pub fn image_count<'a>(
-    messages: impl IntoIterator<Item = &'a crate::model::input::ModelInputMessage>,
-) -> usize {
+/// User and Tool image occurrences in provider order, including duplicates.
+pub fn image_ids(
+    message: &super::input::ModelInputMessage,
+) -> impl DoubleEndedIterator<Item = &ArtifactId> {
     use crate::message::types::UserContentBlock;
     use crate::model::projected::ModelMessageView;
     use crate::tools::types::ToolResultContent;
-    messages
-        .into_iter()
-        .map(|message| match message.view() {
-            ModelMessageView::User(user) => user
-                .iter()
-                .filter(|block| matches!(block, UserContentBlock::Image(_)))
-                .count(),
-            ModelMessageView::Tool(_, result) => result
-                .content
-                .iter()
-                .filter(|block| matches!(block, ToolResultContent::Image(_)))
-                .count(),
-            _ => 0,
+    let (user, tool): (&[UserContentBlock], &[ToolResultContent]) = match message.view() {
+        ModelMessageView::User(content) => (content, &[]),
+        ModelMessageView::Tool(_, result) => (&[], &result.content),
+        _ => (&[], &[]),
+    };
+    user.iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Image(image) => Some(&image.artifact_id),
+            _ => None,
         })
-        .sum()
+        .chain(tool.iter().filter_map(|block| match block {
+            ToolResultContent::Image(image) => Some(&image.artifact_id),
+            _ => None,
+        }))
 }
 
-/// Resolve only the finite referenced image set through a runtime-owned boundary.
+pub fn image_count<'a>(
+    messages: impl IntoIterator<Item = &'a super::input::ModelInputMessage>,
+) -> usize {
+    messages.into_iter().flat_map(image_ids).count()
+}
+
+/// Resolve and project one view, retaining only the selected bindings.
 /// # Errors
-/// Missing, unsupported, invalid or oversized artifacts fail before transport.
-pub fn resolve(
-    messages: &[crate::model::input::ModelInputMessage],
+/// Missing or invalid candidates fail before transport.
+pub fn resolve_and_project(
+    messages: &mut [super::input::ModelInputMessage],
+    budget: ImageRequestBudget,
     mut read: impl FnMut(&ArtifactId) -> Result<Vec<u8>, String>,
 ) -> Result<ResolvedImages, String> {
-    use crate::message::types::UserContentBlock;
-    use crate::model::projected::ModelMessageView;
-    use crate::tools::types::ToolResultContent;
-    if image_count(messages) > MAX_REQUEST_IMAGES {
-        return Err("request exceeds the 16-image limit".into());
-    }
     let mut images = ResolvedImages::new();
-    for message in messages {
-        let references: Vec<_> = match message.view() {
-            ModelMessageView::User(user) => user
-                .iter()
-                .filter_map(|block| match block {
-                    UserContentBlock::Image(image) => Some(image),
-                    _ => None,
-                })
-                .collect(),
-            ModelMessageView::Tool(_, result) => result
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ToolResultContent::Image(image) => Some(image),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        for image in references {
-            if images.contains_key(&image.artifact_id) {
-                continue;
-            }
-            if images.len() >= MAX_REQUEST_IMAGES {
-                return Err("request exceeds the 16-image limit".into());
-            }
-            let bytes = read(&image.artifact_id)?;
-            images.insert(image.artifact_id.clone(), FrozenImage::new(bytes)?);
+    let selection = budget.select(messages.iter(), |id| {
+        if let Some(image) = images.get(id) {
+            return Ok(image.clone());
         }
-    }
+        let image = FrozenImage::new(read(id)?)?;
+        images.insert(id.clone(), image.clone());
+        Ok(image)
+    })?;
+    project_with_changes(messages, selection, |_, _| {});
+    let used: std::collections::BTreeSet<_> = messages.iter().flat_map(image_ids).collect();
+    images.retain(|id, _| used.contains(id));
     Ok(images)
 }
 
-/// The exact semantic omission value shared with frozen-input validation.
-pub(crate) fn omission_text(id: &ArtifactId) -> String {
-    format!("[Image artifact {id}; image omitted from this request]")
+fn omission_text(id: &ArtifactId, reason: Omission) -> String {
+    format!(
+        "[Image artifact {id}; image omitted from this request: {}]",
+        reason.label()
+    )
+}
+
+/// Frozen provenance admits only exact runtime-rendered artifact references.
+pub(crate) fn is_omission_text(id: &ArtifactId, text: &str) -> bool {
+    Omission::ALL
+        .into_iter()
+        .any(|reason| text == omission_text(id, reason))
 }
 
 #[cfg(test)]

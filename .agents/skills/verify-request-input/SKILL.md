@@ -36,7 +36,7 @@ diff artifacts/summary.md "$summary_dir/report.md"
 Run the implementation regressions serially from the repository root. The `conformance` target also needs the repository's provider-emulator and native test prerequisites.
 
 ```sh
-export CARGO_TARGET_DIR=/tmp/rustx-trajectory-target CARGO_BUILD_JOBS=2
+export CARGO_BUILD_JOBS=1
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo test -p rustx-durable --lib --all-features --locked -- \
   request::document::tests:: observation_request::input_tests:: --test-threads=1 --nocapture
@@ -63,6 +63,7 @@ Run these tests from the repository root with the Cargo settings above.
 
 ```sh
 cargo test -p rustx-types --lib --all-features --locked tools::types::
+python3 .agents/skills/verify-request-input/fragments.py
 cargo test -p rustx --lib --all-features --locked -- summary_capture_reprices \
   context:: conversation_runtime::asynchronous_compaction:: conversation_runtime::compaction:: \
   --test-threads=1 --nocapture
@@ -73,7 +74,7 @@ cargo test -p rustx-durable --all-features --locked projection::coverage::
 | --- | --- |
 | One scalar-safe preview for the LF-joined stream, with typed feedback and media order preserved | `ToolExecutionResult::text_projection` and `summarizer::render_tool`. Run `preview_charges_lf_once_and_keeps_structural_feedback` and `summary_preview_does_not_change_primary_or_canonical_output`. |
 | Each source renders once. Pricing includes the wrapper, notice, schema and accepted carry. | `ChunkPlan::next` and `auxiliary::summary::prepared_request`. The capture compares each prepared fingerprint with the adapter request and reconstructs sources from accepted byte ranges in two windows and both formats. |
-| Failed attempts leave coverage unchanged. Recovery consumes a shared allowance. | `ChunkPlan::accept`, `generate_compaction` and `CompactionBudget`. See `reduction_format_change_reprices_without_repeating_accepted_source`, `reasoning_output_growth_reprices_fragments_and_commits_once` and `simultaneous_reentries_admit_exactly_twelve_starts_and_three_shrinks`. |
+| Failed attempts leave coverage unchanged. Recovery consumes a shared allowance. | `ChunkPlan::accept`, `generate_compaction` and `CompactionBudget`. See `reduction_format_change_reprices_without_repeating_accepted_source`, `reasoning_output_growth_reprices_fragments_and_commits_once` and `simultaneous_reentries_admit_exactly_eight_starts_and_two_shrinks`. |
 | Only a complete candidate with commit authority can replace a compatible prefix. | `commit_compaction` and SQLite projection coverage. See `competing_native_head_must_have_less_compatible_coverage`, `installation_retains_every_current_suffix_occurrence_once` and the asynchronous cancellation tests. |
 
 [Summary.tla](model/Summary.tla) explores two fragments, two recoveries, one concurrent tail and one start. Grant assumes valid head, coverage, fit and owner checks. No cancellation can revoke a grant. The [chart](artifacts/summary.mmd) groups internal steps. [Summary.lean](model/Summary.lean) counts Unicode scalars by UTF-16 width and charges UTF-8 bytes. It takes typed feedback and a nonempty omission notice as inputs. Rust tests cover their construction and order. Provider tokenization, generated text quality and database atomicity lie outside these proofs.

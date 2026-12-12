@@ -55,9 +55,6 @@ pub fn generation_is_bounded(evidence: &GenerationEvidence) -> bool {
 /// Largest number of explicitly selected `MessageId` references on one Call.
 pub const AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX: usize = 32;
 
-/// Largest number of contiguous projected-source ranges in one compaction Call.
-pub const AUXILIARY_SOURCE_RANGE_LIMIT_MAX: usize = 32;
-
 /// Largest auxiliary `RequestId` accepted by the Store.
 pub const AUXILIARY_REQUEST_ID_BYTES_MAX: usize = 512;
 

@@ -47,6 +47,7 @@ export function previewRowCount(node: NodeDefinition): number {
   switch (node.type) {
     case 'code': return 1 + Math.min(Object.keys(node.variables).length,2);
     case 'template': return Object.keys(node.variables).length;
+    case 'read_content': return 3;
     case 'list': case 'classifier': return 1;
     case 'aggregate': return node.grouped?node.groups.length:1;
     case 'agent': return node.task.length ? 2 : 1;

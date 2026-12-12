@@ -96,9 +96,9 @@ async function verify(stateFile) {
       const before = await counts();
       const { choices } = await session.requestChoices();
       assert.deepEqual(choices.map(choice => !!choice.request.compaction_adoption), background ? [true, false, false] : [true, false]);
-      command('/context input history');
-      await expect('choose', 'Choose request');
-      keys('Enter');
+      const link = '/context input ' + choices[0].record.id;
+      await expect('exact-link', link);
+      command(link);
       await expect('adopted', 'Context · After compaction');
       keys('Down', 'Down', 'Enter');
       await expect('role', 'Source · user');

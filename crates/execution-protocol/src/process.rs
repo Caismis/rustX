@@ -23,11 +23,6 @@ use crate::{ClientInstanceId, DecimalU64, Generation, SessionId};
 /// At most this many live process operations per Session.
 pub const MAX_OPERATIONS_PER_SESSION: usize = 4;
 
-/// Total active and retired process identities in one binding generation.
-/// Admission reserves the eventual tombstone. The Client never evicts an
-/// identity while its generation is active.
-pub const MAX_PROCESS_IDENTITIES_PER_GENERATION: usize = 4096;
-
 /// Maximum argv element count in a `ProcessProgram::Argv`.
 pub const MAX_PROCESS_ARGS: usize = 256;
 
@@ -52,11 +47,15 @@ pub const BASH_PREVIEW_BYTES: usize = 16 * 1024;
 /// Maximum bytes retained in a Bash continuation.
 pub const MAX_BASH_CAPTURE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Maximum live and published Bash output files for one Client binding.
+/// Maximum active Bash captures per binding, including those awaiting promotion.
 pub const MAX_BASH_CAPTURES: usize = 32;
 
 /// Maximum bytes of one raw output/stdin data message.
 pub const MAX_PROCESS_DATA_BYTES: usize = 64 * 1024;
+
+/// One compact Workflow document's worth of encoded source, one independent
+/// inline inputs object, and the exact JSON framing around those two values.
+pub const MAX_IMMUTABLE_STDIN_BYTES: usize = 17 * 1024 * 1024 + br#"{"code":,"inputs":}"#.len();
 
 /// Maximum `timeout_ms` one spec may carry — the product command bound
 /// of one hour, never unbounded.
@@ -217,12 +216,20 @@ pub struct PtySpec {
 
 /// How stdin reaches the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProcessStdin {
     /// No stdin channel; the child reads EOF.
     Closed,
     /// A streamed stdin channel accepting ordered `WriteStdin` deltas.
     Streamed,
+    /// Pre-START, content-bound stdin for a foreground Workflow Bash operation.
+    /// No streamed writes or PTY controls are accepted for this mode.
+    Immutable {
+        /// Exact byte count of the compact JSON payload.
+        length: u32,
+        /// SHA-256 of the complete bytes, in order.
+        sha256: [u8; 32],
+    },
 }
 
 /// The immutable registration parameters of one process operation.
@@ -246,9 +253,10 @@ pub struct ProcessSpec {
     pub pty: Option<PtySpec>,
     /// Stdin delivery mode.
     pub stdin: ProcessStdin,
-    /// Whether live output pages are retained for `OutputPage` queries.
+    /// Retain output for `OutputPage`. For non-live Agent Bash this requests
+    /// a sealed raw stdout file in place of the live process journal.
     pub capture: bool,
-    /// Per-stream retained-output cap — at most [`MAX_PROCESS_OUTPUT_BYTES`].
+    /// Per-stream live journal cap, at most [`MAX_PROCESS_OUTPUT_BYTES`].
     pub output_cap: u32,
 }
 
@@ -298,7 +306,7 @@ pub enum SpecRefusal {
     InvalidConversation,
     /// The Client could not reserve the live capture.
     #[error(
-        "live Bash output storage unavailable; check Client storage and the binding's limit of {MAX_BASH_CAPTURES} retained output files"
+        "live Bash output storage unavailable; check Client storage and the binding's limit of {MAX_BASH_CAPTURES} active captures"
     )]
     BashCaptureUnavailable,
     /// The registration kind does not authorize the requested program.
@@ -325,10 +333,9 @@ pub enum SpecRefusal {
     /// (unreleased output included) — a new registration refuses.
     #[error("session operation capacity exhausted")]
     CapacityExhausted,
-    /// The generation's finite tombstone space is saturated — a new
-    /// registration refuses rather than evicting live evidence.
-    #[error("generation tombstone capacity saturated")]
-    TombstonesSaturated,
+    /// The binding cannot safely retain execution identity evidence.
+    #[error("execution identity storage unavailable")]
+    IdentityStorageUnavailable,
 }
 
 /// The canonical cryptographic fingerprint of one complete normalized
@@ -346,6 +353,19 @@ impl SpecFingerprint {
 }
 
 impl ProcessSpec {
+    /// Foreground Workflow Bash uses the physical capture budget for stdout.
+    /// Ordinary commands and live Bash retain their existing journal policy.
+    #[must_use]
+    pub fn captures_bash_stdout(&self) -> bool {
+        self.capture
+            && matches!(
+                self.program,
+                ProcessProgram::Shell {
+                    live_output: false,
+                    ..
+                }
+            )
+    }
     /// The immutable normalized-identity fingerprint: one tagged
     /// length-prefixed canonical encoding of every parameter field.
     #[must_use]
@@ -430,11 +450,15 @@ impl ProcessSpec {
             }
             None => Self::field(&mut hash, 11, &[0]),
         }
-        Self::field(
-            &mut hash,
-            13,
-            &[u8::from(self.stdin == ProcessStdin::Streamed)],
-        );
+        match self.stdin {
+            ProcessStdin::Closed => Self::field(&mut hash, 13, &[0]),
+            ProcessStdin::Streamed => Self::field(&mut hash, 13, &[1]),
+            ProcessStdin::Immutable { length, sha256 } => {
+                Self::field(&mut hash, 13, &[2]);
+                Self::field(&mut hash, 22, &length.to_le_bytes());
+                Self::field(&mut hash, 23, &sha256);
+            }
+        }
         Self::field(&mut hash, 14, &[u8::from(self.capture)]);
         Self::field(&mut hash, 15, &self.output_cap.to_le_bytes());
         SpecFingerprint(hash.finalize().into())
@@ -451,6 +475,12 @@ impl ProcessSpec {
     /// # Errors
     /// Returns the typed refusal; a refused spec is never registered.
     pub fn validate(&self) -> Result<(), SpecRefusal> {
+        if let ProcessStdin::Immutable { length, .. } = self.stdin
+            && (!self.captures_bash_stdout()
+                || !(1..=MAX_IMMUTABLE_STDIN_BYTES).contains(&(length as usize)))
+        {
+            return Err(SpecRefusal::UnsupportedMode);
+        }
         let normalized = self.cwd.as_os_str().is_empty()
             || self
                 .cwd
@@ -514,7 +544,7 @@ impl ProcessSpec {
                 {
                     return Err(SpecRefusal::InvalidConversation);
                 }
-                if self.pty.is_some() || self.stdin != ProcessStdin::Closed {
+                if self.pty.is_some() || self.stdin == ProcessStdin::Streamed {
                     return Err(SpecRefusal::UnsupportedMode);
                 }
                 if command.len() > MAX_PROCESS_ARGV_BYTES {
@@ -617,6 +647,16 @@ pub enum ProcessStream {
     Stderr,
 }
 
+/// Evidence for the exact stored prefix of the decoded, interleaved text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BashTextSeal {
+    /// Number of UTF-8 bytes in the sealed file, excluding any dropped suffix.
+    pub length: DecimalU64,
+    /// Digest of those bytes in append order.
+    pub sha256: [u8; 32],
+}
+
 /// A bounded terminal projection of the physical Bash capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -633,6 +673,8 @@ pub struct BashCaptureResult {
     pub total: Option<DecimalU64>,
     /// State of the managed continuation.
     pub output: BashCaptureState,
+    /// Present only for readable ordinary Bash captures, never Workflow stdout.
+    pub text_seal: Option<BashTextSeal>,
     /// The Client supervisor witnessed its physical START grant.
     pub started: bool,
     /// A natural signal termination, when a numeric signal was observed.
@@ -647,6 +689,9 @@ pub enum BashCaptureState {
     None,
     /// The full logical output was stored continuously.
     Complete,
+    /// Raw stdout is sealed for `OutputPage` until `ReleaseOutput`. The digest
+    /// covers the original pipe bytes, independent of all three previews.
+    Stdout { sha256: [u8; 32] },
     /// A readable initial part survives a capture failure.
     Partial,
     /// The capture failed and there is no readable output to advertise.
@@ -733,6 +778,16 @@ pub enum ProcessRequest {
         /// At most [`MAX_PROCESS_DATA_BYTES`] decoded bytes.
         max_bytes: u32,
     },
+    /// Stage one nonempty immutable stdin page before START. Identical bytes
+    /// already staged at this offset can be acknowledged again after lane loss.
+    StageStdin {
+        /// Registered operation owning this payload.
+        key: ProcessOperationKey,
+        /// Exact raw byte position, starting at zero.
+        offset: u32,
+        /// Canonical base64 of at most `MAX_PROCESS_DATA_BYTES` bytes.
+        delta_base64: String,
+    },
     /// Deliver one ordered stdin delta — shares the single input
     /// sequence with `CloseStdin` and `Resize`. The same sequence and input
     /// can attach while its receipt is retained. A released receipt cannot
@@ -803,6 +858,7 @@ impl ProcessRequest {
             | Self::Start { key }
             | Self::Query { key }
             | Self::OutputPage { key, .. }
+            | Self::StageStdin { key, .. }
             | Self::WriteStdin { key, .. }
             | Self::CloseStdin { key, .. }
             | Self::Resize { key, .. }
@@ -897,6 +953,13 @@ pub enum ProcessReply {
         /// This is the journal's final entry.
         last: bool,
     },
+    /// Acknowledges staging only. START still checks the complete payload.
+    StdinStaged {
+        /// The exact supplied key.
+        key: ProcessOperationKey,
+        /// Exclusive end of the acknowledged page.
+        next_offset: u32,
+    },
     /// One ordered input control was admitted at `sequence` into the
     /// bounded input queue — the physical outcome is observed through
     /// `InputReceipt`, never by blocking the data lane.
@@ -961,6 +1024,7 @@ impl ProcessReply {
             | Self::OutputPending { key }
             | Self::OutputEnd { key, .. }
             | Self::Output { key, .. }
+            | Self::StdinStaged { key, .. }
             | Self::InputAccepted { key, .. }
             | Self::InputReceipt { key, .. }
             | Self::OutputReleased { key }
@@ -985,6 +1049,63 @@ mod tests {
             stdin: ProcessStdin::Streamed,
             capture: true,
             output_cap: 1024,
+        }
+    }
+
+    #[test]
+    fn immutable_stdin_is_fingerprinted_and_only_for_foreground_workflow_shells() {
+        let mut s = spec();
+        let immutable = |length, byte| ProcessStdin::Immutable {
+            length,
+            sha256: [byte; 32],
+        };
+        let max = u32::try_from(MAX_IMMUTABLE_STDIN_BYTES).unwrap();
+        s.stdin = immutable(max, 1);
+        assert_eq!(s.validate(), Err(SpecRefusal::UnsupportedMode));
+        s.program = ProcessProgram::Shell {
+            command: "x".repeat(MAX_PROCESS_ARGV_BYTES),
+            conversation: "workflow".into(),
+            live_output: false,
+        };
+        assert_eq!(s.validate(), Ok(()));
+        let fingerprint = s.fingerprint();
+        for mode in [
+            immutable(max - 1, 1),
+            immutable(max, 2),
+            ProcessStdin::Closed,
+        ] {
+            s.stdin = mode;
+            assert_eq!(s.validate(), Ok(()));
+            assert_ne!(s.fingerprint(), fingerprint);
+        }
+        for mode in [
+            immutable(0, 1),
+            immutable(max + 1, 1),
+            ProcessStdin::Streamed,
+        ] {
+            s.stdin = mode;
+            assert_eq!(s.validate(), Err(SpecRefusal::UnsupportedMode));
+        }
+        s.stdin = immutable(max, 1);
+        s.capture = false;
+        assert_eq!(s.validate(), Err(SpecRefusal::UnsupportedMode));
+        s.capture = true;
+        if let ProcessProgram::Shell { live_output, .. } = &mut s.program {
+            *live_output = true;
+        }
+        assert_eq!(s.validate(), Err(SpecRefusal::UnsupportedMode));
+        if let ProcessProgram::Shell {
+            command,
+            live_output,
+            ..
+        } = &mut s.program
+        {
+            *live_output = false;
+            command.push('x');
+        }
+        for mode in [ProcessStdin::Closed, immutable(1, 1)] {
+            s.stdin = mode;
+            assert_eq!(s.validate(), Err(SpecRefusal::ArgsTooLarge));
         }
     }
 

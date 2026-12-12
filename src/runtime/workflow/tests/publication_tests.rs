@@ -30,7 +30,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
         instances: Vec::new(),
         omitted_instances: 0,
         steps_consumed: 0,
-        steps_max: program.execution_bound,
+        steps_max: program.policy().run.steps as usize,
         agents_consumed: 0,
         model_calls_consumed: 0,
     });

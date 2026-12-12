@@ -126,11 +126,18 @@ impl McpConnection {
         retry_incomplete: bool,
     ) -> Result<DiscoveredCatalog, McpError> {
         let _discovery = match context {
-            Some(context) => tokio::select! {
-                biased;
-                () = context.cancellation().cancelled() => return Err(McpError::Discovery("MCP catalog validation cancelled".into())),
-                guard = self.catalog.discovery.lock() => guard,
-            },
+            Some(context) => {
+                let cancellation = context.cancellation();
+                let deadline = cancellation.hard_deadline().unwrap_or_else(|| {
+                    tokio::time::Instant::now() + crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE
+                });
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => return Err(McpError::Discovery("MCP catalog validation cancelled".into())),
+                    () = tokio::time::sleep_until(deadline) => return Err(McpError::Discovery("MCP tool catalog discovery deadline expired".into())),
+                    guard = self.catalog.discovery.lock() => guard,
+                }
+            }
             None => self.catalog.discovery.lock().await,
         };
         let transport = match self
@@ -198,7 +205,6 @@ impl McpConnection {
         let result = self.fetch_catalog(&transport, context).await;
         let unavailable = transport.runtime().reject_unusable_transport().await;
         let result = result.and_then(|tools| {
-            Self::validate_catalog(&tools.tools)?;
             if let Some(reason) = unavailable {
                 return Err(McpError::Discovery(format!(
                     "MCP transport became unavailable during catalog discovery: {reason}"
@@ -212,15 +218,21 @@ impl McpConnection {
             }
             Ok(Arc::new(tools))
         });
+        // A caller deadline can fire just before the lifecycle signals its
+        // cancellation. Neither event is a terminal failure of the peer.
+        let stopped = || {
+            context.is_some_and(|context| {
+                let cancellation = context.cancellation();
+                cancellation.is_cancelled()
+                    || cancellation
+                        .hard_deadline()
+                        .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            })
+        };
         if let (Some(ticket), Ok(catalog)) = (observation, &result) {
-            ticket.publish(McpCatalogSnapshot::new(catalog.clone()), || {
-                context.is_some_and(|context| context.cancellation().is_cancelled())
-            });
+            ticket.publish(McpCatalogSnapshot::new(catalog.clone()), stopped);
         }
-        // One invocation's cancellation is not a terminal directory outcome
-        // for other callers. Server outcomes remain authoritative for this
-        // epoch until invalidation, replacement, or an explicit fresh candidate.
-        if !context.is_some_and(|context| context.cancellation().is_cancelled()) {
+        if !stopped() {
             *self.catalog.completed.lock().expect("MCP catalog lock") = Some(CatalogOutcome {
                 generation: transport.generation(),
                 epoch,
@@ -263,15 +275,6 @@ impl McpConnection {
             server: transport.runtime().server_display.clone(),
             tools,
         })
-    }
-
-    fn validate_catalog(tools: &[CanonicalMcpTool]) -> Result<(), McpError> {
-        if !valid_catalog(tools) {
-            return Err(McpError::Discovery(
-                "invalid or duplicate MCP catalog declarations".into(),
-            ));
-        }
-        Ok(())
     }
 
     /// Checks the capability negotiated by the live transport. A Resource
@@ -343,13 +346,4 @@ impl McpConnection {
         }
         Ok((transport, epoch))
     }
-}
-
-pub(crate) fn valid_catalog(tools: &[CanonicalMcpTool]) -> bool {
-    let mut names = std::collections::BTreeSet::new();
-    tools.iter().all(|tool| {
-        names.insert(&tool.name)
-            && !tool.name.is_empty()
-            && crate::tools::schema::validate_canonical_schema(&tool.input_schema).is_ok()
-    })
 }

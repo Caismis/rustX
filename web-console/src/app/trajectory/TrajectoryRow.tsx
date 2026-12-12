@@ -4,7 +4,7 @@ import { useTranslation } from '../../locale/react';
 import { CellContent, CompactionModeTag, CompactionSpanLinks, KindTag, cellKind, cellLabel, isErrorRecord, listText } from './TrajectoryCell';
 import type { InspectableDisplayItem, TrajectoryFacet, TrajectoryLedgerRow } from './layout';
 import { trajectoryCss } from './trajectoryCss';;
-import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v89';
+import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v90';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
 import { MessageVersionPager } from '../agent/UserMessageVersions';
 import type { WorkflowNodes, WorkflowTraceNode } from './workflow';

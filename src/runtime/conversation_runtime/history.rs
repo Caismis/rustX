@@ -43,9 +43,9 @@ impl ConversationRuntime {
     pub fn historical_head_snapshot(
         &self,
     ) -> Result<(SurfaceRevision, Vec<MessageBlock>), ConversationStoreError> {
-        let head = self.inner.store.load_head()?;
-        let messages = self.inner.store.load_surface_snapshot(head.revision)?;
-        Ok((head.revision, messages))
+        let revision = self.inner.store.validate_head()?;
+        let messages = self.inner.store.load_surface_snapshot(revision)?;
+        Ok((revision, messages))
     }
 
     /// Reads this conversation's complete durable canonical history, in
@@ -84,42 +84,6 @@ impl ConversationRuntime {
         identity: &RequestIdentity,
     ) -> Result<ModelRequest, crate::runtime::request_history::RequestHistoryError> {
         RequestHistory::new(self.inner.store.clone()).reconstruct(identity)
-    }
-
-    /// Select the final canonical Assistant commit owned by this exact attempt.
-    /// Terminal observation can precede coordinator restoration, so both the
-    /// ownership reference and content come from committed storage.
-    pub(crate) fn durable_final_assistant(
-        &self,
-        attempt: &AttemptId,
-    ) -> Option<crate::message::types::AssistantMessageBlock> {
-        use crate::durable::presentation::{FactQuery, FactScope};
-        let facts = self
-            .inner
-            .store
-            .read_presentation_events(&FactQuery {
-                scope: FactScope::Attempt(attempt.clone()),
-                kinds: vec!["assistant_message_committed"],
-                before: None,
-                after: 0,
-                ascending: false,
-                through: self.inner.store.presentation_frontier().ok()?,
-                limit: 1,
-            })
-            .ok()?;
-        let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &facts.first()?.event
-        else {
-            return None;
-        };
-        let mut messages = self
-            .inner
-            .store
-            .load_messages(std::slice::from_ref(message_id))
-            .ok()?;
-        match messages.pop()? {
-            MessageBlock::Assistant(assistant) => Some(assistant),
-            _ => None,
-        }
     }
 
     #[cfg(test)]

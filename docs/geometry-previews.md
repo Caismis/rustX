@@ -638,7 +638,7 @@ The following are per visible body unless stated otherwise:
 
 | Resource | Bound |
 | --- | --- |
-| Geometry Session/Workbench source / applicable original Download | 200 MiB through bounded ranges / 32 MiB complete read; managed Artifact policy remains 256 KiB |
+| Geometry Session/Workbench source / applicable original Download | 200 MiB through bounded ranges / 32 MiB complete read; managed Artifact previews use the 32 MiB browser buffer and original downloads stream independently |
 | GLB JSON / declared accessors / buffer views | 2 MiB / 4,096 / 4,096 |
 | Vertices / rendered triangles | 13,000,000 / 5,000,000; repeated mesh instances also consume triangle admission |
 | Admitted scene nodes / parts / source hierarchy depth | 512 / 256 / 32; optional line objects are charged separately |

@@ -25,7 +25,7 @@ export function TemplatePanel(props:PanelProps) {
   const tx=useTranslation(),{node,at,update}=useNode(props,'template'),[outputs,setOutputs]=useState(false);
   return <div className={workflowCodeCss.panel}>
     <section className={editorCss.group} aria-label={tx('workflows:data.inputs')}>
-      <h3 className={editorCss.groupHeading}>{tx('workflows:data.inputs')}<button type="button" className={editorCss.iconButton} aria-label={tx('workflows:data.add-input')} disabled={Object.keys(node.variables).length>=32} onClick={()=>{
+      <h3 className={editorCss.groupHeading}>{tx('workflows:data.inputs')}<button type="button" className={editorCss.iconButton} aria-label={tx('workflows:data.add-input')} onClick={()=>{
         update(current=>({...current,variables:{...current.variables,[templateInputName(Object.keys(current.variables))]:{type:'reference',path:[]}}}),at('variables'));
       }}><IconPlus size={14}/></button></h3>
       <div className={workflowCodeCss.variables}>{Object.entries(node.variables).map(([name,value])=><div className={workflowCodeCss.row} key={name}>
@@ -45,7 +45,7 @@ export function TemplatePanel(props:PanelProps) {
 function TemplateEditor(props:PanelProps) {
   const tx=useTranslation(),{node,at}=useNode(props,'template'),address=at('template'),describe=useFieldError();
   const field=useFieldDraft({address,canonical:node.template,command:(document,text)=>({status:'applied',document:setField(document,address,text)})});
-  const copy=useCopyFeedback(field.text),expand=useInspectorExpansion(),[insertion,setInsertion]=useState<VariableInsertion>(),[limit,setLimit]=useState(false);
+  const copy=useCopyFeedback(field.text),expand=useInspectorExpansion(),[insertion,setInsertion]=useState<VariableInsertion>();
   return <div ref={expand.anchor} style={expand.expanded?{height:expand.collapsedHeight}:undefined}>
     <section className={clsx(workflowCodeCss.editor,expand.expanded&&workflowCodeCss.expanded)} style={expand.expanded?expand.bounds:undefined} aria-label={tx('workflows:data.template-code')} data-template-expanded={expand.expanded||undefined} onKeyDown={event=>{
       if(event.key==='Escape'&&!event.defaultPrevented&&expand.expanded){event.preventDefault();event.stopPropagation();expand.setExpanded(false);}
@@ -55,11 +55,10 @@ function TemplateEditor(props:PanelProps) {
         <button type="button" className={editorCss.promptTool} aria-label={tx(copy.copied?'workflows:prompt.copied':'workflows:prompt.copy')} title={tx('workflows:prompt.copy')} onClick={copy.onCopy} disabled={!field.text}>{copy.copied?<IconCheckOutline16/>:<IconCopyOutline16/>}</button>
         <button type="button" className={editorCss.promptTool} aria-label={tx(expand.expanded?'workflows:prompt.collapse':'workflows:prompt.expand')} aria-pressed={expand.expanded} onClick={expand.toggle}><IconFullscreenOutline16/></button>
       </div></header>
-      <div className={workflowCodeCss.codeArea}><Suspense fallback={<p role="status">{tx('workflows:editor.loading')}</p>}><WorkflowCodeView language="jinja2" label={tx('workflows:data.template-code')} value={field.text} field={encodeField(address)} onChange={field.change} onBlur={field.apply} onVariableRequest={request=>{setLimit(false);setInsertion(request);}}/></Suspense></div>
+      <div className={workflowCodeCss.codeArea}><Suspense fallback={<p role="status">{tx('workflows:editor.loading')}</p>}><WorkflowCodeView language="jinja2" label={tx('workflows:data.template-code')} value={field.text} field={encodeField(address)} onChange={field.change} onBlur={field.apply} onVariableRequest={setInsertion}/></Suspense></div>
       {insertion&&<ReferencePicker key={`${insertion.from}:${insertion.source}`} token initiallyOpen anchor={insertion.rect} address={at('variables',{key:templateInputName(Object.keys(node.variables))})} path={[]} edit={props.edit} onClose={restore=>{setInsertion(undefined);if(restore)insertion.focus();}} onChoose={choice=>{
         if(!insertion.current())return;
         const existing=Object.entries(node.variables).find(([,value])=>value.type==='reference'&&JSON.stringify(value.path)===JSON.stringify(choice.path));
-        if(!existing&&Object.keys(node.variables).length>=32){setLimit(true);return;}
         const name=existing?.[0]??templateInputName(Object.keys(node.variables),choice.path.at(-1));
         field.apply();
         if(!insertion.complete(name))return;
@@ -76,7 +75,6 @@ function TemplateEditor(props:PanelProps) {
         });
       }}/>}
       {field.error&&<small role="alert" className={editorCss.hintError}>{describe(field.error)}</small>}<ConflictActions field={field}/>
-      {limit&&<small role="alert" className={editorCss.hintError}>{tx('workflows:template.input-limit')}</small>}
     </section>
     <p className={workflowCodeCss.help}>{tx('workflows:template.insert-help')}</p>
   </div>;

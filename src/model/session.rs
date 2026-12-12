@@ -927,9 +927,10 @@ impl ModelCatalogReadSource {
         let mut profiles = Vec::with_capacity(total.min(32));
         for offset in 0..total.min(32) {
             let row = self.profile_at(ordinal, offset as u64)?;
-            if row.id.as_str().len() <= 256 {
-                profiles.push(row);
+            if row.id.as_str().len() > 256 {
+                break;
             }
+            profiles.push(row);
         }
         let profiles_deferred = profiles.len() != total;
         model.profiles = super::catalog::ProfilesReadView::Header(profiles);

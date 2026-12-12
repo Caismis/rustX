@@ -77,9 +77,9 @@ pub trait ProgressReporter: Send + Sync {
 /// implementations and never appear here.
 pub struct ToolExecutionContext<'a> {
     pub(crate) attempt_id: Option<&'a crate::runtime::identity::AttemptId>,
-    /// An invocation-local complete stdout channel requested by a native
-    /// runtime consumer. It never changes the model-facing preview policy.
-    pub(crate) stdout_capture: Option<crate::tools::output::BoundedStdoutCapture>,
+    /// Native Workflow capture and optional reviewed Code input. Neither is
+    /// supplied by model arguments or changes the model-facing preview policy.
+    pub(crate) stdout_capture: Option<crate::tools::invocation::WorkflowBashIo<'a>>,
     #[cfg(test)]
     pub(crate) workspace_changes: Option<Arc<crate::workspace_changes::ChangeRecording>>,
     /// The owning conversation of the invocation.
