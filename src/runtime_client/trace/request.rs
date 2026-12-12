@@ -66,6 +66,7 @@ pub(super) fn request_detail(
     let (options, omitted_option_count) = request_options(&snapshot.invocation.request_params);
     let contributions = contribution_metadata(snapshot)?;
     Ok(Some(TraceRequestDetail {
+        input_header: snapshot.into(),
         tool_associations: snapshot
             .tool_associations
             .iter()

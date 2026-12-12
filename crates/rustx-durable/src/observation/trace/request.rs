@@ -1,6 +1,6 @@
 //! Finite canonical-message shaping for the native request read index.
 use super::bounds::{TraceText, identity_fits};
-use super::content::{assistant_blocks, tool_result_block, user_blocks, user_source_label};
+use super::content::{InputProjection, user_source_label};
 use crate::observation::trace::{TraceMessageRole, TraceRequestMessage};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::input::ModelInputMessage;
@@ -124,58 +124,6 @@ fn input_provenance(
         ModelInputMessage::RequestOnly(_) => TraceInputProvenance::RequestOnly,
     }
 }
-fn derived_message(
-    derived: &rustx_types::model::projected::DerivedModelMessage,
-    provenance: crate::observation::trace::TraceInputProvenance,
-) -> TraceRequestMessage {
-    let provenance_truncated = matches!(
-        &provenance,
-        crate::observation::trace::TraceInputProvenance::Derived {
-            truncated: true,
-            ..
-        }
-    );
-    let (role, blocks, truncated) = match &derived.message {
-        rustx_types::model::projected::ProjectedMessage::User { content, .. } => {
-            let (blocks, truncated) = user_blocks(content);
-            (TraceMessageRole::User, blocks, truncated)
-        }
-        rustx_types::model::projected::ProjectedMessage::Assistant { content } => {
-            let (blocks, truncated) = assistant_blocks(content);
-            (TraceMessageRole::Assistant, blocks, truncated)
-        }
-        rustx_types::model::projected::ProjectedMessage::Tool {
-            tool_call_id,
-            tool_id,
-            result,
-        } => {
-            let block = crate::observation::trace::content::projected_tool_result_block(
-                tool_call_id,
-                tool_id,
-                result,
-            );
-            let truncated = block.is_none();
-            (
-                TraceMessageRole::Tool,
-                block.into_iter().collect(),
-                truncated,
-            )
-        }
-    };
-    TraceRequestMessage {
-        request_occurrence: None,
-        provenance,
-        provenance_source: None,
-        role,
-        message_id: None,
-        source: Some(format!(
-            "derived:{:?}",
-            derived.transformations.iter().take(16).collect::<Vec<_>>()
-        )),
-        blocks,
-        truncated: truncated || provenance_truncated,
-    }
-}
 #[must_use]
 pub fn request_message(
     message: &ModelInputMessage,
@@ -183,73 +131,101 @@ pub fn request_message(
 ) -> TraceRequestMessage {
     request_message_with_original(message, scope, None)
 }
-/// The native reconstruction/commit owner has already validated this dependency.
-/// Reusing its exact immutable reference avoids hashing the canonical body for display.
+
 #[must_use]
 pub fn request_message_with_original(
     message: &ModelInputMessage,
     scope: &rustx_types::runtime::identity::ConversationId,
     original: Option<&rustx_types::model::projected::CanonicalMessageRef>,
 ) -> TraceRequestMessage {
+    project_message(message, scope, original, None)
+}
+
+pub(crate) fn project_message(
+    message: &ModelInputMessage,
+    scope: &rustx_types::runtime::identity::ConversationId,
+    original: Option<&rustx_types::model::projected::CanonicalMessageRef>,
+    images: Option<&rustx_types::model::images::ResolvedImages>,
+) -> TraceRequestMessage {
+    use rustx_types::model::projected::{
+        ModelMessageView, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
+    };
     let provenance = match (message, original) {
         (ModelInputMessage::Canonical(_), Some(reference)) => original_provenance(reference),
         _ => input_provenance(message, scope),
     };
-    match message {
+    let source = match message {
         ModelInputMessage::Canonical(MessageBlock::User(user)) => {
-            let (blocks, truncated) = user_blocks(&user.content);
-            TraceRequestMessage {
-                request_occurrence: None,
-                provenance,
-                provenance_source: None,
-                role: TraceMessageRole::User,
-                message_id: identity_fits(user.id.as_str()).then(|| user.id.clone()),
-                source: Some(user_source_label(&user.source).to_owned()),
-                blocks,
-                truncated: truncated || !identity_fits(user.id.as_str()),
-            }
+            Some(user_source_label(&user.source).into())
         }
-        ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) => {
-            let (blocks, truncated) = assistant_blocks(&assistant.content);
-            TraceRequestMessage {
-                request_occurrence: None,
-                provenance,
-                provenance_source: None,
-                role: TraceMessageRole::Assistant,
-                message_id: identity_fits(assistant.id.as_str()).then(|| assistant.id.clone()),
-                source: None,
-                blocks,
-                truncated: truncated || !identity_fits(assistant.id.as_str()),
-            }
+        ModelInputMessage::Derived(derived) => Some(format!(
+            "derived:{:?}",
+            derived.transformations.iter().take(16).collect::<Vec<_>>()
+        )),
+        _ => None,
+    };
+    let compaction_summary = matches!(message, ModelInputMessage::Derived(derived) if matches!(derived.message, ProjectedMessage::User {kind: ProjectedUserKind::CompactionContext, ..}) && derived.transformations.contains(&SemanticTransformation::Summary));
+    let projection = InputProjection { images };
+    let mut input_unavailable = false;
+    let (role, (blocks, truncated)) = match message.view() {
+        ModelMessageView::User(content) => (TraceMessageRole::User, projection.user(content)),
+        ModelMessageView::Assistant(content) => {
+            (TraceMessageRole::Assistant, projection.assistant(content))
         }
-        ModelInputMessage::Canonical(MessageBlock::Tool(tool)) => {
-            let block = tool_result_block(tool);
-            let truncated = block.is_none() || !identity_fits(tool.id.as_str());
-            TraceRequestMessage {
-                request_occurrence: None,
-                provenance,
-                provenance_source: None,
-                role: TraceMessageRole::Tool,
-                message_id: identity_fits(tool.id.as_str()).then(|| tool.id.clone()),
-                source: None,
-                blocks: block.into_iter().collect(),
-                truncated,
-            }
+        ModelMessageView::Tool(call_id, result) => {
+            let tool_id = match message {
+                ModelInputMessage::Canonical(MessageBlock::Tool(tool)) => &tool.tool_id,
+                ModelInputMessage::Derived(derived) => match &derived.message {
+                    ProjectedMessage::Tool { tool_id, .. } => tool_id,
+                    _ => unreachable!("derived tool view"),
+                },
+                _ => unreachable!("tool view"),
+            };
+            let (blocks, truncated, unavailable) = projection.tool(call_id, tool_id, result);
+            input_unavailable = unavailable;
+            (TraceMessageRole::Tool, (blocks, truncated))
         }
-        ModelInputMessage::Derived(derived) => derived_message(derived, provenance),
-        ModelInputMessage::RequestOnly(context) => TraceRequestMessage {
-            request_occurrence: None,
+        ModelMessageView::RequestOnly(context) => {
+            let rendered = context.render();
+            let text = if images.is_some() {
+                TraceText {
+                    text: rendered,
+                    truncated: false,
+                }
+            } else {
+                TraceText::detail(&rendered)
+            };
+            let role = if context.is_assistant() {
+                TraceMessageRole::Assistant
+            } else {
+                TraceMessageRole::User
+            };
+            (role, (vec![super::TraceContentBlock::Text { text }], false))
+        }
+    };
+    let message_id = message
+        .canonical_id()
+        .filter(|id| identity_fits(id.as_str()))
+        .cloned();
+    let truncated = truncated
+        || message.canonical_id().is_some() && message_id.is_none()
+        || matches!(
             provenance,
-            provenance_source: None,
-            role: TraceMessageRole::RequestOnly,
-            // A request-only item deliberately has no canonical identity;
-            // inventing one here would manufacture history.
-            message_id: None,
-            source: None,
-            blocks: vec![crate::observation::trace::TraceContentBlock::Text {
-                text: TraceText::detail(&context.render()),
-            }],
-            truncated: false,
-        },
+            super::TraceInputProvenance::Derived {
+                truncated: true,
+                ..
+            }
+        );
+    TraceRequestMessage {
+        compaction_summary,
+        input_unavailable,
+        request_occurrence: None,
+        provenance,
+        provenance_source: None,
+        role,
+        message_id,
+        source,
+        blocks,
+        truncated,
     }
 }

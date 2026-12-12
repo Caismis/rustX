@@ -86,7 +86,7 @@ function compactionText(tx: Translate, record: TraceRecord): string {
   if (record.state === 'running') return tx('trajectory:layout.compacting');
   if (record.state === 'failed') return tx('trajectory:layout.compaction-failed');
   if (record.state !== 'completed') return recordLabel(tx, record);
-  return record.preview?.text ? markdownPreviewText(record.preview.text) : tx('trajectory:layout.compacted');
+  return tx('trajectory:layout.compacted');
 }
 
 /** The plain one-line text a record row shows, as Harness's display text. */

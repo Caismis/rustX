@@ -637,6 +637,10 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
             "conv_1778c31f-3925-7199-9ba6-e52366afec4a-attempt-2"
         ]
     );
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        fixture.runtime.tool_runtime().durable_store().as_ref(),
+        &[false, true, true],
+    );
     assert!(snapshots[0].canonical_frontier < snapshots[1].canonical_frontier);
     assert!(snapshots[1].canonical_frontier < snapshots[2].canonical_frontier);
 
@@ -1012,6 +1016,10 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert_eq!(
         attempt(5),
         "conv_1c38a39f-df8c-7318-8aeb-0e41aec287aa-attempt-2"
+    );
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        fixture.runtime.tool_runtime().durable_store().as_ref(),
+        &[false, false, false, true, false, true],
     );
     assert_eq!(snapshots[2].identity.retry_number, 0);
     assert_eq!(snapshots[3].identity.retry_number, 1);

@@ -9,6 +9,8 @@ use rustx_types::runtime::identity::RequestId;
 mod frozen_read;
 pub(super) use frozen_read::{RequestRead, RequestReadCache};
 mod input;
+#[cfg(test)]
+mod input_tests;
 pub mod provenance;
 
 fn provenance_source(
@@ -29,6 +31,7 @@ fn input_view(
     scope: &rustx_types::runtime::identity::ConversationId,
     message: &rustx_types::model::input::ModelInputMessage,
     frozen: &rustx_types::model::projected::FrozenModelInput,
+    images: &rustx_types::model::images::ResolvedImages,
 ) -> Result<
     (
         crate::observation::trace::TraceRequestMessage,
@@ -40,7 +43,8 @@ fn input_view(
         rustx_types::model::projected::FrozenModelInput::Original(original) => Some(original),
         _ => None,
     };
-    let mut view = crate::observation::trace::frozen::input_message(scope, message, original);
+    let mut view =
+        crate::observation::trace::request::project_message(message, scope, original, Some(images));
     let header = message
         .canonical_id()
         .map(|id| {
@@ -151,32 +155,42 @@ impl serde::Serialize for FrozenMessages<'_> {
                 .input
                 .get(ordinal)
                 .ok_or_else(|| S::Error::custom("frozen request item absent"))?;
-            let (mut view, header) = input_view(self.connection, self.scope, message, frozen)
-                .map_err(S::Error::custom)?;
+            let (mut view, header) = input_view(
+                self.connection,
+                self.scope,
+                message,
+                frozen,
+                &self.snapshot.images,
+            )
+            .map_err(S::Error::custom)?;
             let bytes = provenance::Raw::frozen(frozen, &view.provenance)
                 .encoded_bytes()
                 .map_err(S::Error::custom)?;
             view.provenance_source = Some(provenance_source(self.sequence, ordinal as u64, bytes));
-            if let Some(header) = header {
-                let (value, _) = message_value_capture(&header, &view).map_err(S::Error::custom)?;
-                let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-                    .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
-                (self.capture_header)(ordinal as u64, &bytes).map_err(S::Error::custom)?;
-                sequence.serialize_element(&provenance::Canonical {
-                    value: &value,
-                    provenance: provenance::Raw::frozen(frozen, &view.provenance),
-                })?;
-            } else {
-                let header = bounded_message_descriptor(&view, view.blocks.len(), false)
-                    .map_err(S::Error::custom)?;
-                let bytes = rustx_types::observation::bounded::bounded_bytes(&header, 16_384)
-                    .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
-                (self.capture_header)(ordinal as u64, &bytes).map_err(S::Error::custom)?;
-                sequence.serialize_element(&input::Input {
-                    original: message,
-                    view: &view,
-                })?;
+            let occurrence = rustx_types::context::checkpoint::RequestMessageOccurrence {
+                request_id: self.snapshot.request_id.clone(),
+                item_index: u32::try_from(ordinal).expect("bounded request input"),
+            };
+            if crate::observation::trace::identity_fits(occurrence.request_id.as_str()) {
+                view.request_occurrence = Some(occurrence.clone());
             }
+            let value =
+                message_value_capture(header.as_ref(), &view, ordinal).map_err(S::Error::custom)?;
+            let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
+                .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
+            (self.capture_header)(ordinal as u64, &bytes).map_err(S::Error::custom)?;
+            sequence.serialize_element(&input::FrozenMessage {
+                request_occurrence: &occurrence,
+                provenance: provenance::Raw::frozen(frozen, &view.provenance),
+                provenance_source: &view.provenance_source,
+                role: &view.role,
+                message_id: message.canonical_id(),
+                source: &view.source,
+                blocks: &view.blocks,
+                compaction_summary: view.compaction_summary,
+                input_unavailable: view.input_unavailable,
+                truncated: false,
+            })?;
         }
         sequence.end()
     }
@@ -415,6 +429,10 @@ fn bounded_message_descriptor(
     // remain available through the exact canonical bindings below.
     #[derive(serde::Serialize)]
     struct Descriptor<'a> {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        compaction_summary: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        input_unavailable: bool,
         request_occurrence: &'a Option<rustx_types::context::checkpoint::RequestMessageOccurrence>,
         provenance: &'a crate::observation::trace::TraceInputProvenance,
         provenance_source: &'a Option<crate::observation::trace::TraceFieldSource>,
@@ -436,6 +454,8 @@ fn bounded_message_descriptor(
     }
     let value = loop {
         let descriptor = Descriptor {
+            compaction_summary: message.compaction_summary,
+            input_unavailable: message.input_unavailable,
             request_occurrence: &message.request_occurrence,
             provenance_source: &message.provenance_source,
             provenance: &message.provenance,
@@ -455,69 +475,62 @@ fn bounded_message_descriptor(
     Ok(value)
 }
 fn message_value_capture(
-    header: &crate::observation::MessageHeader,
+    header: Option<&crate::observation::MessageHeader>,
     message: &crate::observation::trace::TraceRequestMessage,
-) -> Result<(serde_json::Value, bool), ConversationStoreError> {
-    let initial = if header.display.is_some() {
-        message.blocks.len()
-    } else {
+    ordinal: usize,
+) -> Result<serde_json::Value, ConversationStoreError> {
+    let canonical = header.filter(|header| header.role != "tool");
+    let initial = if canonical.is_some_and(|header| header.display.is_none()) {
         0
-    };
-    let mut value = bounded_message_descriptor(message, initial, header.deferred)?;
-    let loaded = value["blocks"].as_array().map_or(0, Vec::len);
-    let content = message_bindings(header)?;
-    let position = header
-        .ledger_position
-        .ok_or_else(|| storage("native Trace canonical ledger locator absent"))?;
-    let domain = format!("messages.ledger:{position}.blocks");
-    let pretrimmed = loaded < message.blocks.len();
-    let mut untrimmed = loaded == initial;
-    let loaded = if header.role == "tool" {
-        value["blocks"]
-            .as_array()
-            .and_then(|blocks| blocks.first())
-            .and_then(|block| block["blocks"].as_array())
-            .map_or(0, Vec::len)
     } else {
-        value["blocks"].as_array().map_or(0, Vec::len)
-    } as u64;
+        message
+            .blocks
+            .len()
+            .min(crate::observation::trace::bounds::TRACE_DETAIL_BLOCKS)
+    };
+    let deferred = canonical.is_some_and(|header| header.deferred);
+    let mut value = bounded_message_descriptor(message, initial, deferred)?;
+    let loaded = value["blocks"].as_array().map_or(0, Vec::len);
+    let content = canonical
+        .map(message_bindings)
+        .transpose()?
+        .unwrap_or_default();
+    let domain = format!("messages.{ordinal}.blocks");
+    let total = message.blocks.len() as u64;
+    let pretrimmed = loaded < message.blocks.len();
+    let loaded = loaded as u64;
     let collections = vec![crate::observation::cut::CollectionFrontier {
         revision: 1,
         domain,
-        total: header.block_count,
+        total,
         loaded,
-        next_offset: (loaded < header.block_count).then_some(loaded),
+        next_offset: (loaded < total).then_some(loaded),
     }];
     value["content"] = typed_value(&content)?;
     value["collections"] = typed_value(&collections)?;
-    value["deferred"] = serde_json::Value::Bool(header.deferred || pretrimmed);
+    value["deferred"] = serde_json::Value::Bool(deferred || pretrimmed);
     while rustx_types::observation::bounded::bounded_bytes(&value, 16_384).is_none() {
-        untrimmed = false;
         value["truncated"] = serde_json::Value::Bool(true);
         value["deferred"] = serde_json::Value::Bool(true);
-        value["collections"][0]["loaded"] = serde_json::json!(0);
-        value["collections"][0]["next_offset"] = if header.block_count > 0 {
-            serde_json::json!(0)
-        } else {
-            serde_json::Value::Null
-        };
         if value["content"]
             .as_array_mut()
             .is_some_and(|content| content.pop().is_some())
         {
             continue;
         }
-        if value["blocks"]
-            .as_array_mut()
-            .is_some_and(|blocks| blocks.pop().is_some())
+        if let Some(blocks) = value["blocks"].as_array_mut()
+            && blocks.pop().is_some()
         {
+            let loaded = serde_json::Value::String(blocks.len().to_string());
+            value["collections"][0]["loaded"] = loaded.clone();
+            value["collections"][0]["next_offset"] = loaded;
             continue;
         }
         return Err(storage(
             "native Trace identity exceeds finite descriptor bound",
         ));
     }
-    Ok((value, untrimmed))
+    Ok(value)
 }
 fn message_bindings(
     header: &crate::observation::MessageHeader,
@@ -549,9 +562,6 @@ fn message_bindings(
             continue;
         };
         let mut path = vec!["blocks".into()];
-        if header.role == "tool" {
-            path.extend(["0".into(), "blocks".into()]);
-        }
         path.push(index.clone());
         let component = match &binding.content_ref.source {
             ContentSource::CanonicalMessageBlock { component, .. } => *component,

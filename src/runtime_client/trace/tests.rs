@@ -2261,6 +2261,57 @@ fn trace_refresh_page_keeps_every_interest_at_its_captured_cut_after_later_termi
 // Safety
 // ---------------------------------------------------------------------------
 
+#[test]
+fn frozen_input_exposes_continuation_scope_without_opaque_replay_state() {
+    use crate::runtime_client::trace_observation::{history_page, history_value_read};
+    use base64::Engine as _;
+    let store = store("conv_61fd83b0-2f3a-70b6-8e4d-8c9e2a5d7103");
+    start(&store);
+    let frozen = request_with_private_continuation(&store);
+    let cut = TraceProjection::new(&store).unwrap().history_cut().unwrap();
+    let sequence = request_record_of(&page(&store), &frozen)
+        .position
+        .sequence()
+        .unwrap();
+    let request = format!("trace.records.{sequence}.detail.request");
+    let value = |domain: &str, item, path: &[&str]| {
+        let path: Vec<_> = path.iter().map(|part| (*part).to_owned()).collect();
+        let chunk = history_value_read(
+            &store,
+            &cut,
+            &format!("{request}.{domain}"),
+            item,
+            &path,
+            (0, 65_536),
+        )
+        .unwrap();
+        assert!(chunk.next_offset.is_none());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(chunk.bytes_base64)
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    let source = frozen.continuation_source.unwrap().request_id;
+    assert_eq!(
+        value("input_header.continuation.source_request_id", 0, &[]),
+        source.as_str()
+    );
+    let messages = history_page(&store, &cut, &format!("{request}.messages"), 0, 8).unwrap();
+    let assistant = messages
+        .items
+        .iter()
+        .find(|item| item.value.as_ref().unwrap()["role"] == "assistant")
+        .unwrap();
+    let reasoning = value("messages", assistant.offset, &["blocks", "0"]);
+    assert_eq!(reasoning["text_absent"], true);
+    assert_eq!(reasoning["has_provider_state"], true);
+    assert!(
+        !value("messages", assistant.offset, &[])
+            .to_string()
+            .contains(PROVIDER_CONTINUATION)
+    );
+}
+
 /// The typed allowlist exposes Session-owned model-visible facts and keeps
 /// every infrastructure authority on the other side of the boundary.
 #[test]
@@ -3658,9 +3709,15 @@ fn compaction_and_request_only_input_never_become_context_facts() {
         .unwrap()
         .messages
         .iter()
-        .find(|message| message.role == TraceMessageRole::RequestOnly)
+        .find(|message| {
+            matches!(
+                message.provenance,
+                crate::observation::trace::TraceInputProvenance::RequestOnly
+            )
+        })
         .expect("the request-only item remains request detail");
     assert!(carryover.message_id.is_none());
+    assert_eq!(carryover.role, TraceMessageRole::User);
     // Compaction contributes a record, never a Context fact of its own.
     let compaction = record_of(&projected, TraceKind::Compaction);
     assert!(compaction.request.is_none());

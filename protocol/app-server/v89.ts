@@ -4305,6 +4305,28 @@ export type TraceRequestPredecessor =
       availability: 'available';
     };
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceRequestInputRelation".
+ */
+export type TraceRequestInputRelation =
+  | {
+      action: 'reuse';
+    }
+  | {
+      start_ordinal: number;
+      action: 'append';
+    }
+  | {
+      reason: TraceIndependentInputReason;
+      action: 'independent';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceIndependentInputReason".
+ */
+export type TraceIndependentInputReason =
+  'first' | 'header_changed' | 'input_shortened' | 'unconfirmed';
+/**
  * Complete frozen Tool definitions are compared before any display bounding.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8392,7 +8414,7 @@ export type SemanticTransformation = 'summary' | 'image_downgrade' | 'upload_ren
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TraceMessageRole".
  */
-export type TraceMessageRole = ('user' | 'assistant' | 'tool') | 'request_only';
+export type TraceMessageRole = 'user' | 'assistant' | 'tool';
 /**
  * The closed projected content vocabulary.
  *
@@ -8410,6 +8432,8 @@ export type TraceContentBlock =
     }
   | {
       text: TraceText;
+      text_absent?: boolean;
+      has_provider_state?: boolean;
       type: 'reasoning';
     }
   | {
@@ -8438,14 +8462,20 @@ export type TraceContentBlock =
   | {
       artifact: TraceArtifact;
       alt?: string | null;
+      /**
+       * A bound image is identified by the containing request and artifact ID.
+       */
+      frozen_bytes?: number | null;
       type: 'image';
     }
   | {
       artifact: TraceArtifact;
+      description?: string | null;
       type: 'file';
     }
   | {
       name: string;
+      batch_id?: string | null;
       type: 'upload';
     };
 /**
@@ -8472,6 +8502,19 @@ export type ContextContributorIdentity =
 export type TraceContributionPresentation = {
   AgentStatus: AgentStatusView;
 };
+/**
+ * Preparation strategy, not another model capability or user-facing setting.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StructuredOutputStrategy".
+ */
+export type StructuredOutputStrategy =
+  | ('native' | 'prompt')
+  | {
+      prompt_fallback: {
+        operation_id: CompactionOperationId;
+      };
+    };
 /**
  * How far one Tool call progressed, by its own native evidence.
  *
@@ -8579,19 +8622,6 @@ export type HookDisposition =
   | 'displaced_by_revision'
   | 'observed_before_attempt_terminal'
   | 'recorded_before_recovery_terminal';
-/**
- * Preparation strategy, not another model capability or user-facing setting.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "StructuredOutputStrategy".
- */
-export type StructuredOutputStrategy =
-  | ('native' | 'prompt')
-  | {
-      prompt_fallback: {
-        operation_id: CompactionOperationId;
-      };
-    };
 /**
  * Absence is proved by the original catalog; unavailable means its relationship cannot be read.
  *
@@ -13096,6 +13126,8 @@ export interface TraceRequestSummary {
   generation?: TraceGeneration | null;
   system_prompt: TraceSystemPromptPresentation;
   predecessor: TraceRequestPredecessor;
+  input_relation: TraceRequestInputRelation;
+  compaction_adoption?: TraceCompactionAdoption | null;
   tool_catalog: TraceToolCatalogState;
   /**
    * Canonical request Context this exact request introduced, in the order
@@ -13123,6 +13155,14 @@ export interface TraceSystemPromptPresentation {
    * A present but empty preview records an empty historical prompt.
    */
   preview?: TracePreview | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceCompactionAdoption".
+ */
+export interface TraceCompactionAdoption {
+  checkpoint_id: CheckpointId;
+  summary_ordinal: number;
 }
 /**
  * Bounded Tool facts carried by a pageable summary row.
@@ -22801,6 +22841,8 @@ export interface TraceDetail {
  * via the `definition` "TraceRequestMessage".
  */
 export interface TraceRequestMessage {
+  compaction_summary?: boolean;
+  input_unavailable?: boolean;
   /**
    * Present only for one actual frozen request; projection detail has its own coordinate.
    */
@@ -22910,6 +22952,7 @@ export interface TraceRequestDetail {
    * Their names are not disclosed; the count keeps the omission visible.
    */
   omitted_option_count: number;
+  input_header: TraceInputHeader;
   effective_system_prompt: TraceText;
   predecessor: TraceRequestPredecessor;
   /**
@@ -22981,6 +23024,30 @@ export interface TraceContributionMetadata {
 export interface TraceRequestOption {
   name: string;
   value: TraceJson;
+}
+/**
+ * Frozen structured output and continuation scope for this request.
+ */
+export interface TraceInputHeader {
+  response_schema?: TraceResponseSchema | null;
+  continuation?: TraceInputContinuation | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceResponseSchema".
+ */
+export interface TraceResponseSchema {
+  name: string;
+  schema: unknown;
+  max_output_bytes: number;
+  strategy: StructuredOutputStrategy;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceInputContinuation".
+ */
+export interface TraceInputContinuation {
+  source_request_id?: RequestId | null;
 }
 /**
  * The historical model-facing Tool definition of one request.
@@ -23147,6 +23214,14 @@ export interface AgentStatusOpportunityView1 {
    * eligible, when present.
    */
   post_tool_batch?: PostToolBatchOpportunityView | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceInputHeader".
+ */
+export interface TraceInputHeader1 {
+  response_schema?: TraceResponseSchema | null;
+  continuation?: TraceInputContinuation | null;
 }
 /**
  * A selected non-Request record's finite inspection evidence, never a complete body.

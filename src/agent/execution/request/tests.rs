@@ -1353,6 +1353,10 @@ fn assert_full_agent_input_oracle(
     delta: &MessageBlock,
     count: usize,
 ) {
+    use crate::durable::ObservationStore;
+    use crate::events::types::RuntimeEvent;
+    use crate::observation::trace::TraceRequestInputRelation;
+
     let requests = adapter.requests();
     let actual = requests.last().unwrap();
     assert_eq!(
@@ -1378,10 +1382,22 @@ fn assert_full_agent_input_oracle(
     );
     let mut after = None;
     let mut terminals = 0;
+    let mut relation = None;
     loop {
         let page = store.read_events(after, 32).unwrap();
         if page.events.is_empty() {
             break;
+        }
+        for event in &page.events {
+            if let RuntimeEvent::ModelRequestStarted { request_id, .. } = &event.event
+                && *request_id == snapshot.request_id
+            {
+                let summary = store
+                    .observation_request_summary_at(event.sequence, event.sequence)
+                    .unwrap()
+                    .unwrap();
+                relation = Some(summary.input_relation);
+            }
         }
         terminals += page
             .events
@@ -1395,6 +1411,12 @@ fn assert_full_agent_input_oracle(
         after = page.next_sequence;
     }
     assert_eq!(terminals, 1);
+    assert_eq!(
+        relation,
+        Some(TraceRequestInputRelation::Append {
+            start_ordinal: u32::try_from(requests[0].messages.len()).unwrap(),
+        })
+    );
 }
 
 fn reminder_compaction_runtime(
@@ -1521,6 +1543,10 @@ async fn automatic_compaction_reminder_case(
         (!cancel_before_start).then_some(mode)
     );
     if cancel_before_start {
+        crate::scripted_suites::support::audit::assert_primary_input_trace(
+            tool_runtime.durable_store().as_ref(),
+            &[],
+        );
         assert!(matches!(result.outcome, AttemptOutcome::Cancelled { .. }));
     } else {
         assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
@@ -1614,6 +1640,15 @@ async fn automatic_compaction_reminder_case(
         next_result.outcome,
         AttemptOutcome::Completed { .. }
     ));
+    let expected: &[bool] = if cancel_before_start {
+        &[true]
+    } else {
+        &[true, false]
+    };
+    crate::scripted_suites::support::audit::assert_primary_input_trace(
+        tool_runtime.durable_store().as_ref(),
+        expected,
+    );
     let requests = adapter.requests();
     assert!(requests.iter().all(|request| {
         !request

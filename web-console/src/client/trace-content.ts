@@ -53,6 +53,13 @@ function checkPage(page: CheckpointPage, cut: CheckpointReadCut, domain: string)
   if (page.domain !== domain || page.cursor !== cut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)
     || !Array.isArray(page.items) || page.items.length > 32 || new TextEncoder().encode(JSON.stringify(page)).length > 786432) throw Error('Original Trace content page changed.');
 }
+export async function readTracePage(reader: TraceFieldReader, cut: CheckpointReadCut, domain: string, offset: number, current: () => boolean) {
+  const page = await reader.page(cut, domain, offset, current);
+  checkPage(page, cut, domain);
+  validateCanonicalInspectionPage(page, offset, page.total, offset !== 0);
+  return page;
+}
+
 export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>, cut: CheckpointReadCut, frontier: Pick<CollectionFrontier, 'domain' | 'total'>, current: () => boolean, first?: CheckpointPage, start = 0) {
   const items: CheckpointPageItem[] = []; let offset = start;
   do {

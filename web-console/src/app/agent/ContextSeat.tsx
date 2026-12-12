@@ -53,8 +53,12 @@ export function projectCompactionSeat(context: RuntimeClientContextView | undefi
   for (const operation of operations) {
     const phase = operation.status.phase;
     if (phase === 'committed' || dismissed?.has(compactionNoticeKey(operation))) continue;
-    if (phase === 'failed') { nodes.push({ placement: 'center', kind: 'failed', operation }); continue; }
     const mode = progress?.operation_id === operation.status.operation_id ? progress.mode : undefined;
+    if (phase === 'failed') {
+      const background = mode === 'proactive' || mode == null && operation.status.triggering_attempt_id != null;
+      if (!background || operation.status.waiting_attempt_id != null) nodes.push({ placement: 'center', kind: 'failed', operation });
+      continue;
+    }
     // foreground_waiting holds the main request regardless of the operation's
     // own mode. Everything else is foreground only for a blocking mode.
     const foreground = phase === 'foreground_waiting'

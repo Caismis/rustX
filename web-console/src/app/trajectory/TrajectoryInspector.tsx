@@ -8,6 +8,7 @@ import type { TraceDisplayBlock } from '../../client/trace-content';
 import { completeTools } from '../../client/request-system';
 import { useTraceContent, type ToolContent } from './useTraceContent';
 import { TraceFields } from './TraceFields';
+import { RequestInput } from './RequestInput';
 import { CompactionInspection } from './CompactionInspection';
 import { Button } from '../../presentation/primitives/Button';
 import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
@@ -52,6 +53,7 @@ import { traceUserVersion } from './message-version';
 type RecordState = 'complete' | 'running' | 'error';
 
 const TAB_LABEL = {
+  'request-input': 'trajectory:input.title',
   overview: 'trajectory:tab.summary',
   rendered: 'trajectory:tab.preview',
   raw: 'trajectory:tab.raw',
@@ -75,7 +77,7 @@ export function inspectorTabs(item: InspectableDisplayItem): TrajectoryFacet[] {
     if (item.record.kind === 'configuration') return ['system-prompt'];
     return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
   }
-  if (item.type === 'RequestBoundary') return ['overview', 'options', 'usage', 'timing'];
+  if (item.type === 'RequestBoundary') return ['overview', 'request-input', 'options', 'usage', 'timing'];
   if (item.type === 'ContextRow') return ['overview', 'rendered', 'raw', 'source'];
   switch (item.record.kind) {
     case 'user':
@@ -597,6 +599,8 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
+  inputCut?:import('../../../../protocol/app-server/v89').CheckpointReadCut;
+  inputReader?:import('../../client/trace').TraceFieldReader;
   detailPage?:import('../../../../protocol/app-server/v89').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
@@ -631,13 +635,14 @@ export interface TrajectoryInspectorProps {
  * @param props - the selected item, its fetched detail and navigation.
  * @returns the details panel contents.
  */
-export function TrajectoryInspector({ detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
   const tx = useTranslation();
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
   const record = item.record;
   // The selected durable content head never replaces the outer live lifecycle.
   const sourceRecord=inspection?.record??record;
+  const hasInputReader = facet === 'request-input' && inputCut != null && inputReader != null;
   useEffect(() => {
     if (item.type !== 'WorkflowNode' && record.has_detail && (stale || !detail && !detailPage) && !loading && !error) onLoadDetail(record.id);
   }, [item.type, record.id, record.has_detail, detail, detailPage,loading, stale, error, onLoadDetail]);
@@ -893,6 +898,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, partial, fir
       </div></>;
     }
     switch (active) {
+      case 'request-input': return <RequestInput record={record} records={records} cut={hasInputReader ? inputCut : detailPage?.read_cut} reader={hasInputReader ? inputReader : detailReader} inline={requestDetail} error={error} retry={() => onLoadDetail(record.id)} />;
       case 'overview': return overview();
       case 'system-prompt': {
         const prompt = resolved?.request?.effective_system_prompt ?? requestDetail?.effective_system_prompt;

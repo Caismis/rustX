@@ -1149,7 +1149,8 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
             matches!(block, rustx::observation::trace::TraceContentBlock::Text { text }
                 if text.text.contains("count the workspace files") && !text.truncated)
         });
-        if role == rustx::observation::trace::TraceMessageRole::RequestOnly {
+        if message["provenance"]["type"] == "request_only" {
+            assert_eq!(role, rustx::observation::trace::TraceMessageRole::User);
             assert!(identity.is_none());
             continue;
         }

@@ -16,7 +16,7 @@ use crate::sqlite::{request::snapshot, statements::FixedStatements};
 
 #[cfg(test)]
 thread_local! {
-    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(in crate::sqlite) struct RequestRead {

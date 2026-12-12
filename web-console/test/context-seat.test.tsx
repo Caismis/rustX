@@ -96,6 +96,7 @@ it('does not animate cold historical work and shows its typed failure once', asy
   expect(view.container.innerHTML).toBe('');
   expect(view.container.querySelector('[data-shimmer]')).toBeNull();
   const failed = operation('failed', false);
+  failed.status.waiting_attempt_id = 'waiting-turn';
   failed.status.diagnostic = 'Exact independent failure';
   await observe({ ...base, compaction_operations: [failed] });
   expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
@@ -104,7 +105,7 @@ it('does not animate cold historical work and shows its typed failure once', asy
   expect(screen.getByRole('status').textContent).toContain('Exact independent failure');
   expect(view.container.querySelector('[data-compaction-marker]')).toBeNull();
 });
-it('shows distinct foreground and background failures even when their diagnostics match', async () => {
+it('keeps background-only failures in operation details while a foreground failure stays visible', async () => {
   const diagnostic = 'Summary generation failed';
   const background = operation('failed', false);
   background.status.diagnostic = diagnostic;
@@ -113,9 +114,9 @@ it('shows distinct foreground and background failures even when their diagnostic
     compaction_progress: { operation_id: 'foreground-operation', mode: 'overflow', accepted_fragments: 0, source_ranges: [], generation: null } });
   expect(view.container.querySelector('[data-compaction-foreground]')?.getAttribute('data-compaction-operation')).toBe('foreground-operation');
   await observe({ ...base, compaction_operations: [background], compaction_error: diagnostic });
-  fireEvent.click(screen.getByRole('button', { name: 'Context summary · Context summary failed' }));
+  expect(screen.queryByRole('button', { name: 'Context summary · Context summary failed' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'compact · Compaction failed' }));
-  expect(screen.getAllByText(diagnostic)).toHaveLength(2);
+  expect(screen.getAllByText(diagnostic)).toHaveLength(1);
 });
 
 it('shows one running notice when native manual progress precedes the matching command receipt', async () => {

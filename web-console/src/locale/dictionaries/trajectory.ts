@@ -1,5 +1,16 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Selected wording adapted; see PROVENANCE.md. */
 export const en = {
+  "input.title": "Request input",
+  "input.compacted": "Using compacted context",
+  "input.updated": "Context updated",
+  "input.view": "View input",
+  "input.body": "View content",
+  "input.summary": "Content after compaction",
+  "input.history": "Retained history · {count}",
+  "input.more": "Load more",
+  "input.details": "View details",
+  "input.partial": "Some input is unavailable",
+  "input.unavailable": "Request input unavailable",
   "kind.workflow_node": "NODE",
   "short.workflow-node": "NODE",
   "workflow.expand": "Expand workflow nodes",
@@ -274,6 +285,17 @@ export const en = {
 } as const;
 export type TrajectoryKey = keyof typeof en;
 export const zh = {
+  "input.title": "本次输入",
+  "input.compacted": "已使用压缩上下文",
+  "input.updated": "上下文已更新",
+  "input.view": "查看输入",
+  "input.body": "查看正文",
+  "input.summary": "压缩之后的内容",
+  "input.history": "保留的历史 · {count} 条",
+  "input.more": "加载更多",
+  "input.details": "查看详情",
+  "input.partial": "部分输入暂不可用",
+  "input.unavailable": "无法读取本次输入",
   "kind.workflow_node": "节点",
   "short.workflow-node": "节点",
   "workflow.expand": "展开工作流节点",

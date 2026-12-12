@@ -162,7 +162,7 @@ fn warmed_turn_write_work_is_fixed() {
             prepares: 71,
             steps: 26_844,
             commits: 13,
-            wal_frames: 316,
+            wal_frames: 319,
             event_index_entries: 63,
         },
     ];

@@ -40,7 +40,7 @@ it('compact command prints the invocation receipt while a newer projection remai
     const outcome = await running;
     assert.equal(outcome.kind, 'transient');
     if (outcome.kind !== 'transient') assert.fail('exact command receipt');
-    assert.match(outcome.text, /generation 7: 8400 → 1900 tokens/);
+    assert.equal(outcome.text, 'Compaction complete');
     assert.equal(h.session.state.context.latest_compaction?.generation, '9');
     assert.equal(h.transport.log.count('session/checkpoint'), 1);
   } finally { h.client.close(); }

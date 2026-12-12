@@ -14,6 +14,15 @@ invocation, Profile, media rendering, source identities and cumulative work
 allowance. Generation accepts ordered, fully priced source fragments and
 returns a detached result. Intermediate JSON grants no projection authority.
 
+Context renders each retired source once. Tool calls keep their full JSON
+arguments. Each result shares one 2,000 UTF-16 unit prefix across its bounded
+text and JSON blocks, including the LF separators. The omission count measures
+UTF-8 bytes left out of that projected stream. Status, exit code, upstream
+truncation, artifact and media references, and managed output feedback survive
+separately. The complete rendering, including the notice, enters fragment
+accounting. Canonical results, primary requests and the retained tail keep
+their existing content. No spill file is opened for this preview.
+
 The Agent Loop accepts next-step contributors once, takes one ready-result
 consumption cut, validates any selected result, decides pressure and then
 stages and freezes the primary request. Later optional completions wait for

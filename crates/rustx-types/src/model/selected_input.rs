@@ -289,11 +289,18 @@ fn select_range(node: &Arc<InputNode>, start: usize, end: usize) -> Option<Arc<I
         (None, b) => b,
     }
 }
+#[derive(Clone, Copy)]
+enum PrefixEvidence {
+    Value,
+    Owner,
+    Frozen,
+}
+
 fn prefix_equal(
     current: Option<&Arc<InputNode>>,
     measured: Option<&Arc<InputNode>>,
     count: usize,
-    owners_only: bool,
+    evidence: PrefixEvidence,
 ) -> bool {
     if count == 0 {
         return true;
@@ -319,7 +326,7 @@ fn prefix_equal(
         }
         if x.count == 1 && y.count == 1 {
             #[cfg(any(test, feature = "issue-387-profile", feature = "test-fixtures"))]
-            if !owners_only {
+            if matches!(evidence, PrefixEvidence::Value) {
                 record_actual_visit();
                 record_actual_visit();
             }
@@ -328,8 +335,26 @@ fn prefix_equal(
                 let (nodes, leaves) = work.get();
                 work.set((nodes, leaves + 1));
             });
-            if !matches!((&x.actual,&y.actual),(Some(a),Some(b)) if if owners_only { Arc::ptr_eq(a,b) } else { a==b })
-            {
+            let same_owner =
+                || matches!((&x.actual, &y.actual), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+            let equal = match evidence {
+                PrefixEvidence::Value => {
+                    matches!((&x.actual, &y.actual), (Some(a), Some(b)) if a == b)
+                }
+                PrefixEvidence::Owner => same_owner(),
+                PrefixEvidence::Frozen => match (x.frozen_input(), y.frozen_input()) {
+                    (Some(FrozenModelInput::Original(a)), Some(FrozenModelInput::Original(b))) => {
+                        a == b
+                    }
+                    (Some(FrozenModelInput::Derived(_)), Some(FrozenModelInput::Derived(_)))
+                    | (
+                        Some(FrozenModelInput::RequestOnly(_)),
+                        Some(FrozenModelInput::RequestOnly(_)),
+                    ) => same_owner(),
+                    _ => false,
+                },
+            };
+            if !equal {
                 return false;
             }
             remaining -= 1;
@@ -361,6 +386,32 @@ fn prefix_equal(
     true
 }
 impl InputNode {
+    fn frozen_input(&self) -> Option<&FrozenModelInput> {
+        match &self.kind {
+            InputNodeKind::Leaf(value) => value.as_deref(),
+            InputNodeKind::Branch { .. } => None,
+        }
+    }
+
+    pub(super) fn cached_metrics_confirm_all_media(
+        &self,
+        check: &impl Fn(&ModelInputMessage) -> bool,
+    ) -> bool {
+        let Some(metrics) = self.metrics.get() else {
+            return false;
+        };
+        if metrics.media == 0 {
+            return true;
+        }
+        match &self.kind {
+            InputNodeKind::Leaf(_) => self.actual.as_deref().is_some_and(check),
+            InputNodeKind::Branch { left, right } => {
+                left.cached_metrics_confirm_all_media(check)
+                    && right.cached_metrics_confirm_all_media(check)
+            }
+        }
+    }
+
     fn actual_leaf(value: ModelInputMessage) -> Arc<Self> {
         #[cfg(any(test, feature = "test-fixtures"))]
         record_value(&value, false);
@@ -1227,7 +1278,7 @@ impl SelectedModelInput {
                 self.0.root.as_ref(),
                 other.0.root.as_ref(),
                 other.len(),
-                false,
+                PrefixEvidence::Value,
             )
     }
     /// Wire certificates require shared immutable owners. Value equality alone
@@ -1235,7 +1286,8 @@ impl SelectedModelInput {
     #[must_use]
     pub fn shares_prefix(&self, root: Option<&Arc<InputNode>>) -> bool {
         let count = root.map_or(0, |node| node.count);
-        count <= self.len() && prefix_equal(self.0.root.as_ref(), root, count, true)
+        count <= self.len()
+            && prefix_equal(self.0.root.as_ref(), root, count, PrefixEvidence::Owner)
     }
     /// Borrows a persistent selected interval.
     /// # Panics
@@ -1320,6 +1372,14 @@ impl<'de> Deserialize<'de> for SelectedModelInput {
     }
 }
 impl SelectedInputManifest {
+    /// Check a frozen prefix using shared owners and exact canonical references.
+    /// Staged canonical messages may acquire a different owner on Ledger append.
+    #[must_use]
+    pub fn shares_frozen_prefix(&self, root: Option<&Arc<InputNode>>) -> bool {
+        let count = root.map_or(0, |node| node.count);
+        count <= self.len() && prefix_equal(self.root.as_ref(), root, count, PrefixEvidence::Frozen)
+    }
+
     /// Shares the actual selected values with their exact frozen provenance.
     #[must_use]
     pub fn messages(&self) -> SelectedModelInput {

@@ -1,4 +1,5 @@
 import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity.ts';
+import { FrozenInputReader, requestChoices, type InputSelection } from './request-input.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import {traceCompactionCall,traceInspectionHead,traceInspectionMessage,validateCanonicalInspectionPage} from '../../../protocol/app-server/trace-inspection.ts';
 import {traceFields,traceFieldKey} from '../../../protocol/app-server/trace-identity.ts';
@@ -75,6 +76,12 @@ export class SessionReaders {
   #currentTraceInspection() {
     const selected=this.#traceInspection;
     return selected?.head&&selected.page&&!this.#port.released()&&!this.#port.serverClosed()&&selected.epoch===this.#port.epoch()&&selected.owned() ? selected : undefined;
+  }
+  requestChoices(before?: string) { return requestChoices(this.#port, before); }
+  #frozenInput?: FrozenInputReader;
+  frozenInput(selection: InputSelection) {
+    if (!this.#frozenInput?.matches(selection)) this.#frozenInput = new FrozenInputReader(this.#port, selection);
+    return this.#frozenInput;
   }
   async inspectTrace(recordId:string,owned:()=>boolean=()=>true) {
     if(typeof recordId!=='string'||!recordId||recordId.length>256)throw new Error('Invalid native Trace selection.');

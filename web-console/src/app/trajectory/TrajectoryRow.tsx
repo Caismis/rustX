@@ -2,7 +2,7 @@
 import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
 import { useTranslation } from '../../locale/react';
 import { CellContent, CompactionModeTag, CompactionSpanLinks, KindTag, cellKind, cellLabel, isErrorRecord, listText } from './TrajectoryCell';
-import type { InspectableDisplayItem, TrajectoryLedgerRow } from './layout';
+import type { InspectableDisplayItem, TrajectoryFacet, TrajectoryLedgerRow } from './layout';
 import { trajectoryCss } from './trajectoryCss';;
 import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v89';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
@@ -21,7 +21,8 @@ export interface TrajectoryRowActions {
   toggleWorkflow?: (id: string) => void;
   openWorkflowNodeCanvas?: (node: WorkflowTraceNode, source: WorkflowNodes, trigger: HTMLElement | null) => void;
   openWorkflowRootCanvas?: (root: TraceRecord, trigger: HTMLElement | null) => void;
-  select: (item: InspectableDisplayItem) => void;
+  selectedInput?: string;
+  select: (item: InspectableDisplayItem, facet?: TrajectoryFacet, trigger?: HTMLButtonElement) => void;
   toggleTurn: (id: string) => void;
   toggleCalls: (id: string) => void;
   /** Turns with more than one content row, the only ones Harness folds. */
@@ -84,7 +85,7 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
   return <div data-display-key={row.display_key} data-owner={item?.owner_record_id} data-trace-id={record?.id}
     data-workflow-node={node?.id} data-workflow-instance={node?.instance.node} data-workflow-entry={workflow?.id}
     data-workflow-open={workflowOpen || undefined} data-workflow-last={row.workflowLast || undefined}
-    data-display-type={row.kind === 'structure' ? 'StructuralSeat' : row.kind === 'marker' ? 'MarkerSeat' : summary ? (row.callsOwner ? 'CallsSummary' : 'TurnSummary') : item?.type}
+    data-display-type={row.kind === 'structure' ? 'StructuralSeat' : row.kind === 'marker' ? 'MarkerSeat' : row.kind === 'input' ? 'InputBoundary' : summary ? (row.callsOwner ? 'CallsSummary' : 'TurnSummary') : item?.type}
     data-kind={item ? cellKind(item) : undefined} data-state={node ? node.state.type === 'settled' ? node.state.outcome : node.state.type : record?.state} data-attempt={turn?.attempt_id}
     data-error={error || undefined} data-running={running || undefined}
     data-between-turns={row.betweenTurns || undefined} data-selected={selected || undefined} data-turn-start={row.turnStart || undefined}
@@ -121,6 +122,10 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
       {workflow && <button type="button" className={trajectoryCss.workflowToggle} aria-expanded={workflowOpen} aria-label={tx(workflowOpen ? 'trajectory:workflow.collapse' : 'trajectory:workflow.expand')}
         onClick={event => { event.stopPropagation(); actions.toggleWorkflow?.(workflow.id); }} onDoubleClick={event => event.stopPropagation()}>
         <IconChevronRightOutline14/>
+      </button>}
+      {row.inputChange && item && <button type="button" className={trajectoryCss.action} data-input-owner={item.owner_record_id}
+        aria-expanded={actions.selectedInput === item.owner_record_id} onClick={event => actions.select(item, 'request-input', event.currentTarget)}>
+        {tx(row.inputChange === 'compacted' ? 'trajectory:input.compacted' : 'trajectory:input.updated')} · {tx('trajectory:input.view')}
       </button>}
       {summary
         ? <span className={trajectoryCss.collapsedTurnContent} title={row.summary}>

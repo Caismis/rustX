@@ -100,7 +100,12 @@ pub fn tools_digest(tools: &[rustx_types::tools::types::ModelToolDefinition]) ->
     hash.finalize().into()
 }
 
-pub fn summarize(snapshot: &RequestSnapshot) -> Result<RequestReadSummary, ConversationStoreError> {
+pub fn summarize(
+    snapshot: &RequestSnapshot,
+    prompt_digest: [u8; 32],
+    input_relation: crate::observation::trace::TraceRequestInputRelation,
+    compaction_adoption: Option<crate::observation::trace::TraceCompactionAdoption>,
+) -> Result<RequestReadSummary, ConversationStoreError> {
     let fits = crate::observation::trace::identity_fits;
     Ok(RequestReadSummary {
         request_id: fits(snapshot.request_id.as_str()).then(|| snapshot.request_id.clone()),
@@ -119,7 +124,9 @@ pub fn summarize(snapshot: &RequestSnapshot) -> Result<RequestReadSummary, Conve
         prompt_preview: crate::observation::trace::TracePreview::of(
             &snapshot.effective_system_prompt,
         ),
-        prompt_digest: Sha256::digest(snapshot.effective_system_prompt.as_bytes()).into(),
+        prompt_digest,
+        input_relation,
+        compaction_adoption,
         tools_digest: tools_digest(&snapshot.tool_definitions),
         prompt_json_bytes: if snapshot.effective_system_prompt.is_empty() {
             0

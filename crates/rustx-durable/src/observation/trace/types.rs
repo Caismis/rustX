@@ -279,6 +279,38 @@ pub enum TraceRequestPredecessor {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TraceRequestInputRelation {
+    Reuse,
+    Append { start_ordinal: u32 },
+    Independent { reason: TraceIndependentInputReason },
+}
+
+impl Default for TraceRequestInputRelation {
+    fn default() -> Self {
+        Self::Independent {
+            reason: TraceIndependentInputReason::Unconfirmed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceIndependentInputReason {
+    First,
+    HeaderChanged,
+    InputShortened,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceCompactionAdoption {
+    pub checkpoint_id: rustx_types::runtime::identity::CheckpointId,
+    pub summary_ordinal: u32,
+}
+
 /// Complete frozen Tool definitions are compared before any display bounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -431,6 +463,8 @@ pub struct TraceRequestSummary {
     /// browser never compares request details to discover a prompt change.
     pub system_prompt: TraceSystemPromptPresentation,
     pub predecessor: TraceRequestPredecessor,
+    pub input_relation: TraceRequestInputRelation,
+    pub compaction_adoption: Option<TraceCompactionAdoption>,
     pub tool_catalog: TraceToolCatalogState,
     /// Canonical request Context this exact request introduced, in the order
     /// frozen by `RequestSnapshot.request_context_ids`. A retry or recovery
@@ -646,6 +680,8 @@ pub struct TraceRequestDetail {
     /// How many configured request parameters were outside the allowlist.
     /// Their names are not disclosed; the count keeps the omission visible.
     pub omitted_option_count: usize,
+    /// Frozen structured output and continuation scope for this request.
+    pub input_header: TraceInputHeader,
     pub effective_system_prompt: TraceText,
     pub predecessor: TraceRequestPredecessor,
     /// Absent for no predecessor or unavailable content; empty is a real value.
@@ -659,6 +695,28 @@ pub struct TraceRequestDetail {
     pub usage: Option<ModelUsage>,
     pub failure: Option<TraceRequestFailure>,
     pub generation: Option<TraceGeneration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceInputHeader {
+    pub response_schema: Option<TraceResponseSchema>,
+    pub continuation: Option<TraceInputContinuation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceResponseSchema {
+    pub name: String,
+    pub schema: serde_json::Value,
+    pub max_output_bytes: usize,
+    pub strategy: rustx_types::model::structured::StructuredOutputStrategy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceInputContinuation {
+    pub source_request_id: Option<RequestId>,
 }
 
 /// The exact producer and typed data accepted for one historical request.
@@ -699,8 +757,6 @@ pub enum TraceMessageRole {
     User,
     Assistant,
     Tool,
-    /// A request-only runtime context item with no canonical identity.
-    RequestOnly,
 }
 
 /// Input provenance is not execution ownership. Derived bodies have no canonical identity.
@@ -727,6 +783,10 @@ pub enum TraceInputProvenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TraceRequestMessage {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compaction_summary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_unavailable: bool,
     /// Present only for one actual frozen request; projection detail has its own coordinate.
     pub request_occurrence: Option<rustx_types::context::checkpoint::RequestMessageOccurrence>,
     pub provenance: TraceInputProvenance,
@@ -764,6 +824,10 @@ pub enum TraceContentBlock {
     },
     Reasoning {
         text: TraceText,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        text_absent: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_provider_state: bool,
     },
     Refusal {
         text: TraceText,
@@ -788,13 +852,20 @@ pub enum TraceContentBlock {
     Image {
         artifact: TraceArtifact,
         alt: Option<String>,
+        /// A bound image is identified by the containing request and artifact ID.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frozen_bytes: Option<u32>,
     },
     File {
         artifact: TraceArtifact,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
     /// A Session-owned workspace upload reference.
     Upload {
         name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        batch_id: Option<String>,
     },
 }
 

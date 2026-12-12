@@ -7,7 +7,7 @@ import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentat
 import type { WorkflowNodes, WorkflowTraceNode } from './workflow';
 
 /** The Harness detail tab identities. Labels follow the locale; ids never do. */
-export type TrajectoryFacet = 'overview' | 'rendered' | 'raw' | 'source' | 'input' | 'output' | 'schema' | 'timing' | 'options' | 'usage' | 'system-prompt' | 'tools' | 'diff';
+export type TrajectoryFacet = 'overview' | 'rendered' | 'raw' | 'source' | 'input' | 'output' | 'schema' | 'timing' | 'options' | 'usage' | 'system-prompt' | 'tools' | 'diff' | 'request-input';
 export interface TrajectorySelection {
   display_key: string;
   owner_record_id: string;
@@ -114,19 +114,20 @@ export function systemPresentation(tx: Translate, record: TraceRecord): { label:
   const tools = request.tool_catalog;
   const promptLabel = {
     initial: tx('trajectory:layout.initial-system-prompt'), changed: tx('trajectory:layout.system-prompt-updated'),
-    unchanged: '', previous_unavailable: tx('trajectory:copy.previous-system-prompt-unavailable'),
+    unchanged: '', previous_unavailable: '',
   }[prompt];
   const toolsLabel = {
     initial: tx('trajectory:copy.initial-tools'), changed: tx('trajectory:layout.tools-updated'),
-    unchanged: '', previous_unavailable: tx('trajectory:copy.previous-tool-catalog-unavailable'),
+    unchanged: '', previous_unavailable: '',
   }[tools];
   // These compact names retain the established presentation for complete facts.
   const label = prompt === 'initial' && tools === 'initial' ? tx('trajectory:layout.initial-system-prompt')
     : prompt === 'changed' && tools === 'changed' ? tx('trajectory:layout.system-prompt-and-tools-updated')
-    : [promptLabel, toolsLabel].filter(Boolean).join(' · ');
+    : [promptLabel, toolsLabel].filter(Boolean).join(' · ') || (prompt === 'previous_unavailable' ? tx('trajectory:tab.system-prompt')
+      : tools === 'previous_unavailable' ? tx('trajectory:tab.tools') : '');
   if (!label) return;
   const facet = prompt === 'changed' || tools === 'changed' ? 'diff' : prompt === 'initial' ? 'system-prompt'
-    : tools === 'initial' ? 'tools' : 'system-prompt';
+    : tools === 'initial' || tools === 'previous_unavailable' && prompt === 'unchanged' ? 'tools' : 'system-prompt';
   return { label, facet };
 }
 
@@ -399,7 +400,8 @@ export function selectionOf(item: InspectableDisplayItem): TrajectorySelection {
  * rows, never a row of its own. All relationships are resolved here, before rendering. */
 export interface TrajectoryLedgerRow {
   display_key: string;
-  kind: 'semantic' | 'marker' | 'structure' | 'summary' | 'history';
+  kind: 'semantic' | 'marker' | 'structure' | 'summary' | 'history' | 'input';
+  inputChange?: 'compacted' | 'updated';
   /** A middle boundary loads its own native continuation, not the oldest page. */
   historyBefore?: string;
   height: 30 | 20 | 10;
@@ -461,7 +463,14 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
       requests.set(item.owner_record_id, requestBoundary(tx, item.record));
     }
   }
-  const cells = items.filter(isInspectable);
+  const ledgerItems = searching ? items : items.filter(item => {
+    if (item.type !== 'RecordRow' || !item.record.compaction) return true;
+    const { mode, status, outcome } = item.record.compaction;
+    if (mode === 'manual' || outcome === 'failed' || item.record.state === 'failed' || item.record.state === 'interrupted') return true;
+    if (mode === 'proactive' && !status?.waiting_attempt_id) return false;
+    return item.record.state !== 'completed' || outcome !== 'committed';
+  });
+  const cells = ledgerItems.filter(isInspectable);
   // As in Harness, a Request's marker sits on the boundary above the first
   // output its own Step shows after the Request's own System/Context cells.
   // That row hosts the marker only; the Request keeps its own owner. Without
@@ -479,12 +488,19 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
     const attempt = record&&traceAttemptKey(record.location);
     return attempt == null ? undefined : turns.get(attempt);
   };
-  const seats: TrajectoryLedgerRow[] = items.flatMap<TrajectoryLedgerRow>(item => {
+  const seats: TrajectoryLedgerRow[] = ledgerItems.flatMap<TrajectoryLedgerRow>(item => {
     if (item.type === 'HistoryBoundary') return [{ display_key: item.display_key, kind: 'history', height: 30, turnStart: false }];
     if (item.type === 'CallsSummary') return [{ display_key: item.display_key, kind: 'summary', height: 20, turn: turnOf(owners.get(item.owner_record_id)), turnStart: false, summary: item.summary, callsOwner: item.owner_record_id }];
     if (!isInspectable(item)) return [];
-    if (item.type === 'RequestBoundary' && !markerSeats.has(item.display_key)) return [];
-    return [{ display_key: item.type === 'RequestBoundary' ? displayKey('marker-seat', item.display_key) : item.display_key, kind: item.type === 'RequestBoundary' ? 'marker' : 'semantic', height: item.type === 'RequestBoundary' ? 10 : 30,
+    const boundary: TrajectoryLedgerRow[] = [];
+    if (item.type === 'RequestBoundary') {
+      const request = item.record.request;
+      const relation = request?.input_relation;
+      const inputChange = request?.compaction_adoption ? 'compacted' : relation?.action === 'independent' && (relation.reason === 'header_changed' || relation.reason === 'input_shortened') ? 'updated' : undefined;
+      if (inputChange) boundary.push({ display_key: displayKey('request-input', item.owner_record_id), kind: 'input', inputChange, height: 30, item, turn: turnOf(item.record), turnStart: false });
+      if (!markerSeats.has(item.display_key)) return boundary;
+    }
+    return [...boundary, { display_key: item.type === 'RequestBoundary' ? displayKey('marker-seat', item.display_key) : item.display_key, kind: item.type === 'RequestBoundary' ? 'marker' : 'semantic', height: item.type === 'RequestBoundary' ? 10 : 30,
       item, betweenTurns: isBetweenTurnsItem(item), turn: turnOf(item.type === 'SystemPromptCell' ? item.anchor ?? item.record : item.record), request: hosts.get(item.display_key), turnStart: false }];
   });
   const ownerOf = (row: TrajectoryLedgerRow) => (row.item?.type === 'SystemPromptCell' ? row.item.anchor?.id : undefined) ?? row.item?.owner_record_id ?? row.callsOwner;
