@@ -920,40 +920,157 @@ async fn plug641_p4_source_write_rejects_wrong_client_and_stale_installation() {
     })).await;
 }
 
+const MISSING_PLUGIN_COMMANDS: [(&str, &str); 2] = [
+    ("missing-bare", "rustx-fixture-missing-executable"),
+    ("missing-relative", "./bin/missing"),
+];
+
+async fn install_missing_command_plugin(fixture: &Fixture, connection: &AppServerConnection) {
+    let path = plugin(&user_root(fixture), "demo");
+    let servers: serde_json::Map<String, Value> = MISSING_PLUGIN_COMMANDS
+        .into_iter()
+        .map(|(server, command)| (server.into(), json!({"type":"stdio","command":command})))
+        .collect();
+    std::fs::write(
+        path.join("mcp.json"),
+        json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers":servers
+        })
+        .to_string(),
+    )
+    .unwrap();
+    binding(
+        connection,
+        &json!({"kind":"user"}),
+        "demo",
+        json!({"enabled":true}),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plug641_direct_refuses_missing_client_dependencies_before_dispatch() {
+    Box::pin(bounded(async {
+        for (server, command) in MISSING_PLUGIN_COMMANDS {
+            let fixture = Fixture::with_session_count(None, 1).await;
+            let connection = connection(&fixture).await;
+            let source = format!("plugin:demo:{server}");
+            let config = fixture.workspaces[0].join("rustx.toml");
+            let mut authored = std::fs::read_to_string(&config).unwrap();
+            authored.push_str(&format!(
+                "\n[agent.tools.sources.'{source}']\nexposure = 'direct'\nselection = 'all'\n"
+            ));
+            std::fs::write(config, authored).unwrap();
+            install_missing_command_plugin(&fixture, &connection).await;
+            let mut client = fixture.start_execution(0).await;
+            let session = &fixture.sessions[0];
+            result(
+                &connection,
+                "session/submissionIntent",
+                json!({"session_id":session.id,"node_id":session.active_node}),
+            )
+            .await;
+            let refusal = fixture.load(0).await.unwrap().unwrap_err();
+            assert!(
+                matches!(&refusal, RuntimeManagerError::TransitionFailed(reason)
+                    if reason.contains("selected Agent capability cannot be admitted")
+                        && reason.contains(&source)
+                        && reason.contains("The Execution Client could not start")
+                        && reason.contains(command)),
+                "{server}: {refusal}"
+            );
+            assert_eq!(fixture.manager.diagnostics().loaded, 0);
+            assert!(fixture.provider.request_bodies().is_empty());
+            fixture.close().await;
+            assert!(client.wait().await.unwrap().success());
+        }
+    }))
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_review_inventory_explains_missing_client_dependencies() {
+    use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
+
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let connection = connection(&fixture).await;
-        let path = plugin(&user_root(&fixture), "demo");
-        std::fs::write(path.join("mcp.json"), json!({
-            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers":{
-                "missing-bare":{"type":"stdio","command":"rustx-fixture-missing-executable"},
-                "missing-relative":{"type":"stdio","command":"./bin/missing"}
-            }
-        }).to_string()).unwrap();
-        let config = fixture.workspaces[0].join("rustx.toml");
+        let workspace = &fixture.workspaces[0];
+        let workflows = workspace.join(".agents/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("inspect.yaml"),
+            json!({
+                "description":"Inspect both plugin servers",
+                "block":{
+                    "input":{"type":"object","additionalProperties":false},
+                    "nodes":{
+                        "start":{"type":"start"},
+                        "bare":{
+                            "type":"tool",
+                            "selector":{"origin":"source","source_id":"plugin:demo:missing-bare","name":"inspect"},
+                            "arguments":{"type":"literal","value":{}},
+                            "result":{"type":"text"}
+                        },
+                        "relative":{
+                            "type":"tool",
+                            "selector":{"origin":"source","source_id":"plugin:demo:missing-relative","name":"inspect"},
+                            "arguments":{"type":"literal","value":{}},
+                            "result":{"type":"text"}
+                        },
+                        "done":{"type":"return","outputs":[]}
+                    },
+                    "edges":[
+                        {"from":"start","to":"bare"},
+                        {"from":"bare","to":"relative"},
+                        {"from":"relative","to":"done"}
+                    ]
+                }
+            }).to_string(),
+        ).unwrap();
+        let config = workspace.join("rustx.toml");
         let mut authored = std::fs::read_to_string(&config).unwrap();
-        authored.push_str("\n[agent.tools.sources.'plugin:demo:missing-bare']\nexposure = 'direct'\nselection = 'all'\n[agent.tools.sources.'plugin:demo:missing-relative']\nexposure = 'direct'\nselection = 'all'\n");
+        authored.push_str("\n[agent]\nworkflows = ['inspect']\n");
         std::fs::write(config, authored).unwrap();
-        binding(&connection, &json!({"kind":"user"}), "demo", json!({"enabled":true})).await;
+        install_missing_command_plugin(&fixture, &connection).await;
         let mut client = fixture.start_execution(0).await;
-        fixture.load(0).await.unwrap().unwrap();
+        let runtime = fixture.load(0).await.unwrap().unwrap();
+        let resources = runtime.inspect_runtime().unwrap().runtime_resources();
+        let workflow = WorkflowId::parse("inspect").unwrap();
+        let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
+            resources.workflows().executable(&workflow)
+        else {
+            panic!("both plugin sources are required by the Workflow");
+        };
+        assert_eq!(diagnostics.len(), MISSING_PLUGIN_COMMANDS.len());
         let page = result(&connection, "plugin/list", json!({
             "target":session_target(&fixture, 0),"binding":"demo","section":"mcp","limit":32
         })).await;
         let components = page["page"]["data"].as_array().unwrap();
-        assert_eq!(components.len(), 2, "{page}");
-        for (server, command) in [
-            ("missing-bare", "rustx-fixture-missing-executable"),
-            ("missing-relative", "./bin/missing"),
-        ] {
+        assert_eq!(components.len(), MISSING_PLUGIN_COMMANDS.len(), "{page}");
+        for (server, command) in MISSING_PLUGIN_COMMANDS {
             let item = components.iter().map(|entry| &entry["item"])
                 .find(|item| item["raw_server"] == server).unwrap();
             assert_eq!(item["preparation"], "unavailable", "{item}");
             let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
-            assert!(diagnostic.contains("Execution Client") && diagnostic.contains(command), "{diagnostic}");
+            assert!(
+                diagnostic.contains("The Execution Client could not start") && diagnostic.contains(command),
+                "{diagnostic}"
+            );
+            let source_id = format!("plugin:demo:{server}");
+            assert!(
+                diagnostics.iter().any(|entry| matches!(
+                    &entry.reason,
+                    WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
+                        source,
+                        reason: SourceResolutionFailure::Unavailable { reason },
+                        ..
+                    }) if source.to_string() == source_id && reason == diagnostic
+                )),
+                "{server}: {diagnostics:?}"
+            );
         }
         fixture.close().await;
         assert!(client.wait().await.unwrap().success());
