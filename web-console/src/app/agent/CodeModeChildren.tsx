@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
 import type { CodeModeChild, CheckpointPage } from '../../../../protocol/app-server/v89';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
 import { McpIcon } from '../resources/mcp/McpIcon';
+import { useCodeModeRead } from './useCodeModeRead';
 
 type ReadPage = (offset: number, limit: number, owns: () => boolean) => Promise<CheckpointPage>;
 
@@ -15,22 +16,19 @@ export function useCodeModeRun({ identity, revision, read, children = false }: {
   children?: boolean;
 }) {
   const [limit, setLimit] = useState(CODE_MODE_PAGE_SIZE);
-  const [current, setCurrent] = useState<{ identity: string; total: number; rows: CodeModeChild[]; control?: string; error?: string }>();
-  const reader = useRef(read);
-  reader.current = read;
-  useEffect(() => {
-    if (!reader.current || revision === undefined) return;
-    const load = reader.current;
-    let active = true;
-    const owns = () => active;
-    void (async () => {
-      const header = await load(0, 1, owns);
+  const requestKey = read && revision !== undefined ? JSON.stringify([revision, children, limit]) : undefined;
+  const value = useCodeModeRead(identity, requestKey, async (owns, previous: {
+    total: number; rows: CodeModeChild[]; control?: string; error?: string;
+  } | undefined) => {
+    if (!read) return;
+    try {
+      const header = await read(0, 1, owns);
       const total = Math.max(0, Number(header.total) - 1);
       const reason = header.items[0]?.value;
       const rows = new Map<number, CodeModeChild>();
       let offset = 1;
-      while (active && children && offset <= total && rows.size < limit) {
-        const page = await load(offset, Math.min(CODE_MODE_PAGE_SIZE, limit - rows.size), owns);
+      while (owns() && children && offset <= total && rows.size < limit) {
+        const page = await read(offset, Math.min(CODE_MODE_PAGE_SIZE, limit - rows.size), owns);
         if (page.total !== header.total || page.domain !== header.domain || page.cursor !== header.cursor) {
           throw new Error('Code Mode observation cut changed.');
         }
@@ -43,15 +41,12 @@ export function useCodeModeRun({ identity, revision, read, children = false }: {
         if (!Number.isSafeInteger(next) || next <= offset) throw new Error('Invalid Code Mode continuation.');
         offset = next;
       }
-      if (active) setCurrent({ identity, total, rows: [...rows.values()].sort((a, b) => a.sequence - b.sequence).slice(0, limit), control: typeof reason === 'string' ? reason : undefined });
-    })().catch(error => {
-      if (active) setCurrent(previous => ({ identity, total: previous?.identity === identity ? previous.total : 0,
-        rows: previous?.identity === identity ? previous.rows : [], control: previous?.identity === identity ? previous.control : undefined,
-        error: String(error) }));
-    });
-    return () => { active = false; };
-  }, [identity, revision, children, limit]);
-  return { value: current?.identity === identity ? current : undefined, more: () => setLimit(count => count + CODE_MODE_PAGE_SIZE) };
+      return { total, rows: [...rows.values()].sort((a, b) => a.sequence - b.sequence).slice(0, limit), control: typeof reason === 'string' ? reason : undefined };
+    } catch (error) {
+      return { total: previous?.total ?? 0, rows: previous?.rows ?? [], control: previous?.control, error: String(error) };
+    }
+  });
+  return { value, more: () => setLimit(count => count + CODE_MODE_PAGE_SIZE) };
 }
 
 export function CodeModeChildren({ run }: { run: ReturnType<typeof useCodeModeRun> }) {
