@@ -489,7 +489,7 @@ it.each(['ready', 'superseded', 'no_effect'] as const)('compaction Inspector pre
   expect(status?.textContent).toBe(recordLabel(translator('en'), record));
 });
 
-it.each(['failed', 'interrupted'] as const)('opens a %s background operation without a waiting Turn or a search', state => {
+it.each(['failed', 'interrupted'] as const)('opens background compaction with state %s without a waiting Turn or a search', state => {
   const record = traceRecord(21, { kind: 'compaction', request: null, state, has_detail: false,
     compaction: { mode: 'proactive', outcome: state === 'interrupted' ? null : state, status: {
       operation_id: 'op', admission_generation: '1', triggering_attempt_id: null, waiting_attempt_id: null,
@@ -499,7 +499,9 @@ it.each(['failed', 'interrupted'] as const)('opens a %s background operation wit
   const entry = row('RecordRow', record.id);
   expect(entry).not.toBeNull();
   fireEvent.click(entry!);
-  expect(within(screen.getByRole('tabpanel')).getByText('Status').nextElementSibling?.textContent).toBe(recordLabel(translator('en'), record));
+  const tx = translator('en');
+  const expected = state === 'interrupted' ? traceStateLabel(tx, state) : recordLabel(tx, record);
+  expect(within(screen.getByRole('tabpanel')).getByText('Status').nextElementSibling?.textContent).toBe(expected);
 });
 
 it.each(['interrupted', 'failed', 'cancelled'] as const)('does not label a %s Summary as ready', state => {
