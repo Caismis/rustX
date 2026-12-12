@@ -810,6 +810,18 @@ mod tests {
         }
     }
 
+    fn assert_media_after_truncated_body(mut result: ToolExecutionResult) {
+        result.content[0] = ToolResultContent::Text(TextBlock {
+            text: "文".repeat(30_000),
+        });
+        let bounded = result.text_projection();
+        assert_eq!(bounded.media.len(), 2);
+        for (offset, _) in bounded.media {
+            assert_eq!(offset, bounded.body.len());
+            assert!(bounded.body.is_char_boundary(offset));
+        }
+    }
+
     #[test]
     fn preview_charges_lf_once_and_keeps_structural_feedback() {
         use crate::message::content::{FileReference, ImageReference};
@@ -898,17 +910,8 @@ mod tests {
                 text: "before".into(),
             });
             assert!(short.model_facing_projection().contains_non_text_content());
-            let mut oversized = short.clone();
-            oversized.content[0] = ToolResultContent::Text(TextBlock {
-                text: "文".repeat(30_000),
-            });
-            let bounded = oversized.text_projection();
-            assert_eq!(bounded.media.len(), 2);
-            for (offset, _) in bounded.media {
-                assert_eq!(offset, bounded.body.len());
-                assert!(bounded.body.is_char_boundary(offset));
-            }
             super::render_tool(&ToolCallId::new("read"), &short, &mut rendered);
+            assert_media_after_truncated_body(short);
             assert!(
                 rendered[1]
                     .contains("before\n[image artifact_2]\n🙂z\n42\n[file build.log · artifact_1]")
