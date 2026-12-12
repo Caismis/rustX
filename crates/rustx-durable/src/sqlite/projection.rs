@@ -906,22 +906,29 @@ pub fn receipt(
     }))
 }
 
+pub(super) fn accepted_fragment_count(
+    connection: &Connection,
+    operation: &CompactionOperationId,
+) -> Result<u32, ConversationStoreError> {
+    let accepted: Option<Option<i64>> = connection.query_row(
+        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
+        [operation.as_str()], |row| row.get(0),
+    ).optional().map_err(|error| storage(error.to_string()))?;
+    match accepted {
+        None => Ok(0),
+        Some(value) => value
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|count| *count > 0)
+            .ok_or_else(|| invalid("invalid durable compaction fragment count")),
+    }
+}
+
 pub(super) fn restart_evidence(
     connection: &Connection,
     scope: &ConversationId,
     operation: &CompactionOperationId,
 ) -> Result<crate::projection::CompactionRestartEvidence, ConversationStoreError> {
-    let accepted: Option<Option<u64>> = connection.query_row(
-        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
-        [operation.as_str()], |row| row.get(0),
-    ).optional().map_err(|error| storage(error.to_string()))?;
-    let accepted_fragments = match accepted {
-        None => 0,
-        Some(Some(value)) if (1..=256).contains(&value) => {
-            u32::try_from(value).expect("bounded fragment count")
-        }
-        _ => return Err(invalid("invalid durable compaction fragment count")),
-    };
+    let accepted_fragments = accepted_fragment_count(connection, operation)?;
     let committed =
         if let Some((completed, activation, _)) = completed_operation(connection, operation)? {
             let checkpoint = activated(connection, activation.0)?;

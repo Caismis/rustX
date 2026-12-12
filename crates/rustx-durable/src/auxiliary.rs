@@ -220,6 +220,44 @@ pub fn validate_compaction_ranges(
     Ok(())
 }
 
+/// Validate a single accepted fragment against the preceding durable or live progress.
+/// # Errors
+/// Rejects skipped, repeated or overflowing ordinals and discontinuous coverage.
+pub fn validate_compaction_advance(
+    previous_count: u32,
+    previous_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+    accepted_fragments: u32,
+    source_ranges: &[rustx_types::model::auxiliary::AuxiliarySourceRange],
+) -> Result<(), ConversationStoreError> {
+    validate_compaction_ranges(source_ranges)?;
+    if (previous_count == 0) != previous_ranges.is_empty()
+        || previous_count.checked_add(1) != Some(accepted_fragments)
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "compaction accepted-fragment count must advance exactly once".into(),
+        ));
+    }
+    let first = &source_ranges[0];
+    let contiguous = match previous_ranges.last() {
+        None => first.projection_index == 0 && first.byte_start == 0,
+        Some(last) if first.projection_index == last.projection_index => {
+            last.byte_end > last.byte_start
+                && first.byte_start == last.byte_end
+                && first.byte_end > first.byte_start
+        }
+        Some(last) => {
+            last.projection_index.checked_add(1) == Some(first.projection_index)
+                && first.byte_start == 0
+        }
+    };
+    if !contiguous {
+        return Err(ConversationStoreError::InvalidReference(
+            "compaction progress must advance through contiguous source ranges".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod compaction_range_tests {
     use super::*;
@@ -231,6 +269,20 @@ mod compaction_range_tests {
             role: AuxiliarySourceRole::User,
             byte_start: start,
             byte_end: end,
+        }
+    }
+
+    #[test]
+    fn compaction_ordinals_end_at_u32_max_without_wrapping_or_repeating() {
+        let prior = [range(0, 0, 1)];
+        let next = [range(0, 1, 2)];
+        assert!(validate_compaction_advance(u32::MAX - 1, &prior, u32::MAX, &next).is_ok());
+        for invalid in [0, 1, u32::MAX] {
+            assert!(validate_compaction_advance(u32::MAX, &prior, invalid, &next).is_err());
+        }
+        assert!(validate_compaction_advance(256, &prior, 257, &next).is_ok());
+        for invalid in [range(0, 0, 2), range(0, 2, 3), range(2, 0, 1)] {
+            assert!(validate_compaction_advance(256, &prior, 257, &[invalid]).is_err());
         }
     }
 

@@ -58,11 +58,10 @@ pub struct CompactionOperationStatus {
 impl CompactionOperationStatus {
     /// Status metadata is small enough to publish independently of source bodies.
     /// # Errors
-    /// Invalid identity, fragment count, or an oversized diagnostic is refused.
+    /// Invalid identity or an oversized diagnostic is refused.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.operation_id.as_str().is_empty()
             || self.admission_generation == 0
-            || self.accepted_fragments > 256
             || self
                 .diagnostic
                 .as_ref()

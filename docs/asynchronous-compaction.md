@@ -137,6 +137,11 @@ actual committed checkpoint creates the durable summary marker; chunks and
 superseded results do not. Late callbacks cannot complete or clear another
 operation's progress.
 
+Fragment ordinals start at one and advance by exactly one per accepted Summary.
+The journal and live projection require contiguous source ranges. A status may
+report zero before the first acceptance. Recovery reads the latest positive
+`u32` ordinal from the journal. After `u32::MAX`, another fragment cannot start.
+
 Foreground progress retains its native manual, primary-admission or actual
 overflow mode across accepted chunks. The Trace owner joins every terminal and
 status fact by exact OperationId at its Journal cut; concurrent operations cannot

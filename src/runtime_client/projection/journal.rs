@@ -742,9 +742,13 @@ impl RuntimeClientProjection {
                 };
                 if !context.compaction_in_progress
                     || &progress.operation_id != operation_id
-                    || *accepted_fragments != progress.accepted_fragments.saturating_add(1)
-                    || *accepted_fragments > 256
-                    || crate::durable::auxiliary::validate_compaction_ranges(source_ranges).is_err()
+                    || crate::durable::auxiliary::validate_compaction_advance(
+                        progress.accepted_fragments,
+                        &progress.source_ranges,
+                        *accepted_fragments,
+                        source_ranges,
+                    )
+                    .is_err()
                 {
                     return Vec::new();
                 }

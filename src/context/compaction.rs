@@ -801,6 +801,12 @@ pub(crate) async fn generate_compaction(
             }
             Err(error) => return Err(error.into()),
         };
+        let next_fragment = accepted_fragments.checked_add(1).ok_or_else(|| {
+            ContextError::new(
+                ContextErrorKind::CompactionBudgetExceeded,
+                "compaction fragment ordinal exceeds u32",
+            )
+        })?;
         before_call()?;
         let call = match prepared.take() {
             Some(call) => call,
@@ -816,7 +822,7 @@ pub(crate) async fn generate_compaction(
                 // generation authority. Keep their cursor private rather than
                 // publishing a progress fact that cannot be substantiated.
                 if accepted.generation.is_some() {
-                    accepted_fragments += 1;
+                    accepted_fragments = next_fragment;
                     progress(crate::events::types::RuntimeEventEnvelope {
                         tool_occurrence: None,
                         observation: None,

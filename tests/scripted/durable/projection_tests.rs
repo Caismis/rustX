@@ -3549,6 +3549,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
 }
 
 mod checkpoint_pages;
+pub(crate) mod fragment_progress;
 mod trace_preview_tests;
 
 #[test]

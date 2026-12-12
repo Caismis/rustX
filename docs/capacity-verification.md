@@ -19,6 +19,10 @@ A separate run repeated the multi-tool fixture with three successive shortening 
 
 This sampling covered only the model and preview strategy. It did not measure preprocessing in the full rustX execution path, token counts by component of the actual request, the final primary request token count, or installation latency. A single sample cannot establish consistent gains in speed or quality.
 
+## Durable fragment progress
+
+`client_replays_257_durable_fragments_and_continues_to_complete_coverage` splits 260 ASCII payload bytes and the eight-byte `[User]: ` prefix into 268 one-byte fragments. Each fragment has a settled fixture Summary call. SQLite rejects a repeated 256 and a skipped 258 before accepting 257. After fragments 257 and 268, the test reopens the database and reads 64 events per page. It checks every projected ordinal and rebuilds a fresh cursor against the frozen input. The final checkpoint commits with complete coverage and restart evidence reports 268 accepted fragments. The test reconstructs the cursor in the fixture. Production restart reconciles interrupted work and does not automatically resume model calls.
+
 ## Recovery budget for exceptional conditions
 
 Each compaction operation shares a budget of 7 recovery attempts, of which at most 2 may shrink the input. Normal chunking advances as coverage increases. On input overflow, the next budget uses the smaller of the rejected estimate and half the remaining input. Two halvings leave at most a quarter of the original input, subject to the minimum usable input size. When output is exhausted, a retry is allowed only if the output reservation can still grow. If progress stalls or the result cannot fit the primary request, rolling and final shortening share a limit of 3 attempts. Format fallback, transport retries, and reductions in handoff content also consume the shared budget. Cancellation, persistence failure, and expiration terminate the operation immediately.
