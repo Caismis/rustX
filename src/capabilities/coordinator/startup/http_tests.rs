@@ -695,13 +695,7 @@ async fn repeated_http_catalog_cursor_refuses_declarations_without_more_requests
         Err(CapabilityPreparationError::ToolActivation(reason))
             if reason.contains(id.as_str()) && reason.contains("repeated a cursor")
     ));
-    assert!(
-        coordinator
-            .current_snapshot()
-            .available_tools()
-            .tools()
-            .is_empty()
-    );
+    assert_eq!(coordinator.current_snapshot().available_tools().tools(), []);
     assert_eq!(fixture.peer.discoveries.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.peer.lists.load(Ordering::SeqCst), 2);
     assert_eq!(coordinator.pending_mcp_retirements(), 0);

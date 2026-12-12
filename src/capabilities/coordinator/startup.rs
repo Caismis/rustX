@@ -395,13 +395,7 @@ mod tests {
                 .available_permits(),
             0
         );
-        assert!(
-            coordinator
-                .current_snapshot()
-                .available_tools()
-                .tools()
-                .is_empty()
-        );
+        assert_eq!(coordinator.current_snapshot().available_tools().tools(), []);
         drop(held);
         assert_eq!(
             coordinator
@@ -729,12 +723,6 @@ mod tests {
             Err(CapabilityPreparationError::ToolActivation(reason))
                 if reason.contains(id.as_str()) && reason.contains(MCP_PREPARATION_TIMEOUT)
         ));
-        assert!(
-            coordinator
-                .current_snapshot()
-                .available_tools()
-                .tools()
-                .is_empty()
-        );
+        assert_eq!(coordinator.current_snapshot().available_tools().tools(), []);
     }
 }

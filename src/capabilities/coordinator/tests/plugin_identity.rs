@@ -603,11 +603,11 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
         if reason.contains("source:native-tools") && reason.contains("workflow_output")
             && reason.contains("reserved for Workflow Agent terminalization"))
     );
-    assert!(
+    assert_eq!(
         native_coordinator
             .current_snapshot()
             .available_tools()
-            .tools()
-            .is_empty()
+            .tools(),
+        []
     );
 }
