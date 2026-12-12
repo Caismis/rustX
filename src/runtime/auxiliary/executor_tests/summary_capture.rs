@@ -145,7 +145,7 @@ impl Capture {
             source.push_str(text);
             rest = after;
         }
-        assert!(rest.is_empty());
+        assert_eq!(rest, "");
     }
 
     fn report(&self, native: bool, limit: u64) {

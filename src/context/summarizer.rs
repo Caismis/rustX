@@ -241,7 +241,6 @@ pub(crate) fn summary_model_input(transcript: &str) -> SummaryModelInput {
 }
 #[cfg(test)]
 thread_local! { static SUMMARY_RENDERED_MESSAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-#[cfg(target_os = "linux")]
 #[cfg(test)]
 pub(crate) fn take_summary_rendered_messages() -> usize {
     SUMMARY_RENDERED_MESSAGES.with(|count| count.replace(0))
@@ -357,7 +356,7 @@ fn render_tool(
     result: &crate::tools::types::ToolExecutionResult,
     parts: &mut Vec<String>,
 ) {
-    use crate::tools::types::ToolResultContent;
+    use crate::tools::types::ToolMedia;
     let status = match &result.status {
         ToolExecutionStatus::Success => "success",
         ToolExecutionStatus::Failed { .. } => "failed",
@@ -367,9 +366,32 @@ fn render_tool(
         ToolExecutionStatus::OutcomeUnknown { .. } => "outcome unknown",
     };
     let projection = result.text_projection();
-    let text = projection.ordinary_content();
+    let text = &projection.body;
     let preview = tool_preview(text);
-    let mut rendered = format!("[Tool result {call} ({status})]: {preview}");
+    let mut rendered = format!("[Tool result {call} ({status})]: ");
+    let mut offset = 0;
+    for (position, block) in projection.media {
+        let end = position.min(preview.len());
+        rendered.push_str(&preview[offset..end]);
+        offset = end;
+        match block {
+            ToolMedia::Image(image) => {
+                let _ = write!(rendered, "\n[image {}]", image.artifact_id);
+            }
+            ToolMedia::File(file) => {
+                let _ = write!(
+                    rendered,
+                    "\n[file {} · {}]",
+                    file.name.as_deref().unwrap_or("attachment"),
+                    file.artifact_id
+                );
+            }
+        }
+        if offset == 0 && !preview.starts_with('\n') && !preview.is_empty() {
+            rendered.push('\n');
+        }
+    }
+    rendered.push_str(&preview[offset..]);
     if preview.len() < text.len() {
         let _ = write!(
             rendered,
@@ -387,24 +409,8 @@ fn render_tool(
             serde_json::to_string(truncation).expect("typed truncation")
         );
     }
-    for feedback in projection.feedback() {
+    for feedback in projection.feedback {
         let _ = write!(rendered, "\n{feedback}");
-    }
-    for block in &result.content {
-        match block {
-            ToolResultContent::Image(image) => {
-                let _ = write!(rendered, "\n[image {}]", image.artifact_id);
-            }
-            ToolResultContent::File(file) => {
-                let _ = write!(
-                    rendered,
-                    "\n[file {} · {}]",
-                    file.name.as_deref().unwrap_or("attachment"),
-                    file.artifact_id
-                );
-            }
-            ToolResultContent::Text(_) | ToolResultContent::Json { .. } => {}
-        }
     }
     parts.push(rendered);
 }
@@ -738,9 +744,6 @@ mod tests {
         );
     }
 
-    /// The rendered transcript is plain text, not canonical JSON, and it
-    /// bounds the bulk contributors. A summary request must never be larger
-    /// than the history it replaces.
     #[test]
     fn summary_preview_does_not_change_primary_or_canonical_output() {
         let request = SummaryRequest {
@@ -783,6 +786,7 @@ mod tests {
             panic!("text projection");
         };
         assert_eq!(projected, "x".repeat(50_000));
+        assert!(rendered.len() < projected.len());
         assert_eq!(
             rendered,
             format!(
@@ -873,7 +877,7 @@ mod tests {
             super::render_tool(&ToolCallId::new("read"), &result, &mut rendered);
             let text = &rendered[0];
             assert!(text.contains(&format!(
-                "{}\n\n[summary preview: omitted 8 UTF-8 bytes]",
+                "{}\n[image artifact_2]\n\n[file build.log · artifact_1]\n[summary preview: omitted 8 UTF-8 bytes]",
                 "中".repeat(1998)
             )));
             assert_eq!(text.matches("[summary preview:").count(), 1);
@@ -889,6 +893,26 @@ mod tests {
                 assert!(text.contains(required), "{required}");
             }
             assert!(!text.contains("9471"));
+            let mut short = result;
+            short.content[0] = ToolResultContent::Text(TextBlock {
+                text: "before".into(),
+            });
+            assert!(short.model_facing_projection().contains_non_text_content());
+            let mut oversized = short.clone();
+            oversized.content[0] = ToolResultContent::Text(TextBlock {
+                text: "文".repeat(30_000),
+            });
+            let bounded = oversized.text_projection();
+            assert_eq!(bounded.media.len(), 2);
+            for (offset, _) in bounded.media {
+                assert_eq!(offset, bounded.body.len());
+                assert!(bounded.body.is_char_boundary(offset));
+            }
+            super::render_tool(&ToolCallId::new("read"), &short, &mut rendered);
+            assert!(
+                rendered[1]
+                    .contains("before\n[image artifact_2]\n🙂z\n42\n[file build.log · artifact_1]")
+            );
         }
     }
 
@@ -942,12 +966,15 @@ mod tests {
         }
     }
 
-    /// Issue #202: a proven terminal timeout and an admitted unknown outcome
-    /// keep their distinct typed feedback in the summary request — the
-    /// unknown outcome never collapses into generic failure wording.
     #[test]
-    fn issue202_rendered_transcript_distinguishes_timeout_from_unknown_outcome() {
+    fn summary_distinguishes_denial_timeout_and_unknown_outcome() {
         for (status, required) in [
+            (
+                ToolExecutionStatus::Denied {
+                    reason: "approval rejected".into(),
+                },
+                "Denied: approval rejected",
+            ),
             (
                 ToolExecutionStatus::TimedOut,
                 "established terminal settlement",
@@ -994,7 +1021,7 @@ mod tests {
             );
             assert!(
                 !rendered.contains("failed:"),
-                "an unknown outcome is not reported as a failure: {rendered}"
+                "status was replaced with generic failure wording: {rendered}"
             );
         }
     }
