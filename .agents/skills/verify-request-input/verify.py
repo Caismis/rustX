@@ -28,13 +28,13 @@ def changed(source, before, after):
     return source.replace(before, after)
 
 
-def tlc_checks(directory):
-    source = (MODEL / "RequestInput.tla").read_text()
-    spec = directory / "RequestInput.tla"
+def tlc_checks(directory, name):
+    source = (MODEL / f"{name}.tla").read_text()
+    spec = directory / f"{name}.tla"
     spec.write_text(source)
-    shutil.copy(MODEL / "RequestInput.cfg", directory)
+    shutil.copy(MODEL / f"{name}.cfg", directory)
     command = ["java", "-XX:+UseParallelGC", "-Xmx768m", "-cp", str(JAR), "tlc2.TLC",
-               "-workers", "1", "-fp", "0", "-seed", "1", "-noGenerateSpecTE", "RequestInput"]
+               "-workers", "1", "-fp", "0", "-seed", "1", "-noGenerateSpecTE", name]
     result = checked(command, directory, "Model checking completed. No error has been found.")
     print(result.splitlines()[0])
     print("TLC JAR SHA-256", hashlib.sha256(JAR.read_bytes()).hexdigest())
@@ -50,11 +50,22 @@ def tlc_checks(directory):
         ("claim reuse after reopen", 'IF ~warm THEN "unconfirmed"', 'IF ~warm THEN "reuse"', "ColdIndependent"),
         ("skip append prefix proof", 'prev.compact # pending.compact THEN "independent"', 'prev.compact # pending.compact THEN "append"', "SoundPrefix"),
     ]
+    if name == "Summary":
+        mutations = [
+            ("trim frozen source on retry", "source' = source", "source' = <<source[1]>>", "Frozen"),
+            ("consume rejected fragment", "cursor' = cursor /\\ source'", "cursor' = cursor+1 /\\ source'", "AcceptedOnly"),
+            ("authorize incomplete coverage", "Grant == /\\ phase = \"ready\"", "Grant == /\\ phase = \"generating\"", "Complete"),
+            ("install failed candidate", "phase' = \"failed\"\n        /\\ UNCHANGED <<source, cursor, accepted, format, left, tail, current, used>>", "phase' = \"failed\" /\\ current' = <<\"summary\", tail>>\n        /\\ UNCHANGED <<source, cursor, accepted, format, left, tail, used>>", "Authorized"),
+            ("drop concurrent tail", "current' = <<\"summary\", tail>>", "current' = <<\"summary\", <<>>>>", "TailPreserved"),
+            ("use ready summary", "Start == /\\ phase = \"installed\" /\\ phase' = \"started\"", "Start == /\\ phase = \"ready\" /\\ phase' = phase", "StartedOnly"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
         path = re.findall(r"State \d+: <([^ >]+)", result)
         print(f"TLC rejected {label} ({rule}) at {' -> '.join(path)}")
+    if name == "Summary":
+        return
     spec.write_text(changed(source, " /\\ WF_vars(Commit \\/ Cancel)", ""))
     result = checked(command, directory, "Temporal property PreparedResolves was violated.", success=False)
     if "Stuttering" not in result:
@@ -62,15 +73,15 @@ def tlc_checks(directory):
     print("TLC rejected removing progress fairness (PreparedResolves): pending request can stutter forever")
 
 
-def lean_checks(directory):
-    source = (MODEL / "RequestInput.lean").read_text()
-    spec = directory / "RequestInput.lean"
+def lean_checks(directory, name):
+    source = (MODEL / f"{name}.lean").read_text()
+    spec = directory / f"{name}.lean"
     spec.write_text(source)
     version = checked([LEAN, "--version"], directory, "version 4.19.0,")
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
-    result = checked(command, directory, "'RequestInput.replay_complete' depends on axioms")
-    audited = {m[0]: m[1] for m in re.findall(r"'RequestInput\.(\w+)' (.*)", result)}
+    result = checked(command, directory, f"'{name}.")
+    audited = {m[0]: m[1] for m in re.findall(rf"'{name}\.(\w+)' (.*)", result)}
     theorems = set(re.findall(r"^theorem (\w+)", source, re.MULTILINE))
     if not theorems or audited.keys() != theorems:
         raise SystemExit("missing theorem axiom audit")
@@ -80,6 +91,27 @@ def lean_checks(directory):
             if not match or set(match[1].split(", ")) - {"propext", "Quot.sound"}:
                 raise SystemExit(f"unexpected axiom audit: {audit}")
     print(result.strip())
+    if name == "Summary":
+        witnesses = [
+            ("reset per block", "keep n (join blocks)", "join (blocks.map (keep n))",
+             "preview 2 [['a'], ['b']] = ['a', '\\n']"),
+            ("lose typed feedback", "notice lost, feedback⟩", "notice lost, []⟩",
+             "(render 0 [['a']] [] ['f'] (fun _ => ['!'])).feedback = ['f']"),
+            ("mark intact text", "if lost = 0 then [] else notice lost", "if lost = 0 then ['!'] else notice lost",
+             "(render 1 [['a']] [] [] (fun _ => ['!'])).marker = []"),
+            ("omit wrapper", "r.wrapper ++ r.body", "r.body",
+             "bytes (material ⟨['w'], ['b'], [], []⟩) = 2"),
+            ("omit marker", "r.marker ++ r.feedback", "r.feedback",
+             "bytes (material ⟨[], ['b'], ['!'], []⟩) = 2"),
+        ]
+        for label, before, after, witness in witnesses:
+            original = source.split("theorem charged")[0] + f"\nexample : {witness} := by decide\nend Summary\n"
+            spec.write_text(original)
+            checked(command, directory, "")
+            spec.write_text(changed(original, before, after))
+            checked(command, directory, "tactic 'decide' proved that the proposition", success=False)
+            print(f"Lean rejected {label} on concrete input")
+        return
     fixture = "\ndef snap (h : Nat) (keys : List Nat) (media : Nat) : Frozen := ⟨h, keys, fun _ => some media⟩\n"
     prefix = source.split("private theorem shared_prefix")[0] + fixture
     mutations = [
@@ -100,5 +132,7 @@ def lean_checks(directory):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="request-input-") as scratch:
-        tlc_checks(Path(scratch))
-        lean_checks(Path(scratch))
+        for model in ("RequestInput", "Summary"):
+            print(model)
+            tlc_checks(Path(scratch), model)
+            lean_checks(Path(scratch), model)

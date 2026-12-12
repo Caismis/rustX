@@ -1,0 +1,27 @@
+---
+title: "From frozen summary sources to the first adopting request"
+---
+stateDiagram-v2
+  s0: History selected
+  s1: Summarizing with schema
+  s2: Cancelled
+  s3: Failed
+  s4: Summarizing with prompt
+  s5: Summary ready
+  s6: Commit authorized
+  s7: Checkpoint installed
+  s8: Request uses checkpoint
+  [*] --> s0
+  s0 --> s1: Freeze sources
+  s1 --> s2: Cancel
+  s1 --> s3: Reject candidate
+  s1 --> s4: Retry with prompt
+  s1 --> s5: Accept last fragment
+  s4 --> s2: Cancel
+  s4 --> s3: Reject candidate
+  s4 --> s5: Accept last fragment
+  s5 --> s2: Cancel
+  s5 --> s3: Reject candidate
+  s5 --> s6: Validate and authorize
+  s6 --> s7: Keep current tail
+  s7 --> s8: Commit request start

@@ -1,6 +1,6 @@
 ---
 name: verify-request-input
-description: Verify the frozen input of started primary requests, compaction adoption, prefix relations and historical inspection with TLC, Lean and the runtime regression suites.
+description: Verify summary previews, fragment coverage, installation and frozen primary request input with Lean, TLC, captured requests and real clients.
 ---
 
 # Verify frozen request input
@@ -26,6 +26,11 @@ chart_dir=$(mktemp -d)
   --view model/RequestInput.view.mjs --out "$chart_dir"
 diff artifacts/chart.mmd "$chart_dir/chart.mmd"
 diff artifacts/report.md "$chart_dir/report.md"
+summary_dir=$(mktemp -d)
+"$STATECHART" model/Summary.tla --config model/Summary.cfg \
+  --view model/Summary.view.mjs --out "$summary_dir"
+diff artifacts/summary.mmd "$summary_dir/chart.mmd"
+diff artifacts/summary.md "$summary_dir/report.md"
 ```
 
 Run the implementation regressions serially from the repository root. The `conformance` target also needs the repository's provider-emulator and native test prerequisites.
@@ -51,6 +56,49 @@ python3 test-support/prepare_native_tests.py -- cargo test -p rustx --test confo
 RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test -p rustx --test conformance --all-features --locked \
   detached_summary_outlives_two_attempts_and_installs_only_after_idle -- --nocapture
 ```
+
+## Summary evidence
+
+Run these tests from the repository root with the Cargo settings above.
+
+```sh
+cargo test -p rustx-types --lib --all-features --locked tools::types::
+cargo test -p rustx --lib --all-features --locked -- summary_capture_reprices \
+  context:: conversation_runtime::asynchronous_compaction:: conversation_runtime::compaction:: \
+  --test-threads=1 --nocapture
+cargo test -p rustx-durable --all-features --locked projection::coverage::
+```
+
+| Claim | Code and witness |
+| --- | --- |
+| One scalar-safe preview for the LF-joined stream, with typed feedback and media order preserved | `ToolExecutionResult::text_projection` and `summarizer::render_tool`. Run `preview_charges_lf_once_and_keeps_structural_feedback` and `summary_preview_does_not_change_primary_or_canonical_output`. |
+| Each source renders once. Pricing includes the wrapper, notice, schema and accepted carry. | `ChunkPlan::next` and `auxiliary::summary::prepared_request`. The capture compares each prepared fingerprint with the adapter request and reconstructs sources from accepted byte ranges in two windows and both formats. |
+| Failed attempts leave coverage unchanged. Recovery consumes a shared allowance. | `ChunkPlan::accept`, `generate_compaction` and `CompactionBudget`. See `reduction_format_change_reprices_without_repeating_accepted_source`, `reasoning_output_growth_reprices_fragments_and_commits_once` and `simultaneous_reentries_admit_exactly_twelve_starts_and_three_shrinks`. |
+| Only a complete candidate with commit authority can replace a compatible prefix. | `commit_compaction` and SQLite projection coverage. See `competing_native_head_must_have_less_compatible_coverage`, `installation_retains_every_current_suffix_occurrence_once` and the asynchronous cancellation tests. |
+
+[Summary.tla](model/Summary.tla) explores two fragments, two recoveries, one concurrent tail and one start. Grant assumes valid head, coverage, fit and owner checks. No cancellation can revoke a grant. The [chart](artifacts/summary.mmd) groups internal steps. [Summary.lean](model/Summary.lean) counts Unicode scalars by UTF-16 width and charges UTF-8 bytes. It takes typed feedback and a nonempty omission notice as inputs. Rust tests cover their construction and order. Provider tokenization, generated text quality and database atomicity lie outside these proofs.
+
+### Compare the same history
+
+Build the Linux library test harness twice with `cargo test -p rustx --lib --all-features --locked --no-run`. Use separate target directories. For the baseline, export `a04a55235` with `git archive` and copy only `src/runtime/auxiliary/executor_tests/{structured,summary_capture}.rs` into it from this branch. In that temporary copy replace the final call-count and preview-marker assertions with `assert_eq!((small.calls, large.calls), (17, 2));`. Pass the two executables printed by Cargo to the comparison.
+
+```sh
+python3 .agents/skills/verify-request-input/compare.py "$baseline_binary" "$preview_binary"
+```
+
+[Six alternating pairs](artifacts/comparison.txt) use the same scripted adapter and model settings. `estimated` sums final request estimates across calls. `schema` includes format instructions. Body, arguments, previous summaries and fixed replies use UTF-8 bytes. Each timing triple gives the minimum, median and maximum in microseconds. `sum_us` includes planning and local dispatch. It excludes installation and model generation. A head preview can lose late diagnostics. The fixed reply tests carryover, so it cannot tell us whether a model would retain the right facts.
+
+### Inspect adoption in the clients
+
+Build and launch an isolated stack with [verify-rustx](../verify-rustx/SKILL.md). Use a fresh run for each scenario below. After the doctor passes, run `node test-support/verify-trajectory-input-tui.mjs "$state"` with the launch state file and tmux installed. Open the same session in Web Trajectory through the remote connection. Compare the frozen role, text and tool definitions with the provider's captured primary request, then reload at narrow width. Run the stack cleanup even if a check fails.
+
+| Scenario | Expected adoption and evidence |
+| --- | --- |
+| `web_compaction` | Request 2 uses the manual summary. The earlier system prompt stays open while a question arrives. The terminal saves a 48-column view. |
+| `blocking_compaction` | Request 2 follows a blocking summary. No earlier start uses it. |
+| `proactive_compaction` | Request 2 continues while the summary is gated. Request 3 adopts it in the next turn. |
+
+The terminal saves screens, request reads and before/after counts under `artifacts/verify-rustx/<run-id>/tui/`.
 
 ## Model to code
 
