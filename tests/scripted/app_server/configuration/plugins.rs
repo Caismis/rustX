@@ -3,6 +3,7 @@ use crate::app_server::connection::AppServerConnection;
 use crate::app_server::protocol::{JsonRpcVersion, Method, Request, RequestId};
 use crate::local_runtime::configuration::settings::SourceTarget;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 async fn rpc(connection: &AppServerConnection, method: &str, params: Value) -> Value {
@@ -958,9 +959,11 @@ async fn plug641_direct_refuses_missing_client_dependencies_before_dispatch() {
             let source = format!("plugin:demo:{server}");
             let config = fixture.workspaces[0].join("rustx.toml");
             let mut authored = std::fs::read_to_string(&config).unwrap();
-            authored.push_str(&format!(
+            write!(
+                authored,
                 "\n[agent.tools.sources.'{source}']\nexposure = 'direct'\nselection = 'all'\n"
-            ));
+            )
+            .unwrap();
             std::fs::write(config, authored).unwrap();
             install_missing_command_plugin(&fixture, &connection).await;
             let mut client = fixture.start_execution(0).await;
@@ -981,7 +984,7 @@ async fn plug641_direct_refuses_missing_client_dependencies_before_dispatch() {
                 "{server}: {refusal}"
             );
             assert_eq!(fixture.manager.diagnostics().loaded, 0);
-            assert!(fixture.provider.request_bodies().is_empty());
+            assert_eq!(fixture.provider.request_bodies(), Vec::<String>::new());
             fixture.close().await;
             assert!(client.wait().await.unwrap().success());
         }
