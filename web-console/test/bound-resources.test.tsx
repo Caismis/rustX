@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v90';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v91';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
@@ -15,7 +15,7 @@ afterEach(cleanup);
 
 const cwd = '/workspace/A';
 const session = (id: string): SessionSummary => ({
-  id, cwd, active_node: id, ownership_generation: '1', updated_at: '2026-01-01T00:00:00Z',
+  id, cwd, active_node: id, thread_id: `conv_${id}`, ownership_generation: '1', updated_at: '2026-01-01T00:00:00Z',
 });
 const first = session('first');
 const second = session('second');

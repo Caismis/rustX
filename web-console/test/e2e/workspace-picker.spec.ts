@@ -112,8 +112,9 @@ test('Client HOME picker adds and configures independent workspaces before start
       // Wait for the physical Client write and the resulting source observation.
       await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');
-      expect(authored).not.toContain(`"${tool}"`);
-      expect(authored).toContain(tool === 'read' ? '"write"' : '"read"');
+      expect(authored).toContain('[agent.tools.builtin]');
+      expect(authored).not.toContain(`${tool} =`);
+      expect(authored).toContain(tool === 'read' ? 'write = "direct"' : 'read = "direct"');
       await returnHome(page);
     }
     expect((await native.listSessions()).sessions).toHaveLength(0);

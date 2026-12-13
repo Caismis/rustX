@@ -67,7 +67,9 @@ impl Family<'_> {
             | Method::Transcript { target, .. }
             | Method::ConversationTurns { target, .. }
             | Method::Goal { target, .. }
+            | Method::SupervisedJobs { target, .. }
             | Method::JobOutput { target, .. }
+            | Method::JobKill { target, .. }
             | Method::JobStatus { target, .. }
             | Method::JobList { target, .. }
             | Method::JobWait { target, .. }
@@ -110,8 +112,7 @@ impl Family<'_> {
             | Method::ScheduleList { .. }
             | Method::ScheduleCatalog { .. }
             | Method::ScheduleGet { .. }
-            | Method::ScheduleCommand { .. }
-            | Method::ScheduleRecoverStorage { .. } => Family::Scheduler,
+            | Method::ScheduleCommand { .. } => Family::Scheduler,
             Method::Initialize(_)
             | Method::ServerInfo { .. }
             | Method::ServerDiagnostics { .. }

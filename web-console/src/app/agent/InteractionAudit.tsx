@@ -1,5 +1,5 @@
 import { useContext, useState } from 'react';
-import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v90';
+import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v91';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconQuestionOutline14 } from '../../presentation/primitives/icons';
@@ -73,7 +73,6 @@ export function InteractionAudit({ item, settlement }: { item: Requested | Settl
     {outcome?.type === 'denied' && <p>{outcome.reason}</p>}
   </DisclosureRow></div>;
 }
-/** Reviews use the same read-only verdict/card as ask_user, from native receipts. */
 function reviewQuestionRow(questions: QuestionSpecification[] | undefined, outcome: InteractionSettlement | undefined, tx: Translate): QuestionRowView | undefined {
   if (!outcome) return { verdict: 'waiting' };
   if (outcome.type === 'reviewed') {

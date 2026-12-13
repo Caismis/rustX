@@ -334,7 +334,7 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
                 aborted: false,
                 id: MessageId::new("assistant"), content: vec![AssistantContentBlock::ToolCall(ToolCall {
                     id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write"), name: "write".into(),
-                    arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({"path":"must-not-exist", "content":"never replay"})),
+                    arguments: serde_json::json!({"path":"must-not-exist", "content":"never replay"}),
                     arguments_error: None,
                 })],
             });

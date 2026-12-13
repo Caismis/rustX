@@ -19,7 +19,8 @@ export interface ToolCardView {
   variant: 'generic' | 'bash' | 'image' | 'read' | 'write' | 'edit' | 'search' | 'code' | 'web'; input?: string; output?: string;
   artifacts?: ReactNode; path?: string; filePathLine?: number; href?: string; imageResult?: boolean; exitCode?: number | null; truncated?: boolean; diffs?: DiffHunk[];
   background?: boolean; jobId?: string;
-  promotion?: { outputPath: string; truncated: boolean };
+  launch?: { promoted: boolean; outputPath?: string; outputError?: string; truncated: boolean };
+  jobStatus?: string;
   details?: ToolDetailsModel; icon?: ReactNode;
 }
 const icons = {
@@ -49,7 +50,7 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
   const settledWithCue = state === 'error' || state === 'stopped';
   const expandable = tool.variant !== 'image' || !!(tool.imageResult || tool.output || body || inspect);
   const summary = open ? tool.details?.expandedSummary ?? tool.summary : tool.summary;
-  const backgroundLabel = tool.promotion ? tx('common:activity.background-promoted') : tx(tool.jobId ? 'common:activity.background-started' : 'common:activity.background-starting');
+  const backgroundLabel = tool.launch?.promoted ? tx('common:activity.background-promoted') : tx(tool.jobId ? 'common:activity.background-started' : 'common:activity.background-starting');
   const exitLabel = tool.variant === 'bash' && tool.exitCode != null && tool.exitCode !== 0
     ? tx('tools:copy.exit-value', { p0: tool.exitCode }) : null;
   const diffStat = useMemo(
@@ -91,10 +92,11 @@ export function ToolCard({ tool, children, inspect, onOpenAgent, onOpenPath, onE
                           {tool.input && tool.output && !tool.background && <span className={toolCss.ioDivider} aria-hidden data-io-divider/>}
                           {tool.output && !tool.background && <div className={toolCss.ioSection} data-io-section=""><span className={toolCss.ioLabel}>{tx('tools:tool-card.out')}</span><span className={toolCss.ioText} data-error={state === 'error' || undefined}>{tool.output}</span></div>}
                         </div>)}
-          {tool.promotion && <div className={toolCss.handoff}>
-            <span>{tx('common:activity.job-title', { id: tool.jobId ?? '' })}</span>
-            <code title={tool.promotion.outputPath}>{tool.promotion.outputPath}</code>
-            {tool.promotion.truncated && <span>{tx('common:activity.job-output-truncated')}</span>}
+          {tool.launch && <div className={toolCss.handoff}>
+            <span>{tx('common:activity.job-title', { id: tool.jobId ?? '' })} · {tool.jobStatus}</span>
+            {tool.launch.outputPath && <code title={tool.launch.outputPath}>{tool.launch.outputPath}</code>}
+            {tool.launch.outputError && <span role="alert">{tool.launch.outputError}</span>}
+            {tool.launch.truncated && <span>{tx('common:activity.job-output-truncated')}</span>}
           </div>}
           {!tool.imageResult && tool.artifacts}
           {inspect && <ToolInspectionButton inspect={inspect}/>}

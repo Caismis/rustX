@@ -1,112 +1,97 @@
-import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TaskDetail, TaskDeleteDialog } from '../src/app/scheduler/TaskDetail';
 import { App } from '../src/app/App';
 import { SessionTasks, TaskNavigationProvider } from '../src/app/scheduler/SessionTasks';
-import { schedulerModel, taskKey, taskRef } from '../src/app/scheduler/model';
-import { RpcFailure } from '../src/client/errors';
+import { schedulerModel, taskRef } from '../src/app/scheduler/model';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v90';
-import { timingDraft, timingValue, TimingInputError, type TimingDraft } from '../src/app/scheduler/timing';
-import { TimingEditor } from '../src/app/scheduler/TimingEditor';
-import type { TaskManagerKey } from '../src/app/scheduler/copy';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v91';
 import { localeController } from '../src/locale/controller';
-import { schedulerFixture, task, header, nodeA, nodeB, workflowFixture } from './scheduler-fixture';
+import { schedulerFixture, task, nodeA, nodeB, workflowFixture } from './scheduler-fixture';
 import type { Server } from './fixture';
 const servers: Server[] = [];
-afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.dispose(); localStorage.clear(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.dispose(); localStorage.clear(); localeController.setLocale('en'); vi.restoreAllMocks(); });
 async function fixture(values = [task()]) { const f = schedulerFixture(values); servers.push(f.server); await f.server.connect(); return f; }
-function detail(server: Server, value = task()) { return render(<TaskDetail client={server.client} task={taskRef(header(value))}/>); }
-it('reads cold headers and searches instructions without loading bodies, attaching, or scanning Session trees', async () => {
-  const f = await fixture(), model = schedulerModel(f.server.client), stop = model.watchAll();
-  await waitFor(() => expect(model.getSnapshot().records).toHaveLength(1));
-  expect(await model.searchContent('anything that needs attention', () => true)).toEqual(new Set([taskKey(taskRef(task()))])); stop();
-  const reads = f.server.requests.map(row => row.request.method);
-  expect(reads).toContain('schedule/catalog'); expect(reads).not.toContain('schedule/get'); expect(reads).not.toContain('session/tree');
-  expect(f.server.claims()).toEqual([]); expect(f.server.coldLoads.size).toBe(0);
+function detail(server: Server, value = task()) { return render(<TaskDetail client={server.client} task={taskRef(value)}/>); }
+const scope = { session_id: 'A', node_id: nodeA };
+const rule = 'DTSTART:20280102T090000Z\nRRULE:FREQ=HOURLY;INTERVAL=2';
+it('follows native catalog cursors across conversations without attaching or opening a tree', async () => {
+  const f = await fixture(), model = schedulerModel(f.server.client);
+  const next = { offset: '9007199254740993' };
+  f.server.handlers.set('schedule/catalog', request => {
+    if (request.method !== 'schedule/catalog') throw Error('catalog');
+    return { type: 'schedule_catalog', page: request.params.after
+      ? { entries: [{ ...task('Another task', 'B', 'second'), target: { kind: 'new' } }], next: null }
+      : { entries: [task()], next } };
+  });
+  const stop = model.watchAll();
+  await waitFor(() => expect(model.getSnapshot().records.map(row => row.id)).toEqual([task().id, 'second']));
+  expect((await f.server.waitFor('schedule/catalog', 2)).params).toEqual({ after: next, limit: 100 });
+  expect(f.server.claims()).toEqual([]); expect(f.server.coldLoads.size).toBe(0); stop();
 });
-it('preserves known rows when a source is unavailable and converges on a native change hint', async () => {
+it('retains the catalog after a bad page and converges on the next native change', async () => {
   const f = await fixture(), model = schedulerModel(f.server.client), stop = model.watchAll();
   await waitFor(() => expect(model.getSnapshot().records).toHaveLength(1));
-  f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: null, unavailable: [task().binding] } }));
+  f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: { offset: '0' } } }));
   await model.refresh(); expect(model.getSnapshot().records).toHaveLength(1); expect(model.getSnapshot().issue).toBe(true);
-  f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: null, unavailable: [] } }));
+  f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: null } }));
   f.notify(); await waitFor(() => expect(model.getSnapshot().records).toHaveLength(0)); expect(model.getSnapshot().issue).toBe(false); stop();
 });
-it('refreshes a changed task from only its exact node scope', async () => {
-  const value = task(), newer = { ...value, revision: '9007199254740994' };
-  const f = await fixture([value]), model = schedulerModel(f.server.client), stop = model.watchAll();
-  await waitFor(() => expect(model.getSnapshot().records).toHaveLength(1));
-  f.server.handlers.set('schedule/list', request => {
-    if (request.method !== 'schedule/list') throw Error('list');
-    // Native ScheduleList denies unknown fields; the task identity belongs only to schedule/get.
-    if (Object.keys(request.params).some(key => !['session_id', 'node_id', 'after_ordinal', 'limit'].includes(key))) throw new RpcFailure({ code: -32602, message: 'Invalid params' });
-    return { type: 'schedules', schedules: [header(newer)], next_ordinal: null };
-  });
-  f.server.handlers.set('schedule/get', () => ({ type: 'schedule', schedule: newer }));
-  await act(async () => { await model.get(taskRef(value)); });
-  const list = f.server.requests.find(row => row.request.method === 'schedule/list');
-  expect(list?.request.params).toEqual({ session_id: 'A', node_id: nodeA, after_ordinal: '0', limit: 100 });
-  expect(model.getSnapshot().records[0].revision).toBe(newer.revision);
-  expect(model.getSnapshot().issue).toBe(false);
-  stop();
-});
-it('hides an empty header clock and opens a single enabled task in its original node', async () => {
+it('hides an empty header clock and opens a single enabled task in its destination conversation', async () => {
   const f = await fixture([]), openTask = vi.fn();
   render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}><SessionTasks client={f.server.client} sessionId="A" nodeId={nodeA}/></TaskNavigationProvider>);
-  await waitFor(() => expect(f.server.requests.some(row => row.request.method === 'schedule/list')).toBe(true));
+  await waitFor(() => expect(f.server.requests.some(row => row.request.method === 'schedule/catalog')).toBe(true));
   expect(screen.queryByRole('button', { name: /automation task/i })).toBeNull();
-  f.rows.set(task().id.ordinal, task()); await act(async () => f.notify());
+  f.rows.set(task().id, task()); await act(async () => f.notify());
   fireEvent.click(await screen.findByRole('button', { name: '1 automation task' }));
   expect(openTask).toHaveBeenCalledWith(taskRef(task()), task().title); expect(f.server.claims()).toEqual([]);
 });
-it('edits with exact decimal CAS without resetting interval timing on a title-only change', async () => {
-  const value = task(); value.spec = { type: 'interval', every_seconds: 3600, anchor_utc: '2026-10-01T10:00:00Z' };
+it('edits with exact decimal CAS without resetting the RRULE on a title-only change', async () => {
+  const value = task();
   const f = await fixture([value]); detail(f.server, value);
   fireEvent.change(await screen.findByRole('textbox', { name: 'Automation task name' }), { target: { value: 'Readable task title' } });
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const request = await f.server.waitFor('schedule/command', 1);
   if (request.method !== 'schedule/command') throw Error('command');
-  expect(request.params).toMatchObject({ session_id: 'A', node_id: nodeA, command: { mutation: { type: 'update', expected_revision: '9007199254740993', id: value.id, title: 'Readable task title' } } });
-  expect(request.params.command.mutation).not.toHaveProperty('timing');
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull()); expect(f.server.claims()).toEqual([]);
+  expect(request.params).toMatchObject({ session_id: 'A', node_id: nodeA, command: { mutation: { type: 'edit', action: 'update', revision: '9007199254740993', id: value.id, title: 'Readable task title' } } });
+  expect(request.params.command.mutation).not.toHaveProperty('rrule');
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull()); expect(f.server.claims()).toEqual([]);
 });
 it('preserves dirty text on refresh and requires an explicit choice before rebasing', async () => {
   const f = await fixture(); detail(f.server);
   const input = await screen.findByRole('textbox', { name: 'Automation task name' }); fireEvent.change(input, { target: { value: 'My pending edit' } });
-  const newer = { ...task(), revision: '9007199254740994', title: 'Changed elsewhere' }; f.rows.set(newer.id.ordinal, newer);
+  const newer = { ...task(), revision: '9007199254740994', title: 'Changed elsewhere' }; f.rows.set(newer.id, newer);
   await act(async () => f.notify()); await screen.findByText('Changed elsewhere');
   expect((input as HTMLInputElement).value).toBe('My pending edit');
   expect(((await screen.findByRole('button', { name: 'Save changes' })) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Keep my edits' })); fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const request = await f.server.waitFor('schedule/command', 1);
-  if (request.method !== 'schedule/command' || !('expected_revision' in request.params.command.mutation)) throw Error('CAS');
-  expect(request.params.command.mutation.expected_revision).toBe(newer.revision);
+  if (request.method !== 'schedule/command' || !('revision' in request.params.command.mutation)) throw Error('CAS');
+  expect(request.params.command.mutation.revision).toBe(newer.revision);
 });
 it('converges on an authoritative version identical to the draft before accepting a different edit', async () => {
   const f = await fixture(); detail(f.server);
   const input = await screen.findByRole('textbox', { name: 'Automation task name' });
   fireEvent.change(input, { target: { value: 'Confirmed intent' } });
-  const newer = { ...task(), title: 'Confirmed intent', revision: String(BigInt(task().revision) + 1n) }; f.rows.set(newer.id.ordinal, newer);
-  await act(async () => f.notify()); await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+  const newer = { ...task(), title: 'Confirmed intent', revision: String(BigInt(task().revision) + 1n) }; f.rows.set(newer.id, newer);
+  await act(async () => f.notify()); await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
   fireEvent.change(input, { target: { value: 'Next intentional edit' } }); fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
-  expect(command.params).toMatchObject({ command: { mutation: { expected_revision: newer.revision, title: 'Next intentional edit' } } });
+  expect(command.params).toMatchObject({ command: { mutation: { revision: newer.revision, title: 'Next intentional edit' } } });
 });
 it('validates and saves Workflow inputs after the same open task changes from Message to Workflow', async () => {
   const value = task(), f = await fixture([value]); detail(f.server, value);
   await screen.findByLabelText('Task instruction');
   const model = schedulerModel(f.server.client), editor = model.editor(value);
   await act(async () => {
-    await model.change(taskRef(value), { type: 'update_workflow', id: value.id, expected_revision: value.revision, title: value.title, workflow_id: 'review', arguments: { n: 1 } });
+    await model.change(scope, { type: 'edit', action: 'update', id: value.id, revision: value.revision, title: value.title, workflow_id: 'review', workflow_arguments: { n: 1 } });
   });
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
   await waitFor(() => expect(input.disabled).toBe(false));
-  const converted = f.rows.get(value.id.ordinal)!;
-  expect(converted.target).toMatchObject({ type: 'workflow', arguments: { n: 1 } });
+  const converted = f.rows.get(value.id)!;
+  expect(converted.workflow_arguments).toEqual({ n: 1 });
   expect(model.editor(converted)).toBe(editor);
   expect(JSON.parse(input.value)).toEqual({ n: 1 });
   fireEvent.change(input, { target: { value: '{ invalid' } });
@@ -117,45 +102,10 @@ it('validates and saves Workflow inputs after the same open task changes from Me
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 2);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_workflow', expected_revision: converted.revision, workflow_id: 'review', arguments: { n: 42 } });
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
-  const saved = await model.get(taskRef(value));
-  expect(saved?.target).toMatchObject({ type: 'workflow', arguments: { n: 42 } });
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: converted.revision, workflow_arguments: { n: 42 } });
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
+  expect(f.rows.get(value.id)?.workflow_arguments).toEqual({ n: 42 });
   expect(JSON.parse((screen.getByLabelText('Workflow inputs') as HTMLTextAreaElement).value)).toEqual({ n: 42 });
-});
-it.each(['title', 'content'] as const)('keeps a Message %s edit when the task changes to Workflow', async edited => {
-  const value = task(), f = await fixture([value]); detail(f.server, value);
-  const input = await screen.findByLabelText('Task instruction');
-  const name = screen.getByRole('textbox', { name: 'Automation task name' }) as HTMLInputElement;
-  if (edited === 'title') fireEvent.change(name, { target: { value: 'My title' } });
-  else fireEvent.change(input, { target: { value: 'My edited instruction' } });
-  const model = schedulerModel(f.server.client);
-  await act(async () => {
-    await model.change(taskRef(value), { type: 'update_workflow', id: value.id, expected_revision: value.revision, title: value.title, workflow_id: 'review', arguments: { n: 1 } });
-  });
-  const revision = f.rows.get(value.id.ordinal)!.revision;
-  fireEvent.click(await screen.findByRole('button', { name: 'Keep my edits' }));
-  const workflowInput = screen.getByLabelText('Workflow inputs') as HTMLTextAreaElement;
-  await waitFor(() => expect(workflowInput.disabled).toBe(false));
-  if (edited === 'title') {
-    expect(name.value).toBe('My title');
-    expect(JSON.parse(workflowInput.value)).toEqual({ n: 1 });
-  } else {
-    expect(workflowInput.value).toBe('My edited instruction');
-    expect(((await screen.findByRole('button', { name: 'Save changes' })) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText('Enter valid JSON for the workflow inputs.')).toBeTruthy();
-    expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(1);
-    fireEvent.change(workflowInput, { target: { value: '{"n":42}' } });
-  }
-  fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
-  const command = await f.server.waitFor('schedule/command', 2);
-  if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject(edited === 'title'
-    ? { type: 'update_metadata', expected_revision: revision, title: 'My title' }
-    : { type: 'update_workflow', expected_revision: revision, workflow_id: 'review', arguments: { n: 42 } });
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
-  const saved = await model.get(taskRef(value));
-  expect(saved?.target).toMatchObject({ type: 'workflow', arguments: { n: edited === 'title' ? 1 : 42 } });
 });
 it('keeps a dirty draft disabled during disconnect and verifies it after reconnect', async () => {
   const f = await fixture(); detail(f.server);
@@ -168,7 +118,7 @@ it('keeps a dirty draft disabled during disconnect and verifies it after reconne
   expect(f.server.requests.some(row => row.request.method === 'schedule/command')).toBe(false);
 });
 it.each([false, true])('preserves unsaved fields through App Workbench reconnect (changed elsewhere: %s)', async changedElsewhere => {
-  const value = task(); value.spec = { type: 'interval', every_seconds: 3600, anchor_utc: '2026-10-01T10:00:00Z' };
+  const value = task();
   const f = await fixture([value]), server = f.server;
   server.summaries.set('A', { active_node: nodeA }); server.nodeSnapshots.set(nodeA, server.snapshots.get('A')!);
   server.handlers.set('workflow/list', request => {
@@ -183,11 +133,11 @@ it.each([false, true])('preserves unsaved fields through App Workbench reconnect
   expect(original.closest('[data-workbench]')).not.toBeNull();
   fireEvent.change(original, { target: { value: 'Keep my Workbench draft' } });
   fireEvent.change(screen.getByLabelText('Task instruction'), { target: { value: 'Unsaved instruction' } });
-  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('Recurrence rule (RRULE)'), { target: { value: rule } });
   const generation = server.client.getSnapshot().generation;
   await act(async () => server.socket.close());
   const revision = changedElsewhere ? String(BigInt(value.revision) + 1n) : value.revision;
-  if (changedElsewhere) f.rows.set(value.id.ordinal, { ...value, revision, title: 'Changed while offline' });
+  if (changedElsewhere) f.rows.set(value.id, { ...value, revision, title: 'Changed while offline' });
   await act(async () => server.connect());
   expect(server.client.getSnapshot().generation).toBeGreaterThan(generation);
   expect(original.isConnected).toBe(false);
@@ -195,7 +145,7 @@ it.each([false, true])('preserves unsaved fields through App Workbench reconnect
   await waitFor(() => expect((restored as HTMLInputElement).disabled).toBe(false));
   expect((restored as HTMLInputElement).value).toBe('Keep my Workbench draft');
   expect((screen.getByLabelText('Task instruction') as HTMLTextAreaElement).value).toBe('Unsaved instruction');
-  expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('2');
+  expect((screen.getByLabelText('Recurrence rule (RRULE)') as HTMLTextAreaElement).value).toBe(rule);
   expect(server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(0);
   if (changedElsewhere) {
     await screen.findByText('Changed while offline', { selector: 'p' });
@@ -204,12 +154,12 @@ it.each([false, true])('preserves unsaved fields through App Workbench reconnect
   }
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await server.waitFor('schedule/command', 1);
-  expect(command.params).toMatchObject({ command: { mutation: { expected_revision: revision, title: 'Keep my Workbench draft', text: 'Unsaved instruction', timing: { type: 'interval', every_seconds: 7200 } } } });
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+  expect(command.params).toMatchObject({ command: { mutation: { revision: revision, title: 'Keep my Workbench draft', prompt: 'Unsaved instruction', rrule: rule } } });
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
 });
 it.each(['a'.repeat(16376), 'é'.repeat(8188)])('allows a name-only Workflow edit at the 16 KiB UTF-8 boundary (%#)', async argument => {
   const value = workflowFixture().task, args = { x: argument };
-  value.target = { type: 'workflow', pinned: {}, arguments: args };
+  value.workflow_arguments = args;
   expect(new TextEncoder().encode(JSON.stringify(args)).byteLength).toBe(16384);
   expect(new TextEncoder().encode(JSON.stringify(args, null, 2)).byteLength).toBe(16389);
   const f = await fixture([value]); detail(f.server, value);
@@ -218,23 +168,10 @@ it.each(['a'.repeat(16376), 'é'.repeat(8188)])('allows a name-only Workflow edi
   expect(save.disabled).toBe(false); fireEvent.click(save);
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_metadata', title: 'Boundary-sized Workflow' });
-  expect(f.rows.get(value.id.ordinal)?.target).toEqual(value.target);
-  expect(command.params.command.mutation).not.toHaveProperty('timing');
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
-});
-it('rejects oversized serialized Workflow inputs and malformed JSON while ignoring formatting whitespace', async () => {
-  const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
-  const input = await screen.findByLabelText('Workflow inputs');
-  fireEvent.change(input, { target: { value: JSON.stringify({ x: 'é'.repeat(8189) }) } });
-  expect(((await screen.findByRole('button', { name: 'Save changes' })) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText('Keep the task content within 16 KiB.')).toBeTruthy();
-  fireEvent.change(input, { target: { value: '{ invalid' } });
-  expect(((await screen.findByRole('button', { name: 'Save changes' })) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText('Enter valid JSON for the workflow inputs.')).toBeTruthy();
-  fireEvent.change(input, { target: { value: ' '.repeat(16384) + '{"branch":"main"}' } });
-  expect(((await screen.findByRole('button', { name: 'Save changes' })) as HTMLButtonElement).disabled).toBe(false);
-  expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(0);
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', title: 'Boundary-sized Workflow' });
+  expect(f.rows.get(value.id)?.target).toEqual(value.target);
+  expect(command.params.command.mutation).not.toHaveProperty('rrule');
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
 });
 it.each(['9007199254740992', '-9007199254740993', '{"nested":[1,9007199254740993]}', '{"number":1.0}'])('refuses lossy authored Workflow arguments before dispatch: %s', async text => {
   const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
@@ -246,9 +183,9 @@ it.each(['9007199254740992', '-9007199254740993', '{"nested":[1,9007199254740993
 });
 it('keeps native Workflow arguments with unrepresentable numbers read-only while allowing metadata edits', async () => {
   const value = workflowFixture().task;
-  value.target = { type: 'workflow', pinned: {}, arguments: { nested: [9007199254740991], enabled: true } };
-  const f = await fixture([value]); f.server.held.add('schedule/get'); detail(f.server, value);
-  const request = await f.server.waitFor('schedule/get', 1);
+  value.workflow_arguments = { nested: [9007199254740991], enabled: true };
+  const f = await fixture([value]); f.server.held.add('schedule/catalog'); detail(f.server, value);
+  const request = await f.server.waitFor('schedule/catalog', 1);
   const raw = JSON.stringify(f.server.commit(request)).replace('9007199254740991', '9007199254740993');
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: raw })));
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
@@ -262,8 +199,8 @@ it('keeps native Workflow arguments with unrepresentable numbers read-only while
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_metadata', title: 'Metadata only' });
-  expect(command.params.command.mutation).not.toHaveProperty('arguments');
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', title: 'Metadata only' });
+  expect(command.params.command.mutation).not.toHaveProperty('workflow_arguments');
 });
 it.each([
   { initial: '1.0', incoming: '2' }, { initial: '-0.0', incoming: '2' },
@@ -271,21 +208,21 @@ it.each([
   { initial: '9007199254740993', incoming: '2' },
 ])('rebases untouched Workflow inputs onto the new native revision ($initial → $incoming)', async ({ initial, incoming }) => {
   const value = workflowFixture().task;
-  value.target = { type: 'workflow', pinned: { version: 'old' }, arguments: { n: 912345, enabled: true } };
-  value.spec = { type: 'interval', every_seconds: 3600, anchor_utc: '2026-10-01T10:00:00Z' };
-  const f = await fixture([value]); f.server.held.add('schedule/get'); detail(f.server, value);
-  const first = await f.server.waitFor('schedule/get', 1);
+  value.workflow_arguments = { n: 912345, enabled: true };
+
+  const f = await fixture([value]); f.server.held.add('schedule/catalog'); detail(f.server, value);
+  const first = await f.server.waitFor('schedule/catalog', 1);
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(f.server.commit(first)).replace('"n":912345', '"n":' + initial) })));
-  f.server.held.delete('schedule/get');
+  f.server.held.delete('schedule/catalog');
   const name = await screen.findByRole('textbox', { name: 'Automation task name' });
   fireEvent.change(name, { target: { value: 'My metadata edit' } });
-  if (initial === '1.0' && incoming === '2') fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } });
-  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', target: { type: 'workflow' as const, pinned: { version: 'new' }, arguments: { n: incoming === '2' ? 2 : 912346, enabled: true } } };
-  f.rows.set(value.id.ordinal, newer); f.server.held.add('schedule/get');
+  if (initial === '1.0' && incoming === '2') fireEvent.change(screen.getByLabelText('Recurrence rule (RRULE)'), { target: { value: rule } });
+  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', workflow_arguments: { n: incoming === '2' ? 2 : 912346, enabled: true } };
+  f.rows.set(value.id, newer); f.server.held.add('schedule/catalog');
   await act(async () => f.notify());
-  const second = await f.server.waitFor('schedule/get', 2);
+  const second = await f.server.waitFor('schedule/catalog', 2);
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(f.server.commit(second)).replace('"n":912346', '"n":' + incoming) })));
-  f.server.held.delete('schedule/get');
+  f.server.held.delete('schedule/catalog');
   await screen.findByText('Changed elsewhere', { selector: 'p' });
   fireEvent.click(screen.getByRole('button', { name: 'Keep my edits' }));
   expect((name as HTMLInputElement).value).toBe('My metadata edit');
@@ -295,32 +232,32 @@ it.each([
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_metadata', expected_revision: newer.revision, title: 'My metadata edit' });
-  expect(command.params.command.mutation).not.toHaveProperty('arguments');
-  if (initial === '1.0' && incoming === '2') expect(command.params.command.mutation).toMatchObject({ timing: { type: 'interval', every_seconds: 7200 } });
-  expect(f.rows.get(value.id.ordinal)?.target).toEqual(newer.target);
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: newer.revision, title: 'My metadata edit' });
+  expect(command.params.command.mutation).not.toHaveProperty('workflow_arguments');
+  if (initial === '1.0' && incoming === '2') expect(command.params.command.mutation).toMatchObject({ rrule: rule });
+  expect(f.rows.get(value.id)?.target).toEqual(newer.target);
 });
 it.each(['Use saved task', 'Cancel'] as const)('%s discards a metadata draft and adopts the latest Workflow inputs', async choice => {
   const value = workflowFixture().task;
-  value.target = { type: 'workflow', pinned: { version: 'old' }, arguments: { n: 912345 } };
-  const f = await fixture([value]); f.server.held.add('schedule/get'); detail(f.server, value);
-  const first = await f.server.waitFor('schedule/get', 1);
+  value.workflow_arguments = { n: 912345 };
+  const f = await fixture([value]); f.server.held.add('schedule/catalog'); detail(f.server, value);
+  const first = await f.server.waitFor('schedule/catalog', 1);
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(f.server.commit(first)).replace('"n":912345', '"n":1.0') })));
-  f.server.held.delete('schedule/get');
+  f.server.held.delete('schedule/catalog');
   const name = await screen.findByRole('textbox', { name: 'Automation task name' });
   fireEvent.change(name, { target: { value: 'Discard this title' } });
-  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Latest native title', target: { type: 'workflow' as const, pinned: { version: 'new' }, arguments: { n: 2 } } };
-  f.rows.set(value.id.ordinal, newer); await act(async () => f.notify());
+  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Latest native title', workflow_arguments: { n: 2 } };
+  f.rows.set(value.id, newer); await act(async () => f.notify());
   await screen.findByText('Latest native title', { selector: 'p' });
   fireEvent.click(screen.getByRole('button', { name: choice }));
   expect((name as HTMLInputElement).value).toBe('Latest native title');
   expect(JSON.parse((screen.getByLabelText('Workflow inputs') as HTMLTextAreaElement).value)).toEqual({ n: 2 });
-  expect(screen.queryByText('Unsaved changes')).toBeNull();
+  expect(screen.queryByText('You have unsaved changes')).toBeNull();
   expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(0);
 });
 it.each(['discard', 'matching safe revision'] as const)('clears Workflow input intent after %s so a later title edit is metadata-only', async reset => {
   const value = workflowFixture().task;
-  value.target = { type: 'workflow', pinned: {}, arguments: { n: 1 } };
+  value.workflow_arguments = { n: 1 };
   const f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: JSON.stringify({ n: 42 }, null, 2) } });
@@ -329,7 +266,7 @@ it.each(['discard', 'matching safe revision'] as const)('clears Workflow input i
   if (reset === 'discard') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   else {
     expectedRevision = String(BigInt(value.revision) + 1n);
-    f.rows.set(value.id.ordinal, { ...value, revision: expectedRevision, target: { type: 'workflow', pinned: {}, arguments: { n: 42 } } });
+    f.rows.set(value.id, { ...value, revision: expectedRevision, workflow_arguments: { n: 42 } });
     await act(async () => f.notify());
     await waitFor(() => expect(editor.getSnapshot().baseline.revision).toBe(expectedRevision));
   }
@@ -338,32 +275,32 @@ it.each(['discard', 'matching safe revision'] as const)('clears Workflow input i
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_metadata', expected_revision: expectedRevision, title: 'Metadata after reset' });
-  expect(command.params.command.mutation).not.toHaveProperty('arguments');
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: expectedRevision, title: 'Metadata after reset' });
+  expect(command.params.command.mutation).not.toHaveProperty('workflow_arguments');
 });
 it('retains intentionally edited safe Workflow inputs when rebasing onto another safe revision', async () => {
   const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs');
   fireEvent.change(input, { target: { value: '{"branch":"local"}' } });
-  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', target: { type: 'workflow' as const, pinned: { version: 'new' }, arguments: { branch: 'remote' } } };
-  f.rows.set(value.id.ordinal, newer); await act(async () => f.notify());
+  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', workflow_arguments: { branch: 'remote' } };
+  f.rows.set(value.id, newer); await act(async () => f.notify());
   await screen.findByText('Changed elsewhere', { selector: 'p' });
   fireEvent.click(screen.getByRole('button', { name: 'Keep my edits' }));
   expect((input as HTMLTextAreaElement).value).toBe('{"branch":"local"}');
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_workflow', expected_revision: newer.revision, arguments: { branch: 'local' } });
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: newer.revision, workflow_arguments: { branch: 'local' } });
 });
 it('does not overwrite a newly unsafe Workflow pin with an earlier authored argument draft', async () => {
   const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs');
   fireEvent.change(input, { target: { value: '{"branch":"local"}' } });
-  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', target: { type: 'workflow' as const, pinned: { version: 'new' }, arguments: { n: 912346 } } };
-  f.rows.set(value.id.ordinal, newer); f.server.held.add('schedule/get'); await act(async () => f.notify());
-  const second = await f.server.waitFor('schedule/get', 2);
+  const newer = { ...value, revision: String(BigInt(value.revision) + 1n), title: 'Changed elsewhere', workflow_arguments: { n: 912346 } };
+  f.rows.set(value.id, newer); f.server.held.add('schedule/catalog'); await act(async () => f.notify());
+  const second = await f.server.waitFor('schedule/catalog', 2);
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(f.server.commit(second)).replace('"n":912346', '"n":1.0') })));
-  f.server.held.delete('schedule/get');
+  f.server.held.delete('schedule/catalog');
   await screen.findByText('Changed elsewhere', { selector: 'p' });
   fireEvent.click(screen.getByRole('button', { name: 'Keep my edits' }));
   expect((input as HTMLTextAreaElement).disabled).toBe(true);
@@ -380,7 +317,7 @@ it.each([
   { initial: 1, authored: 0, unsafe: '-0.0', editTitle: true },
 ])('preserves authored Workflow inputs across unsafe and safe rebases ($initial → $authored, $unsafe, title edit: $editTitle)', async ({ initial, authored, unsafe, editTitle }) => {
   const value = workflowFixture().task;
-  value.target = { type: 'workflow', pinned: { version: 'old' }, arguments: { n: initial } };
+  value.workflow_arguments = { n: initial };
   const f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
   const editor = schedulerModel(f.server.client).editor(value);
@@ -389,16 +326,11 @@ it.each([
   expect(editor.getSnapshot().draft.content).toBe(authoredContent);
   if (editTitle) fireEvent.change(screen.getByRole('textbox', { name: 'Automation task name' }), { target: { value: 'My title' } });
   expect(editor.getSnapshot().draft.content).toBe(authoredContent);
-  expect(editor.getSnapshot().contentEdited).toBe(true);
-  const unsafeRevision = { ...value, revision: String(BigInt(value.revision) + 1n), target: { type: 'workflow' as const, pinned: { version: 'unsafe' }, arguments: { n: 912346 } } };
-  f.rows.set(value.id.ordinal, unsafeRevision); f.server.held.add('schedule/get'); await act(async () => f.notify());
-  const second = await f.server.waitFor('schedule/get', 2);
+  const unsafeRevision = { ...value, revision: String(BigInt(value.revision) + 1n), workflow_arguments: { n: 912346 } };
+  f.rows.set(value.id, unsafeRevision); f.server.held.add('schedule/catalog'); await act(async () => f.notify());
+  const second = await f.server.waitFor('schedule/catalog', 2);
   await act(async () => f.server.socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(f.server.commit(second)).replace('"n":912346', '"n":' + unsafe) })));
-  f.server.held.delete('schedule/get');
-  // The rebase must consume the unsafe detail, not a stale representable
-  // summary: the conflict banner exists as soon as any newer revision is
-  // observed, while the unrepresentable-arguments detail settles on its own
-  // asynchronous chain.
+  f.server.held.delete('schedule/catalog');
   await waitFor(() => expect(editor.getSnapshot().incoming?.unsafeArguments).toBe(true));
   fireEvent.click(await screen.findByRole('button', { name: 'Keep my edits' }));
   expect(input.disabled).toBe(true);
@@ -406,8 +338,8 @@ it.each([
   expect(editor.dirty).toBe(true);
   expect(editor.getSnapshot().draft.content).toBe(authoredContent);
   expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(0);
-  const safeRevision = { ...value, revision: String(BigInt(value.revision) + 2n), title: 'Safe revision', target: { type: 'workflow' as const, pinned: { version: 'safe' }, arguments: { n: 2 } } };
-  f.rows.set(value.id.ordinal, safeRevision); await act(async () => f.notify());
+  const safeRevision = { ...value, revision: String(BigInt(value.revision) + 2n), title: 'Safe revision', workflow_arguments: { n: 2 } };
+  f.rows.set(value.id, safeRevision); await act(async () => f.notify());
   await screen.findByText('Safe revision', { selector: 'p' });
   fireEvent.click(screen.getByRole('button', { name: 'Keep my edits' }));
   expect(input.disabled).toBe(false);
@@ -415,20 +347,54 @@ it.each([
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_workflow', expected_revision: safeRevision.revision, arguments: { n: authored }, ...(editTitle ? { title: 'My title' } : {}) });
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: safeRevision.revision, workflow_arguments: { n: authored }, ...(editTitle ? { title: 'My title' } : {}) });
 });
 it.each(['name', 'timing'] as const)('edits Workflow %s without replacing its saved target', async field => {
-  const value = workflowFixture().task; value.spec = { type: 'interval', every_seconds: 3600, anchor_utc: '2026-10-01T10:00:00Z' };
+  const value = workflowFixture().task;
   const f = await fixture([value]); detail(f.server, value);
   const name = await screen.findByRole('textbox', { name: 'Automation task name' });
   if (field === 'name') fireEvent.change(name, { target: { value: 'Keep the saved Workflow version' } });
-  else fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } });
+  else fireEvent.change(screen.getByLabelText('Recurrence rule (RRULE)'), { target: { value: rule } });
   fireEvent.click((await screen.findByRole('button', { name: 'Save changes' })));
   const command = await f.server.waitFor('schedule/command', 1);
   if (command.method !== 'schedule/command') throw Error('command');
-  expect(command.params.command.mutation).toMatchObject({ type: 'update_metadata', expected_revision: value.revision });
-  expect(command.params.command.mutation).not.toHaveProperty('arguments');
+  expect(command.params.command.mutation).toMatchObject({ type: 'edit', action: 'update', revision: value.revision });
+  expect(command.params.command.mutation).not.toHaveProperty('workflow_arguments');
   expect(command.params.command.mutation).not.toHaveProperty('workflow_id');
+});
+it('repins a Workflow only by explicit request and preserves the target', async () => {
+  const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
+  fireEvent.click(await screen.findByRole('button', { name: 'Pin current workflow version' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  const command = await f.server.waitFor('schedule/command', 1);
+  if (command.method !== 'schedule/command') throw Error('command');
+  expect(command.params.command.mutation).toEqual({ type: 'edit', action: 'update', id: value.id, revision: value.revision,
+    workflow_id: 'review', workflow_arguments: { branch: 'main' } });
+  await screen.findByText('Pinned version · v2');
+});
+it('preserves an existing one-time reservation unless the destination is explicitly changed', async () => {
+  const value = workflowFixture().task; value.target = { kind: 'new_once', sessionId: 'reserved' };
+  const f = await fixture([value]), model = schedulerModel(f.server.client), editor = model.editor(value);
+  editor.edit({ title: 'Renamed' });
+  const rename = editor.beginSave(value.id)!;
+  expect(rename).not.toHaveProperty('target'); expect(rename).not.toHaveProperty('workflow_id');
+  const result = await model.change(scope, rename);
+  if (result.status !== 'applied') throw Error('rename');
+  expect(result.receipt.target).toEqual(value.target);
+  editor.applied(result.receipt, editor.getSnapshot().draft);
+  editor.edit({ target: 'new_once' });
+  expect(editor.beginSave(value.id)).toEqual({ type: 'edit', action: 'update', id: value.id, revision: result.receipt.revision, target: 'new_once' });
+});
+it('surfaces a native conflict without replaying the edit or refreshing over the returned value', async () => {
+  const value = task(), f = await fixture([value]); detail(f.server, value);
+  const title = await screen.findByLabelText('Automation task name');
+  fireEvent.change(title, { target: { value: 'My pending edit' } });
+  f.rows.set(value.id, { ...value, revision: '9007199254740994', title: 'New native value' });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText('New native value', { selector: 'p' });
+  expect(title).toHaveProperty('value', 'My pending edit');
+  expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(1);
+  expect(f.server.requests.filter(row => row.request.method === 'schedule/catalog')).toHaveLength(1);
 });
 it('does not carry unsaved task contents to a replacement App Server authority', async () => {
   const f = await fixture(), ui = detail(f.server);
@@ -438,7 +404,7 @@ it('does not carry unsaved task contents to a replacement App Server authority',
   detail(f.server);
   await screen.findByDisplayValue(task().title);
   expect(screen.queryByDisplayValue('Private draft for the original authority')).toBeNull();
-  expect(screen.queryByText('Unsaved changes')).toBeNull();
+  expect(screen.queryByText('You have unsaved changes')).toBeNull();
 });
 it.each([{ workflow: false, newer: false }, { workflow: true, newer: false }, { workflow: true, newer: true }])('reconciles normalized recovered intent while preserving newer local edits (workflow: $workflow; newer: $newer)', async ({ workflow, newer }) => {
   const value = workflow ? workflowFixture().task : task(), f = await fixture([value]); detail(f.server, value);
@@ -473,8 +439,23 @@ it('records an acknowledged edit after its task view has unmounted', async () =>
   await act(async () => f.server.reply(command));
   await waitFor(() => expect(schedulerModel(f.server.client).getSnapshot().notice).toBe('updated'));
   detail(f.server); await screen.findByDisplayValue('Saved after closing the view');
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
   expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(1);
+});
+it('recovers a disconnected pause without reporting invalid task content', async () => {
+  const f = await fixture(); detail(f.server); f.server.held.add('schedule/command');
+  await screen.findByRole('textbox', { name: 'Automation task name' });
+  fireEvent.click(screen.getByRole('button', { name: 'Automation task actions' }));
+  fireEvent.click(await screen.findByText('Pause task'));
+  const first = await f.server.waitFor('schedule/command', 1);
+  await act(async () => { f.server.socket.close(); await f.server.connect(); });
+  const retry = await screen.findByRole('button', { name: 'Retry previous change' });
+  expect(screen.getAllByText(/The previous change could not be confirmed/)).toHaveLength(1);
+  expect(screen.queryByText(/These changes could not be applied/)).toBeNull();
+  fireEvent.click(retry);
+  const second = await f.server.waitFor('schedule/command', 2);
+  expect(second.params).toEqual(first.params);
+  await act(async () => f.server.reply(second));
 });
 it('retains an uncertain edit through remount and retries only on explicit recovery with the original command ID', async () => {
   const f = await fixture(), ui = detail(f.server); f.server.held.add('schedule/command');
@@ -489,7 +470,7 @@ it('retains an uncertain edit through remount and retries only on explicit recov
   fireEvent.click(save); const retry = await f.server.waitFor('schedule/command', 2);
   expect(retry.params).toEqual(first.params);
   await act(async () => f.server.reply(retry));
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
 });
 it('can recover an uncertain original command after Cancel and remount, then admit a different edit', async () => {
   const f = await fixture(), ui = detail(f.server); f.server.held.add('schedule/command');
@@ -500,7 +481,7 @@ it('can recover an uncertain original command after Cancel and remount, then adm
   await waitFor(() => expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); ui.unmount();
   detail(f.server); await screen.findByDisplayValue(task().title);
-  expect(f.rows.get(task().id.ordinal)?.revision).toBe(task().revision);
+  expect(f.rows.get(task().id)?.revision).toBe(task().revision);
   expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(1);
   const recover = await screen.findByRole('button', { name: 'Retry previous change' });
   fireEvent.click(recover); const retry = await f.server.waitFor('schedule/command', 2);
@@ -514,35 +495,19 @@ it('can recover an uncertain original command after Cancel and remount, then adm
   const next = await f.server.waitFor('schedule/command', 3);
   if (first.method !== 'schedule/command' || next.method !== 'schedule/command') throw Error('command');
   expect(next.params.command.command_id).not.toBe(first.params.command.command_id);
-  expect(next.params.command.mutation).toMatchObject({ title: 'A different edit after recovery', expected_revision: String(BigInt(task().revision) + 1n) });
-  await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
-});
-it('rejects a late body from a different selected node', async () => {
-  const second = task('Second task', 'B', nodeB, '2'), f = await fixture([task(), second]); f.server.held.add('schedule/get');
-  const ui = detail(f.server); const old = await f.server.waitFor('schedule/get', 1);
-  ui.rerender(<TaskDetail client={f.server.client} task={taskRef(second)}/>);
-  const fresh = await f.server.waitFor('schedule/get', 2); await act(async () => f.server.reply(fresh));
-  await screen.findByDisplayValue('Second task'); await act(async () => f.server.reply(old)); expect(screen.queryByDisplayValue(task().title)).toBeNull();
+  expect(next.params.command.mutation).toMatchObject({ title: 'A different edit after recovery', revision: String(BigInt(task().revision) + 1n) });
+  await waitFor(() => expect(screen.queryByText('You have unsaved changes')).toBeNull());
 });
 it('confirms deletion and closes only after native acknowledgement', async () => {
   const f = await fixture(), closed = vi.fn(); f.server.held.add('schedule/command');
-  render(<TaskDeleteDialog client={f.server.client} record={header(task())} close={closed}/>);
+  render(<TaskDeleteDialog client={f.server.client} record={task()} scope={scope} close={closed}/>);
   expect(f.server.requests.some(row => row.request.method === 'schedule/command')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' })); const request = await f.server.waitFor('schedule/command', 1);
   expect(closed).not.toHaveBeenCalled(); await act(async () => f.server.reply(request)); await waitFor(() => expect(closed).toHaveBeenCalledOnce());
 });
-it('reuses the command ID for an explicit uncertain retry, never replaying on reconnect', async () => {
-  const f = await fixture(), model = schedulerModel(f.server.client), mutation = { type: 'set_enabled' as const, id: task().id, expected_revision: task().revision, enabled: false };
-  f.server.held.add('schedule/command'); const first = model.change(taskRef(task()), mutation).catch(error => error);
-  const original = await f.server.waitFor('schedule/command', 1); f.server.socket.close();
-  expect((await first).kind).toBe('uncertain'); await f.server.connect();
-  expect(f.server.requests.filter(row => row.request.method === 'schedule/command')).toHaveLength(1);
-  const retried = model.change(taskRef(task()), mutation); const again = await f.server.waitFor('schedule/command', 2);
-  expect(again.params).toEqual(original.params); f.server.reply(again); await retried;
-});
 it('retains an admitted deletion through view disposal and records only its acknowledged outcome', async () => {
   const f = await fixture(), model = schedulerModel(f.server.client); f.server.held.add('schedule/command');
-  const ui = render(<TaskDeleteDialog client={f.server.client} record={header(task())} close={vi.fn()}/>);
+  const ui = render(<TaskDeleteDialog client={f.server.client} record={task()} scope={scope} close={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
   const command = await f.server.waitFor('schedule/command', 1); ui.unmount();
   expect(model.getSnapshot().notice).toBeUndefined();
@@ -550,68 +515,30 @@ it('retains an admitted deletion through view disposal and records only its ackn
   await waitFor(() => expect(model.getSnapshot().notice).toBe('deleted'));
   expect(f.rows.size).toBe(0); expect(f.server.claims()).toEqual([]);
 });
-it('shows readable Workflow state with bounded steps and separate technical details', async () => {
-  const value = workflowFixture(), f = await fixture([value.task]);
-  f.server.handlers.set('workflow/scheduled/getRecovery', () => ({ type: 'scheduled_workflow_recovery', recovery: value.recovery }));
-  detail(f.server, value.task); await screen.findByRole('textbox', { name: 'Automation task name' }); fireEvent.click(screen.getByRole('tab', { name: 'Task runs' }));
-  await screen.findByText('In progress'); expect(screen.getByText(/still uses a task slot/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Load more steps' })); const next = await f.server.waitFor('workflow/scheduled/getRecovery', 2);
-  if (next.method !== 'workflow/scheduled/getRecovery') throw Error('recovery');
-  expect(next.params.after_effect_ordinal).toBe('9007199254740993'); expect(f.server.claims()).toEqual([]);
-});
 it('provides Chinese labels and keyboard tab navigation', async () => {
   const f = await fixture(); localeController.setLocale('zh'); detail(f.server); await screen.findByRole('textbox', { name: '自动化任务名称' });
   fireEvent.keyDown(screen.getByRole('tab', { name: '规则' }), { key: 'ArrowRight' });
   expect(screen.getByRole('tab', { name: '任务运行记录' }).getAttribute('aria-selected')).toBe('true'); expect(screen.getByText('暂无任务运行记录')).toBeTruthy();
 });
-
-function renderTimingZoneEditor() {
-  const initial: TimingDraft = { kind: 'daily', date: '2028-11-01', time: '09:00:00', zone: 'UTC', quantity: '1', unit: 'hour', weekdays: [1], expression: '0 9 * * *' };
-  const t = (key: TaskManagerKey) => key === 'timing.zone' ? 'Time zone' : key === 'timing.zone-search' ? 'Search time zones' : key;
-  const state = { current: initial };
-  function Harness() {
-    const [value, setValue] = useState(initial);
-    state.current = value;
-    return <TimingEditor value={value} change={setValue} disabled={false} t={t} locale="en"/>;
-  }
-  render(<Harness/>);
-  return state;
-}
-it('shows other time zones when the picker opens without a typed query', async () => {
-  renderTimingZoneEditor();
-  fireEvent.click(document.querySelector('[data-slot="autocomplete-trigger"]')!);
-  expect(await screen.findByText(/America\/New_York/)).toBeTruthy();
+it('shows delivery identity without implying Workflow execution success', async () => {
+  const value = workflowFixture().task, f = await fixture([value]); detail(f.server, value);
+  await screen.findByLabelText('Workflow inputs');
+  fireEvent.click(screen.getByRole('tab', { name: 'Task runs' }));
+  expect(await screen.findByText('occurrence-1')).toBeTruthy();
+  expect(screen.queryByText('Succeeded')).toBeNull();
+  expect(f.server.requests.some(row => row.request.method.startsWith('workflow/'))).toBe(false);
 });
-
-it.each([
-  { query: 'America/New_York', zone: 'America/New_York' },
-  { query: 'America/New_York ', zone: 'America/New_York' },
-  { query: 'Reunion Time', zone: 'Indian/Reunion' },
-])('keeps filtered time zone keyboard selection aligned with the visible row', async ({ query, zone }) => {
-  const state = renderTimingZoneEditor();
-  const input = await screen.findByRole('combobox', { name: 'Time zone' });
-  fireEvent.click(document.querySelector('[data-slot="autocomplete-trigger"]')!);
-  fireEvent.change(input, { target: { value: query } });
-  await screen.findByText(new RegExp(zone.replace('/', '\\/')));
-  fireEvent.keyDown(input, { key: 'ArrowDown' });
-  fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(state.current.zone).toBe(zone));
+it('reads a string schedule identity only from a native creation value', () => {
+  expect(createdReceipt(JSON.stringify(task()))?.id).toBe(task().id);
+  expect(createdReceipt(JSON.stringify({ ...task(), id: 123 }))).toBeUndefined();
+  expect(createdReceipt('bad JSON')).toBeUndefined();
 });
-
-it('converts local time, rejects DST gaps and cron seconds, and preserves large creation identities', () => {
-  const draft = timingDraft({ type: 'at', at_utc: '2028-03-01T10:00:00Z' });
-  expect(timingValue({ ...draft, date: '2028-11-01', time: '09:30:00', zone: 'Asia/Shanghai' }, 0)).toEqual({ type: 'at', at: '2028-11-01T01:30:00.000Z' });
-  expect(() => timingValue({ ...draft, date: '2028-03-12', time: '02:30:00', zone: 'America/New_York' }, 0)).toThrow(TimingInputError);
-  expect(() => timingValue({ ...draft, kind: 'daily', time: '09:30:01' }, 0)).toThrow(TimingInputError);
-  expect(createdReceipt('{"status":"applied","receipt":{"id":{"conversation_id":"original","ordinal":9007199254740993},"spec":{"type":"interval","every_seconds":60,"anchor_utc":"2026-01-01T00:00:00Z"}}}')?.id.ordinal).toBe('9007199254740993');
-  expect(createdReceipt('{"status":"conflict"}')).toBeUndefined();
-});
-it('opens a canonical creation card through its original task binding, independently of the displayed node', async () => {
+it('opens a canonical creation card by its native schedule ID, independently of the displayed node', async () => {
   const f = await fixture(), openTask = vi.fn(), cut = checkpoint(snapshot()).read_cut;
-  const result = { status: { type: 'success' as const }, duration_ms: '0', content: [{ type: 'json' as const, value: { status: 'applied', receipt: { id: task().id, spec: task().spec } } }] };
+  const result = { status: { type: 'success' as const }, duration_ms: '0', content: [{ type: 'json' as const, value: { ...task() } }] };
   const tool: ForegroundToolExecution = { occurrence: { locator: { type: 'by_message_id', message_id: 'create-task' }, block_index: 0 },
-    block_index: 0, assembly_complete: true, name: 'schedule_command', tool_id: 'native.schedule_command', committed_result: result, committed_result_deferred: false,
-    state: { type: 'settled', arguments: JSON.stringify({ arguments: { mutation: { type: 'create', title: task().title } } }), result } };
+    block_index: 0, assembly_complete: true, name: 'schedule_create', tool_id: 'native.schedule_create', committed_result: result, committed_result_deferred: false,
+    state: { type: 'settled', arguments: JSON.stringify({ title: task().title, rrule: task().rrule, prompt: task().prompt, target: 'this_session' }), result } };
   f.server.handlers.set('session/tracePage', request => {
     if (request.method !== 'session/tracePage') throw Error('original Tool');
     return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: request.params.domain, total: '1',

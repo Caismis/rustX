@@ -28,32 +28,6 @@
       ],
       "description": "Prompt visibility within a frozen Skill catalog; never filesystem authority."
     },
-    "AgentStatusExtensionDocument": {
-      "additionalProperties": false,
-      "description": "The authored Agent Status extension.\n\n`enabled` composes the extension in or out of the runtime as a whole;\n`time` and `background` remain the two bounded status contributors, with\nexactly the semantics they had before the migration.",
-      "properties": {
-        "background": {
-          "$ref": "#/$defs/BackgroundStatusConfig",
-          "default": {
-            "enabled": true
-          },
-          "description": "The Background contributor configuration."
-        },
-        "enabled": {
-          "default": false,
-          "description": "Whether this composition includes the Agent Status extension at all.\n\nWith `false` the runtime composes no status engine: the Agent Loop\nemits no Agent Status and is otherwise a completely ordinary\n`ConversationRuntime`.",
-          "type": "boolean"
-        },
-        "time": {
-          "$ref": "#/$defs/TimeStatusConfig",
-          "default": {
-            "enabled": true
-          },
-          "description": "The Time contributor configuration."
-        }
-      },
-      "type": "object"
-    },
     "AllTools": {
       "enum": [
         "all"
@@ -175,25 +149,110 @@
         }
       ]
     },
-    "BackgroundStatusConfig": {
+    "ChildAgentStatus": {
       "additionalProperties": false,
-      "description": "Configuration of the bounded Background status contributor.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/ChildBackgroundStatus",
+          "default": {
+            "enabled": true
+          }
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "time": {
+          "$ref": "#/$defs/ChildTimeStatus",
+          "default": {
+            "enabled": true
+          }
+        }
+      },
+      "type": "object"
+    },
+    "ChildBackgroundStatus": {
+      "additionalProperties": false,
       "properties": {
         "enabled": {
           "default": true,
-          "description": "Whether Background participates in an available Agent Status opportunity.",
           "type": "boolean"
         }
       },
       "type": "object"
     },
-    "GoalExtensionDocument": {
+    "ChildPlugins": {
       "additionalProperties": false,
-      "description": "Authored opt-in Goal composition.",
+      "description": "A child may replace exactly these native extensions.",
+      "properties": {
+        "agent_status": {
+          "$ref": "#/$defs/ChildAgentStatus",
+          "default": {
+            "background": {
+              "enabled": true
+            },
+            "enabled": false,
+            "time": {
+              "enabled": true
+            }
+          }
+        },
+        "todo": {
+          "$ref": "#/$defs/ToolExtensionDocument",
+          "default": {
+            "enabled": false
+          }
+        }
+      },
+      "type": "object"
+    },
+    "ChildTimeStatus": {
+      "additionalProperties": false,
       "properties": {
         "enabled": {
-          "default": false,
+          "default": true,
           "type": "boolean"
+        },
+        "timezone": {
+          "type": [
+            "string"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CodeMode": {
+      "description": "Global projection is applied after composing the principal's dependencies.",
+      "enum": [
+        "off",
+        "on",
+        "only"
+      ],
+      "type": "string"
+    },
+    "DerivedToolPreferences": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        },
+        "jobs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        },
+        "mcp_resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
         }
       },
       "type": "object"
@@ -284,40 +343,6 @@
       "description": "A fully qualified `provider/model` catalog reference.",
       "type": "string"
     },
-    "NativeAgentExtensionsDocument": {
-      "additionalProperties": false,
-      "description": "The closed authored composition surface of native Agent Extensions.\n\nEvery member is a concrete named extension in a closed record.\nUnknown extension names are rejected. Runtime TOML layers use the separate\n`snake_case` authoring boundary; resource and wire documents retain their\nown serialization contract.",
-      "properties": {
-        "agent_status": {
-          "$ref": "#/$defs/AgentStatusExtensionDocument",
-          "default": {
-            "background": {
-              "enabled": true
-            },
-            "enabled": false,
-            "time": {
-              "enabled": true
-            }
-          },
-          "description": "The Agent Status extension: optional provider-independent runtime\ncontext for an already-established model step."
-        },
-        "goal": {
-          "$ref": "#/$defs/GoalExtensionDocument",
-          "default": {
-            "enabled": false
-          },
-          "description": "Root-only persistent Goal pursuit, disabled by default."
-        },
-        "todo": {
-          "$ref": "#/$defs/TodoExtensionDocument",
-          "default": {
-            "enabled": false
-          },
-          "description": "The Todo extension: the conversation-owned task list, its\nmodel-facing `todo` Tool, and its bounded status presentation\n(Issue #259)."
-        }
-      },
-      "type": "object"
-    },
     "RequestParamsJson": {
       "description": "A JSON-encoded object of opaque provider-native request parameters, for example '{\"temperature\":0.7}'. Nested objects, arrays and null are preserved; duplicate keys are rejected, and so is a number that is not exactly an IEEE 754 binary64 value (such as 9007199254740993). Runtime-protected wire keys are checked during model validation.",
       "type": "string"
@@ -388,6 +413,12 @@
         },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
+        },
+        "tool_exposure": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -413,46 +444,50 @@
       ],
       "description": "Source-wide authority or a nonempty set of original tool names."
     },
-    "TimeStatusConfig": {
-      "additionalProperties": false,
-      "description": "Configuration of the bounded Time status contributor.",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Whether Time participates in an available Agent Status opportunity.",
-          "type": "boolean"
-        },
-        "timezone": {
-          "description": "The optional IANA timezone used only by Time presentation. Omitting it\nrenders UTC.",
-          "type": [
-            "string"
-          ]
-        }
-      },
-      "type": "object"
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "enum": [
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
     },
-    "TodoExtensionDocument": {
+    "ToolExtensionDocument": {
       "additionalProperties": false,
-      "description": "The authored Todo extension (Issue #259).\n\nTodo is *one* capability with several faces, and `enabled` composes all\nof them together or none of them:\n\n```text\nenabled = true    conversation-owned ConversationTodoList authority\n                  the model-facing `todo` Tool\n                  the bounded read-only Todo status presentation\n                  the Runtime Client / TUI Todo projection\n\nenabled = false   none of the above for this runtime; canonical history\n                  keeps every Todo ToolCall/ToolResult it already holds\n```\n\nIt carries no contributor settings today. That is a statement about the\nextension, not a placeholder: the list's bounds, transitions, and\ndependency rules are owned by\n`ConversationTodoList` and are\nnot launch configuration.",
+      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Whether this composition includes the Todo extension at all.",
           "type": "boolean"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
         }
       },
       "type": "object"
     },
     "ToolSelectionDocument": {
       "additionalProperties": false,
-      "description": "Shared Agent and Workflow Agent override selection. Extensions are composed\nby their native owner and never enter this ordinary capability vocabulary.",
+      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "properties": {
         "builtin": {
-          "default": [],
-          "items": {
-            "type": "string"
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
           },
-          "type": "array"
+          "default": {},
+          "type": "object"
+        },
+        "codemode": {
+          "$ref": "#/$defs/CodeMode",
+          "default": "on"
+        },
+        "derived": {
+          "$ref": "#/$defs/DerivedToolPreferences",
+          "default": {}
         },
         "sources": {
           "additionalProperties": {
@@ -463,10 +498,6 @@
         }
       },
       "type": "object"
-    },
-    "WorkflowId": {
-      "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML.",
-      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -512,7 +543,7 @@
       "description": "Source-default three-mode permission object (Issue #544)."
     },
     "plugins": {
-      "$ref": "#/$defs/NativeAgentExtensionsDocument",
+      "$ref": "#/$defs/ChildPlugins",
       "default": {
         "agent_status": {
           "background": {
@@ -523,14 +554,10 @@
             "enabled": true
           }
         },
-        "goal": {
-          "enabled": false
-        },
         "todo": {
           "enabled": false
         }
-      },
-      "description": "Closed native Extension composition. Omission selects none. Root\nproduct defaults are an explicit lower-priority authoring layer,\nindependent of this complete document's semantics."
+      }
     },
     "skills": {
       "anyOf": [
@@ -551,17 +578,12 @@
     "tools": {
       "$ref": "#/$defs/ToolSelectionDocument",
       "default": {
-        "builtin": [],
+        "builtin": {},
+        "codemode": "on",
+        "derived": {},
         "sources": {}
       },
       "description": "The exact source-qualified capability selection."
-    },
-    "workflows": {
-      "default": [],
-      "items": {
-        "$ref": "#/$defs/WorkflowId"
-      },
-      "type": "array"
     }
   },
   "title": "NamedAgentProfileDocument",

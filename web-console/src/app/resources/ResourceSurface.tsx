@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v90';
+import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v91';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -226,8 +226,8 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     if (showingWorkspace && presentedHost !== undefined) resetScope();
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
-    const { tools, workflows: _workflows, skills: _skills, ...fields } = draft;
-    setNewAgent(tools?.builtin?.length ? { ...fields, tools: { builtin: tools.builtin } } : fields);
+    const { tools, skills: _skills, ...fields } = draft;
+    setNewAgent(tools ? { ...fields, tools: { builtin: tools.builtin, codemode: tools.codemode, derived: tools.derived } } : fields);
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') { chosen.current = true; setWorkspace(next.id); }
@@ -400,6 +400,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <PageTransactionProvider>
         <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent} editable={editorEditable}
           client={client} executionSession={editorSource.target.kind === 'workspace' && executionSession?.cwd === editorSource.target.directory ? executionSession?.id : undefined}
+          openPermissions={(name, owner) => { closeAgent(); focusMcp({ kind: 'mcp', name, mode: 'permissions' }, owner); }}
           discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} mcpCatalog={mcpCatalog}
           listingAuthority={JSON.stringify([lifetime, transport.generation])}
           models={catalogIdentities(editorSource, editorTarget.kind, 'models')} profiles={catalogProfiles(editorSource, editorTarget.kind)} />

@@ -107,6 +107,23 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'code_mode');
     await choose(plugins, exposure, 'Direct');
     await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
+    const selection = button(plugins, 'Tool selection for plugin:cad:drawing');
+    await selection.click();
+    await choose(plugins, 'Selection', 'Selected tools');
+    await plugins.getByLabel('Raw tool name', { exact: true }).fill('measure');
+    await button(plugins, 'Select tool').click();
+    await expect(selection).toContainText('1 selected');
+    await choose(plugins, 'Exposure for measure', 'Code Mode');
+    const measure = plugins.getByRole('combobox', { name: 'Exposure for measure', exact: true });
+    await expect(measure).toHaveAttribute('data-value', 'code_mode');
+    // The raw member's approval policy is independent of its route. Neither
+    // edit needs a catalog probe against the gated server.
+    const memberRules = plugins.locator('span:text-is("measure") + details');
+    await memberRules.locator('summary').click();
+    await choose(memberRules, 'Plan', 'Deny');
+    await button(memberRules, 'Save approval rules').click();
+    await expect(memberRules).not.toHaveAttribute('open', '');
+    await expect(button(plugins, 'Check version')).toBeEnabled();
     expect(mcp.calls).toBe(0);
     await button(plugins, 'Check version').click();
     await expect(plugins.getByText('The declared version is unchanged.')).toBeVisible();
@@ -118,6 +135,13 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(skillCard.getByText('Defined by a plugin package')).toBeVisible();
     await button(skillCard, 'Manage plugin · cad').click();
     await expect(heading(plugins, 'cad')).toBeVisible();
+    await selection.click();
+    await expect(measure).toHaveAttribute('data-value', 'code_mode');
+    await memberRules.locator('summary').click();
+    await expect(memberRules.getByRole('combobox', { name: 'Plan' })).toHaveAttribute('data-value', 'deny');
+    await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
+    await choose(plugins, 'Exposure for measure', 'Inherit (Direct)');
+    await expect(measure).toContainText('Inherit (Direct)');
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
     await expect(serverCard.getByText('Defined by a plugin package')).toBeVisible();
@@ -143,8 +167,8 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await page.getByRole('button', { name: /^Session panel/ }).click();
     const picker = page.getByRole('region', { name: 'Session plugins' });
     await button(picker, 'cad').click();
-    const selection = picker.getByLabel('Plugin override for cad');
-    await selection.selectOption({ label: 'Use Global installation · 1.0.0' });
+    const pluginChoice = picker.getByLabel('Plugin override for cad');
+    await pluginChoice.selectOption({ label: 'Use Global installation · 1.0.0' });
     await button(picker, 'Save Session choice').click();
     await mcp.reached;
     await expect(picker.getByText('Pending application', { exact: true })).toBeVisible();

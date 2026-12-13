@@ -64,7 +64,9 @@ test('Chinese approval localizes actions while preserving the native request rea
   const details = approval.getByRole('group', { name: '审批详情', exact: true });
   await expect(details.getByText('bash', { exact: true })).toBeVisible();
   await expect(details.getByText('Developer approval required', { exact: true })).toBeVisible();
-  await expect(details.locator('pre')).toHaveText('printf rustX');
+  await expect(details.getByText('目标 · conversation-A · tool-bash', { exact: true })).toBeVisible();
+  await expect(details.getByText('权限模式 · 计划', { exact: true })).toBeVisible();
+  await expect(details.locator('pre')).toHaveText(['printf rustX', JSON.stringify({ command: 'printf rustX' }, null, 2)]);
   await expect(approval.getByText('等待你的回复', { exact: true })).toBeVisible();
   await expect(approval.getByRole('button', { name: '拒绝', exact: true })).toBeVisible();
   await expect(approval.getByRole('button')).toHaveCount(2);

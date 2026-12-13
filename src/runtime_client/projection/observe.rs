@@ -832,7 +832,7 @@ impl RuntimeClientProjection {
                 "effective_plugins",
                 "model_catalog",
             ],
-            ConversationObservation::SessionModelChanged { .. } => &["model", "capabilities"],
+            ConversationObservation::SessionModelChanged { .. } => &["model"],
             ConversationObservation::Status(_) => &["statuses"],
             #[cfg(test)]
             ConversationObservation::ManualCompactionEvent { .. } => &[],

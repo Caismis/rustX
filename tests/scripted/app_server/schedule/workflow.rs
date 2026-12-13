@@ -29,26 +29,81 @@ async fn finished(
         done.await;
     }
 }
-async fn scheduled(f: &Fixture) -> ScheduleCommandReceipt {
-    receipt(
-        f.manager
-            .schedule_command(
-                &f.sessions[0].id,
-                &f.sessions[0].active_node,
-                ScheduleCommand {
-                    command_id: "native-workflow".into(),
-                    mutation: ScheduleMutation::CreateWorkflow {
-                        title: "Native scheduled run".into(),
-                        workflow_id: crate::runtime::workflow::WorkflowId::parse("scheduled")
-                            .unwrap(),
-                        arguments: serde_json::json!({}),
-                        timing: ScheduleTiming::After { seconds: 60 },
-                    },
-                },
-            )
-            .await
-            .unwrap(),
+async fn apply(f: &Fixture, command_id: &str, mutation: ScheduleMutation) -> ScheduleValue {
+    let session = &f.sessions[0];
+    let result = f
+        .manager
+        .schedule_command(
+            &session.id,
+            &session.active_node,
+            ScheduleCommand {
+                command_id: command_id.into(),
+                mutation,
+            },
+        )
+        .await
+        .unwrap();
+    let ScheduleCommandResult::Applied { receipt } = result else {
+        panic!("{result:?}")
+    };
+    *receipt
+}
+
+fn once(f: &Fixture, seconds: i64) -> String {
+    let at = f.manager.schedule_clock.now() + Duration::seconds(seconds);
+    format!(
+        "DTSTART:{}\nRRULE:FREQ=DAILY;COUNT=1",
+        at.format("%Y%m%dT%H%M%SZ")
     )
+}
+
+fn workflow_create(f: &Fixture) -> ScheduleCreate {
+    ScheduleCreate {
+        title: "Native scheduled run".into(),
+        rrule: once(f, 60),
+        target: SessionTarget::ThisSession,
+        prompt: None,
+        workflow_id: Some(crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap()),
+        workflow_arguments: None,
+    }
+}
+
+fn update(value: &ScheduleValue) -> ScheduleEdit {
+    ScheduleEdit {
+        id: value.id.clone(),
+        revision: value.revision,
+        action: ScheduleAction::Update,
+        title: None,
+        rrule: None,
+        target: None,
+        active: None,
+        prompt: None,
+        workflow_id: None,
+        workflow_arguments: None,
+    }
+}
+
+fn due(f: &Fixture, value: &ScheduleValue) -> ScheduleOperation {
+    let claim = f
+        .manager
+        .scheduler
+        .claim_due(f.manager.schedule_clock.now(), || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.trigger.schedule_id, value.id);
+    assert_eq!(claim.trigger.admission_revision, value.revision);
+    ScheduleOperation::Admit {
+        claim: Box::new(claim),
+    }
+}
+
+async fn scheduled(f: &Fixture) -> ScheduleValue {
+    apply(
+        f,
+        "native-workflow",
+        ScheduleMutation::Create(workflow_create(f)),
+    )
+    .await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attempt() {
@@ -67,18 +122,13 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
         let created = scheduled(&f).await;
         clock.add(60);
         let session = &f.sessions[0];
+        let operation = due(&f, &created);
         let admit = || {
-            f.manager.schedule_operation(
-                &session.id,
-                &session.active_node,
-                ScheduleOperation::Admit {
-                    id: created.id.clone(),
-                    expected_revision: created.revision,
-                },
-            )
+            f.manager
+                .schedule_operation(&session.id, &session.active_node, operation.clone())
         };
         let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted {
-            snapshot,
+            receipt: original,
             start,
         }) = admit().await.unwrap()
         else {
@@ -90,8 +140,8 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
         let before_settlement = admit().await.unwrap();
         assert!(matches!(
             before_settlement,
-            ScheduleOperationResult::Admission(ScheduleAdmission::AlreadyAdvanced { current })
-                if current.revision == snapshot.revision
+            ScheduleOperationResult::Admission(ScheduleAdmission::Confirmed { receipt })
+                if receipt == original
         ));
 
         clock.add(1);
@@ -101,8 +151,8 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
         assert!(
             matches!(
                 &after_settlement,
-                ScheduleOperationResult::Admission(ScheduleAdmission::AlreadyAdvanced { current })
-                    if current.revision == snapshot.revision
+                ScheduleOperationResult::Admission(ScheduleAdmission::Confirmed { receipt })
+                    if receipt == &original
             ),
             "stale admission after settlement returned {after_settlement:?}"
         );
@@ -179,35 +229,21 @@ async fn scheduler85_review_metadata_preserves_v1_after_v2_composition_and_on_co
                 .await
                 .unwrap();
             super::super::configuration::applied(&f, 0).await;
-            let second = receipt(
-                f.manager
-                    .schedule_command(
-                        &session.id,
-                        &session.active_node,
-                        ScheduleCommand {
-                            command_id: "prepare-v2-probe".into(),
-                            mutation: ScheduleMutation::CreateWorkflow {
-                                title: "Version two probe".into(),
-                                workflow_id: crate::runtime::workflow::WorkflowId::parse(
-                                    "scheduled",
-                                )
-                                .unwrap(),
-                                arguments: serde_json::json!({}),
-                                timing: ScheduleTiming::After { seconds: 3600 },
-                            },
-                        },
-                    )
-                    .await
-                    .unwrap(),
-            );
+            let second = apply(
+                &f,
+                "prepare-v2-probe",
+                ScheduleMutation::Create(workflow_create(&f)),
+            )
+            .await;
             let v2 = f
                 .manager
                 .schedule_get(&session.id, &session.active_node, second.id)
                 .await
                 .unwrap()
                 .unwrap();
+            assert!(original.pinned_workflow_version.is_some());
             assert_ne!(
-                original.target, v2.target,
+                original.pinned_workflow_version, v2.pinned_workflow_version,
                 "the resident runtime has composed the new Workflow contract"
             );
             if cold {
@@ -219,55 +255,85 @@ async fn scheduler85_review_metadata_preserves_v1_after_v2_composition_and_on_co
                 .probe(&conversation)
                 .compositions
                 .load(Ordering::SeqCst);
-            let mut revision = created.revision;
-            for (index, timing) in [
-                None,
-                Some(ScheduleTiming::Interval {
-                    every_seconds: 3600,
-                }),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let changed = receipt(
-                    f.manager
-                        .schedule_command(
-                            &session.id,
-                            &session.active_node,
-                            ScheduleCommand {
-                                command_id: format!("metadata-only-{index}"),
-                                mutation: ScheduleMutation::UpdateMetadata {
-                                    id: created.id.clone(),
-                                    expected_revision: revision,
-                                    title: format!("Version one task {index}"),
-                                    timing,
-                                },
-                            },
-                        )
-                        .await
-                        .unwrap(),
-                );
-                revision = changed.revision;
+            let mut current = created;
+            for (index, rrule) in [None, Some(once(&f, 3600))].into_iter().enumerate() {
+                current = apply(
+                    &f,
+                    &format!("metadata-only-{index}"),
+                    ScheduleMutation::Edit(ScheduleEdit {
+                        title: Some(format!("Version one task {index}")),
+                        rrule,
+                        ..update(&current)
+                    }),
+                )
+                .await;
                 let after = f
                     .manager
-                    .schedule_get(&session.id, &session.active_node, created.id.clone())
+                    .schedule_get(&session.id, &session.active_node, current.id.clone())
                     .await
                     .unwrap()
                     .unwrap();
+                assert_eq!(after.target, original.target);
                 assert_eq!(
-                    &after.target, &original.target,
+                    after.pinned_workflow_version, original.pinned_workflow_version,
                     "name and timing changes retain the complete V1 descriptor"
                 );
                 assert_eq!(after.title, format!("Version one task {index}"));
             }
+            let retargeted = apply(
+                &f,
+                "target-only",
+                ScheduleMutation::Edit(ScheduleEdit {
+                    target: Some(SessionTarget::NewOnce),
+                    ..update(&current)
+                }),
+            )
+            .await;
+            assert!(matches!(retargeted.target, ScheduleTarget::NewOnce { .. }));
+            assert_eq!(
+                retargeted.pinned_workflow_version,
+                original.pinned_workflow_version
+            );
+            assert_eq!(retargeted.workflow_arguments, original.workflow_arguments);
+            let edited = apply(
+                &f,
+                "arguments-only",
+                ScheduleMutation::Edit(ScheduleEdit {
+                    workflow_arguments: Some(serde_json::json!({"answer":"edited"})),
+                    ..update(&retargeted)
+                }),
+            )
+            .await;
+            assert_eq!(
+                edited.workflow_arguments,
+                Some(serde_json::json!({"answer":"edited"}))
+            );
+            assert_eq!(edited.target, retargeted.target);
+            assert_eq!(
+                edited.pinned_workflow_version,
+                original.pinned_workflow_version
+            );
             assert_eq!(
                 f.manager
                     .probe(&conversation)
                     .compositions
                     .load(Ordering::SeqCst),
                 compositions,
-                "metadata-only control never composes execution"
+                "metadata and arguments use the stored pin without composing execution"
             );
+            if !cold {
+                let repinned = apply(
+                    &f,
+                    "explicit-repin",
+                    ScheduleMutation::Edit(ScheduleEdit {
+                        workflow_id: original.workflow_id.clone(),
+                        ..update(&edited)
+                    }),
+                )
+                .await;
+                assert_eq!(repinned.pinned_workflow_version, v2.pinned_workflow_version);
+                assert_eq!(repinned.workflow_arguments, Some(serde_json::json!({})));
+            }
             f.close().await;
         }
     })
@@ -291,6 +357,7 @@ async fn scheduler85_cold_recovery_reads_and_cancellation_do_not_activate_or_ref
             .compositions
             .load(Ordering::SeqCst);
         clock.add(60);
+        let operation = due(&f, &created);
         let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted {
             start, ..
         }) = f
@@ -298,10 +365,7 @@ async fn scheduler85_cold_recovery_reads_and_cancellation_do_not_activate_or_ref
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id.clone(),
-                    expected_revision: 1,
-                },
+                operation.clone(),
             )
             .await
             .unwrap()
@@ -363,17 +427,10 @@ async fn scheduler85_cold_recovery_reads_and_cancellation_do_not_activate_or_ref
         );
         assert!(matches!(
             f.manager
-                .schedule_operation(
-                    &f.sessions[0].id,
-                    &f.sessions[0].active_node,
-                    ScheduleOperation::Admit {
-                        id: created.id,
-                        expected_revision: 1
-                    }
-                )
+                .schedule_operation(&f.sessions[0].id, &f.sessions[0].active_node, operation)
                 .await
                 .unwrap(),
-            ScheduleOperationResult::Admission(ScheduleAdmission::AlreadyAdvanced { .. })
+            ScheduleOperationResult::Admission(ScheduleAdmission::Confirmed { .. })
         ));
         f.close().await;
     })
@@ -393,7 +450,7 @@ async fn scheduled_review(mode: u8) {
         let published=owner.pending_published.notified();
         tokio::pin!(published);published.as_mut().enable();
         let created=scheduled(&f).await;clock.add(60);
-        let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,ScheduleOperation::Admit{id:created.id,expected_revision:1}).await.unwrap() else {panic!("Scheduled Review admission")};
+        let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,due(&f,&created)).await.unwrap() else {panic!("Scheduled Review admission")};
         published.await;let request=owner.pending_snapshot().into_iter().next().expect("native pending Review");
         assert!(matches!(&request.execution,crate::runtime::interaction::InteractionExecution::Scheduled{run} if run==&start.run_id));
         assert!(request.id.as_str().starts_with(&format!("scheduled:{}:",start.id)));
@@ -446,10 +503,7 @@ async fn reopened_workflow(claim_before_reopen: bool) {
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: 1,
-                },
+                due(&f, &created),
             )
             .await
             .unwrap()
@@ -597,7 +651,7 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         // one that issues `read`.
         let mut execution=if kind==ScheduledEffectKind::Tool {Some(f.start_execution(0).await)} else {None};
         let clock=Clock::new();f.manager.schedule_clock=clock.clone();let resident=f.load(0).await.unwrap().unwrap();let runtime=resident.inspect_runtime().unwrap();let created=scheduled(&f).await;clock.add(60);
-        let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,ScheduleOperation::Admit{id:created.id,expected_revision:1}).await.unwrap() else {panic!("native effect acceptance")};
+        let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,due(&f,&created)).await.unwrap() else {panic!("native effect acceptance")};
         let view=finished(&f,&runtime,&start.id).await;assert!(matches!(view.start.state,ScheduledWorkflowState::Settled{outcome:ScheduledWorkflowOutcome::Completed,..}),"{:?}",view.start.state);
         assert_eq!(view.effects.len(),1);assert_eq!(view.effects[0].kind,kind);assert!(view.effects[0].physical_settlement_proven);
         match (kind,&view.effects[0].owner) {(ScheduledEffectKind::Tool,ScheduledEffectOwner::Tool{..})|(ScheduledEffectKind::Model,ScheduledEffectOwner::Model{..})|(ScheduledEffectKind::Agent,ScheduledEffectOwner::Agent{..})=>{},_=>panic!("missing exact native effect owner")}
@@ -657,13 +711,10 @@ async fn scheduler85_review_invalid_workflow_does_not_fence_valid_commands_or_ad
                     &session.active_node,
                     ScheduleCommand {
                         command_id: "invalid-workflow".into(),
-                        mutation: ScheduleMutation::CreateWorkflow {
-                            title: "Invalid".into(),
-                            workflow_id: crate::runtime::workflow::WorkflowId::parse("scheduled")
-                                .unwrap(),
-                            arguments: serde_json::json!({"extra":true}),
-                            timing: ScheduleTiming::After { seconds: 60 },
-                        },
+                        mutation: ScheduleMutation::Create(ScheduleCreate {
+                            workflow_arguments: Some(serde_json::json!({"extra":true})),
+                            ..workflow_create(&f)
+                        }),
                     },
                 )
                 .await;
@@ -680,17 +731,10 @@ async fn scheduler85_review_invalid_workflow_does_not_fence_valid_commands_or_ad
                         &session.active_node,
                         ScheduleCommand {
                             command_id: "invalid-update".into(),
-                            mutation: ScheduleMutation::UpdateWorkflow {
-                                id: created.id,
-                                expected_revision: created.revision,
-                                title: "Invalid update".into(),
-                                workflow_id: crate::runtime::workflow::WorkflowId::parse(
-                                    "scheduled",
-                                )
-                                .unwrap(),
-                                arguments: serde_json::json!({"extra":true}),
-                                timing: Some(ScheduleTiming::After { seconds: 60 }),
-                            },
+                            mutation: ScheduleMutation::Edit(ScheduleEdit {
+                                workflow_arguments: Some(serde_json::json!({"extra":true})),
+                                ..update(&created)
+                            }),
                         },
                     )
                     .await
@@ -704,18 +748,23 @@ async fn scheduler85_review_invalid_workflow_does_not_fence_valid_commands_or_ad
                 f.manager.diagnostics().schedule_write_fenced,
                 [] as [crate::runtime::identity::ConversationId; 0]
             );
-            let valid = receipt(start(&f, 0, "valid-after-refusal").await.unwrap().unwrap());
-            clock.add(60);
+            let valid = apply(
+                &f,
+                "valid-after-refusal",
+                ScheduleMutation::Create(ScheduleCreate {
+                    title: "Check".into(),
+                    rrule: once(&f, 30),
+                    target: SessionTarget::ThisSession,
+                    prompt: Some("check result".into()),
+                    workflow_id: None,
+                    workflow_arguments: None,
+                }),
+            )
+            .await;
+            clock.add(30);
             assert!(matches!(
                 f.manager
-                    .schedule_operation(
-                        &session.id,
-                        &session.active_node,
-                        ScheduleOperation::Admit {
-                            id: valid.id,
-                            expected_revision: valid.revision,
-                        }
-                    )
+                    .schedule_operation(&session.id, &session.active_node, due(&f, &valid))
                     .await
                     .unwrap(),
                 ScheduleOperationResult::Admission(ScheduleAdmission::Admitted { .. })
@@ -747,10 +796,7 @@ async fn scheduler85_review_reconcile_preserves_live_completed_return_and_digest
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                due(&f, &created),
             )
             .await
             .unwrap()
@@ -905,10 +951,7 @@ async fn scheduler85_prep_completes_before_the_claim_critical_section() {
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                due(&f, &created),
             )
             .await
             .unwrap()

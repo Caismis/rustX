@@ -13,7 +13,7 @@ import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { OutcomeUncertain } from '../src/client/errors';
-import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v90';
+import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v91';
 import { cfg3Application, cfg3Source } from './cfg3-data';
 import { cfg3Client, cfg3Host, cfg3Session } from './cfg3-fixture';
 afterEach(cleanup);
@@ -63,7 +63,7 @@ it('S1-02 Workspace Settings stays bound to its exact target across Session focu
 // while this browser authors nothing. The six required transitions below are
 // each proven independently.
 async function inheritedTools(s: ReturnType<typeof cfg3Client>) {
-  s.source.resolved = { agent: { tools: { builtin: ['read'] } } } as never;
+  s.source.resolved = { agent: { tools: { builtin: { read: 'direct' } } } } as never;
   s.source.provenance = { 'agent.tools.builtin': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
@@ -89,7 +89,7 @@ it('S1-04 opening an inherited unit and saving without an edit writes nothing', 
   // Scalar settings auto-save on edit; no footer Save exists.
   fireEvent.submit(screen.getByRole('form', { name: 'Built-in tools' }));
   await waitFor(() => expect(sourcesReads(s).length).toBeGreaterThanOrEqual(1));
-  // No `configuration/sourceWrite` at all: the inherited ["read"] is never
+  // No `configuration/sourceWrite` at all: the inherited read selection is never
   // materialized into Workspace authoring, and no empty override is created.
   expect(writes(s)).toHaveLength(0);
 });
@@ -101,20 +101,20 @@ it('S1-04 an explicit edit authors exactly the edited unit', async () => {
   // Scalar settings auto-save on edit; no footer Save exists.
   // The edit starts from the displayed native effective value, so the authored
   // unit is exactly what the user sees plus the change they made.
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: ['read', 'write'] } } } }));
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct', write: 'direct' } } } } }));
   expect(writes(s)).toHaveLength(1);
 });
 
-it('S1-04 turning Follow global settings off then authoring an explicit empty selection writes [] and never null', async () => {
+it('S1-04 turning Follow global settings off then authoring an explicit empty selection writes {} and never null', async () => {
   const s = cfg3Client(); const form = await inheritedTools(s);
   // Revealing workspace options starts from what is displayed without writing.
   expect(form.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
   fireEvent.click(form.getByLabelText('read'));
   expect(form.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('false');
   // Scalar settings auto-save on edit; no footer Save exists.
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: [] } } } }));
-  // An explicit empty array is a legal authored value, never a removal.
-  expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual([]);
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: {} } } } }));
+  // An explicit empty map is a legal authored value, never a removal.
+  expect((writes(s)[0][0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({});
   expect(writes(s)).toHaveLength(1);
 });
 
@@ -130,20 +130,20 @@ it('S1-04 an inherited unit offers no Use global default, because there is no Wo
 });
 
 it('S1-04 Follow global settings removes a real Workspace override through exact CAS and returns to the native inherited value', async () => {
-  // The Workspace really overrides the unit: User resolves ["read"], this
-  // Workspace authors ["bash"].
+  // The Workspace really overrides the unit: User enables read, this
+  // Workspace enables bash.
   const s = cfg3Client(async (op, source) => {
     if (op.method === 'configuration/sourceWrite') {
       // Native commits the removal: the Workspace authors the unit no longer,
       // and the User value becomes the effective one again.
       delete source.workspace!.authored!.agent;
-      source.resolved = { agent: { tools: { builtin: ['read'] } } } as never;
+      source.resolved = { agent: { tools: { builtin: { read: 'direct' } } } } as never;
       source.provenance = { 'agent.tools.builtin': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
     }
   });
-  s.source.resolved = { agent: { tools: { builtin: ['bash'] } } } as never;
+  s.source.resolved = { agent: { tools: { builtin: { bash: 'direct' } } } } as never;
   s.source.provenance = { 'agent.tools.builtin': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
-  s.source.workspace!.authored = { agent: { tools: { builtin: ['bash'] } } };
+  s.source.workspace!.authored = { agent: { tools: { builtin: { bash: 'direct' } } } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
@@ -172,7 +172,7 @@ it('S1-04 Follow global settings removes a real Workspace override through exact
 });
 
 it.each([
-  ['an explicit empty list', { agent: { tools: { builtin: [] } } }, ['Tools & Permissions'], 'Built-in tools'],
+  ['an explicit empty map', { agent: { tools: { builtin: {} } } }, ['Tools & Permissions'], 'Built-in tools'],
   ['an explicit false', { agent: { plugins: { todo: { enabled: false } } } }, ['Extensions', 'Built-in'], 'Todo extension'],
   ['an explicit empty object', { agent: { plugins: { todo: {} } } }, ['Extensions', 'Built-in'], 'Todo extension'],
 ] as const)('S1-04 %s is an authored Workspace override, never an absent one', async (_label, authored, section, unit) => {
@@ -218,9 +218,9 @@ it('S1-04 an invalid Workspace document offers no unit editor and no removal, be
 
 it('S1-04 an authored Workspace override is displayed and reported as an override, not as inheritance', async () => {
   const s = cfg3Client();
-  s.source.resolved = { agent: { tools: { builtin: ['bash'] } } } as never;
+  s.source.resolved = { agent: { tools: { builtin: { bash: 'direct' } } } } as never;
   s.source.provenance = { 'agent.tools.builtin': { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' } };
-  s.source.workspace!.authored = { agent: { tools: { builtin: ['bash'] } } };
+  s.source.workspace!.authored = { agent: { tools: { builtin: { bash: 'direct' } } } };
   render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(s)} />);
   await waitForSettingsRevision('workspace-1');
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
@@ -252,7 +252,7 @@ it('S1-13 an unresolvable configuration never presents the effective value as Un
   // The valid Workspace source remains authorable through exact CAS.
   fireEvent.click(form.getByLabelText('read'));
   // Scalar settings auto-save on edit; no footer Save exists.
-  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } } } }));
+  await waitFor(() => expect(writes(s)[0][0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } } }));
 });
 
 it('S1-06 a successful read clears only the relevant read error, never a distinct write failure', async () => {
@@ -710,7 +710,7 @@ it('S1-35 while the page save holds the target mutation barrier every other unit
   const source = cfg3Source();
   const { writes: submitted } = await renderEditor(<>
     <UnitForm title="Tools" blank="" revision="user-1"
-      mutation={value => ({ kind: 'config', mutation: { unit: 'native_tools', authored: value === null ? null : [value] } })}>
+      mutation={value => ({ kind: 'config', mutation: { unit: 'native_tools', authored: value === null ? null : { [value]: 'direct' } } })}>
       {(value, change) => <label>Tool<input value={value} onChange={event => change(event.target.value)} /></label>}
     </UnitForm>
     <UnitForm title="Status" blank="" authored="off" revision="user-1"

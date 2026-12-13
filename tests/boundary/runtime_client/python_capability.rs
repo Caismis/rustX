@@ -17,11 +17,8 @@
 use super::super::support;
 use super::super::support::runtime_client_conformance as conformance;
 
-use std::sync::Arc;
-
-use rustx::runtime::identity::ToolId;
 use rustx::runtime_client::RuntimeClientRequest;
-use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+use rustx::tools::types::ToolOrigin;
 
 /// A capability view covering native + Managed Python + Skill origins: the revision, deterministic ordering, origin
 /// metadata, and Skill identity/version/name/description/exact virtual
@@ -38,32 +35,22 @@ async fn capability_projection_covers_native_python_and_skills() {
     let fixture = support::runtime_client_fixture::RuntimeClientFixture::builder(
         "conv_47c7c667-7657-7a48-aa3b-c9f889124fae",
     )
-    .tools({
-        let mut base = rustx::tools::executor::ToolRegistry::new();
-        let definition = ToolDefinition {
-            id: ToolId::new("tool-ls"),
-            name: "ls".to_owned(),
-            description: "list files".to_owned(),
-            input_schema: serde_json::json!({"type": "object"}).into(),
-            execution_policy: ToolExecutionPolicy::ForegroundOnly,
-            replay_policy: ToolReplayPolicy::Never,
-            origin: ToolOrigin::Builtin,
-        };
-        base.register(
-            definition.clone(),
-            Arc::new(support::fake::FakeTool::new(
-                definition,
-                support::fake::success_result("listed"),
-            )),
-        )
-        .expect("register base tool");
-        base
-    })
     .native_tools()
     .agent_activation(rustx::capabilities::AgentActivation {
         profile: {
             let mut profile = rustx::capabilities::AgentActivation::default().profile;
-            profile.tools.builtin = vec!["ls".to_owned(), "read".to_owned()];
+            profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
+            profile.tools.builtin = [
+                (
+                    "read".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                ),
+                (
+                    "ls".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                ),
+            ]
+            .into();
             profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::Exact(
                 vec!["skill-readme".into()],
             ));
@@ -112,8 +99,8 @@ async fn capability_projection_covers_native_python_and_skills() {
     assert_eq!(
         names,
         vec![
-            "ls",
             "read",
+            "ls",
             "py_echo",
             "list_mcp_resources",
             "list_mcp_resource_templates",

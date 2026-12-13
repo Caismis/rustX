@@ -15,7 +15,7 @@ import { prependTrace, beginTraceDetail, completeTraceDetail, fillTraceGap, refr
 import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, compactionOwnership, compactionModeLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
 import { searchItems } from '../src/app/trajectory/search';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, structuralSearchRecords, requestDetail, toolDetail, traceRecord, traceTool } from './trace-fixture';
-import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v90';
+import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v91';
 
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);
@@ -56,7 +56,7 @@ it('only the request using a configuration change introduces a System cell', () 
 
 it('background launch Trace output describes acceptance without claiming the command finished', () => {
   const record = traceTool(1), detail = toolDetail(1);
-  detail.tool!.result!.blocks = [{ type: 'json', value: { value: { job_id: 'job-background', state: 'starting', tool: 'bash', output_path: '/workspace/background.txt', note: 'Raw continuation guidance' }, truncated: false } }];
+  detail.tool!.result!.blocks = [{ type: 'json', value: { value: { job_id: 'job-background', status: 'starting', background_reason: 'requested', full_output_path: '/workspace/background.txt', note: 'Raw continuation guidance' }, truncated: false } }];
   show(completeTraceDetail(cacheOf([record]), record.id, 1, detail));
   fireEvent.click(row('RecordRow', record.id));
   fireEvent.click(screen.getByRole('tab', { name: 'Result' }));
@@ -67,8 +67,8 @@ it('background launch Trace output describes acceptance without claiming the com
 it('renders a promoted background launch from bounded Trace JSON', () => {
   const record = traceTool(1), detail = toolDetail(1);
   const receipt = parseJson(`{
-    "job_id": "job-background", "state": "starting", "tool": "bash", "output_path": "/workspace/background.txt",
-    "promoted_after_seconds": 120.0, "output_so_far": "partial output", "output_so_far_truncated": false
+    "job_id": "job-background", "status": "running", "background_reason": "foreground_timeout", "full_output_path": "/workspace/background.txt",
+    "output": "partial output", "truncated": false
   }`);
   detail.tool!.result!.blocks = [{ type: 'json', value: { value: receipt, truncated: true } }];
   show(completeTraceDetail(cacheOf([record]), record.id, 1, detail));
@@ -1316,7 +1316,7 @@ it('421: fold retains System, first main semantic content and actionable compact
 
 it('421: Tool input and result render bounded summary facts without detail reads', () => {
   const tool = traceTool(1, { preview: { text: 'bounded result', truncated: true } });
-  tool.tool!.arguments = { text: '{"arguments":{"command":"bounded input', truncated: true };
+  tool.tool!.arguments = { text: '{"command":"bounded input', truncated: true };
   const load = vi.fn(); show(cacheOf([tool]), load);
   expect(row('RecordRow', tool.id).textContent).toContain('bounded input');
   expect(row('RecordRow', tool.id).textContent).toContain('→bounded result');
@@ -1756,7 +1756,7 @@ it('tool result attachments remain available in summary and result without an ex
 
 it('summarizes a successful image read by attachment count and retains its arguments', () => {
   const record = traceTool(1, { preview: { text: 'Read static PNG image', truncated: false }, attachments: [{ artifact_id: 'shot', image: true }] });
-  Object.assign(record.tool!, { name: 'read_image', tool_id: 'tool-read-image', outcome: 'success', arguments: { text: '{"arguments":{"path":"sample.png"}}', truncated: false } });
+  Object.assign(record.tool!, { name: 'read', tool_id: 'tool-read', outcome: 'success', arguments: { text: '{"path":"sample.png"}', truncated: false } });
   show(cacheOf([record]));
   const imageRow = row('RecordRow', record.id);
   expect(imageRow.textContent).toContain('Images ×1');
@@ -1773,7 +1773,7 @@ it('Request markers retain canonical native state independently of error decorat
 
 it('keeps question Tool records but excludes interaction audits from every trajectory surface', () => {
   const tx = translator('en');
-  const question = traceTool(1, { tool: { ...traceTool(1).tool!, tool_id: 'tool-ask-user', name: 'ask_user', arguments: { text: '{"arguments":{"questions":[{"question":"What should I do?"}]}}', truncated: false } } });
+  const question = traceTool(1, { tool: { ...traceTool(1).tool!, tool_id: 'tool-ask-user', name: 'ask_user_question', arguments: { text: '{"questions":[{"id":"next","question":"What should I do?"}]}', truncated: false } } });
   const audits = ['running', 'completed', 'cancelled'].map((state, n) => traceRecord(n + 2, {
     kind: 'interaction', request: null, state: state as TraceRecord['state'],
     preview: { text: 'internal-question-audit', truncated: false },
@@ -1785,7 +1785,7 @@ it('keeps question Tool records but excludes interaction audits from every traje
   const items = flattenTrajectory(tx, projection).filter(isInspectable);
   expect(items.map(item => item.record.id)).toEqual([question.id]);
   expect(searchItems(projection, 'internal-question-audit')?.size).toBe(0);
-  expect(searchItems(projection, 'ask_user')?.size).toBe(1);
+  expect(searchItems(projection, 'ask_user_question')?.size).toBe(1);
   for (const mode of ['sequence', 'duration'] as const) {
     const timeline = trajectoryTimeline(tx, projection, mode);
     expect(timeline?.spans.some(span => audits.some(audit => audit.id === span.id || audit.id === span.ownerId))).toBe(false);
@@ -1795,7 +1795,7 @@ it('keeps question Tool records but excludes interaction audits from every traje
   expect(cache.page.records).toEqual(records);
   show(cache);
   expect(screen.queryByText('INTERACT')).toBeNull();
-  expect(screen.getByText('ask_user')).toBeTruthy();
+  expect(screen.getByText('ask_user_question')).toBeTruthy();
 });
 
 it('child returns and runtime notices retain their position after the delegating Step', () => {

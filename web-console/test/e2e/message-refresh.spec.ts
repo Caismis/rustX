@@ -22,7 +22,8 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
     await expect(goal).toContainText('Complete Goal objective');
     await expect(workflow.locator('[data-workflow-node]')).toHaveCount(4);
     await expect(job).toContainText('Original job output');
-    await expect(approval.locator('pre')).toHaveText('printf rustX');
+    const review = ['printf rustX', JSON.stringify({ command: 'printf rustX' }, null, 2)];
+    await expect(approval.locator('pre')).toHaveText(review);
     await expect(page.getByRole('button', { name: 'Cancel interaction', exact: true })).toHaveCount(0);
     await page.locator('[data-compaction-checkpoint] button').click();
     await expect(root).toContainText('Visible summary preview');
@@ -41,10 +42,10 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
     });
     await page.evaluate(() => window.refreshAudit.refresh());
     await expect.poll(() => page.evaluate(() => window.refreshAudit.pending())).toBe(4);
-    await expect(root.locator('[data-retained-reading]')).toHaveCount(6);
+    await expect(root.locator('[data-retained-reading]')).toHaveCount(7);
     await expect(goal).toContainText('Complete Goal objective');
     await expect(job).toContainText('Original job output');
-    await expect(approval.locator('pre')).toHaveText('printf rustX');
+    await expect(approval.locator('pre')).toHaveText(review);
     await expect(header).toBeFocused();
     expect(await root.evaluate(element => ({ height: element.getBoundingClientRect().height, tops: [...element.children].map(child => child.getBoundingClientRect().top) }))).toEqual(geometry);
     await page.screenshot({ path: `/tmp/rustx-message-refresh-pending-${theme}-${width}.png`, fullPage: true });
@@ -53,7 +54,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
     await expect(workflow.locator('[data-workflow-node]')).toHaveCount(5);
     await expect(job).toContainText('Updated job output');
     await expect(root).toContainText('Visible summary preview');
-    await expect(root.locator('[data-retained-reading]')).toHaveCount(6);
+    await expect(root.locator('[data-retained-reading]')).toHaveCount(7);
     await expect(header).toBeFocused();
     await expect(root).toHaveAttribute('data-loading-flash', 'false');
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);

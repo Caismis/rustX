@@ -17,6 +17,7 @@ import { useTranslation } from '../../../../../locale/react';
 import { encodeField, fieldValue, fieldText, within, type ArrayEdit, type FieldAddress } from '../../../document/fields';
 import { ModelSelection } from '../forms/ModelSelection';
 import { ConflictActions, DraftTextField, JsonField, useFieldError } from '../forms/fields';
+import { AgentSettings } from './AgentSettings';
 import { useNode, type PanelProps } from './shared';
 import { useFieldDraft } from '../forms/drafts';
 import { editorCss } from '../editorCss';
@@ -219,6 +220,7 @@ export function AgentPanel(props: PanelProps) {
       </h3>
       <ProfileSelection {...props} />
     </section>
+    <AgentSettings {...props} />
     <section className={editorCss.group}><AgentTask {...props} /></section>
     <AgentOutputs {...props} />
     <AgentRoutes {...props} />

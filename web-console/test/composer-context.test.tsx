@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v90';
+import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v91';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -16,13 +16,15 @@ import { ArtifactContext } from '../src/app/components/Artifact';
 import { ArtifactResources } from '../src/client/artifacts';
 import { Server, snapshot } from './fixture';
 
-const task = (id: string, status: TodoTask['status'], extra: Partial<TodoTask> = {}): TodoTask => ({ id, subject: `Task ${id}`, status, ...extra });
+const task = (id: string, status: TodoTask['status'], extra: Partial<TodoTask> = {}): TodoTask => ({ content: `Task ${id}`, status, ...extra });
 const goal = (extra: Partial<RuntimeClientGoalSnapshot> = {}): RuntimeClientGoalSnapshot => ({
   objective_deferred: false, blocked_reason_deferred: false, last_round_message_id_deferred: false, fields: [],
-  reference: { id: 'goal-1', revision: '3' }, objective: 'Ship the docks', phase: 'active',
+  reference: { id: 'goal-1', revision: '3' }, objective: 'Ship the docks', phase: 'active', activation: 'armed',
   autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, ...extra,
 });
-const withTodos = (tasks: TodoTask[] | undefined, base = snapshot()): RuntimeClientSnapshot => ({ ...base, todos: tasks && { tasks, next_id: String(tasks.length + 1) } });
+const withTodos = (tasks: TodoTask[] | undefined, base = snapshot()): RuntimeClientSnapshot => ({ ...base, todos: tasks && { todos: tasks, counts: {
+  pending: tasks.filter(task => task.status === 'pending').length, inProgress: tasks.filter(task => task.status === 'in_progress').length, completed: tasks.filter(task => task.status === 'completed').length,
+} } });
 const withGoal = (current: RuntimeClientGoalSnapshot | null, base = snapshot()): RuntimeClientSnapshot => ({ ...base, goal: { current } });
 const running = (base = snapshot()): RuntimeClientSnapshot => ({ ...base, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 } });
 const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: { goal_continuation: { id: string; revision: string } } } = {}) =>
@@ -41,15 +43,15 @@ const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   return { ...history, transcript: { entries }, statuses: [{
     attempt_id: 'attempt-A', turn: 1, status_message_id: 'status-1', rendered: 'historical rendered prose',
     opportunities: { fresh_inbound: { target_message_id: 'u1' } },
-    sections: [{ type: 'todo', current: { id: '1', subject: 'Todo A', status: 'in_progress', blocked: false, active_form: 'Doing Todo A' }, tasks: [], active_count: 1, blocked_count: 0, completed_count: 0, deleted_count: 0, omitted_count: 0 }],
+    sections: [{ type: 'todo', current: { content: 'Doing Todo A', status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 }],
   }] };
 };
 
 /** Historical execution facts only: a `todo` call and its committed result. */
 const withTodoHistory = (base = snapshot()): RuntimeClientSnapshot => {
-  const call = { role: 'assistant' as const, id: 'history-call', content: [{ type: 'tool_call' as const, id: 'call-todo', tool_id: 'tool-todo', name: 'todo', arguments: { arguments: { action: 'create', subject: 'Historical task' } } }] };
-  const result = { role: 'tool' as const, occurrence: { assistant_message_id: 'history-call', block_index: 0 }, id: 'history-result', tool_call_id: 'call-todo', tool_id: 'tool-todo', result: { status: { type: 'success' as const }, duration_ms: '1' } };
-  return { ...base, transcript: { entries: [call, result].map((message, index) => ({ cursor: String(index + 1), item: { type: 'message' as const, message }, tool_calls: message.role === 'assistant' ? [{ message_id: call.id, occurrence: { locator: { type: 'by_message_id' as const, message_id: call.id }, block_index: 0 }, block_index: 0, call_id: 'call-todo', tool_id: 'tool-todo', name: 'todo', assembly_complete: true, committed_result_deferred: false, committed_result: result.result, state: { type: 'assembled' as const, arguments: JSON.stringify(call.content[0].arguments) } }] : [] })) } };
+  const call = { role: 'assistant' as const, id: 'history-call', content: [{ type: 'tool_call' as const, id: 'call-todo', tool_id: 'tool-todo-write', name: 'todo_write', arguments: { todos: [{ content: 'Historical task', status: 'pending' }] } }] };
+  const result = { role: 'tool' as const, occurrence: { assistant_message_id: 'history-call', block_index: 0 }, id: 'history-result', tool_call_id: 'call-todo', tool_id: 'tool-todo-write', result: { status: { type: 'success' as const }, duration_ms: '1' } };
+  return { ...base, transcript: { entries: [call, result].map((message, index) => ({ cursor: String(index + 1), item: { type: 'message' as const, message }, tool_calls: message.role === 'assistant' ? [{ message_id: call.id, occurrence: { locator: { type: 'by_message_id' as const, message_id: call.id }, block_index: 0 }, block_index: 0, call_id: 'call-todo', tool_id: 'tool-todo-write', name: 'todo_write', assembly_complete: true, committed_result_deferred: false, committed_result: result.result, state: { type: 'assembled' as const, arguments: JSON.stringify(call.content[0].arguments) } }] : [] })) } };
 };
 
 let server: Server;
@@ -82,20 +84,19 @@ const sendQueued = async (text: string) => {
 
 describe('Todo dock binds only the composed native Todo projection', () => {
   it('T15: an unloaded native task head stays visible and distinct from an empty list', () => {
-    const state = todoDock(withTodos([]), { domain: 'todos.tasks', revision: '7', total: '1000', loaded: '0', next_offset: '0' });
+    const state = todoDock(withTodos([]), { domain: 'todos.todos', revision: '7', total: '1000', loaded: '0', next_offset: '0' });
     expect(state).toEqual({ kind: 'current', tasks: [], deferred: true });
     render(<TodoDock state={state}/>);
     expect(dock('To-dos').textContent).toContain('Loading…');
     fireEvent.click(within(dock('To-dos')).getByRole('button'));
     expect(within(dock('To-dos')).getByRole('status').textContent).toBe('Loading…');
     expect(within(dock('To-dos')).queryAllByRole('listitem')).toHaveLength(0);
-    expect(todoDock(snapshot(), { domain: 'todos.tasks', revision: '7', total: '1000', loaded: '0', next_offset: '0' })).toEqual({ kind: 'absent' });
+    expect(todoDock(snapshot(), { domain: 'todos.todos', revision: '7', total: '1000', loaded: '0', next_offset: '0' })).toEqual({ kind: 'absent' });
   });
-  it('R08/R09: absent, composed-empty and deleted-only render no dock; a mixed list is collapsed with non-zero counts', async () => {
+  it('R08/R09: absent and composed-empty render no dock; a mixed list is collapsed with non-zero counts', async () => {
     // The two native facts stay distinct in the binding and share one visual result.
     expect(todoDock(snapshot())).toEqual({ kind: 'absent' });
     expect(todoDock(withTodos([]))).toEqual({ kind: 'current', tasks: [] });
-    expect(todoDock(withTodos([task('1', 'deleted')]))).toEqual({ kind: 'current', tasks: [] });
     await mount(snapshot());
     expect(region('To-dos')).toBeNull();
     await update(withTodos([]));
@@ -103,10 +104,7 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     // The obsolete empty strip is gone: no placeholder, no Todo-specific chrome.
     expect(screen.queryByText('No current tasks')).toBeNull();
     expect(document.querySelector('[data-todo-state]')).toBeNull();
-    await update(withTodos([task('1', 'deleted'), task('2', 'deleted')]));
-    expect(region('To-dos')).toBeNull();
-    expect(document.querySelector('[data-todo-state]')).toBeNull();
-    await update(withTodos([task('1', 'completed'), task('2', 'in_progress', { active_form: 'Writing two' }), task('3', 'deleted'), task('4', 'pending', { blocked_by: ['2'] })]));
+    await update(withTodos([task('1', 'completed'), task('2', 'in_progress', { content: 'Writing two' }), task('4', 'pending')]));
     const header = within(dock('To-dos')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain(`1 completed · 1 in progress · 1 pending`);
     // The collapsed header is a stable count summary, never an activity ticker.
@@ -116,26 +114,21 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     const list = within(dock('To-dos')).getByRole('list');
     expect(header.getAttribute('aria-controls')).toBe(list.id);
     const rows = within(dock('To-dos')).getAllByRole('listitem');
-    // Native order and statuses; the tombstone is not current work.
-    expect(rows.map(row => [row.getAttribute('data-task-id'), row.getAttribute('data-status')])).toEqual([['1', 'completed'], ['2', 'in_progress'], ['4', 'pending']]);
+    expect(rows.map(row => row.getAttribute('data-status'))).toEqual(['completed', 'in_progress', 'pending']);
     expect(rows[1].textContent).toContain('Writing two');
     for (const [index, label, dot] of [[0, 'Completed', 'done'], [1, 'In progress', 'ongoing'], [2, 'Pending', 'idle']] as const) {
       expect(within(rows[index]).getByRole('img', { name: label }).firstElementChild?.getAttribute('data-state')).toBe(dot);
     }
-    // A dependency is secondary relation text, not a fourth status.
-    expect(rows[2].textContent).toContain('after #2');
     expect(rows[2].getAttribute('data-status')).toBe('pending');
     expect(dock('To-dos').textContent).not.toContain('Task 3');
   });
-  it('R09: every parallel in-progress task is counted and rendered, with active_form only where the runtime published one', async () => {
-    await mount(withTodos([task('1', 'completed'), task('2', 'in_progress', { active_form: 'Writing two' }), task('3', 'in_progress'), task('4', 'in_progress', { active_form: 'Reading four' }), task('5', 'pending')]));
+  it('R09: every parallel in-progress task is counted and rendered in native order', async () => {
+    await mount(withTodos([task('1', 'completed'), task('2', 'in_progress', { content: 'Writing two' }), task('3', 'in_progress'), task('4', 'in_progress', { content: 'Reading four' }), task('5', 'pending')]));
     const header = within(dock('To-dos')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain(`1 completed · 3 in progress · 1 pending`);
     fireEvent.click(header);
     const rows = within(dock('To-dos')).getAllByRole('listitem');
     expect(rows.filter(row => row.getAttribute('data-status') === 'in_progress')).toHaveLength(3);
-    // An in-progress task without active_form keeps its subject; counts and rows
-    // describe exactly the same filtered current list.
     expect(rows.map(row => row.querySelector('[title]')?.getAttribute('title'))).toEqual(['Task 1', 'Writing two', 'Task 3', 'Reading four', 'Task 5']);
   });
   it('R09: the disclosure is keyboard operable and keeps accurate accessible relationships', async () => {
@@ -200,7 +193,7 @@ describe('Todo dock binds only the composed native Todo projection', () => {
   });
   it('R07: clearing current Todo retires the dock while the historical Agent Status annotation stays at its anchor', async () => {
     // Todo A is actionable and one composed Agent Status recorded it at its turn.
-    const actionable = [task('1', 'in_progress', { subject: 'Todo A', active_form: 'Doing Todo A' })];
+    const actionable = [task('1', 'in_progress', { content: 'Doing Todo A' })];
     await mount(withStatusHistory(withTodos(actionable)));
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     expect(dock('To-dos').textContent).toContain('Doing Todo A');
@@ -227,7 +220,7 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     expect(region('To-dos')).toBeNull();
   });
   it('owns no mutation and never writes current tasks into configuration or browser recovery storage', async () => {
-    await mount(withTodos([task('1', 'pending', { subject: 'Current secret plan' })]));
+    await mount(withTodos([task('1', 'pending', { content: 'Current secret plan' })]));
     const before = methods().length;
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     expect(within(dock('To-dos')).getAllByRole('button')).toHaveLength(1);
@@ -248,8 +241,7 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     expect(dock('Goal').textContent).toContain('1/4 rounds');
     expect(goalButton('Pause goal')).toBeTruthy();
     expect(within(dock('Goal')).queryByRole('button', { name: 'Resume goal' })).toBeNull();
-    // Only controls GoalDomain assigns to users: no create, clear, complete or block.
-    expect(within(dock('Goal')).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Pause goal', 'Edit goal objective', 'Edit round budget']);
+    expect(goalButton('More goal actions')).toBeTruthy();
     await update(withGoal(goal({ phase: 'paused', reference: { id: 'goal-1', revision: '4' } })));
     expect(dock('Goal').textContent).toContain('Paused Goal');
     expect(goalButton('Resume goal')).toBeTruthy();
@@ -426,11 +418,57 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
       cleanup();
     }
   });
-  // Issue #351: the status and the one lifecycle control both derive from the
-  // durable phase. Active offers Pause and nothing else; Paused and Blocked
-  // offer Resume. "Inactive Goal" no longer exists, and no snapshot can spell
-  // an Active Goal that is not actually running.
-  it('status and the single lifecycle control derive from durable phase alone', () => {
+  it('offers authorized resume for an active but disarmed Goal', async () => {
+    await mount(withGoal(goal({ activation: 'disarmed' })));
+    expect(dock('Goal').textContent).toContain('Disarmed Goal');
+    fireEvent.click(goalButton('Resume goal'));
+    await waitFor(() => expect(dock('Goal').textContent).toContain('Active Goal'));
+    expect(goalControls()).toEqual([{ action: 'mutate', expected: goal().reference, mutation: { action: 'resume' } }]);
+  });
+  it('requires a blocker, completes the exact blocked Goal and hides the terminal dock', async () => {
+    await mount(withGoal(goal()));
+    fireEvent.click(goalButton('More goal actions'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark goal blocked' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Mark goal blocked' });
+    const block = within(dialog).getByRole('button', { name: 'Mark goal blocked' });
+    expect(block).toHaveProperty('disabled', true);
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Missing credentials' } });
+    fireEvent.click(block);
+    await waitFor(() => expect(dock('Goal').textContent).toContain('Missing credentials'));
+    await waitFor(() => expect(goalButton('More goal actions')).toHaveProperty('disabled', false));
+    fireEvent.click(goalButton('More goal actions'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Complete goal' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Complete goal' })).getByRole('button', { name: 'Complete goal' }));
+    await waitFor(() => expect(region('Goal')).toBeNull());
+    expect(goalControls()).toEqual([
+      { action: 'mutate', expected: goal().reference, mutation: { action: 'block', reason: 'Missing credentials' } },
+      { action: 'mutate', expected: { id: 'goal-1', revision: '4' }, mutation: { action: 'complete' } },
+    ]);
+  });
+  it('does not substitute a newer reference while completion is open', async () => {
+    await mount(withGoal(goal()));
+    fireEvent.click(goalButton('More goal actions'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Complete goal' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Complete goal' });
+    await update(withGoal(goal({ reference: { id: 'goal-1', revision: '4' } })));
+    expect(within(dialog).getByRole('button', { name: 'Complete goal' })).toHaveProperty('disabled', true);
+    expect(goalControls()).toEqual([]);
+  });
+  it('creates through /goal after completion without sending a chat message', async () => {
+    await mount(withGoal(goal({ phase: 'complete', activation: 'disarmed' })));
+    const input = screen.getByLabelText('Message'); input.focus();
+    fireEvent.change(input, { target: { value: '/goal' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const dialog = await screen.findByRole('dialog', { name: 'Create goal' });
+    const create = within(dialog).getByRole('button', { name: 'Create goal' });
+    await waitFor(() => expect(within(dialog).getByRole('textbox')).toHaveProperty('disabled', false));
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Write a release plan' } });
+    fireEvent.click(create);
+    await waitFor(() => expect(dock('Goal').textContent).toContain('Write a release plan'));
+    expect(goalControls()).toEqual([{ action: 'create', objective: 'Write a release plan' }]);
+    expect(methods()).not.toContain('turn/start');
+  });
+  it('selects the lifecycle control for armed, paused and blocked Goals', () => {
     const mutate = vi.fn(async (): Promise<GoalControlOutcome> => ({ status: 'applied', observed: true}));
     for (const [phase, status, control, other] of [
       ['active', 'Active Goal', 'Pause goal', 'Resume goal'],
@@ -721,7 +759,7 @@ describe('Composer context stack lifecycle', () => {
     expect(seats(stack({ kind: 'current', tasks: [task('1', 'pending')] }))).toEqual(['To-dos', 'Queue', 'Composer']);
     // Composed-empty, deleted-only and absent all leave the composed layout with no
     // Todo seat at all: no wrapper, separator or reserved stack height to lay out.
-    for (const state of [todoDock(withTodos([])), todoDock(withTodos([task('1', 'deleted')])), todoDock(snapshot())]) {
+    for (const state of [todoDock(withTodos([])), todoDock(snapshot())]) {
       cleanup();
       const empty = stack(state);
       expect(seats(empty)).toEqual(['Queue', 'Composer']);

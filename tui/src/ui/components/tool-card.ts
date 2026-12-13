@@ -1,4 +1,3 @@
-import { modelToolCall } from '../../../../protocol/app-server/model-tool-call.ts';
 import { unsignedQuantity } from '../../protocol/quantities.ts';
 /**
  * The one visual entity of one logical tool call.
@@ -128,7 +127,7 @@ export function renderToolCard(
   const tool = drawableTool(published);
   const goal = goalActivity(tool, context, part);
   if (goal !== undefined) return goal;
-  const args = sanitizeData(modelToolCall(parseArguments(tool.argumentsText))?.arguments);
+  const args = sanitizeData(parseArguments(tool.argumentsText));
   const renderer = rendererFor(tool.toolId);
   if (tool.toolId === CODE_MODE_TOOL_ID && part !== "continuation") {
     const code = codeModeSource(tool.argumentsText);
@@ -194,12 +193,16 @@ function goalActivity(tool: CorrelatedTool, context: ToolRenderContext, part: To
   const operation = tool.toolId === "native.create_goal" ? "start" : tool.toolId === "native.update_goal" ? "update" : tool.toolId === "native.get_goal" ? "check" : undefined;
   if (!operation) return undefined;
   const success = part !== "call" && tool.lifecycle.type === "settled" && tool.lifecycle.result.status.type === "success";
-  const args = modelToolCall(parseArguments(tool.argumentsText))?.arguments;
+  const args = parseArguments(tool.argumentsText);
   const action = args && typeof args === "object" && "action" in args ? args.action : undefined;
   const label = operation === "start" ? success ? "Goal started" : "Starting Goal"
     : operation === "check" ? success ? "Goal checked" : "Checking Goal"
-    : success && action === "complete" ? "Goal completed" : success && action === "blocked" ? "Goal blocked" : "Updating Goal";
+    : !success ? "Updating Goal" : action === "complete" ? "Goal completed" : action === "blocked" ? "Goal blocked"
+    : action === "edit" ? "Goal edited" : action === "pause" ? "Goal paused" : action === "resume" ? "Goal resumed" : "Goal updated";
   const lines = [`${part === "call" ? role.meta("◇") : statusGlyph(tool.lifecycle)} ${label}${part === "call" ? " · result below" : statusSuffix(tool.lifecycle)}`];
+  if (part !== "call" && tool.lifecycle.type === "settled" && !success) {
+    pushResult(lines, genericRenderer, tool, args, context);
+  }
   if (context.expanded) {
     lines.push("  Execution details", `  Tool: ${tool.toolId}`, `  Name: ${tool.name}`, `  ToolCall: ${tool.callId}`);
     lines.push(...toLines(tool.argumentsText).map(line => `  ${line}`));
@@ -446,15 +449,17 @@ function resultBody(
  * collapse, which is undone by expanding the card while this is not.
  */
 function terminalDetail(result: ToolExecutionResult): string[] {
-  if (result.truncation?.truncated !== true) {
-    return [];
+  const lines: string[] = [];
+  if (result.truncation?.truncated) {
+    const original = result.truncation.original_bytes;
+    lines.push(role.meta(`⚠ runtime-truncated result${original === undefined ? "" : ` (from ${original} bytes)`}`));
   }
-  const original = result.truncation.original_bytes;
-  return [
-    role.meta(
-      `⚠ runtime-truncated result${original === undefined ? "" : ` (from ${original} bytes)`}`,
-    ),
-  ];
+  const output = result.managed_output;
+  if (output && output.type !== 'unavailable') {
+    lines.push(role.meta(`${output.type === 'partial' ? 'Saved prefix only' : 'Saved output'} · ${sanitizeLine(output.locator)}`));
+  }
+  if (output && output.type !== 'complete') lines.push(role.warning(sanitizeLine(output.diagnostic)));
+  return lines;
 }
 
 // ---------------------------------------------------------------------------
@@ -535,10 +540,13 @@ function settledParts(result: ToolExecutionResult): string[] {
  */
 function codeModeLines(tool: CorrelatedTool, code: string | undefined, context: ToolRenderContext, part: ToolCardPart): string[] {
   const run = tool.codeMode;
-  const status = run?.control_failure ? role.warning("local shutdown unconfirmed") : statusSuffix(tool.lifecycle);
+  const status = statusSuffix(tool.lifecycle) + (run?.control_failure ? role.warning(" · local shutdown unconfirmed") : "");
   const childCount = run == null ? "" : ` · ${run.total} child ${run.total === 1 ? "call" : "calls"}`;
-  const lines = [`${statusGlyph(tool.lifecycle)} Code Mode${childCount}${run?.control_failure ? ` · ${status}` : status}`];
-  if (!context.expanded) return lines;
+  const lines = [`${statusGlyph(tool.lifecycle)} Code Mode${childCount}${status}`];
+  if (!context.expanded) {
+    if (code) lines.push(...preview(toLines(code), context, "code line").map(line => `  ${line}`));
+    return lines;
+  }
   if (code !== undefined) lines.push(...toLines(code).map(line => `  ${line}`));
   else lines.push("  Original source is unavailable.");
   if (run?.control_failure) lines.push(`  ${run.control_failure}`);
@@ -549,6 +557,20 @@ function codeModeLines(tool: CorrelatedTool, code: string | undefined, context: 
     const name = child.display?.source ? `${child.display.source} / ${child.name}` : child.name;
     const timing = child.duration_ms == null ? "" : ` · ${formatDuration(child.duration_ms)}`;
     lines.push(`  ${child.sequence}. ${sanitizeLine(name)} · ${label}${timing}`);
+    if (child.arguments == null && !child.result) {
+      if (state.type === 'control_failed') lines.push(...toLines(state.reason).map(line => `    ${line}`));
+      continue;
+    }
+    const renderer = rendererFor(child.tool_id);
+    const args = child.arguments == null ? undefined : sanitizeData(parseArguments(child.arguments));
+    const call = renderer.renderCall(args) ?? genericRenderer.renderCall(args);
+    if (call?.subject) lines.push(...toLines(call.subject).map(line => `    ${line}`));
+    for (const line of call?.detail ?? toLines(child.arguments ?? "")) lines.push(`    ${line}`);
+    if (child.result) {
+      for (const line of resultBody(renderer, child.result, tool.resultCommitted && !tool.committedResultDeferred, args, context)) lines.push(`    ${line}`);
+      for (const line of terminalDetail(child.result)) lines.push(`    ${line}`);
+      continue;
+    }
     const terminal = state.type === "settled" ? state.status : undefined;
     const reason = state.type === "control_failed" ? state.reason
       : terminal?.type === "failed" ? terminal.error

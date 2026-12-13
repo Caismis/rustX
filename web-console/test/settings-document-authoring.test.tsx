@@ -2,7 +2,7 @@ import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v90';
+import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v91';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -90,7 +90,7 @@ it.each(['user', 'workspace'] as const)('DA-02 a malformed %s rustx.toml exposes
   fireEvent.click(tools.getByRole('switch', { name: 'read' }));
   // Scalar units commit themselves after a short debounce.
   await waitFor(() => expect(writes(s)).toHaveLength(2));
-  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } } });
+  expect(writes(s)[1].params).toMatchObject({ expected_revision: 'saved-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } } });
   expect(sourcesReads(s).length).toBeGreaterThanOrEqual(2);
 });
 

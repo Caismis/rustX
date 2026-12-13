@@ -138,19 +138,26 @@ for (const entry of ['delivery', 'workspace']) test(`real ${entry} STL validates
     const original = records.find(record => record.method === 'preview-open')!.result.value;
     writeFileSync(join(native.workspaceA, 'cube.stl'), scaledStl(readFileSync(join(native.workspaceA, 'cube.stl')), 2));
     close.release();
-    await expect.poll(() => records.find(record => record.method === 'preview-close' && record.request.identity === original.identity)?.result.ok).toBe(false);
-    const rejected = records.find(record => record.method === 'preview-close' && record.request.identity === original.identity)!.result;
-    if (entry === 'delivery') expect(rejected.nativeError.data.reason).toBe('replaced'); else expect(rejected.kind).toBe('source_changed');
-    await expect.poll(() => page.evaluate(() => (window as any).sourceContextRetirement[0]?.lost)).toBe(true);
+    const dimensions = entry === 'delivery' ? '1 × 1 × 1' : '2 × 2 × 2';
+    const closed = () => records.find(record => record.method === 'preview-close' && record.request.identity === original.identity)?.result;
+    if (entry === 'delivery') {
+      await expect.poll(() => closed()?.ok).toBe(true);
+      await expect(page.locator('[data-geometry-format]:visible')).toContainText(dimensions, { timeout: 20_000 });
+    } else {
+      await expect.poll(closed).toMatchObject({ ok: false, kind: 'source_changed' });
+      await expect.poll(() => page.evaluate(() => (window as any).sourceContextRetirement[0]?.lost)).toBe(true);
+    }
     const view = entry === 'delivery' ? page.getByRole('complementary', { name: 'Previews', exact: true }) : workbench.locator('[data-workbench-file="cube.stl"]');
     // Source-change handling may start a new authorized generation itself.
     // Explicit Refresh remains an independent intent and must also reauthorize.
     const beforeRefresh = records.filter(record => record.method === 'preview-open').length;
     await view.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect.poll(() => records.filter(record => record.method === 'preview-open').length).toBeGreaterThan(beforeRefresh);
-    await expect(page.locator('[data-geometry-format]:visible')).toContainText('2 × 2 × 2', { timeout: 20_000 });
+    await expect(page.locator('[data-geometry-format]:visible')).toContainText(dimensions, { timeout: 20_000 });
     const reopened = records.filter(record => record.method === 'preview-open').at(-1)!.result.value;
-    expect(reopened.identity).not.toBe(original.identity); expect(reopened.version).not.toBe(original.version);
+    expect(reopened.identity).not.toBe(original.identity);
+    if (entry === 'delivery') expect(reopened.version).toBe(original.version);
+    else expect(reopened.version).not.toBe(original.version);
     holdRead = true;
     await view.getByRole('button', { name: 'Refresh', exact: true }).click(); await read.ready; expect(heldReads).toBe(2);
     const canceled = records.filter(record => record.method === 'preview-open').at(-1)!.result.value;
@@ -163,7 +170,7 @@ for (const entry of ['delivery', 'workspace']) test(`real ${entry} STL validates
     await expect(page.locator('[data-geometry-format] canvas')).toHaveCount(0);
     read.release();
     await expect.poll(() => resources(page)).toEqual({ workers: 0, contexts: 0, buffers: 0, textures: 0, urls: 0 });
-    await open(); await expect(page.locator('[data-geometry-format]:visible')).toContainText('2 × 2 × 2', { timeout: 20_000 });
+    await open(); await expect(page.locator('[data-geometry-format]:visible')).toContainText(dimensions, { timeout: 20_000 });
     const fresh = records.filter(record => record.method === 'preview-open').at(-1)!.result.value;
     expect(fresh.identity).not.toBe(canceled.identity); expect(fresh.version).toBe(reopened.version);
     expect(records.find(record => record.method === 'preview-close' && record.request.identity === fresh.identity)?.result.ok).toBe(true);

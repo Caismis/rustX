@@ -173,7 +173,8 @@ for (const mode of ['empty', 'preview', 'named', 'delete', 'other-uncertain', 'b
     await expect(page.getByLabel('Session title')).toHaveText('Session B');
     await expect(page.locator('button[data-session-id="A"]')).not.toContainText('Working…');
     const approval = page.getByRole('region', { name: 'Approval', exact: true });
-    await expect(approval.getByRole('group', { name: 'Approval details', exact: true }).locator('pre')).toHaveText('printf rustX');
+    const details = approval.getByRole('group', { name: 'Approval details', exact: true });
+    await expect(details.locator('pre')).toHaveText(['printf rustX', JSON.stringify({ command: 'printf rustX' }, null, 2)]);
     await expect(approval.getByRole('button', { name: 'Deny', exact: true })).toBeVisible();
     await expect(approval.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible();
     await expect(approval.getByRole('button')).toHaveCount(2);
@@ -507,7 +508,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v90').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v91').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',

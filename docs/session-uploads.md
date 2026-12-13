@@ -136,7 +136,7 @@ another Session's root.
 
 ## Protocol and schema boundaries
 
-App Server v90 is mandatory (`rustx.app-server.v90`). The Session catalog retains
+App Server v91 is mandatory (`rustx.app-server.v91`). The Session catalog retains
 native upload operation correlation and known pre-ready failures alongside each
 allocation, and carries the execution-ownership generation described in
 [the App Server contract](app-server-protocol.md). The catalog and the durable
@@ -212,7 +212,7 @@ introduced. Explicit binary message framing reuses existing supported browser,
 Node and tungstenite stacks. Archive-style native capability admission remains the
 architectural pattern.
 
-Image decoding, `read_image`, provider image counts/token budgets, managed Artifact
+Image decoding, image input through `read`, provider image counts/token budgets, managed Artifact
 reads and Session-file previews keep their independent policies. Uploading an image
 does not invoke image processing or create a provider-native image block.
 

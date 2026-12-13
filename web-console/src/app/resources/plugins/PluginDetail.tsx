@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
-import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v90';
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, ResourcePermissionSet } from '../../../../../protocol/app-server/v91';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -164,8 +164,11 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog }: 
     ? toolCatalog?.source(server.id, owner) : undefined, [toolCatalog, owner, server.id, server.probe_revision]);
   const listing = useCatalogRead(catalog);
   const selection = server.selection?.selection;
-  const knownNames = [...new Set([...tools.map(tool => tool.raw_tool), ...(Array.isArray(selection) ? selection : [])])];
   const policy = entry.authored?.mcp?.[server.raw_server];
+  const knownNames = [...new Set([
+    ...tools.map(tool => tool.raw_tool), ...(Array.isArray(selection) ? selection : []),
+    ...Object.keys(server.selection?.tool_exposure ?? {}), ...Object.keys(policy?.tools ?? {}),
+  ])];
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
     enabled={enabled && !!entry.authored} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;

@@ -46,10 +46,3 @@ export function CheckboxList({ label, values, selected, change }: {
     </div>
   </fieldset>;
 }
-
-/** The native Tool identities a policy may be authored for, and the complete
- * set of built-in Tool identities an Agent may be granted. The five Agent
- * controls are deliberately absent: native composes them as one group from the
- * Agent allowlist, and rejects any individual selection of them. */
-export const policyTools = ['read', 'write', 'edit', 'glob', 'grep', 'bash'] as const;
-export const nativeTools = [...policyTools, 'read_image', 'ask_user', 'job_list', 'job_status', 'job_wait', 'job_cancel'];

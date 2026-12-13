@@ -94,7 +94,7 @@ impl ChildDelivery {
         .unwrap();
         eprintln!("ChildDelivery setup: native Child Store opened");
         std::fs::write(workspace.join("child-report.md"), DELIVERED).unwrap();
-        let file = crate::tools::session_files::declare(
+        let mut file = crate::tools::session_files::declare(
             &workspace,
             store.conversation_id(),
             "child-report.md",
@@ -102,6 +102,12 @@ impl ChildDelivery {
         )
         .unwrap();
         let message = if delivery {
+            super::delivery::seal_delivery_fixture(
+                &mut file,
+                &registry.agent_artifact_root(),
+                "child-present",
+                DELIVERED,
+            );
             commit_delivery(&store, "child-present", file)
         } else {
             MessageId::new("unused-delivery-fixture")
@@ -191,9 +197,7 @@ fn commit_delivery(
         id: ToolCallId::new(id),
         tool_id: ToolId::new("tool-present"),
         name: "present".into(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(
-            serde_json::json!({"files":[{"path":file.path}]}),
-        ),
+        arguments: serde_json::json!({"files":[{"path":file.path}]}),
         arguments_error: None,
     };
     let event = |suffix: &str, event| crate::events::types::RuntimeEventEnvelope {
@@ -229,6 +233,7 @@ fn commit_delivery(
         duration_ms: 0,
         exit_code: None,
         artifacts: vec![],
+        todo_effects: Vec::new(),
         deliveries: vec![file],
         truncation: None,
         workflow: None,
@@ -329,10 +334,8 @@ async fn child_delivery_shared_owner_and_product_host_registration_are_exact() {
         assert_eq!(host.rejected(read).await, unavailable());
         std::fs::remove_file(child.workspace.join("child-report.md")).unwrap();
         assert_eq!(
-            host.rejected(child.host_read()).await,
-            ErrorData::SessionFileRead {
-                reason: SessionFileReadFailure::Missing
-            }
+            delivered_bytes(&host.response(child.host_read()).await),
+            DELIVERED
         );
         assert_eq!(
             child.evidence(),
@@ -507,12 +510,15 @@ async fn child_delivery_mapping_change_and_root_replacement_cannot_retarget_a_re
             delivered_bytes(&host.response(child.host_read()).await),
             DELIVERED
         );
-        // Same path spelling is insufficient: the committed reference owns its inode.
+        // Replacing the root cannot substitute new bytes for the committed snapshot.
         let original = child.workspace.with_extension("original");
         std::fs::rename(&child.workspace, &original).unwrap();
         std::fs::create_dir(&child.workspace).unwrap();
         std::fs::write(child.workspace.join("child-report.md"), b"substitute").unwrap();
-        assert_eq!(host.rejected(child.host_read()).await, unavailable());
+        assert_eq!(
+            delivered_bytes(&host.response(child.host_read()).await),
+            DELIVERED
+        );
         std::fs::remove_dir_all(&child.workspace).unwrap();
         std::fs::rename(&original, &child.workspace).unwrap();
         assert_eq!(child.evidence(), before);

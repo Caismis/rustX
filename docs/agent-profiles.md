@@ -13,8 +13,8 @@ agents = ["reviewer"]
 workflows = []
 [agent.model]
 model = "review-model"
-[agent.tools]
-builtin = ["read"]
+[agent.tools.builtin]
+read = "direct"
 ```
 
 ```toml
@@ -26,12 +26,35 @@ instructions = "Inspect the diff and report actionable findings."
 skills = ["review-guide"]
 timeout_ms = 120000
 [tools]
-builtin = ["read", "grep"]
-[tools.sources]
-github = { exposure = "code_mode", selection = ["get_diff"] }
-"python:analysis" = { exposure = "direct", selection = "all" }
+codemode = "on"
+
+[tools.builtin]
+read = "direct"
+grep = "direct"
+find = "direct"
+ls = "direct"
+bash = "disabled"
+write = "disabled"
+edit = "disabled"
+
+[tools.sources.github]
+exposure = "code_mode"
+selection = ["get_issue", "get_diff", "list_commits"]
+
+[tools.sources.github.tool_exposure]
+get_diff = "direct"
+
+[tools.sources."plugin:cad:tools"]
+exposure = "code_mode"
+selection = ["search"]
+
 [plugins.todo]
 enabled = true
+exposure = "direct"
+
+[plugins.agent_status]
+enabled = true
+
 [agents_md]
 inherit = true
 ```
@@ -39,10 +62,10 @@ inherit = true
 | Dimension | Owner and meaning |
 | --- | --- |
 | `model` | Root default or independent named selection. Omitted named selection inherits the invoking Attempt's complete frozen model. |
-| `tools.builtin` | Exact native whitelist; omission selects none. |
+| `tools.builtin` | Complete map of native names to `direct`, `code_mode`, or `disabled`. Omitted Named selections grant none. |
 | `tools.sources` | Complete policies keyed by MCP identity or `python:<package>`. Exposure is `direct`, `code_mode` or `disabled`. Selection is `"all"` or a nonempty array of raw Tool names. An enabled All policy with an admitted binding also grants Resources. |
 | `skills` | `"all"`, exact names, or `[]`, for both Root and named Agents; Root defaults to all, named Agents to none. Prompt visibility only. |
-| `plugins` | Closed Rust-owned Agent Status, Todo and Goal vocabulary, default off. Each Root Plugin object overlays atomically. |
+| `plugins` | Agent Status and Todo in every scope. Goal and Scheduler only on Root. Each defaults off. |
 | `agents` | Root-only delegation allowlist. A nonempty list composes the five Agent controls automatically. |
 | `workflows` | Root-only invocation allowlist. Child runtimes cannot invoke workflows or delegate another Agent. The child editor exposes neither capability. |
 | `description`, `instructions` | Agent prose. Named profiles can include task instructions. Root guidance lives in `AGENTS.md`. |
@@ -51,9 +74,17 @@ inherit = true
 | `timeout_ms` | Named child lifecycle policy only. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
 
 Root may delegate to reviewer while lacking reviewer's Grep or external Tools.
-There is no Root Tool or Plugin ceiling over the named profile. Invocation
-parameters remain bounded execution data under the existing override admission
-owner; they are never another persistent configuration layer.
+Root grants no implicit access to the child. The example assumes the selected
+Skill, source bindings, and exact raw tool names exist. A disabled package or
+applicable Deny still blocks access.
+
+`subagent({agent:"reviewer",prompt:"Check the release diff",description:"Review"})`
+selects the admitted Profile. Launch arguments cannot change the model, tools,
+exposure, or permissions. Follow-up messages cannot change those settings either.
+For a Workflow Agent, each absent override inherits that dimension from its
+selected Profile. A supplied selection replaces that dimension. An explicit
+empty selection clears it where allowed. Child settings cannot enable Goal,
+Scheduler, delegation, or Workflow invocation.
 
 Skill discovery visits Workspace then User collections and selects the first
 valid definition for each name. Invalid definitions do not reserve names;
@@ -93,4 +124,24 @@ A Named Agent instance freezes its resolved profile and source authority at
 creation. Its Code Mode catalogs bind on first use and are retained across later
 activations. Profile edits and reloads affect newly admitted Agents. An existing
 Agent activated by `send_message` keeps its captured profile, grants, bindings
-and retained catalogs. See [Jobs and Agents](jobs-and-agents.md).
+and retained catalogs. A new Activation captures current permissions, including
+new restrictions. Removing a Profile prevents new launches from an updated
+snapshot. It leaves existing instances and transferred Jobs under supervision.
+Each child's Todo list and context belong to its Conversation. See
+[Jobs and Agents](jobs-and-agents.md).
+
+## Profile editors
+
+Web and terminal editors show permission origins and restrictions read-only.
+**Effective Tools** separates direct visibility from script access and flags
+pending catalogs. Check the selected live instance separately from saved
+settings for a future admission.
+
+Copying tool settings from Root or another Profile changes the draft once.
+Review omitted fields and derived dependencies before saving. The copy leaves
+instructions, model, Skills, and extensions intact. It transfers no credentials,
+bindings, approval, or live state. Clearing tools removes builtin and external
+selections and resets derived preferences. The read-only builtin preset selects
+only `read`, `grep`, `find`, and `ls` and clears external selections.
+Independent extensions and the wrapper can remain available. The preset does
+not sandbox the shared Workspace.

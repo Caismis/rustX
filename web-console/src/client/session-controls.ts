@@ -3,7 +3,7 @@ import { randomUuid } from '../../../protocol/app-server/random';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { replaceTranscript } from './transcript';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
-import type { AttachmentTarget, GoalMutation, GoalRef, PendingInboundRef, Request1 } from '../../../protocol/app-server/v90';
+import type { AttachmentTarget, GoalControl, GoalMutation, GoalRef, PendingInboundRef, Request1 } from '../../../protocol/app-server/v91';
 import type { ObservationPhase } from '../../../protocol/app-server/observation';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { CancellationTarget, ClientView, CompactionRequestEvidence, ConnectionRequest, GoalControlOutcome, InboundControlOutcome, SessionView } from './contracts';
@@ -43,11 +43,6 @@ export interface SessionControlPort {
  * native state, read again after a known outcome, stays authoritative. */
 export class SessionControls {
   constructor(private readonly port: SessionControlPort) {}
-  /** One CAS-bound Goal control. `expected` is the authoritative GoalRef the caller
-   * rendered. A known outcome (applied or refused) is not projection convergence:
-   * `observed` is true only when a snapshot read requested after the outcome
-   * succeeded for this attachment. A lost response stays uncertain. Nothing is
-   * retried and no newer revision is ever substituted. */
   /** Load the original typed Goal objective at one exact native read cut. */
   async goalObjective(id: string, expected: GoalRef): Promise<string> {
     const view = this.port.state().views[id], target = view?.target, cut = view?.checkpoint?.read_cut, generation = this.port.state().generation;
@@ -70,13 +65,21 @@ export class SessionControls {
     if (typeof original !== 'string' || new TextEncoder().encode(original).length > 8192) throw new Error('Goal objective exceeds its native bound.');
     return original;
   }
-  async controlGoal(id: string, expected: GoalRef, mutation: GoalMutation): Promise<GoalControlOutcome> {
+  createGoal(id: string, objective: string) {
+    return this.sendGoal(id, { action: 'create', objective });
+  }
+  controlGoal(id: string, expected: GoalRef, mutation: GoalMutation) {
+    return this.sendGoal(id, { action: 'mutate', expected, mutation });
+  }
+  /** Acknowledgement and an authoritative reread are separate. Never replay
+   * a lost response or substitute a newer GoalRef. */
+  private async sendGoal(id: string, control: Exclude<GoalControl, { action: 'show' }>): Promise<GoalControlOutcome> {
     const generation = this.port.state().generation;
     let target: AttachmentTarget;
     try { target = this.port.target(id); } catch (error) { return { status: 'rejected', reason: error instanceof Error ? error.message : String(error), observed: false }; }
     const current = () => this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target);
     try {
-      await this.port.request({ method: 'goal/control', params: { target, control: { action: 'mutate', expected, mutation } } }, 'goal_mutation');
+      await this.port.request({ method: 'goal/control', params: { target, control } }, 'goal_mutation');
     } catch (error) {
       if (error instanceof OutcomeUncertain) return { status: 'uncertain' };
       if (!current()) return { status: 'obsolete' };

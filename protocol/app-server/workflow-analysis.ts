@@ -1,4 +1,4 @@
-import type { SourceTarget, WorkflowAnalysisQuery, WorkflowAnalysisReport } from './v90.ts';
+import type { SourceTarget, WorkflowAnalysisQuery, WorkflowAnalysisReport } from './v91.ts';
 
 /** Wire-default normalization only; scope and type proofs remain native. */
 function queryIdentity(query: WorkflowAnalysisQuery | null | undefined): unknown {

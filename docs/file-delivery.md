@@ -13,30 +13,22 @@ are never copied or promoted to the parent.
 ## Declaration
 
 Input is `{ "files": [{ "path": "报告 file.md", "description": "Report" }] }`.
-There are 1–8 ordered entries. A path is 1–4096 UTF-8 bytes; descriptions are
-optional, at most 512 Unicode characters, and preserved verbatim, including empty
-strings. Paths use the Agent's native filesystem vocabulary: relative to the
-Session cwd, or absolute inside that exact canonical cwd. `.` components normalize;
-any `..`, symlink component, missing file, or non-regular target fails the whole
-call. Every entry, including duplicates, is validated. The first normalized
-occurrence wins, preserving its input position and description. A later successful
-invocation is a separate declaration and owns one separate terminal Tool result.
-No cross-invocation suppression or replay occurs.
+The ordered list must be nonempty. Each path is at most 4,096 UTF-8 bytes.
+Relative paths resolve from the execution cwd. Absolute paths name files on
+the bound Client, including managed output paths. Symlink components, missing
+files, and nonregular targets fail the call. The first normalized occurrence
+of each path supplies its position and description.
 
-Write, Edit, Bash, Python, MCP-driven commands, or another process may produce the
-file. Declaration reads metadata, not content; it creates, copies, publishes,
-executes, and mutates nothing in the filesystem. Oversized regular files may be
-declared but their content read fails explicitly. Cancelled, failed, denied,
-interrupted, or malformed invocations cannot produce successful delivery cards.
-Ordinary writes and prose such as “I created report.md” do not declare delivery.
-Tool-owned JSON property names and ambiguous basenames confer no authority.
+The native owner prepares all snapshots before committing the manifest. A
+failed preparation creates no successful card. A successful call returns
+`{files:[{path,description?}]}` with normalized source paths. Snapshot identities
+and rendering metadata remain in typed details. Writing a file alone creates
+no delivery. Repeating a successful call creates a separate delivery.
 
-The typed `ToolExecutionResult.deliveries` field is separate from `content` and
-managed `artifacts`. `AgentLoopExecution::commit_tool_result_batch` prepares normal
-`MessageBlock::Tool` blocks, then atomically calls
-`ConversationStore::append_canonical_batch_with_events`. The transcript renders
-cards only from successful committed Tool messages. Earlier execution-completion
-observations do not authorize cards. Web Chat collects these declarations by
+The owning Conversation associates each delivery with the exact direct,
+Workflow, or script invocation. A later script failure cannot revoke a committed
+delivery. Clients use the committed facts to display cards. Web Chat collects
+these declarations by
 their exact native Attempt membership and renders one settled Turn tail after
 the closing prose and before message actions. Cards stay outside the completed
 activity's collapsed seat. Before that Turn settles there is no delivery-card
@@ -71,9 +63,8 @@ always retained. Clients keep one loaded delivery page and its selected metadata
 and do not load the whole Tool result to discover deliveries. Neither locator nor
 equality grants authority: every read is natively reauthorized in the exact
 attached Conversation and preserves the delivery's original Conversation/root
-mapping. Failed results advertise no actionable head. Selected reads support
-safe original indices beyond eight; the native `present` authoring limit remains
-eight files.
+mapping. The eight-item head limits the first client page. A call can present
+more files.
 
 
 ## Two closed identities
@@ -82,14 +73,11 @@ Managed `FileReference` / `ArtifactId` refers to immutable Conversation-owned
 ArtifactStore bytes and uses `artifact/read`. Existing allocation, spill,
 capacity, and lineage materialization semantics remain unchanged.
 
-A `SessionFileReference` identifies an original Conversation, cwd device/inode
-identity (lossless strings), normalized relative path, original basename,
-description, and inert MIME classification. It is a reference to a mutable file,
-not a snapshot or an ArtifactId. File modification or regular leaf replacement
-between reads is visible on reopening. Deletion reports Missing; revocation
-reports Unauthorized; missing original Session/node/mapping or replacement of
-its root reports Unavailable. File-read bodies never enter delivery metadata,
-transcript/event snapshots, or browser storage.
+A `SessionFileReference` associates a delivery snapshot with its original
+Conversation and display metadata. Preview and download read the captured
+bytes even after the source changes. A missing snapshot is unavailable.
+The client cannot substitute another path or recover the file by executing
+the original tool again.
 
 Clone, fork, and tree-branch cuts retain delivery references verbatim. They do
 not remap them to the destination Conversation, copy workspace outputs, or search
@@ -348,23 +336,9 @@ excludes physical Session deletion during reads. Revocation before these fences
 fails or closes the operation without publishing bytes; completed prior reads are
 not retroactively erased. Preview/navigation starts no Agent or model request.
 
-The security opener uses the existing nix dependency. Starting at `/`, it retains
-ancestor directory descriptors opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
-The recorded cwd device/inode must match. `fstatat(AT_SYMLINK_NOFOLLOW)` confirms a
-regular leaf before `openat(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`; `fstat` must match
-the observed leaf identity and regular kind. Every ancestor edge and leaf is
-verified against the retained descriptors before reading and again before return.
-Replacing an ancestor or leaf cannot redirect an already-open descriptor; a
-replacement observed during the operation fails explicitly. There is no
-`realpath -> later ordinary open` containment boundary. A preliminary canonical
-cwd lookup supplies the current mapping only; the descriptor walk and root identity
-check enforce containment at open/read.
-
-Directories, FIFOs, symlinks, devices, and other special files are rejected.
-Nonblocking leaf open prevents a raced FIFO from blocking. Reads retain at most
-limit+1 bytes, detect size/growth overflow, and never return truncated success.
-Replacement races can fail; this is not an atomic snapshot of concurrent in-place
-writes. Reopening deliberately reads current accessible bytes.
+Source validation applies when the Client prepares the delivery. Later reads
+authorize the committed snapshot. A missing or replaced original source cannot
+redirect an authorized download.
 
 File failures use the closed `session_file_read` error with Missing, Unauthorized,
 Unavailable, NotRegular, Replaced, TooLarge, Capacity, or ReadFailed reasons.
@@ -375,12 +349,12 @@ the ordinary native failure vocabulary.
 
 | Policy | Limit |
 | --- | --- |
-| Session-file complete preview and Download | 32 MiB, inclusive |
+| Complete preview | 32 MiB for this viewer. Downloads use chunked transfer independently |
 | Session-file text page | At most 5,000 lines and 2 MiB; the complete file has no text-page size cap |
 | Session-file byte window | At most 2 MiB, independent of complete-file size |
 | Host Office source read | 50 MiB, independent of ordinary preview/Download |
 | Private file carrier | Bounded JSON metadata followed by one complete binary WebSocket message; HTTP multipart metadata and original bytes to the browser |
-| Public `delivery/read` | Existing 512 KiB Base64 response within the ordinary 1 MiB record budget |
+| Public `delivery/read` | Bounded transport records. A record limit does not bound a delivery |
 | Native Session-file reads | 2 owned reads per AppServerHost, shared by the Product Host lane and ordinary connections; excess fails, no unbounded queue |
 | Product Host file operations | 2 physical read obligations per Host instance; clean close/terminal response releases admission, unknown settlement keeps its slot unavailable |
 | Browser private Host reads / retained preview URLs | 2 private permits / 3 aggregate URLs: 2 visible panes plus 1 transient Download |
@@ -418,7 +392,7 @@ fence. See the [full behavior contract](dsh-preview-behavior-alignment.md).
 Geometry previews use the same authorized source and physical read barrier with
 an explicit fixed-copy policy: version changes revalidate authority without
 replacing a completed copy. Refresh reads a new copy; close, eviction and scope
-retirement end its lifetime. Original Download still reads the current source.
+retirement end its lifetime. Download reads the committed snapshot.
 See [geometry previews](geometry-previews.md) for format and browser limits.
 
 An existing pages owner accepts a new explicit line or saved-prefix demand even

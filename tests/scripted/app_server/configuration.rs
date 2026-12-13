@@ -428,9 +428,10 @@ fn issue459_admit_reviewer(document: &mut toml::Value) {
 
 fn issue459_remove_builtin_tool(document: &mut toml::Value, tool: &str) {
     document["agent"]["tools"]["builtin"]
-        .as_array_mut()
+        .as_table_mut()
         .unwrap()
-        .retain(|name| name.as_str() != Some(tool));
+        .remove(tool)
+        .expect("fixture selects this builtin");
 }
 
 fn issue459_tool_names(body: &serde_json::Value) -> Vec<String> {

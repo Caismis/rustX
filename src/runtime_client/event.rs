@@ -505,7 +505,7 @@ pub enum RuntimeClientEvent {
         position: u64,
         evicted_job_id: Option<crate::runtime::identity::ToolExecutionId>,
         /// The canonical registry snapshot after the transition.
-        job: RuntimeClientJob,
+        job: Box<RuntimeClientJob>,
     },
 
     /// One subagent child transitioned in the authoritative conversation

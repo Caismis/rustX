@@ -25,7 +25,7 @@ export interface CommandSpec {
  */
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/workflow-recovery', description: 'Inspect native scheduled Workflow ownership and committed results.', argumentHint: '<start-id> [node-id] [after-effect-ordinal]' },
-  { name: '/schedules', description: 'Inspect durable schedules for an exact Session node.', argumentHint: '[node-id] [after-ordinal]' },
+  { name: '/schedules', description: 'Manage durable schedules across Sessions. Use /schedules help for targets and payloads.', argumentHint: '[list|view|create|edit|pause|resume|delete|help]' },
   { name: '/context-model', description: 'Inspect the original native context model in bounded byte ranges.', argumentHint: '[byte-offset]' },
   { name: "/capabilities", description: "Inspect all native Agent capabilities in a scrollable view." },
   { name: "/attach", description: "Upload a selected local file to this Session.", argumentHint: "<local-path>" },
@@ -34,11 +34,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     name: "/settings",
     description: "Read, rescan, and edit User/Workspace configuration, or inspect its automatic repairs.",
-    argumentHint: "[repairs | user … | workspace …]",
+    argumentHint: "[repairs | user … | workspace …] [tools help | source-policy …]",
   },
   { name: "/content", description: "List deferred content and read one bounded byte range.", argumentHint: "[range-number] [byte-offset]" },
   { name: "/help", description: "List the available commands." },
-  { name: "/goal", description: "Show, create, pause, resume, edit, or budget a persistent Goal." },
+  { name: "/goal", description: "Manage a persistent Goal.", argumentHint: "[show|create|edit|pause|resume|complete|blocked <reason>|budget]" },
   {
     name: "/model",
     description:
@@ -74,7 +74,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "/tools",
-    description: "Show the active tool catalog from the capability projection.",
+    description: "Show active tools or frozen Effective Tools for Root or a live Agent.",
+    argumentHint: "[effective [agent-id]]",
   },
   { name: "/plugins", description: "Manage Agent Plugins for Global, Workspace, or Session scope" },
   {
@@ -131,10 +132,12 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "/send-message", description: "Send to an Agent; the runtime delivers or resumes atomically.", argumentHint: "<agent-id> <message>" },
   { name: "/wait-agent", description: "Wait for the Agent activation observed by the runtime.", argumentHint: "<agent-id>" },
   { name: "/interrupt-agent", description: "Interrupt the current activation; keep the Agent resumable.", argumentHint: "<agent-id>" },
-  { name: "/jobs", description: "List background Jobs. /jobs active starts an active-only list, /jobs next continues either list." },
+  { name: "/jobs", description: "List background Jobs. /jobs active starts an active-only list, /jobs next continues either list. /jobs supervised [offset] includes descendant Jobs." },
+  { name: "/job-output", description: "Read a supervised Job log.", argumentHint: "<job-id> [wait [timeout-ms]]" },
+  { name: "/job-kill", description: "Stop a supervised Job and await settlement.", argumentHint: "<job-id> [reason]" },
   { name: "/job-status", description: "Read one Job without waiting.", argumentHint: "<job-id>" },
   { name: "/job-wait", description: "Wait for one exact Job to physically settle.", argumentHint: "<job-id>" },
-  { name: "/job-cancel", description: "Cancel one finite Job through runtime settlement.", argumentHint: "<job-id>" },
+  { name: "/job-cancel", description: "Request cancellation of a local Job.", argumentHint: "<job-id>" },
   {
     name: "/files",
     description:

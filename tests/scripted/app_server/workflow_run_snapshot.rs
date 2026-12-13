@@ -60,7 +60,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-async fn schedule_create_workflow(f: &Fixture, key: &str) -> ScheduleCommandReceipt {
+async fn schedule_create_workflow(f: &Fixture, key: &str) -> ScheduleValue {
     let result = f
         .manager
         .schedule_command(
@@ -68,12 +68,18 @@ async fn schedule_create_workflow(f: &Fixture, key: &str) -> ScheduleCommandRece
             &f.sessions[0].active_node,
             ScheduleCommand {
                 command_id: key.into(),
-                mutation: ScheduleMutation::CreateWorkflow {
+                mutation: ScheduleMutation::Create(ScheduleCreate {
                     title: format!("Run {key}"),
-                    workflow_id: WorkflowId::parse("scheduled").unwrap(),
-                    arguments: serde_json::json!({}),
-                    timing: ScheduleTiming::After { seconds: 60 },
-                },
+                    workflow_id: Some(WorkflowId::parse("scheduled").unwrap()),
+                    workflow_arguments: Some(serde_json::json!({})),
+                    prompt: None,
+                    target: SessionTarget::ThisSession,
+                    rrule: format!(
+                        "DTSTART:{}\nRRULE:FREQ=DAILY;COUNT=1",
+                        (f.manager.schedule_clock.now() + Duration::seconds(60))
+                            .format("%Y%m%dT%H%M%SZ")
+                    ),
+                }),
             },
         )
         .await
@@ -81,7 +87,21 @@ async fn schedule_create_workflow(f: &Fixture, key: &str) -> ScheduleCommandRece
     let ScheduleCommandResult::Applied { receipt } = result else {
         panic!("expected schedule command receipt, got {result:?}");
     };
-    receipt
+    *receipt
+}
+
+fn due_workflow(f: &Fixture, schedule: &ScheduleValue) -> ScheduleOperation {
+    let claim = f
+        .manager
+        .scheduler
+        .claim_due(f.manager.schedule_clock.now(), || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.trigger.schedule_id, schedule.id);
+    assert_eq!(claim.trigger.admission_revision, schedule.revision);
+    ScheduleOperation::Admit {
+        claim: Box::new(claim),
+    }
 }
 
 async fn wait_scheduled_settled(
@@ -302,10 +322,7 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created1.id,
-                    expected_revision: created1.revision,
-                },
+                due_workflow(&f, &created1),
             )
             .await
             .unwrap()
@@ -415,10 +432,7 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created2.id,
-                    expected_revision: created2.revision,
-                },
+                due_workflow(&f, &created2),
             )
             .await
             .unwrap()
@@ -688,10 +702,7 @@ async fn issue552_cancelled_workflow_preserves_snapshot_and_chunk_bounds_reject_
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                due_workflow(&f, &created),
             )
             .await
             .unwrap()
@@ -831,10 +842,7 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created1.id,
-                    expected_revision: created1.revision,
-                },
+                due_workflow(&f, &created1),
             )
             .await
             .unwrap()
@@ -889,10 +897,7 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created2.id,
-                    expected_revision: created2.revision,
-                },
+                due_workflow(&f, &created2),
             )
             .await
             .unwrap()
@@ -1040,10 +1045,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                due_workflow(&f, &created),
             )
             .await
             .unwrap()
@@ -1655,10 +1657,7 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: receipt.id,
-                    expected_revision: receipt.revision,
-                },
+                due_workflow(&f, &receipt),
             )
             .await
             .unwrap()
@@ -2023,10 +2022,7 @@ async fn issue552_cold_workflow_trace_node_retains_host_operation_and_associatio
                 .schedule_operation(
                     &f.sessions[0].id,
                     &f.sessions[0].active_node,
-                    ScheduleOperation::Admit {
-                        id: created.id,
-                        expected_revision: created.revision,
-                    },
+                    due_workflow(&f, &created),
                 )
                 .await
                 .unwrap()
@@ -2232,10 +2228,7 @@ async fn issue552_maximum_depth_eight_visit_matches_between_paged_and_exact_look
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                due_workflow(&f, &created),
             )
             .await
             .unwrap()

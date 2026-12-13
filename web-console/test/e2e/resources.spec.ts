@@ -671,6 +671,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   const localTools = draftMcp.getByRole('region', { name: 'Workspace' });
   const serverCard = localTools.getByRole('region', { name: 'local-server', exact: true });
   await serverCard.getByRole('button', { name: 'Tool selection for local-server' }).click();
+  await serverCard.getByRole('button', { name: 'Load tool catalog' }).click();
   await selectCossOption(serverCard.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
   await serverCard.getByRole('checkbox', { name: 'render_image' }).check();
   expect(catalogReads).toEqual(['local-server']);
@@ -698,6 +699,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(serverCard.getByRole('checkbox', { name: 'render_image' })).toBeChecked();
   const offline = localTools.getByRole('region', { name: 'offline-server', exact: true });
   await offline.getByRole('button', { name: 'Tool selection for offline-server' }).click();
+  await offline.getByRole('button', { name: 'Load tool catalog' }).click();
   await expect(offline.getByRole('status')).toHaveText('Could not discover tools.');
   await expect(offline.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
   await captureEvidence(naming.getByRole('region', { name: 'Available tools', exact: true }), `subagent-tools-${width}`);
@@ -715,9 +717,11 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(draftMcp.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   const globalServer = draftMcp.getByRole('region', { name: 'global-server', exact: true });
   await globalServer.getByRole('button', { name: 'Tool selection for global-server' }).click();
+  await globalServer.getByRole('button', { name: 'Load tool catalog' }).click();
   await selectCossOption(globalServer.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
   await globalServer.getByRole('checkbox', { name: 'render_image' }).check();
   await selectCossOption(globalServer.getByRole('combobox', { name: 'auditor exposure for global-server', exact: true }), 'code_mode');
+  await choose(globalServer, 'Exposure for render_image', 'Direct');
   await expect(draftSkills.getByRole('region', { name: 'Workspace' })).toHaveCount(0);
   const filter = draftSkills.getByRole('searchbox', { name: 'Filter options in Global' });
   await filter.fill('reviewing changes');
@@ -753,11 +757,14 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(agents.getByRole('button', { name: 'auditor', exact: true })).toBeVisible();
   const savedAgent=readFileSync(join(userRoot,'agents/auditor.toml'),'utf8');
   expect(savedAgent).toContain('Check the changes carefully.');
-  expect(savedAgent).toContain('builtin = ["read"]');
+  expect(savedAgent).toContain('[tools.builtin]');
+  expect(savedAgent).toContain('read = "direct"');
   expect(savedAgent).toContain('[tools.sources.global-server]');
   expect(savedAgent).toContain('exposure = "code_mode"');
   expect(savedAgent).toContain('selection = ["render_image"]');
-  expect(savedAgent).toContain('workflows = []');
+  expect(savedAgent).toContain('[tools.sources.global-server.tool_exposure]');
+  expect(savedAgent).toContain('render_image = "direct"');
+  expect(savedAgent).not.toContain('workflows =');
   expect(savedAgent).not.toContain('global_flow');
   expect(savedAgent).toContain('skills = ["global-guide"]');
   expect(savedAgent).not.toContain('local-guide');
@@ -776,6 +783,8 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(editor.getByLabel('Description', { exact: true })).toHaveValue('Reviews code');
   await editor.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
   await editor.getByRole('button', { name: 'Tool selection for global-server' }).click();
+  await expect(editor.getByRole('combobox', { name: 'auditor exposure for global-server' })).toHaveText('Code Mode');
+  await expect(editor.getByRole('combobox', { name: 'Exposure for render_image' })).toHaveText('Direct');
   await expect(editor.getByRole('group', { name: 'MCP tools', exact: true }).getByRole('checkbox', { name: 'render_image' })).toBeChecked();
   await expect(editor.getByRole('group', { name: 'Skills', exact: true }).getByRole('checkbox', { name: 'global-guide' })).toBeChecked();
   await captureEvidence(agents, `edit-subagent-${width}`);

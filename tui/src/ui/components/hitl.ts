@@ -82,6 +82,7 @@ import { QuestionnaireOverlay } from "./questionnaire.ts";
 import { requesterName } from "./questionnaire-answers.ts";
 import {
   clipText,
+  approvalContext,
   formatJson,
   preview,
   toLines,
@@ -124,9 +125,11 @@ export interface HumanInteractionOverlayOptions {
   onPage?: (direction: -1 | 1) => void;
   pageLabel?: () => string | undefined;
   onLoadBody?: (interaction: InteractionRef) => void;
-  onArguments?: (interaction: InteractionRef, next: boolean, field?: "arguments" | "reason" | "tool_name") => void;
+  onArguments?: (interaction: InteractionRef, next: boolean, field?: ApprovalField) => void;
   argumentRange?: (interaction: InteractionRef) => {label:string;text:string} | undefined;
 }
+
+export type ApprovalField = 'arguments' | 'reason' | 'tool_name' | 'elevation_reason' | 'cwd';
 
 export class HumanInteractionOverlay implements PopupContent {
   readonly #options: HumanInteractionOverlayOptions;
@@ -297,7 +300,7 @@ export class HumanInteractionOverlay implements PopupContent {
     if (focused === undefined) {
       return [];
     }
-    if (!hasInteractionBody(focused) && focused.kind === "approval" && focused.approval) return ["↑↓ choose · Enter confirm (Deny preselected) · a arguments · r reason · t name · n next bytes · PgUp/PgDn inspect · b full body · Esc dismiss", ...(this.#options.pageLabel?.() ? [this.#options.pageLabel()!] : [])];
+    if (!hasInteractionBody(focused) && focused.kind === "approval" && focused.approval) return ["↑↓ choose · Enter confirm (Deny preselected) · a arguments · r reason · t name · e elevation · w directory · n next bytes · PgUp/PgDn inspect · b full body · Esc dismiss", ...(this.#options.pageLabel?.() ? [this.#options.pageLabel()!] : [])];
     if (!hasInteractionBody(focused)) return ["Enter load selected body · a arguments · n next bytes · ↑↓ scroll · Ctrl+↑↓ pending · Esc dismiss", ...(this.#options.pageLabel?.() ? [this.#options.pageLabel()!] : [])];
     if (focused.request.kind.type === "approval") {
       return [APPROVAL_FOOTER, ...(this.#options.pageLabel?.() ? [this.#options.pageLabel()!] : [])];
@@ -333,7 +336,11 @@ export class HumanInteractionOverlay implements PopupContent {
       const approval = focused.kind === 'approval' && focused.approval;
       if (matchesKey(data, Key.enter) && !approval || data === 'b') this.#options.onLoadBody?.(focused.interaction);
       if (data === 'a') {this.#deferredScroll=0;this.#options.onArguments?.(focused.interaction,false);}
-      if (data === 'r' || data === 't') {this.#deferredScroll=0;this.#options.onArguments?.(focused.interaction,false,data === 'r' ? 'reason' : 'tool_name');}
+      if (data === 'r' || data === 't' || data === 'e' || data === 'w') {
+        this.#deferredScroll = 0;
+        const fields = { r: 'reason', t: 'tool_name', e: 'elevation_reason', w: 'cwd' } as const;
+        this.#options.onArguments?.(focused.interaction, false, fields[data]);
+      }
       if (data === 'n') {this.#deferredScroll=0;this.#options.onArguments?.(focused.interaction,true);}
       if (approval) {
         if(matchesKey(data,Key.pageDown)) {this.#deferredScroll+=Math.max(1,this.#bodyHeight-6);this.#changed();}
@@ -396,10 +403,12 @@ export class HumanInteractionOverlay implements PopupContent {
     if(hasInteractionBody(focused)) return [];
     const range=this.#options.argumentRange?.(focused.interaction);
     const approval=focused.kind==='approval'?focused.approval:undefined;
-    const rows=range ? [range.label,...hardWrapLossless(range.text,width)] : approval ? [...hardWrapLossless(approval.reason,width),'Arguments deferred · a inspects bounded bytes; n reads the next range.',...(approval.deferred_fields.length?['Deferred fields: '+approval.deferred_fields.map(path=>path.join('.')).join(', ')]:[])] : [`Pending ${focused.kind} body is deferred. Enter loads this selected request.`];
+    const rows=range ? [range.label,...hardWrapLossless(range.text,width)] : approval ? [...hardWrapLossless(approval.reason,width),
+      ...approvalContext(approval, focused.interaction.conversation_id).flatMap(line => hardWrapLossless(line, width)),
+      'Arguments deferred · a input · r reason · t tool · e elevation · w directory · n next range.',...(approval.deferred_fields.length?['Deferred fields: '+approval.deferred_fields.map(path=>path.join('.')).join(', ')]:[])] : [`Pending ${focused.kind} body is deferred. Enter loads this selected request.`];
     if (focused.workflow_node_deferred) rows.push("Workflow review metadata deferred · /observation reads its original source fields.");
     const foot=approval ? this.#inFlight.has(interactionKey(focused.interaction)) ? ['Submitting response…'] : [`${this.#approvalChoice===0?'›':' '} Deny`,`${this.#approvalChoice===1?'›':' '} Allow once`] : [];
-    const head=approval ? [`Approval from ${interactionSourceName(focused.source)} · ${approval.tool_name||'Tool name deferred'} · ${approval.mode}`] : [];
+    const head=approval ? [`Approval from ${interactionSourceName(focused.source)} · ${approval.tool_name||'Tool name deferred'} · ${approval.approval_mode} · ${approval.mode} · b full input`] : [];
     const room=Math.max(1,height-foot.length-head.length);
     this.#deferredScroll=Math.min(this.#deferredScroll,Math.max(0,rows.length-room));
     return [...head,...rows.slice(this.#deferredScroll,this.#deferredScroll+room),...foot];
@@ -541,7 +550,7 @@ export class HumanInteractionOverlay implements PopupContent {
       ),
       `${role.toolTitle(style.bold(clipText(kind.tool_name, HEADER_BUDGET.maxChars)))} ${role.meta(interactionRefLabel(routed.interaction))}`,
       role.meta(
-        `${kind.mode} · ${originLabel(kind.origin)} · ${clipText(invocationLabel(kind.invocation_id), HEADER_BUDGET.maxChars)}`,
+        `${kind.approval_mode} · ${kind.mode} · ${originLabel(kind.origin)} · ${clipText(invocationLabel(kind.invocation_id), HEADER_BUDGET.maxChars)}`,
       ),
     ];
     const foot = this.#inFlight.has(key)
@@ -553,8 +562,9 @@ export class HumanInteractionOverlay implements PopupContent {
         ];
     // Expanded detail is the complete invocation — never a larger but still
     // permanently truncated prefix.
+    const facts = [...toLines(kind.reason), ...approvalContext(kind, routed.interaction.conversation_id)];
     const middle = [
-      ...preview(toLines(kind.reason), context, "reason line"),
+      ...preview(facts, context, "reason line"),
       ...preview(formatJson(kind.arguments), context, "argument line").map(
         (line) => role.meta(line),
       ),
@@ -578,7 +588,7 @@ export class HumanInteractionOverlay implements PopupContent {
     // reason and the arguments, however long a single line is. The width
     // decides how many rows exist, never what content exists.
     const detailRows = [
-      ...toLines(kind.reason).flatMap((line) => hardWrapLossless(line, width)),
+      ...facts.flatMap((line) => hardWrapLossless(line, width)),
       ...formatJson(kind.arguments)
         .flatMap((line) => hardWrapLossless(line, width))
         .map((line) => role.meta(line)),

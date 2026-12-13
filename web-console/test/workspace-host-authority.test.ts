@@ -28,7 +28,7 @@ const native = vi.hoisted(() => {
       const request = message as ObservedRequest;
       state.requests.push(request);
       for (const waiter of state.waiters.splice(0)) waiter();
-      if (request.method === 'initialize') queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result: { type: 'initialized', authority_id: 'fixture-app-server-authority', protocol_version: 90, capabilities: nativeCapabilities } }));
+      if (request.method === 'initialize') queueMicrotask(() => this.deliver({ jsonrpc: '2.0', id: request.id, result: { type: 'initialized', authority_id: 'fixture-app-server-authority', protocol_version: 91, capabilities: nativeCapabilities } }));
       return Promise.resolve();
     }
     onMessage(listener: (record: unknown) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -83,7 +83,7 @@ async function awaitMethod(method: string, count = 1) {
   return native.state.requests.filter(request => request.method === method);
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-const write = { kind: 'write' as const, expected_revision: 'workspace-1', mutation: { kind: 'config' as const, mutation: { unit: 'native_tools' as const, authored: ['read'] } } };
+const write = { kind: 'write' as const, expected_revision: 'workspace-1', mutation: { kind: 'config' as const, mutation: { unit: 'native_tools' as const, authored: { read: 'direct' } as const } } };
 it('an in-flight settings write completes before removal', async () => {
   const { host, cwd, endpoint, writes, waitForWrite, finishWrite } = fixture();
   const scope = await host.listWorkspaces();

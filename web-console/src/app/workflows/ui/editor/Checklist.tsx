@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import { useRef, useState } from 'react';
 import { useTranslation } from '../../../../locale/react';
 import { IconChecklistOutline14, IconCloseOutline16 } from '../../../../presentation/primitives/icons';
-import type { WorkflowDependencyFailure } from '../../../../../../protocol/app-server/v90';
+import type { WorkflowDependencyFailure } from '../../../../../../protocol/app-server/v91';
 import type { ChecklistItem, ChecklistMessage } from '../../document/checklist';
 import { IconArrowLeft, IconWorkflow, KindIcon } from '../icons';
 import { editorCss } from './editorCss';
@@ -76,7 +76,7 @@ function dependency(tx: ReturnType<typeof useTranslation>, failure: WorkflowDepe
         case 'workflow_unavailable': return tx('workflows:checklist.dependency-workflow', { p0: agent.detail.id });
         case 'scope_unsupported': {
           const capability = agent.detail.capability;
-          return tx('workflows:checklist.dependency-scope', { p0: capability.kind === 'goal' ? tx('workflows:checklist.dependency-goal') : capability.identity });
+          return tx('workflows:checklist.dependency-scope', { p0: capability.kind === 'goal' ? tx('workflows:checklist.dependency-goal') : capability.kind === 'scheduler' ? tx('settings:owner.scheduler') : capability.identity });
         }
       }
     }

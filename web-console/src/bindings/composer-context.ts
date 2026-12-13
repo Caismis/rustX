@@ -1,5 +1,5 @@
 import type { Translate } from '../locale/translation';
-import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v90';
+import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v91';
 
 /** Current composer-context docks read only the replaceable authoritative
  * snapshot. Transcript, Trace and historical Tool results never enter here. */
@@ -9,15 +9,11 @@ import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapsh
 export type TodoDockState = { kind: 'absent' } | { kind: 'current'; tasks: readonly TodoTask[]; deferred?: boolean };
 export function todoDock(snapshot?: RuntimeClientSnapshot, frontier?: CollectionFrontier): TodoDockState {
   if (!snapshot?.todos) return { kind: 'absent' };
-  // Tombstones stay native dependency targets; they are not current work.
-  const deferred = frontier?.domain === 'todos.tasks' && BigInt(frontier.total) > BigInt(frontier.loaded);
-  return { kind: 'current', tasks: (snapshot.todos.tasks ?? []).filter(task => task.status !== 'deleted'), ...(deferred ? { deferred: true } : {}) };
+  const deferred = frontier?.domain === 'todos.todos' && BigInt(frontier.total) > BigInt(frontier.loaded);
+  return { kind: 'current', tasks: snapshot.todos.todos ?? [], ...(deferred ? { deferred: true } : {}) };
 }
 
-/** Durable `GoalPhase` is the one Goal lifecycle authority (Issue #351):
- * `active` means rustX is authorized to continue pursuing the objective when
- * the runtime reaches an eligible idle boundary. There is no activation bit,
- * so the dock can never render an Active Goal that is silently inert. */
+/** Activation determines whether an active Goal may continue autonomously. */
 export interface GoalDockState {
   goal: RuntimeClientGoalSnapshot;
 }

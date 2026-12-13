@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { TodoTask, RuntimeClientSnapshot } from '../../../../protocol/app-server/v90';
+import { useReadSnapshot } from '../useReadSnapshot';
+import type { TodoTask, RuntimeClientSnapshot } from '../../../../protocol/app-server/v91';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
@@ -16,24 +17,22 @@ function readerFor(client: AppServerClient, target: NonNullable<SessionView['tar
 
 /** Todo and Goal hydrate independently inside one native observation owner. */
 export function useComposerContent(client: AppServerClient, view: SessionView | undefined) {
-  const frontier = view?.checkpoint?.collections.find(frontier => frontier.domain === 'todos.tasks');
+  const frontier = view?.checkpoint?.collections.find(frontier => frontier.domain === 'todos.todos');
   const goal = view?.snapshot?.goal?.current, todo = frontier && BigInt(frontier.total) > BigInt(frontier.loaded);
   const scope = JSON.stringify([view?.target, view?.attachmentObservation]);
   const todoIdentity = JSON.stringify([scope, frontier?.revision, frontier?.total]);
   const goalIdentity = JSON.stringify([scope, goal?.reference, goal?.objective_deferred, goal?.blocked_reason_deferred]);
   const latest = useRef({ todoIdentity, goalIdentity }); latest.current = { todoIdentity, goalIdentity };
-  const [todos, setTodos] = useState<{ owner: AppServerClient; identity: string; scope: string; value?: TodoTask[]; error?: string }>();
   const [loadedGoal, setGoal] = useState<{ owner: AppServerClient; identity: string; scope: string; value?: NonNullable<RuntimeClientSnapshot['goal']>; error?: string }>();
-  useEffect(() => {
+  const todos = useReadSnapshot<{ identity: string; value?: TodoTask[]; error?: string }>((signal, publish, previous) => {
     const target = view?.target, cut = view?.checkpoint?.read_cut, admission = view?.attachmentObservation;
     if (!view || !target || !cut || !frontier || !view.snapshot?.todos) return;
     if (!todo) {
-      setTodos({ owner: client, identity: todoIdentity, scope, value: view.snapshot.todos.tasks ?? [] });
+      publish({ identity: todoIdentity, value: view.snapshot.todos.todos ?? [] });
       return;
     }
-    if (todos?.owner === client && todos.identity === todoIdentity && todos.value !== undefined && !todos.error) return;
-    let mounted = true;
-    const current = () => mounted && latest.current.todoIdentity === todoIdentity && client.isAttachmentObservationCurrent(view.id, admission);
+    if (previous?.identity === todoIdentity && previous.value !== undefined && !previous.error) return;
+    const current = () => !signal.aborted && latest.current.todoIdentity === todoIdentity && client.isAttachmentObservationCurrent(view.id, admission);
     const reader = readerFor(client, target);
     void (async () => {
       const items = await readTraceCollection(reader, cut, frontier, current), tasks: TodoTask[] = [];
@@ -41,10 +40,9 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
         const value = item.deferred || item.value == null ? parseObservedValue((await readTraceValue(reader, cut, { domain: frontier.domain, item_offset: Number(item.offset), path: [] }, current)).text) : item.value;
         tasks.push(value as TodoTask);
       }
-      if (current()) setTodos({ owner: client, identity: todoIdentity, scope, value: tasks });
-    })().catch(error => { if (current()) setTodos(previous => ({ owner: client, identity: todoIdentity, scope, value: previous?.owner === client && previous.scope === scope ? previous.value : undefined, error: String(error).slice(0, 512) })); });
-    return () => { mounted = false; };
-  }, [client, todoIdentity, todo]);
+      if (current()) publish({ identity: todoIdentity, value: tasks });
+    })().catch(error => { if (current()) publish({ identity: todoIdentity, value: previous?.value, error: String(error).slice(0, 512) }); });
+  }, [client, scope], true, JSON.stringify([todoIdentity, todo]));
   useEffect(() => {
     const target = view?.target, cut = view?.checkpoint?.read_cut, admission = view?.attachmentObservation;
     if (!goal) { setGoal(undefined); return; }
@@ -73,8 +71,8 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
   }, [client, goalIdentity]);
   // A same-owner Todo revision keeps its last complete list while refreshing;
   // a replaced observation or an inline/absent Todo always uses native contents.
-  const retainedTodos = todo && todos?.owner === client && todos.scope === scope ? todos.value : undefined;
-  const currentTodos = todos?.owner === client && todos.identity === todoIdentity ? todos : undefined;
+  const retainedTodos = todo ? todos?.value : undefined;
+  const currentTodos = todos?.identity === todoIdentity ? todos : undefined;
   const currentGoal = loadedGoal?.owner === client && loadedGoal.identity === goalIdentity ? loadedGoal : undefined;
   // Retain the whole Goal, including its matching CAS reference: never attach
   // a newer mutation token to objective text the user has not seen yet.
@@ -82,7 +80,7 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
     && loadedGoal?.owner === client && loadedGoal.scope === scope && loadedGoal.value?.current?.reference.id === goal.reference.id ? loadedGoal.value : undefined;
   return {
     snapshot: view?.snapshot && (retainedTodos || displayedGoal) ? { ...view.snapshot,
-      ...(retainedTodos && view.snapshot.todos ? { todos: { ...view.snapshot.todos, tasks: retainedTodos } } : {}),
+      ...(retainedTodos && view.snapshot.todos ? { todos: { ...view.snapshot.todos, todos: retainedTodos } } : {}),
       ...(displayedGoal ? { goal: displayedGoal } : {}),
     } : view?.snapshot,
     // Like Harness's whole-value projection, keep a complete displayed list

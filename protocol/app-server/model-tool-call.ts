@@ -1,7 +1,4 @@
-/** The model's tool-call wire envelope. This is a display projection only;
- * native preflight remains the authority for the invocation and its metadata.
- * Workflow node invocations and approval facts already carry business arguments
- * and must never pass through this model-call boundary. */
+/** Display the business input separately from the optional approval request. */
 export interface ModelToolCall {
   readonly arguments: Record<string, unknown>;
   readonly elevation_reason?: unknown;
@@ -9,9 +6,10 @@ export interface ModelToolCall {
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Extract one envelope, without interpreting business fields as metadata. */
 export function modelToolCall(value: unknown): ModelToolCall | undefined {
-  return object(value) && object(value.arguments) ? value as unknown as ModelToolCall : undefined;
+  if (!object(value)) return undefined;
+  const { elevation_reason, ...input } = value;
+  return { arguments: input, elevation_reason };
 }
 
 /** Incomplete streaming JSON has no business-argument projection yet. */

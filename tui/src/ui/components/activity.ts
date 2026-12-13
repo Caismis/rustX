@@ -68,6 +68,7 @@ import { requesterLines, selectionBoundsLabel } from "./questionnaire-answers.ts
 import {
   type ToolRenderContext,
   clipText,
+  approvalContext,
   formatJson,
   preview,
   toLines,
@@ -129,6 +130,9 @@ export function renderBackground(
       terminal ? role.meta(execution.state) : role.pending(execution.state)
     } ${role.meta(execution.job_id)}`,
   ];
+  if (isBackgroundExecutionExpanded(preferences, execution.job_id)) {
+    lines.push(`  /job-output ${execution.job_id}${terminal ? "" : ` · /job-kill ${execution.job_id}`}`);
+  }
   if (execution.bash) {
     const safe = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
     lines.push(`  ${safe(execution.bash.description ?? execution.bash.command)}`);
@@ -476,8 +480,8 @@ function renderInteraction(
   return [
     `${focused ? role.accent("→") : role.pending("?")} ${role.toolTitle(style.bold(clipText(kind.tool_name, HEADER_BUDGET.maxChars)))} ${role.meta(identity)}`,
     `  ${role.meta(source)}`,
-    `  ${role.meta(`${kind.mode} · ${originLabel(kind.origin)} · ${invocationLabel(kind.invocation_id)}`)}`,
-    ...preview(toLines(kind.reason), context, "reason line").map(
+    `  ${role.meta(`${kind.approval_mode} · ${kind.mode} · ${originLabel(kind.origin)} · ${invocationLabel(kind.invocation_id)}`)}`,
+    ...preview([...toLines(kind.reason), ...approvalContext(kind, routed.interaction.conversation_id)], context, "reason line").map(
       (line) => `  ${line}`,
     ),
     ...preview(formatJson(kind.arguments), context, "argument line").map(

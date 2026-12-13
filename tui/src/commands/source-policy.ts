@@ -1,32 +1,56 @@
-import type { SourceMutation, SourcePolicyDocument, SourceSettings, SourceTarget } from '../../../protocol/app-server/v90.ts';
+import type { SourceMutation, SourcePolicyDocument, SourceSettings, SourceTarget } from '../../../protocol/app-server/v91.ts';
 import { inspect, transient, type CommandOutcome } from './outcome.ts';
 
 export const sourcePolicyUsage =
-  'source-policy (root <source> | agent <name> <source>) [direct|code_mode|disabled [all|exact <tool>... ] | remove | inherit]';
+  'source-policy (root <source> | agent <name> <source>) [direct|code_mode|disabled [all|exact <tool>... ] | tool <raw-name> direct|code_mode|disabled|inherit | remove | inherit]';
 
 type Agent = { kind: 'root' } | { kind: 'named'; name: string };
-type Edit = { kind: 'inspect' } | { kind: 'remove' } | {
+export type PolicyEdit = { kind: 'tool'; name: string; exposure: SourcePolicyDocument['exposure'] | 'inherit' } | { kind: 'inspect' } | { kind: 'remove' } | {
   kind: 'set'; exposure: SourcePolicyDocument['exposure']; selection?: SourcePolicyDocument['selection'];
 };
 
-function parse(words: readonly string[], scope: SourceTarget['kind']): { agent: Agent; id: string; edit: Edit } {
+function parse(words: readonly string[], scope: SourceTarget['kind']): { agent: Agent; id: string; edit: PolicyEdit } {
   const [kind, first, second] = words;
   const agent: Agent = kind === 'root' ? { kind } : kind === 'agent' && first ? { kind: 'named', name: first } : invalid();
   const id = agent.kind === 'root' ? first : second;
   if (!id) return invalid();
-  const [action, mode, ...names] = words.slice(agent.kind === 'root' ? 2 : 3);
-  if (action === undefined) return { agent, id, edit: { kind: 'inspect' } };
-  if (mode === undefined && (action === 'remove' || action === 'inherit' && agent.kind === 'root' && scope === 'workspace')) {
-    return { agent, id, edit: { kind: 'remove' } };
+  return { agent, id, edit: parsePolicy(words.slice(agent.kind === 'root' ? 2 : 3), agent.kind === 'root' && scope === 'workspace') };
+}
+
+export function parsePolicy(words: readonly string[], inherit = false): PolicyEdit {
+  const [action, mode, ...names] = words;
+  if (action === 'tool' && mode && names.length === 1) {
+    const exposure = names[0];
+    if (exposure === 'direct' || exposure === 'disabled' || exposure === 'code_mode' || exposure === 'inherit') return { kind: 'tool', name: mode, exposure };
+  }
+  if (action === undefined) return { kind: 'inspect' };
+  if (mode === undefined && (action === 'remove' || action === 'inherit' && inherit)) {
+    return { kind: 'remove' };
   }
   if (action !== 'direct' && action !== 'code_mode' && action !== 'disabled') return invalid();
-  if (mode === undefined) return { agent, id, edit: { kind: 'set', exposure: action } };
-  if (mode === 'all' && names.length === 0) return { agent, id, edit: { kind: 'set', exposure: action, selection: 'all' } };
+  if (mode === undefined) return { kind: 'set', exposure: action };
+  if (mode === 'all' && names.length === 0) return { kind: 'set', exposure: action, selection: 'all' };
   const [firstName, ...otherNames] = names;
   if (mode === 'exact' && firstName && otherNames.every(Boolean) && new Set(names).size === names.length) {
-    return { agent, id, edit: { kind: 'set', exposure: action, selection: [firstName, ...otherNames] } };
+    return { kind: 'set', exposure: action, selection: [firstName, ...otherNames] };
   }
   throw new Error('Source selection expects all or exact with one or more distinct, nonempty tool names. Use disabled to keep the selection without granting access.');
+}
+
+export function changePolicy(current: SourcePolicyDocument | undefined, edit: Exclude<PolicyEdit, { kind: 'inspect' }>): SourcePolicyDocument | null {
+  if (edit.kind === 'remove') return null;
+  if (edit.kind === 'tool' && !current) throw new Error('Select this source before configuring individual tools.');
+  const selection = edit.kind === 'set' && edit.selection || current?.selection || 'all';
+  const overrides = new Map(Object.entries(current?.tool_exposure ?? {}));
+  if (edit.kind === 'tool') {
+    if (edit.exposure === 'inherit') overrides.delete(edit.name);
+    else overrides.set(edit.name, edit.exposure);
+  }
+  if (selection !== 'all' && [...overrides.keys()].some(name => !selection.includes(name))) {
+    throw new Error('Exact selection excludes a tool override. Reset it to inherit first.');
+  }
+  return { exposure: edit.kind === 'set' ? edit.exposure : current!.exposure, selection,
+    ...(overrides.size && { tool_exposure: Object.fromEntries(overrides) }) };
 }
 
 function invalid(): never {
@@ -78,9 +102,7 @@ export async function editSourcePolicy({ words, target, read, write }: {
         ? 'This scope has no editable profile for that Agent. Edit the profile in its owning scope or create a Workspace profile.'
         : 'The configuration document is unavailable for editing.'));
     }
-    const authored = edit.kind === 'remove' ? null : {
-      exposure: edit.exposure, selection: edit.selection ?? current.authored?.selection ?? current.resolved?.selection ?? 'all',
-    } satisfies SourcePolicyDocument;
+    const authored = changePolicy(current.authored ?? current.resolved, edit);
     let mutation: SourceMutation;
     if (agent.kind === 'root') mutation = { kind: 'config', mutation: { unit: 'source_tools', id, authored } };
     else {

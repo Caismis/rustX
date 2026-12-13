@@ -247,8 +247,8 @@ Tool selector establishes its own source demand regardless of the Root policy.
 Tools prepared for that demand stay outside the Root model's Tool definitions
 unless Root selects them independently. Admission rejects background-only
 capabilities, composites, Workflow dispatch, subagents and execution control.
-Ordinary `ask_user` is eligible.
-An extension-provided Tool such as `todo` is not an ordinary capability at all
+Ordinary `ask_user_question` is eligible.
+An extension-provided Tool such as `todo_write` is not an ordinary capability at all
 and is refused at compile time, naming the extension that owns it; an Agent
 profile composes Todo through its Plugins, never as a capability.
 No rediscovery or current-file lookup can replace a frozen registration.
@@ -1160,12 +1160,11 @@ Plan -> Review -> Branch(review.accepted)
 
 ## Human questions and business Review (WF-04)
 
-`Tool(ask_user)` is an ordinary explicitly selected native capability. It uses
+`Tool(ask_user_question)` is an ordinary explicitly selected native capability. It uses
 exactly the same normalizer, schema, executor, Questionnaire requester, and typed
-JSON result as an Agent invocation. It is foreground, sequential, approval-never.
-Its existing `cancelled: true` result means explicit questionnaire decline; it is
-successful business data, not execution cancellation. Actual cancellation,
-deadlines, provider absence and control failures never create that answer.
+JSON result as an Agent invocation. A skipped question has an empty selection
+and no custom input. Cancellation, deadlines, provider absence and control
+failures cannot create an answer.
 The native context reborrow also rebinds the requester to the driver's leaf
 cancellation/deadline scope. Both leaf and finite outer deadlines remain active.
 

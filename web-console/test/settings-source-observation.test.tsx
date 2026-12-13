@@ -8,7 +8,7 @@ import { boundedSettings } from "./fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v90';
+import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v91';
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -444,7 +444,7 @@ it('S12 a held Workspace post-write reread cannot regress a newer authoritative 
   const projection = () => {
     const source = cfg3Source();
     source.target = target;
-    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { tools: { builtin: [] } } } };
+    source.workspace = { path: '/workspace/rustx.toml', revision, authored: { agent: { tools: { builtin: {} } } } };
     source.application = application ? structuredClone(application) : null;
     return source;
   };
@@ -511,7 +511,7 @@ function workspaceSource() {
     projection(): SourceSettings {
       const source = cfg3Source();
       source.target = target;
-      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { tools: { builtin: [] } } } };
+      source.workspace = { path: '/workspace/rustx.toml', revision: native.revision, authored: { agent: { tools: { builtin: {} } } } };
       source.application = structuredClone(native.application);
       return source;
     },

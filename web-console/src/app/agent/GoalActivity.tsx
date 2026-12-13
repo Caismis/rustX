@@ -5,10 +5,10 @@ import { toolCard } from '../../bindings/tools';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v90';
+import type { CardTool } from '../../bindings/tools';
 
 /** Historical execution evidence only. The Goal dock owns current state. */
-export function goalActivityLabel(tx: Translate, tool: ForegroundToolExecution): string | undefined {
+export function goalActivityLabel(tx: Translate, tool: CardTool): string | undefined {
   const operation = tool.tool_id === 'native.create_goal' ? 'start' : tool.tool_id === 'native.update_goal' ? 'update' : tool.tool_id === 'native.get_goal' ? 'check' : undefined;
   if (!operation) return undefined;
   const success = tool.state.type === 'settled' && tool.state.result.status.type === 'success';
@@ -18,7 +18,7 @@ export function goalActivityLabel(tx: Translate, tool: ForegroundToolExecution):
   return success && action === 'complete' ? tx('agent:copy.goal-completed') : success && action === 'blocked' ? tx('agent:copy.goal-blocked') : tx('agent:copy.updating-goal');
 }
 
-export function GoalActivity({ tool, label, inspect }: { tool: ForegroundToolExecution; label: string; inspect?: () => Promise<void> }) {
+export function GoalActivity({ tool, label, inspect }: { tool: CardTool; label: string; inspect?: () => Promise<void> }) {
   const tx = useTranslation(), view = toolCard(tool);
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   const details = view.state === 'success' && body?.status.type === 'success' ? recordedToolDetails(tool.tool_id, body.content, tx) : undefined;

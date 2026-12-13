@@ -1,9 +1,9 @@
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
-import { READ_IMAGE_RECEIPT, READ_IMAGE_TOOL } from '../../bindings/tools';
+import { READ_IMAGE_RECEIPT, READ_TOOL } from '../../bindings/tools';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness TrajectoryTable.tsx semantic cells; see PROVENANCE.md. */
 import type { ReactNode } from 'react';
-import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v90';
+import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v91';
 import { IconSettingsOutline16, IconSparkle16, IconUserOutline16 } from '../../presentation/primitives/icons';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { recordLabel, compactionOwnership, compactionModeLabel, type InspectableDisplayItem } from './layout';
@@ -177,7 +177,7 @@ export function CellContent({ item }: { item: InspectableDisplayItem }) {
     const name = record.tool.name ?? record.tool.tool_id;
     const args = modelToolArgumentPreview(record.tool.arguments);
     const preview = record.preview?.text;
-    const imageRead = record.tool.tool_id === READ_IMAGE_TOOL && record.tool.outcome === 'success' && record.attachments.some(artifact => artifact.image);
+    const imageRead = record.tool.tool_id === READ_TOOL && record.tool.outcome === 'success' && record.attachments.some(artifact => artifact.image);
     const result = (imageRead && (!preview || preview === READ_IMAGE_RECEIPT) ? attachmentSummary(tx, record) || preview : preview) ?? record.tool.detail?.text;
     const request = [name, args].filter(Boolean).join(' ');
     return <span className={result === undefined ? trajectoryCss.contentText : trajectoryCss.resultPreview} title={result === undefined ? request : `${request} → ${result}`}>

@@ -4,7 +4,7 @@ use super::*;
 use crate::durable::{CanonicalStore, SqliteConversationStore, conversation_store_open_count};
 use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
 use crate::runtime::identity::MessageId;
-use crate::scheduler::{ScheduleCommand, ScheduleMutation, ScheduleTiming};
+use crate::scheduler::{ScheduleCommand, ScheduleCreate, ScheduleMutation, SessionTarget};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,20 @@ async fn measure_native_scheduler_reconciliation() {
         databases.push(database);
     }
     eprintln!("Scheduler historical fixture ready: {size} conversations");
+    let create = |title: &str| {
+        ScheduleMutation::Create(ScheduleCreate {
+            title: title.into(),
+            prompt: Some("benchmark".into()),
+            workflow_id: None,
+            workflow_arguments: None,
+            target: SessionTarget::ThisSession,
+            rrule: format!(
+                "DTSTART:{}\nRRULE:FREQ=DAILY;COUNT=1",
+                (f.manager.schedule_clock.now() + chrono::Duration::days(31))
+                    .format("%Y%m%dT%H%M%SZ")
+            ),
+        })
+    };
     for (index, session) in sessions.iter().enumerate() {
         if sparse && index % 100 == 0 {
             f.manager
@@ -134,14 +148,8 @@ async fn measure_native_scheduler_reconciliation() {
                     &session.id,
                     &session.active_node,
                     ScheduleCommand {
-                        command_id: "sparse".into(),
-                        mutation: ScheduleMutation::Create {
-                            title: "Sparse future schedule".into(),
-                            text: "benchmark".into(),
-                            timing: ScheduleTiming::After {
-                                seconds: 31 * 86400,
-                            },
-                        },
+                        command_id: format!("sparse-{index}"),
+                        mutation: create("Sparse future schedule"),
                     },
                 )
                 .await
@@ -156,13 +164,7 @@ async fn measure_native_scheduler_reconciliation() {
             &control.active_node,
             ScheduleCommand {
                 command_id: "control".into(),
-                mutation: ScheduleMutation::Create {
-                    title: "Control".into(),
-                    text: "benchmark".into(),
-                    timing: ScheduleTiming::After {
-                        seconds: 31 * 86400,
-                    },
-                },
+                mutation: create("Control"),
             },
         )
         .await
@@ -176,16 +178,12 @@ async fn measure_native_scheduler_reconciliation() {
             &control.active_node,
             ScheduleCommand {
                 command_id: "disable".into(),
-                mutation: ScheduleMutation::SetEnabled {
-                    id: receipt.id.clone(),
-                    expected_revision: 1,
-                    enabled: false,
-                },
+                mutation: ScheduleMutation::Edit(serde_json::from_value(serde_json::json!({"id":receipt.id,"revision":1,"action":"update","active":false})).unwrap()),
             },
         )
         .await
         .unwrap();
-    f.manager.schedule_dirty.lock().unwrap().clear();
+
     let fault = databases[2].with_extension("unavailable");
     if sparse {
         std::fs::rename(&databases[2], &fault).unwrap();
@@ -203,13 +201,12 @@ async fn measure_native_scheduler_reconciliation() {
     let opens_before = conversation_store_open_count();
     let (waiter, mut waiting) = watch::channel(u64::MAX);
     f.manager.registry.0.lock().unwrap().schedule_waiting = Some(waiter);
-    let probe = f.manager.probe(&control.active_conversation_id);
+
     let registered_probes = f.manager.registry.0.lock().unwrap().probes.len();
-    probe.schedule_native_read.arm();
     let manager = f.manager.clone();
     let started = Instant::now();
     let driver = tokio::spawn(async move { manager.run_schedule_driver().await });
-    probe.schedule_native_read.entered().await;
+
     let write_started = Instant::now();
     f.manager
         .schedule_command(
@@ -217,19 +214,13 @@ async fn measure_native_scheduler_reconciliation() {
             &control.active_node,
             ScheduleCommand {
                 command_id: "write-during-pass".into(),
-                mutation: ScheduleMutation::Update {
-                    id: receipt.id,
-                    expected_revision: 2,
-                    title: "Updated during traversal".into(),
-                    text: "benchmark".into(),
-                    timing: None,
-                },
+                mutation: ScheduleMutation::Edit(serde_json::from_value(serde_json::json!({"id":receipt.id,"revision":2,"action":"update","title":"Updated during traversal"})).unwrap()),
             },
         )
         .await
         .unwrap();
     let write_ms = write_started.elapsed().as_secs_f64() * 1000.0;
-    probe.schedule_native_read.release();
+
     let mut passes = 0;
     let mut durations = Vec::new();
     let mut controls = Vec::new();
@@ -243,8 +234,8 @@ async fn measure_native_scheduler_reconciliation() {
                 if diagnostics.passes_completed>passes{
                     passes=diagnostics.passes_completed;durations.push(diagnostics.last_pass_ms as f64);
                     if startup_resources.is_none() {startup_resources=Some((cpu_seconds(ticks), io(), started.elapsed().as_secs_f64()));}
-                    if sparse && !repaired{assert!(!diagnostics.sources[&sessions[2].active_conversation_id].available);std::fs::rename(&fault,&databases[2]).unwrap();repaired=true;}
-                    eprintln!("Scheduler pass {passes}, ms={}, sources={}",diagnostics.last_pass_ms,diagnostics.sources.len());
+                    if sparse && !repaired{assert!(diagnostics.inventory_error.is_none());std::fs::rename(&fault,&databases[2]).unwrap();repaired=true;}
+                    eprintln!("Scheduler pass {passes}, ms={}, targets visited={}",diagnostics.last_pass_ms,diagnostics.stores_visited);
                 }
             },
             ()=tokio::time::sleep(Duration::from_millis(250))=>{
@@ -289,13 +280,10 @@ async fn measure_native_scheduler_reconciliation() {
         && percentile(warm, 95).is_some_and(|ms| ms <= 30_000.0)
         && percentile(&controls, 95).is_some_and(|ms| ms <= 150.0)
         && peak_rss.saturating_sub(baseline_rss) <= 128 * 1024 * 1024
-        && diagnostics.sources.len() == size
-        && diagnostics.inventory_size == size
-        && diagnostics
-            .sources
-            .values()
-            .all(|source| source.available && source.enabled == 0 && source.pending_targets == 0);
-    let mut report = serde_json::json!({"size":size,"probe_integrity":probe_integrity,"registered_test_probes":registered_probes,"retained_test_probes":retained_probes,"setup_method":"native historical seed initialization and one validated durable catalog publication before measurement","mode":if sparse{"sparse_with_unavailable_and_repair"}else{"zero_enabled_zero_pending"},"optimized":!cfg!(debug_assertions),"setup_seconds":setup_started.elapsed().as_secs_f64()-elapsed,"passes":passes,"elapsed_seconds":elapsed,"cpu_seconds":cpu,"cpu_core_equivalents":cpu_cores,"startup_cpu_seconds":startup_cpu-cpu_before,"steady_elapsed_seconds":warm_elapsed,"steady_cpu_core_equivalents":steady_cpu_cores,"steady_logical_read_bytes_per_second":steady_logical_rate,"steady_physical_read_bytes_per_second":steady_physical_rate,"database_open_path_entries":opens,"logical_read_bytes_per_second":logical_rate,"physical_read_bytes_per_second":physical_rate,"startup_cold_database_cache_ms":durations.first(),"warm_pass_p50_ms":percentile(warm,50),"warm_pass_p95_ms":percentile(warm,95),"foreground_read_p95_ms":percentile(&controls,95),"write_during_traversal_ms":write_ms,"rss_baseline_bytes":baseline_rss,"rss_peak_sampled_bytes":peak_rss,"rss_delta_bytes":peak_rss.saturating_sub(baseline_rss),"diagnostic_pass_bound_ms":diagnostics.pass_bound_ms,"pass_overruns":diagnostics.pass_overruns,"unavailable_sources":diagnostics.sources.values().filter(|source|!source.available).count(),"release_gate_eligible":eligible,"release_gate_passed":within_budget,"cache_method":"fsync plus per-database POSIX_FADV_DONTNEED before startup; catalog metadata remains warm; later passes use ordinary kernel cache","logical_cpu_count":std::thread::available_parallelism().unwrap().get(),"kernel":std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap().trim()});
+        && diagnostics.inventory_error.is_none()
+        && opens == 0
+        && diagnostics.stores_visited == 0;
+    let mut report = serde_json::json!({"size":size,"probe_integrity":probe_integrity,"registered_test_probes":registered_probes,"retained_test_probes":retained_probes,"setup_method":"native historical seed initialization and one validated durable catalog publication before measurement","mode":if sparse{"sparse_with_unavailable_and_repair"}else{"zero_enabled_zero_pending"},"optimized":!cfg!(debug_assertions),"setup_seconds":setup_started.elapsed().as_secs_f64()-elapsed,"passes":passes,"elapsed_seconds":elapsed,"cpu_seconds":cpu,"cpu_core_equivalents":cpu_cores,"startup_cpu_seconds":startup_cpu-cpu_before,"steady_elapsed_seconds":warm_elapsed,"steady_cpu_core_equivalents":steady_cpu_cores,"steady_logical_read_bytes_per_second":steady_logical_rate,"steady_physical_read_bytes_per_second":steady_physical_rate,"database_open_path_entries":opens,"logical_read_bytes_per_second":logical_rate,"physical_read_bytes_per_second":physical_rate,"startup_cold_database_cache_ms":durations.first(),"warm_pass_p50_ms":percentile(warm,50),"warm_pass_p95_ms":percentile(warm,95),"foreground_read_p95_ms":percentile(&controls,95),"write_during_traversal_ms":write_ms,"rss_baseline_bytes":baseline_rss,"rss_peak_sampled_bytes":peak_rss,"rss_delta_bytes":peak_rss.saturating_sub(baseline_rss),"targets_visited":diagnostics.stores_visited,"dispatch_failures":diagnostics.dispatch_failures,"read_timeouts":diagnostics.read_timeouts,"release_gate_eligible":eligible,"release_gate_passed":within_budget,"cache_method":"fsync plus per-database POSIX_FADV_DONTNEED before startup; catalog metadata remains warm; later passes use ordinary kernel cache","logical_cpu_count":std::thread::available_parallelism().unwrap().get(),"kernel":std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap().trim()});
     {
         let extra = report.as_object_mut().unwrap();
         extra.insert("warm_pass_samples".into(), serde_json::json!(warm.len()));

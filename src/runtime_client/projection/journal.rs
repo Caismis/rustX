@@ -536,6 +536,7 @@ impl RuntimeClientProjection {
                 error,
             } => {
                 let result = ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Failed {
                         error: error.clone(),
@@ -989,9 +990,9 @@ impl RuntimeClientProjection {
     pub(super) fn install_todo_head(&mut self, todos: &crate::durable::NativeTodoObservation) {
         self.snapshot.todos = (Some(todos.snapshot.clone())).into();
         self.source_frontiers.insert(
-            "todos.tasks".into(),
+            "todos.todos".into(),
             crate::observation::cut::CollectionFrontier {
-                domain: "todos.tasks".into(),
+                domain: "todos.todos".into(),
                 revision: todos.source_ledger_position,
                 total: todos.total,
                 loaded: todos.loaded,

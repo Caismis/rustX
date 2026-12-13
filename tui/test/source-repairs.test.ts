@@ -95,7 +95,7 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
   assert.equal(repairNotice([]), undefined);
 
   const body = renderRepairInspection([
-    { target: { kind: "user" }, receipt: receipt({ changes: [...receipt().changes, { kind: "removed_field", object_path: "" }, { kind: "removed_field", object_path: "models.*.profiles.*" }, { kind: "removed_native_tool", position: 3, name: "read", reason: "duplicate" }, { kind: "removed_native_tool", position: 4, name: "agent_list", reason: "agent_control" }, { kind: "removed_native_tool", position: 5, name: "todo", reason: "plugin_owned" }] }) },
+    { target: { kind: "user" }, receipt: receipt({ changes: [...receipt().changes, { kind: "removed_field", object_path: "" }, { kind: "removed_field", object_path: "models.*.profiles.*" }, { kind: "removed_native_tool", position: 3, name: "job_output", reason: "derived" }, { kind: "removed_native_tool", position: 4, name: "list_agents", reason: "agent_control" }, { kind: "removed_native_tool", position: 5, name: "todo_write", reason: "plugin_owned" }] }) },
     { target: WORKSPACE, receipt: undefined },
   ]);
   for (const line of [
@@ -107,9 +107,9 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
     "- unknown top-level field",
     "- unknown field in models.*.profiles.*",
     "- agent.tools.builtin[1] (unknown Native Tool)",
-    '- agent.tools.builtin[3] "read" (duplicate selection)',
-    '- agent.tools.builtin[4] "agent_list" (Agent control composed automatically)',
-    '- agent.tools.builtin[5] "todo" (provided by an Extension)',
+    '- agent.tools.builtin[3] "job_output" (derived from another capability)',
+    '- agent.tools.builtin[4] "list_agents" (Agent control composed automatically)',
+    '- agent.tools.builtin[5] "todo_write" (provided by an Extension)',
     "## Workspace rustx.toml (/work/project)",
     "No automatic repair is currently reported in this App Server process.",
     "runtime application is reported separately",
@@ -119,7 +119,7 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
   assert.match(failed, /Eligible, not applied:/);
   // Native paths and names hold no control characters; a hostile peer's are
   // still reduced before they are drawn.
-  assert.doesNotMatch(renderRepairInspection([{ target: { kind: "user" }, receipt: receipt({ changes: [{ kind: "removed_field", object_path: "x\u001b[2Jy" }, { kind: "removed_native_tool", position: 0, name: "x\u001b[2Jy", reason: "duplicate" }] }) }]), /\u001b/);
+  assert.doesNotMatch(renderRepairInspection([{ target: { kind: "user" }, receipt: receipt({ changes: [{ kind: "removed_field", object_path: "x\u001b[2Jy" }, { kind: "removed_native_tool", position: 0, name: "x\u001b[2Jy", reason: "derived" }] }) }]), /\u001b/);
 });
 
 it("never presents an uncertain publication as a confirmed application", () => {

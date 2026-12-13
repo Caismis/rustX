@@ -1,145 +1,117 @@
 # Native Scheduler
 
-The App Server process owns one supervised Scheduler wake loop. Durable temporal
-state belongs to each destination conversation's existing SQLite database. A
-schedule atomically transfers either an ordinary Runtime Message to Pending
-Inbound or a pinned Workflow request to the conversation-owned execution queue.
-ConversationRuntime owns canonical adoption and Workflow execution.
+The App Server runs one Scheduler for the authenticated user's ProductRoot.
+Definitions live in `<product_root>/scheduler.sqlite3`. The user can manage them
+from any of their Sessions. Removing the originating Conversation does not
+remove the definitions. Old Conversation-owned development schedules require
+explicit recreation. The service does not silently migrate or discard them.
 
-## Native control and timing
+## Create a schedule
 
-`SessionRuntimeManager::schedule_command`, `schedule_get`, and `schedule_list`
-address an explicit Session and node. Commands have stable caller-generated
-identities and revisioned mutations. These are trusted native product controls;
-the App Server exposes `schedule/list`, `schedule/get`, `schedule/command` and
-`schedule/recoverStorage`. The manager derives the conversation binding from
-catalog authority. Root model Tools expose `get_schedule`, `list_schedules` and
-`schedule_command` with native current-Human authorization described below.
-Reads retain native read allocation and never compose an Agent or open a writer.
+Root can enable `[agent.plugins.scheduler]` with `enabled = true`. The four
+[management tools](tool-reference.md#scheduler) default to Code Mode. A script
+can inspect their signatures with `await api("scheduler")`. Disabling the
+extension withdraws those tools while the service continues existing schedules.
+Named and Workflow Agents have no Scheduler management grant.
 
-Supported rules are offset-bearing absolute `At`, relative `After` normalized to
-`At` at the first committed command, and fixed-rate intervals of at least 60
-seconds. Instants are stored in UTC, with supported future years through 9999.
-The first interval target is acceptance time plus the period. After downtime or
-backpressure, one admission selects the latest elapsed occurrence aligned to the
-saved anchor, then saves the first future occurrence. Missed ticks never create
-an unbounded queue.
+For example, a user can request a Monday review in a dedicated Session. This
+script needs both execution permission and genuine scheduling authority.
 
-Cron uses exactly pinned `croner` 4.0.2 with the existing `chrono-tz` IANA data.
-It accepts five numeric fields with `* , - /`, no seconds, year, names, macros or
-extensions. Expressions are bounded to 256 bytes, zones to 128 bytes. Whitespace
-is normalized; wildcard provenance is preserved. The standard DOM/DOW policy
-uses OR when both fields are restricted. A fixed time in a DST gap moves to the
-first valid local time; in an overlap it runs once at the earlier instant.
-Wildcard/step expressions may visit both UTC passes. Forward/backward golden
-fixtures cover these policies and latest-only catch-up without enumerating missed
-ticks. Saved UTC candidates remain valid across timezone-data changes. Cron's
-native final UTC year is 4998, leaving timezone-offset headroom inside Croner's
-search bound. Unsatisfiable/no-future authoring fails. Final admission marks a
-recurring rule Completed with an explicit exhaustion reason; a permanent saved
-rule failure disables it with a bounded reason and admits no target.
-Scheduled Workflow starts use the same admission transaction and independent durable lifecycle.
+```js
+return await tools.schedule_create({
+  title: "Monday review",
+  rrule: "DTSTART;TZID=Asia/Shanghai:20270104T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO",
+  target: "new_once",
+  prompt: "Summarize the previous week's changes and list unresolved issues."
+})
+```
 
-## Product reads and Workflow preparation
+Choose a nonempty title and one payload. A prompt enters ordinary target
+Session admission. A `workflow_id` selects a prepared Workflow and its pinned
+dependencies. Optional `workflow_arguments` default to `{}` and can be any JSON
+value its business schema accepts. Each execution gets its own permissions.
+Approval of a management script cannot answer a future human interaction.
 
-The Web exposes an Automation tasks page with search and Enabled, Paused, Ended
-and All filters. A conditional clock in the conversation header opens the single
-enabled task directly, or a task picker when several are enabled. The sidebar
-marks Sessions with enabled tasks and includes their upcoming times in its hover
-card. Details share one Rules/Task runs surface in the task page and Workbench.
-Opening its associated conversation selects the task's original Session/node.
-New task opens a centered configuration dialog. It accepts the instruction and
-native run-time rule directly, with registered Workspace, optional task name,
-and native Model/Profile choices in Advanced. Creating explicitly allocates one
-dedicated Session and writes its native Message schedule without attaching a
-runtime, sending a message or asking a model to author the rule. Later occurrences
-continue that same conversation. When no Model/Profile is explicitly selected,
-the UI omits `settings.model`. Session creation opens the registered Workspace
-on its Client, captures the default with `initial_registered_binding`, and
-persists the selected model. The Session keeps that selection across Workspace
-default changes. The rest of the model configuration continues to reload.
-Cancel performs no mutation. Failed scheduling retains the acknowledged Session;
-retry reuses the exact command identity and payload rather than creating another
-Session. An uncertain Session creation is not automatically replayed.
+## Session targets
 
-The root Agent must explicitly select `get_schedule`, `list_schedules`, and
-`schedule_command` in `[agent.tools] builtin` to use conversational Scheduler
-tools. These capabilities are unavailable to named subagents. Direct task creation
-does not require or automatically enable these model-facing capabilities.
+| Create or edit value | Destination | If the destination disappears |
+| --- | --- | --- |
+| `this_session` | The invoking Session on every trigger | Pause and report the missing Session |
+| `new_once` | Reserve one ID now, create the Session on first delivery and reuse it | Pause if that Session is deleted |
+| `new` | One Session for each distinct occurrence | Recovery uses the same ID for that occurrence |
 
-Task edits use the native command ID and expected revision. Name/instruction-only
-edits retain the saved timing and interval anchor. Workflow name/timing edits use
-`update_metadata`, preserving the complete saved target and inputs, including
-against a cold target. Changing Workflow inputs explicitly replaces the target
-through `update_workflow` and prepares the current Workflow version. A native
-Message-to-Workflow conversion retains the same task editor; each authoritative
-revision carries its target type, so subsequent input validation, save selection
-and acknowledgement normalization follow the adopted type. Refresh and same-server
-reconnection preserve dirty drafts; a conflicting revision requires an explicit
-choice before rebasing. Authored Workflow inputs retain their edit intent through
-successive revisions, including read-only numeric revisions whose browser display
-matches the authored text. Untouched inputs adopt the latest native value;
-authored replacements remain blocked until the current native inputs are safely
-representable. Discard, matching safe native values and successful saves clear the
-corresponding edit intent. Pause/resume changes future occurrences, while deleting
-requires confirmation. Neither action cancels work already accepted. Workflow
-inputs, actual results, bounded execution steps, cancellation, reconciliation and
-unresolved external operations remain available. Human-facing copy is English
-and Chinese; raw diagnostics are retained behind Technical details.
+The Scheduler captures Client, Workspace, working directory, and Agent Profile
+references when binding the target. Editing from another Session preserves
+these references unless the edit explicitly sets `target`. Repeating `new_once`
+reserves another ID. Independent targets survive deletion of the origin but
+still need their captured environment. Already claimed work keeps its owner.
 
-An uncertain command remains recoverable independently of the visible draft.
-Cancel and view remounts retain its original ID and payload. Retry previous change
-explicitly reconciles that command before another mutation; an unchanged read
-does not prove that an admitted original command cannot still commit.
+## Recurrence and missed runs
 
-`schedule/catalog` returns task headers with native Session display metadata,
-optionally filtered by Session and a case-insensitive title/instruction/Workflow
-query of at most 1024 UTF-8 bytes. Keyset pages return at most 100 matches, inspect
-at most 128 definitions and perform at most eight bounded reader calls. Failed
-sources are explicit and do not erase known tasks. The payload excludes task
-instructions and pinned contracts. `schedule/changed` is a coalesced invalidation
-hint independent of the Scheduler driver's wake handle. Reconnect and focus
-refresh from native reads. Catalog reads never attach, compose or activate a
-Session or open a writer.
+Provide two lines, `DTSTART` and one `RRULE`. Use UTC with a trailing `Z` or an
+explicit IANA `TZID`. Floating times, invalid dates, date-only starts, duplicate
+keys, extra rules, exclusions and embedded timezone definitions are invalid.
+For a one-shot, use a future start and `RRULE:FREQ=DAILY;COUNT=1`.
 
-TUI `/schedules [node-id] [after-ordinal]`
-reads the explicit node, or resolves the displayed Session's native active node.
-Neither reader attaches or activates a runtime. A list returns bounded headers
-without reminder text; Web fetches one body with `schedule/get` on demand.
-Ordinals/revisions/generations use lossless wire decimal strings. Late responses
-from retired connection authorities or replaced pages are discarded. A completed
-schedule means no future occurrence; a receipt proves admission, not success.
-Task runs therefore show the latest retained trigger and the real Workflow
-outcome separately. Earlier trigger history and Message execution outcomes are
-not fabricated from admission receipts. A creation card requires a successful
-canonical native `schedule_command` create receipt; its Open action resolves the
-original native task binding instead of borrowing the currently focused node.
+The [pinned parser](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/util/time/src/rrule.ts)
+defines the supported subset.
 
-`runtime::workflow::scheduled` now prepares an inert contract from an immutable
-configured native resource snapshot. It validates root Workflow permission,
-arguments, native registrations and every static Tool, Agent and Model dependency,
-including nested blocks. Compiler contract 3 includes the actual provider wire
-model IDs of both Agent primary and explicit summary invocations in the pinned
-profile digest; credential rotation leaves that identity unchanged. Contract 3
-uses the current invocation and model capability vocabulary without removed
-reasoning/tool-call fields, so older dependency digest framing is rejected. It pins exact
-binding/workspace, definition/compiler,
-derived step/Agent/Model/retained-output/time bounds, native Agent profile v4,
-provider endpoint and selected source materialization identities, authorized
-environment, effective extensions and inherited execution/approval policies.
-Same-provider credential rotation and unrelated resource revisions are allowed;
-semantic dependency changes refuse reconstruction. The descriptor has a 64 KiB budget. Arguments and Return each have a 1 MiB compact JSON budget, including any content reference. Provider/HTTP source endpoints must be HTTP(S), without
-embedded user information, query or fragment. No credential values are persisted.
+- `FREQ` accepts `MINUTELY`, `HOURLY`, `DAILY`, `WEEKLY`, `MONTHLY`, and `YEARLY`.
+  Use `INTERVAL` for spacing and `WKST` for week start. Choose at most one of
+  `COUNT` and inclusive UTC `UNTIL`.
+- Minute and hour frequencies reject all `BY` filters. Longer frequencies
+  accept `BYMONTH`, `BYDAY`, `BYHOUR`, `BYMINUTE`, and a single `BYSECOND` (0–59).
+  `BYSETPOS` requires another filter.
+- `BYMONTHDAY` and ordinal `BYDAY` need monthly or yearly frequency. `BYYEARDAY`
+  and `BYWEEKNO` require yearly frequency. Ordinal weekdays cannot accompany
+  `BYWEEKNO`.
 
-Preparation may construct native model adapters off-side, but starts no requests,
-Tools, children, Workflow run, interaction or authority mutation. Its returned
-resources confer no execution authority. Workflow creation and explicit target replacement obtain this
-preparation from an already composed exact-node runtime; an unavailable preparation
-refuses authoring without activating a runtime. Metadata-only changes retain the
-saved target without preparation. Due admission and recovery can run
-cold through StorageOnly. The accepted request retains its own contract and
-arguments even after editing, deleting or pruning the schedule definition.
+The first due instant must follow the successful create or rule-change commit.
+`COUNT` counts valid occurrences from the start, including past and coalesced
+ones. A start in a daylight-saving gap fails. Later gaps consume no count.
+Repeated local times fire once at the earlier instant. Timezone updates cannot
+cause redelivery of a committed instant. Calculation failure returns a diagnostic.
 
+After downtime only the latest missed occurrence is eligible. If a fixed
+Session target still has unfinished work from this schedule, retain only the
+latest pending occurrence. Different schedules share that Session's ordinary
+ordered queue. Per-occurrence Sessions can run independently within capacity.
+
+## Inspect and edit
+
+`schedule_list({})` returns `{items, shown, total, limit, offset}`. The default
+page starts at 0 with limit 100. `active: false` selects paused and ended rows.
+Active rows sort first, then by next trigger and ID. Offsets apply to the order
+at each read. Concurrent changes can move rows between pages.
+
+`schedule_view({id})`, create, and successful updates return a `ScheduleValue`.
+
+| Fields | Meaning |
+| --- | --- |
+| `id`, `revision`, `title`, `kind`, `rrule` | Identity, current version, display name, fixed kind `rrule`, and rule |
+| `prompt` or `workflow_id`, `workflow_arguments`, `pinned_workflow_version` | One payload and its applicable fields |
+| `target` | `{kind:"session",sessionId}`, `{kind:"new_once",sessionId}`, or `{kind:"new"}` |
+| `status`, `scheduledAt`, `scheduledAtLocal`, `timezone`, `updatedAt` | Active, paused or ended. Both next times are null when unavailable |
+| `lastDelivery?` | `occurrenceId`, `scheduledAt`, `deliveredAt`, and `targetSessionId` after confirmed admission |
+| `lastError?` | Latest error `code` and `message` |
+
+Send `schedule_edit` with the exact ID and revision. For example, after reading
+the schedule and confirming the user's request, pause that revision.
+
+```js
+return await tools.schedule_edit({id: "schedule-id", revision: 3, action: "update", active: false})
+```
+
+An update requires a patch. Resume with `active: true`. An exhausted rule needs
+a new recurrence. A delete takes `action: "delete"` without a patch and returns
+`{id,deleted:true}`. A missing schedule differs from a revision conflict. Review
+the current state on conflict before deciding whether the edit still applies.
+
+Setting `prompt` clears the pin and excludes Workflow fields. Explicit
+`workflow_id` prepares the selected version afresh. Arguments alone revalidate
+the existing pin. Editing timing, title or active status keeps that pin. The
+Workflow owner binds it to each resolved destination. An incompatible target
+fails explicitly without silently changing the definition.
 ## Durable Workflow execution and recovery
 
 A native start identity is derived from the immutable TriggerId. Atomic admission
@@ -183,188 +155,23 @@ Read-only Web recovery and TUI `/workflow-recovery <start-id> [node-id]
 [after-effect-ordinal]` preserve exact-node/connection authority and never activate
 or mutate work.
 
-## Atomic admission and command identity
+## Dispatch and recovery
 
-A due occurrence fires at one immediate SQLite transaction commit. The transaction
-rechecks state and revision using a fresh RuntimeClock sample, accepts a
-Runtime-origin ordinary Message through the existing inbox transaction participant,
-or creates the pinned Workflow Accepted request, and advances the schedule with
-its typed trigger receipt and generation. Failure before
-commit rolls back the target, sequence, receipt, and advancement together.
-Concurrent wakes and stale updates cannot admit that revision twice.
+The Scheduler conditionally commits a dispatch claim before delivery. A pause,
+delete or update committed first prevents the old dispatch. A winning claim
+retains its payload, pin, occurrence ID and target Session ID across later edits
+or deletion. Each script child has its own command identity. Technical retries
+reuse the original identity and committed timing decision.
 
-The trigger identity contains the conversation-scoped schedule ordinal, admission
-revision, and UTC occurrence. Its deterministic message/correlation namespace is
-reserved to this compound admission. Ordinary inbound producers cannot forge it.
-The occurrence time is the immutable producer timestamp; admission time is
-recorded separately. No Scheduler code appends canonical messages.
+The destination commits a separate admission receipt with ordinary inbound or
+a scheduled Workflow start. A lost acknowledgement requires checking that same
+receipt before completing admission. Only confirmed admission records
+`lastDelivery`. It says nothing about eventual execution success. Recovery never
+replays a graph or external effect to repair missing bookkeeping.
 
-A command retry first compares its authored-input digest and returns its original
-compact committed receipt, including resolved time and revision. It does this
-before sampling acceptance time or consulting the current schedule definition.
-Receipts contain no reminder payload and survive deletion/pruning. Reusing a key
-with different input is refused. Semantic no-ops preserve revision/generation and
-write no receipt. The backend also accepts trusted native Human-request authority,
-scoped by Human MessageId and original AttemptId. Up to eight successful mutations
-share a persisted transactional budget. Concurrent commands, separate batches,
-page reads and reopening the store cannot renew it. A ninth change rolls back
-with `MutationBudgetExhausted`. Retries return the original receipt and usage. Validation errors, no-ops and
-stale CAS do not spend budget, while deletion/pruning never refunds it. Runtime
-controls use a separate namespace. The authority is not a serializable model
-argument.
-
-A model mutation borrows the current root AgentExecution's live native Human
-grant. Fresh inbound selection follows the existing Goal rule: the latest ordinary
-Human Message in native batch order replaces the scope, while Runtime input during
-that request preserves it without renewing the budget. Historical transcript,
-Continuation, independent Runtime-only activation, child execution and fixed
-Workflow nodes cannot establish a grant. Restart does not infer one from history;
-a fresh Human handoff is required when exact request authority is unavailable.
-Goal consumption and Schedule budget are independent. Canonical Tool occurrences
-define command identity even when provider call IDs repeat across turns. Native
-cancellation and lifecycle checks fence the transaction; exact committed retries
-resolve before Workflow preparation. Model instructions require explicit user
-scheduling intent, but provenance does not prove the model interpreted that intent
-correctly.
-
-## Writer ownership and retirement
-
-The manager's single registry contains finite `StorageOnly` flights alongside
-Loading/Loaded/Unloading. StorageOnly is a conversation writer reservation, not a
-resident runtime or a second Session slot. Up to 64 cold flights are admitted
-independently of the runtime quota. Node B may remain resident while node A in
-the same Session receives a durable scheduled message.
-
-Hot commands retain the existing OperationLease and use the mailbox's Running
-commit/publication boundary. Unloading a published runtime joins these admitted
-operations before retiring its native admission. Loading cancellation still
-fences the owning initialization immediately, before publication or recovery
-admission. Cold commands acquire native allocation under the
-registered flight, revalidate catalog identity, open an existing-only writer
-under ProductController, and acquire ownership-mutation participation before the
-final counted commit permit. Load and replacement join the same registered
-flight. Session retirement enumerates every matching storage and runtime entry.
-
-After rechecking an exact pending target, cold activation arms the shared MCP
-startup deadline from its original activation receipt for both accepted Workflows
-and Runtime Messages. Empty attachment stays unarmed; Claimed Workflow recovery
-never replays its graph.
-
-Job and Agent terminal waits transfer their exact native completion tails after
-short manager admission. They retain Host request capacity through completion,
-without retaining a resident runtime or writer. Unload can therefore cancel and
-physically settle their original owners while admitted Scheduler mutations finish.
-
-Caller cancellation cannot abandon an admitted command. A flight publishes writer
-absence only after SQLite explicitly closes and allocation access releases. Close
-failure retains the writer reservation and blocks replacement/deletion, while an
-already committed command receipt remains truthful. A task panic is reported;
-cleanup either proves closure or preserves an unproven reservation.
-
-Workflow preparation refusals return the typed Invalid command result and do not
-fence subsequent commands or due admission. Required-write failures fence further
-Scheduler writes for that conversation.
-After unloading any runtime, `recover_schedule_storage` explicitly reopens and
-reconciles the native store before removing this fence. It cannot bypass an
-unproven writer. An unreadable store is never interpreted as empty.
-
-## Capacity, retention, and lineage
-
-Titles contain at most 120 Unicode scalar values, and reminder text at most
-16 KiB. Enabled and Disabled definitions have no count quota. List them in
-ordinal order, passing the last ordinal to read the next page of up to 100 rows.
-Successful writes and authoritative reconciliation prune Completed display rows
-to at most 200 entries and remove rows older than 30 days. The monotonically allocated ordinal is never reused.
-
-Each schedule may have one outstanding native pending Message or nonterminal
-Workflow request across all its revisions and edits. There are at most 256 Scheduler-origin pending targets per
-conversation, including deleted or pruned definitions. Indexed native pending
-queries enforce these limits in the admission transaction. Message adoption or
-proven Workflow settlement releases capacity; schedule deletion, edits, and display
-retention do not. Workflow bodies/effects/results use the same 30-day/200-row
-display retention, while compact start identities survive for deduplication. Ordinary pending
-Human/other-producer messages do not consume this Scheduler-specific quota.
-
-Each definition is one current `schedule` document keyed by its zero-padded
-ordinal. The `due_at` column holds the next due instant for Enabled schedules,
-the completion instant for Completed schedules and null for Disabled schedules.
-The `schedule-control` document stores the ordinal and generation counters.
-Committed commands are `done` submissions in the `schedule:<scope>` channel
-keyed by command id. A Workflow start is one `scheduled_start` task (the bounded
-head) plus one `scheduled-payload` document (contract, arguments, and the Return
-as an append). Each effect is one `scheduled_effect` task whose id is
-`<start>/<ordinal>/<node-key>`.
-
-Enabled schedules and nonterminal Workflow starts block Session deletion, even
-when the schedule definition no longer exists. Fresh deletion preflight includes the
-Scheduler generation in its revision; retirement and the counted commit permit
-establish the trigger-versus-delete winner. Already accepted ordinary inbound
-follows the existing confirmed Session deletion policy. A fork copies history
-without schedule definitions, command receipts, or temporal control authority.
-
-## Discovery, activation, and shutdown
-
-The driver rebuilds its index from a finite catalog/node snapshot through native
-read-only probes. It resolves the exact binding under the live catalog, retains
-shared allocation exclusion, rechecks that live authority, and validates the
-existing database's header, complete schema shape and conversation identity.
-It never reloads the complete catalog from disk for each database. Prepared reads
-cannot reopen a tombstoned allocation; unrelated metadata edits remain allowed.
-
-Each read has a one-second monotonic deadline covering allocation/open/validation/
-query/close, a bounded 250 ms SQLite busy wait, a two-million VM-step ceiling and an
-exact-connection interrupt scope. At most 64 physical reader tasks may exist.
-Timeout/caller cancellation interrupts SQL; a physically delayed filesystem call
-keeps its counted allocation/reader owner until actual release. Drain waits for
-that tail. Unix header opens refuse symlinks and use nonblocking regular files.
-An OS/filesystem stall can delay physical retirement, but cannot occupy an
-unbounded number of workers or hold up subsequent logical probes.
-
-Scans visit at most 64 stores per round. Dirty hints name individual conversations
-in a deduplicated set capped at 1,024; overflow is counted and periodic discovery
-repairs it. Dirty refresh has a one-second phase budget. Due dispatch has a
-two-second phase budget and at most 64 actions; keyset headers page past a blocked
-prefix without decoding reminder payloads. Dispatch preserves service age across
-header refreshes, visiting never-served and then least-recently-served sources
-before recently serviced ones. Parked activation sources cannot repeatedly take
-priority over a healthy due source. Loaded targets wake through an independent
-notification handle, without waiting on composition under the global registry.
-The next full pass starts at most 30 seconds after completion, including an empty index and continuous dirty work.
-
-For inventory size N, let R = max(1, ceil(N / 64)). The logical pass bound is
-`Tpass = 1s + N * 1s + R * (1s + 2s + 0.1s)`. The lost-hint discovery bound is
-`2 * Tpass + 30s` while the process runs and the store is readable; it is not a
-fixed 30-second SLA. Diagnostics expose inventory/progress, bound/overruns, read
-and dispatch failures, dropped hints and each source's availability, last success,
-generation, due time, enabled count, pending count and execution wait. Unavailable
-sources retain prior facts and rejoin after repair. Older results cannot overwrite
-newer generations. Only current catalog membership removes an indexed source.
-
-UTC decisions remain separate from monotonic waits, which are capped at 30
-seconds. Blocked sources park for that interval after paging their candidates.
-
-Only verified Scheduler-origin pending identities produce activation hints,
-including when the schedule is Completed or deleted. After claiming the exact
-runtime slot and allocation, activation rechecks that the target is still pending
-before composition. Ordinary Human/Runtime pending work and text labels cannot
-cause Scheduler activation. A conflicting resident node is never evicted and the
-Session's selected node never changes. Accepted work may wait for explicit target
-activation; a committed receipt means admission, not model completion.
-
-Host drain closes Scheduler command/due admission under the host-to-registry lock
-order, cancels the one wake loop, joins counted readers and registered storage/load
-flights, and preserves the host's final runtime inventory pass. A successful drain
-has zero driver, reader, commit, and writer owners. Durable schedules and accepted
-targets survive process shutdown. Client disconnection has no scheduling effect.
-
-## Validation and formats
-
-S4b and current-Human model authority extend the native inbound foundation and
-S4a preparation seam. The SQLite store
-and the Session catalog carry no format version; the current wire and compiler
-formats are Scheduled Workflow compiler contract 3 together with the negotiated
-App Server, Runtime Client and child IPC versions. There are no compatibility
-readers or migrations.
+Cold and resident target writes share the native writer registry. An unknown
+physical owner keeps its capacity until retirement. Drain closes new admission
+and joins the driver and outstanding storage work before reporting quiescence.
 
 ## ScheduledExecutor ownership (Issue #606)
 

@@ -99,7 +99,7 @@ export function repairNotice(receipts: readonly ConfigRepairReceipt[]): { level:
 
 const REMOVAL_REASONS: Record<Extract<ConfigRepairChange, { kind: "removed_native_tool" }>["reason"], string> = {
   unknown: "unknown Native Tool",
-  duplicate: "duplicate selection",
+  derived: "derived from another capability",
   agent_control: "Agent control composed automatically",
   plugin_owned: "provided by an Extension",
 };

@@ -37,9 +37,14 @@ for (const mode of ['settled', 'streaming', 'tools', 'error', 'approval', 'quest
      const details = approval.getByRole('group', { name: 'Approval details', exact: true });
      await expect(details.getByText('bash', { exact: true })).toBeVisible();
      await expect(details.getByText('Developer approval required', { exact: true })).toBeVisible();
-     await expect(details.locator('pre')).toHaveText('printf rustX');
+     await expect(details.getByText('Target · conversation-A · tool-bash', { exact: true })).toBeVisible();
+     await expect(details.getByText('Permission mode · Plan', { exact: true })).toBeVisible();
+     await expect(details.locator('pre:not([aria-busy])')).toHaveText('printf rustX');
+     await expect(details.locator('pre[aria-busy="false"]')).toHaveText(JSON.stringify({ command: 'printf rustX' }, null, 2));
      await expect(approval.getByRole('button', { name: 'Deny', exact: true })).toBeVisible();
-     await expect(approval.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible();
+     const allow = approval.getByRole('button', { name: 'Allow once', exact: true });
+     await expect(allow).toBeVisible();
+     await expect(allow).toBeEnabled();
      await expect(approval.getByRole('button')).toHaveCount(2);
      await expect(page.getByRole('button', { name: 'Cancel interaction', exact: true })).toHaveCount(0);
    }

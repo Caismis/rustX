@@ -398,7 +398,7 @@ describe("durable transcript audits", () => {
               interaction_id: "interaction-1",
               subject: {
                 type: "questionnaire",
-                requester: { tool_id: "tool-ask-user", tool_name: "ask_user", origin: "builtin" },
+                requester: { tool_id: "tool-ask-user", tool_name: "ask_user_question", origin: "builtin" },
                 invocation_id: { caller: "agent", call_id: "questionnaire-call" },
                 questionnaire: {
                   questions: [

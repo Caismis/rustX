@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
-import type { CodeModeChild, CheckpointPage } from '../../../../protocol/app-server/v90';
+import { readTraceValue } from '../../client/trace-content';
+import { parseJson } from '../../presentation/primitives/json';
+import type { TraceFieldReader } from '../../client/trace';
+import type { CardTool } from '../../bindings/tools';
+import { ToolPresentation } from './ToolPresentation';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage } from '../../../../protocol/app-server/v91';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
@@ -9,10 +14,11 @@ import { useCodeModeRead } from './useCodeModeRead';
 
 type ReadPage = (offset: number, limit: number, owns: () => boolean) => Promise<CheckpointPage>;
 
-export function useCodeModeRun({ identity, revision, read, children = false }: {
+export function useCodeModeRun({ identity, revision, read, inline, children = false }: {
   identity: string;
   revision: string | undefined;
-  read: ReadPage | undefined;
+  read: { page: ReadPage; value: TraceFieldReader['value'] } | undefined;
+  inline?: CodeModeObservation | null;
   children?: boolean;
 }) {
   const [limit, setLimit] = useState(CODE_MODE_PAGE_SIZE);
@@ -22,18 +28,21 @@ export function useCodeModeRun({ identity, revision, read, children = false }: {
   } | undefined) => {
     if (!read) return;
     try {
-      const header = await read(0, 1, owns);
+      const header = await read.page(0, 1, owns);
       const total = Math.max(0, Number(header.total) - 1);
       const reason = header.items[0]?.value;
       const rows = new Map<number, CodeModeChild>();
       let offset = 1;
       while (owns() && children && offset <= total && rows.size < limit) {
-        const page = await read(offset, Math.min(CODE_MODE_PAGE_SIZE, limit - rows.size), owns);
+        const page = await read.page(offset, Math.min(CODE_MODE_PAGE_SIZE, limit - rows.size), owns);
         if (page.total !== header.total || page.domain !== header.domain || page.cursor !== header.cursor) {
           throw new Error('Code Mode observation cut changed.');
         }
         for (const item of page.items) {
-          const child = codeModeChild(item);
+          const original = item.deferred ? await readTraceValue(read, page.read_cut,
+            { domain: page.domain, item_offset: Number(item.offset), path: [] }, owns) : undefined;
+          const child = codeModeChild(original ? { ...item, deferred: false, value: parseJson(original.text) } : item);
+          if (rows.has(child.sequence)) throw Error('Duplicate Code Mode child.');
           rows.set(child.sequence, child);
         }
         const next = page.next_offset == null ? undefined : Number(page.next_offset);
@@ -43,26 +52,31 @@ export function useCodeModeRun({ identity, revision, read, children = false }: {
       }
       return { total, rows: [...rows.values()].sort((a, b) => a.sequence - b.sequence).slice(0, limit), control: typeof reason === 'string' ? reason : undefined };
     } catch (error) {
-      return { total: previous?.total ?? 0, rows: previous?.rows ?? [], control: previous?.control, error: String(error) };
+      return { total: previous?.total ?? inline?.total ?? 0, rows: previous?.rows ?? inline?.children.slice(0, limit) ?? [], control: previous?.control, error: String(error) };
     }
   });
-  return { value, more: () => setLimit(count => count + CODE_MODE_PAGE_SIZE) };
+  const initial = inline ? { total: inline.total, rows: [...inline.children].sort((a, b) => a.sequence - b.sequence).slice(0, limit),
+    control: inline.control_failure ?? undefined, error: undefined } : undefined;
+  return { identity, value: value ?? initial, more: () => setLimit(count => count + CODE_MODE_PAGE_SIZE) };
 }
 
-export function CodeModeChildren({ run }: { run: ReturnType<typeof useCodeModeRun> }) {
+export function CodeModeChildren({ run, parent, messageId }: {
+  run: ReturnType<typeof useCodeModeRun>; parent?: RuntimeClientToolOccurrence; messageId?: string | null;
+}) {
+  const message = messageId ?? (parent?.locator.type === 'by_message_id' ? parent.locator.message_id : run.identity);
   const tx = useTranslation();
   if (!run.value) return <p role="status">{tx('common:activity.loading')}</p>;
   const { total, rows, error } = run.value;
   return <>
     {error && <p role="alert">{error}</p>}
     {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className="flex list-none flex-col gap-1 border-l border-border pl-2">
-      {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard child={child}/></li>)}
+      {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard child={child} panelId={JSON.stringify([message, parent?.block_index, child.sequence])}/></li>)}
     </ol>}
     {!error && rows.length < total && <button type="button" className="text-sm underline" onClick={run.more}>{tx('tools:code-mode.show-more', { count: Math.min(total - rows.length, CODE_MODE_PAGE_SIZE) })}</button>}
   </>;
 }
 
-function CodeModeChildCard({ child }: { child: CodeModeChild }) {
+function CodeModeChildCard({ child, panelId }: { child: CodeModeChild; panelId: string }) {
   const tx = useTranslation();
   let state: ToolCardView['state'];
   let status: string;
@@ -85,9 +99,19 @@ function CodeModeChildCard({ child }: { child: CodeModeChild }) {
     }
   }
   const display = child.display;
-  const icon = <CatalogIcon icons={display?.tool_icons} size={14}
+  const icon = display && <CatalogIcon icons={display?.tool_icons} size={14}
     fallback={<CatalogIcon icons={display?.source_icons} size={14} fallback={<McpIcon size={14}/>}/>}/>;
-  return <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title: display?.source ? `${display.source} / ${child.name}` : child.name, icon,
-    summary: [status, child.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: child.duration_ms })].filter(Boolean).join(' · ') }}
-    body={<>{detail && <p className="whitespace-pre-wrap break-words">{detail}</p>}<p>{tx('tools:code-mode.details-unavailable')}</p></>}/>;
+  const title = display?.source ? display.source + ' / ' + child.name : child.name;
+  const duration = child.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: child.duration_ms });
+  let lifecycle: CardTool['state'] | undefined;
+  if (child.arguments != null) {
+    if (child.state.type === 'settled' && child.result) lifecycle = { type: 'settled', arguments: child.arguments, result: child.result };
+    else if (child.state.type === 'prepared' || child.state.type === 'running') lifecycle = { type: child.state.type === 'prepared' ? 'assembled' : 'running', arguments: child.arguments };
+  }
+  if (!lifecycle) return <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title, icon, input: child.arguments ?? undefined,
+    output: detail ?? tx('tools:code-mode.details-unavailable'), summary: [status, duration].filter(Boolean).join(' · ') }}/>;
+  return <>
+    <ToolPresentation tool={{ name: child.name, tool_id: child.tool_id, state: lifecycle }} panelId={panelId} titleOverride={title} icon={icon}/>
+    <small className="text-muted-foreground">{[status, duration].filter(Boolean).join(' · ')}</small>
+  </>;
 }

@@ -1,4 +1,4 @@
-import type { ContentRef, RuntimeClientMessageDescriptor, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v90';
+import type { ContentRef, RuntimeClientMessageDescriptor, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v91';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 import { chatFlowFixture } from './chat-flow';
@@ -44,10 +44,10 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     current.transcript.entries = current.transcript.entries!.slice(0, 2);
     const work = current.transcript.entries[1], message = current.messages[1];
     if (message.role !== 'assistant') throw Error('Expected native calls');
-    message.content.push({ type: 'tool_call', id: 'spacing-bash', tool_id: 'tool-bash', name: 'bash', arguments: { arguments: { command: 'pwd' } } });
+    message.content.push({ type: 'tool_call', id: 'spacing-bash', tool_id: 'tool-bash', name: 'bash', arguments: { command: 'pwd' } });
     work.tool_calls!.push({ assembly_complete: true, committed_result_deferred: false, message_id: message.id, block_index: 2,
       call_id: 'spacing-bash', tool_id: 'tool-bash', name: 'bash', occurrence: { locator: { type: 'by_message_id', message_id: message.id }, block_index: 2 },
-      state: { type: 'settled', arguments: "{\"arguments\":{\"command\":\"pwd\"}}", result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'text', text: '/workspace/A' }] } } });
+      state: { type: 'settled', arguments: "{\"command\":\"pwd\"}", result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'text', text: '/workspace/A' }] } } });
     work.turn_process = { ...work.turn_process!, outcome: 'running', tool_call_count: 3, message_count: 1, final_message_id: null, final_message_locator: null };
     current.attempt = { attempt_id: work.turn_process.attempt_id, phase: { type: 'running' }, turn: 1 };
     return;
@@ -86,14 +86,14 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     current.message_descriptors.unshift({ identity: message_id, locator, role: 'assistant', kind: 'message', block_count: '1', tool_call_count: '1',
       content: [], collections: [], turn_process: owner, tool_calls: [{ assembly_complete: true, committed_result_deferred: false, message_id, block_index: 0,
         call_id: 'spacing-deferred-bash', tool_id: 'tool-bash', name: 'bash', occurrence: { locator, block_index: 0 },
-        state: { type: 'settled', arguments: "{\"arguments\":{\"command\":\"pwd\"}}", result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'text', text: '/workspace/A' }] } } }] });
+        state: { type: 'settled', arguments: "{\"command\":\"pwd\"}", result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'text', text: '/workspace/A' }] } } }] });
   }
   if (denied) {
     const [tools, answer] = current.message_descriptors;
     const tool = tools.tool_calls[0];
     const reason = 'Auxiliary permission review denied this write';
     tools.tool_calls[0] = { ...tool, call_id: 'spacing-denied-write', tool_id: 'tool-write', name: 'write',
-      state: { type: 'settled', arguments: JSON.stringify({ arguments: { path: 'notes.txt', content: 'notes' } }),
+      state: { type: 'settled', arguments: JSON.stringify({ path: 'notes.txt', content: 'notes' }),
         result: { status: { type: 'denied', reason }, duration_ms: '0', content: [{ type: 'text', text: reason }] } } };
     current.transcript.deferred_entries = [{ offset: '2', identity: tools.identity!, value: tools, deferred: true, content: [] }];
     if (kind === 'descriptor-denied-inline') {

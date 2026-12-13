@@ -2,15 +2,16 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, test } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, createBoundSession, openExistingSession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
+import { openQuestionnaire } from './source-reading';
 import { wireProbe } from './wire-probe';
 
 test('Code Mode renders the native child tree and restores it from history', async ({ page }) => {
-  const fixture = await startDogfood('code_mode_observation');
+  const fixture = await startDogfood('codemode_observation');
   const wire = await wireProbe(page);
   let passed = false;
   try {
@@ -19,7 +20,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     }] }));
     mkdirSync(join(fixture.workspaceA, '.agents'), { recursive: true });
     writeFileSync(join(fixture.workspaceA, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "code_mode"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent.tools]\ncodemode = "on"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "code_mode"\nselection = ["startup_echo"]\n');
     const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture);
     await page.goto('/');
@@ -33,7 +34,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     const toolGroup = page.getByRole('button', { name: 'Called tools', exact: true });
     await work.click();
     await toolGroup.click();
-    const parents = page.locator('[data-tool-name="code_mode"]');
+    const parents = page.locator('[data-tool-name="codemode"]');
     const success = parents.filter({ hasText: 'Child calls: 21' });
     const failed = parents.filter({ hasText: 'Child calls: 1' }).filter({ hasNotText: 'Child calls: 21' });
     const children = success.locator('[data-code-mode-child]');
@@ -51,7 +52,8 @@ test('Code Mode renders the native child tree and restores it from history', asy
     expect(childReads).toEqual(expect.arrayContaining([expect.objectContaining({ params: expect.objectContaining({ offset: 1, limit: 20 }) })]));
     expect(childReads.every(request => Number(request.params?.limit) <= 20)).toBe(true);
     await expect(success).toContainText('const target');
-    await expect(success).toContainText('program-finished');
+    const result = success.locator('pre').filter({ hasText: 'program-finished' });
+    await expect(result).toBeVisible();
     await success.getByRole('button', { name: 'Show 1 more', exact: true }).click();
     await expect(children).toHaveCount(21);
     expect(await order()).toEqual(sequences(21));
@@ -69,6 +71,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
     await toggle.click();
     await expect(children).toHaveCount(20);
     expect(await order()).toEqual(sequences(20));
+    await expect(result).toBeVisible();
     await success.getByRole('button', { name: 'Inspect', exact: true }).click();
     const inspector = page.getByRole('complementary', { name: 'Event details' });
     await expect(inspector).toBeVisible();
@@ -84,7 +87,76 @@ test('Code Mode renders the native child tree and restores it from history', asy
     const status = await fixture.control('requests') as { requests: { body: { messages: { role: string; tool_calls?: { function: { name: string } }[] }[] } }[] };
     const canonical = status.requests.at(-1)?.body.messages ?? [];
     expect(canonical.filter(message => message.role === 'tool')).toHaveLength(2);
-    expect(canonical.flatMap(message => message.tool_calls ?? []).map(call => call.function.name)).toEqual(['code_mode', 'code_mode']);
+    expect(canonical.flatMap(message => message.tool_calls ?? []).map(call => call.function.name)).toEqual(['codemode', 'codemode']);
+    passed = true;
+  } finally {
+    if (!passed) console.error(fixture.diagnostics());
+    await stopDogfoodPage(page, fixture, passed);
+  }
+});
+
+test('one script approval covers the full program and committed deliveries and Todo survive a later throw', async ({ page }) => {
+  const fixture = await startDogfood('web_scripted_tools');
+  let passed = false;
+  try {
+    const session = await createBoundSession(fixture);
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    const attach = async () => {
+      await connectRemote(page, fixture.endpoint, fixture.token);
+      await openExistingSession(page, session);
+    };
+    await attach();
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Prepare a release report and record the Todo');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const approval = page.getByRole('region', { name: 'Approval', exact: true });
+    await expect(approval.getByText('codemode', { exact: true })).toBeVisible();
+    await expect(approval).toContainText('Write and deliver the selected release report');
+    const program = approval.locator('pre:not([aria-busy])');
+    await expect(program).toContainText('await tools.ask_user_question');
+    await expect(program).toContainText("throw new Error('post-delivery ' + 'failure')");
+    await approval.getByRole('button', { name: 'Allow once', exact: true }).click();
+    await openQuestionnaire(page);
+    const questionnaire = page.getByRole('region', { name: 'Questionnaire' });
+    await expect(questionnaire).toContainText('Which release report?');
+    await questionnaire.getByRole('radio', { name: 'Detailed', exact: true }).click();
+    await questionnaire.getByRole('button', { name: 'Submit', exact: true }).click();
+
+    const conversation = page.getByLabel('Canonical conversation', { exact: true });
+    const settled = conversation.getByText('The report was delivered before the script failed.', { exact: true });
+    const committed = async () => {
+      await expect(settled).toBeVisible({ timeout: 30_000 });
+      await expect(conversation.locator('[data-turn-deliveries] [data-presented-name]')).toHaveText(['release-report.md']);
+      const todo = page.getByRole('region', { name: 'To-dos' });
+      await expect(todo.getByRole('button')).toContainText('1 completed');
+      await todo.getByRole('button', { expanded: false }).click();
+      await expect(todo.locator('li')).toHaveText(['Deliver release report']);
+      await expect(todo.locator('li')).toHaveAttribute('data-status', 'completed');
+    };
+    await committed();
+    expect(readFileSync(join(fixture.workspaceA, 'release-report.md'), 'utf8')).toBe('# Detailed release report\n');
+    const turn = page.locator('[data-turn-process][aria-expanded]');
+    await expect(turn).toBeEnabled();
+    if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
+    const script = page.locator('[data-tool-name="codemode"]');
+    const step = page.locator('[data-step-process]').filter({ has: script }).locator(':scope > button[aria-expanded="false"]');
+    if (await step.count()) await step.click();
+    await expect(script).toContainText('Detailed report delivered');
+    await expect(script).toContainText('post-delivery failure');
+    const children = script.locator('[data-code-mode-child] [data-tool-name]');
+    await expect(children).toHaveCount(4);
+    expect(await children.evaluateAll(rows => rows.map(row => row.getAttribute('data-tool-name'))))
+      .toEqual(['ask_user_question', 'write', 'present', 'todo_write']);
+    await page.reload();
+    await attach();
+    await committed();
+    await conversation.getByRole('button', { name: 'Preview release-report.md in sidebar' }).click();
+    await expect(page.getByRole('complementary', { name: 'Previews' }).getByRole('heading', { name: 'Detailed release report' })).toBeVisible();
+    const { requests } = await fixture.control('requests');
+    expect(requests).toHaveLength(2);
+    expect(requests[0].body.tools).toEqual([expect.objectContaining({ function: expect.objectContaining({ name: 'codemode' }) })]);
+    expect(requests[1].body.messages.filter((message: { role: string }) => message.role === 'tool'))
+      .toEqual([expect.objectContaining({ tool_call_id: 'scripted-delivery' })]);
     passed = true;
   } finally {
     if (!passed) console.error(fixture.diagnostics());

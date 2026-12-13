@@ -1,17 +1,17 @@
-import type { ForegroundToolExecution } from '../../../protocol/app-server/v90';
+import type { ForegroundToolExecution } from '../../../protocol/app-server/v91';
 import type { ToolCardView } from '../presentation/agent/ToolCard';
 import { json } from './projection';
-import { bashOutput, launchResult } from './jobs';
+import { bashOutput, launchResult, type BackgroundLaunch } from './jobs';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
-export const READ_IMAGE_TOOL = 'tool-read-image';
+export const READ_TOOL = 'tool-read';
 export const READ_IMAGE_RECEIPT = 'Read static PNG image';
 const variants: Record<string, ToolCardView['variant']> = {
   'tool-bash': 'bash',
-  'tool-read': 'read',
-  [READ_IMAGE_TOOL]: 'image',
+  [READ_TOOL]: 'read',
   'tool-write': 'write',
   'tool-edit': 'edit',
-  'tool-glob': 'search',
+  'tool-find': 'search',
+  'tool-ls': 'search',
   'tool-grep': 'search',
   'tool-web-search': 'web',
   'tool-web-fetch': 'web',
@@ -32,8 +32,9 @@ export function readImageName(path?: string) {
   return path?.split(/[/\\]/).pop() || undefined;
 }
 /** Finite formatting of one native lifecycle. Never joins call/result messages. */
-export function toolCard(tool: ForegroundToolExecution): ToolCardView {
-  const variant = variants[tool.tool_id ?? ''] ?? (tool.name === 'web_search' || tool.name === 'web_fetch' ? 'web' : 'generic');
+export type CardTool = Pick<ForegroundToolExecution, 'tool_id' | 'name' | 'call_id' | 'state' | 'committed_result'>;
+export function toolCard(tool: CardTool): ToolCardView & { launch?: BackgroundLaunch } {
+  const baseVariant = variants[tool.tool_id ?? ''] ?? (tool.name === 'web_search' || tool.name === 'web_fetch' ? 'web' : 'generic');
   const envelope = parseModelToolCall(tool.state.arguments);
   const args = envelope?.arguments ?? {};
   const formattedInput = tool.state.arguments;
@@ -42,27 +43,27 @@ export function toolCard(tool: ForegroundToolExecution): ToolCardView {
   // changes the body without rewriting a running or already settled state.
   const body = tool.committed_result ?? result;
   const content = body?.content ?? [];
-  const launch = launchResult(body, tool.name);
-  const promotion = launch?.promotion;
+  const launch = baseVariant === 'bash' ? launchResult(body, 'bash') : undefined;
   const status = result?.status.type;
-  const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && variant === 'bash' && args.run_in_background === true);
+  const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && baseVariant === 'bash' && args.run_in_background === true);
   const state = status === 'outcome_unknown' ? 'uncertain' : status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : status ? 'failure' : tool.state.type === 'running' ? 'running' : 'assembled';
   const diagnostic = result?.status ?? body?.status;
   const detail = diagnostic && 'detail' in diagnostic ? diagnostic.detail : diagnostic && 'error' in diagnostic ? diagnostic.error : diagnostic && 'reason' in diagnostic ? diagnostic.reason : undefined;
   const string = (key: string) => typeof args[key] === 'string' ? args[key] as string : undefined;
   const positiveInt = (key: string) => typeof args[key] === 'number' && Number.isInteger(args[key]) && (args[key] as number) >= 1 ? args[key] as number : undefined;
-  const imageResult = variant === 'image' && body?.status.type === 'success' && content.some(block => block.type === 'image');
+  const imageResult = baseVariant === 'read' && body?.status.type === 'success' && content.some(block => block.type === 'image');
+  const variant = imageResult ? 'image' : baseVariant;
   const visibleContent = imageResult ? content.filter(block => block.type !== 'text' || block.text !== READ_IMAGE_RECEIPT) : content;
-  const output = launch ? promotion?.output : body ? visibleContent.flatMap(block => block.type === 'text' ? [block.text] : block.type === 'json' ? [(variant === 'bash' ? bashOutput(block.value) : undefined) ?? json(block.value)] : []).join('\n') : tool.state.type === 'running' && tool.state.progress ? json(tool.state.progress) : undefined;
+  const output = launch ? launch.output : body ? visibleContent.flatMap(block => block.type === 'text' ? [block.text] : block.type === 'json' ? [(variant === 'bash' ? bashOutput(block.value) : undefined) ?? json(block.value)] : []).join('\n') : tool.state.type === 'running' && tool.state.progress ? json(tool.state.progress) : undefined;
   const edits = variant === 'edit' && Array.isArray(args.edits) ? args.edits.filter((edit): edit is { oldText: string; newText: string } => !!edit && typeof edit.oldText === 'string' && typeof edit.newText === 'string') : [];
   const path = string('path');
-  const filePathLine = variant === 'read' ? positiveInt('offset') ?? positiveInt('line') : undefined;
+  const filePathLine = variant === 'read' ? positiveInt('offset') : undefined;
   const href = variant === 'web' ? safeHttpUrl(string('url')) : undefined;
   const summary = variant === 'bash'
-    ? string('description')?.split('\n')[0] ?? ''
-    : detail ?? (variant === 'web' ? string('query') ?? string('url') : string(variant === 'search' ? 'pattern' : 'path')) ?? '';
+    ? string('description')?.trim().split(/[\r\n]/, 1)[0] ?? ''
+    : detail ?? (variant === 'web' ? string('query') ?? string('url') : string(variant === 'search' && tool.tool_id !== 'tool-ls' ? 'pattern' : 'path')) ?? '';
   return {
-    id: tool.call_id ?? undefined, background, jobId: launch?.jobId, promotion, path, filePathLine, href, imageResult, exitCode: result?.exit_code, truncated: result?.truncation?.truncated,
+    id: tool.call_id ?? undefined, background, jobId: launch?.jobId, launch, path, filePathLine, href, imageResult, exitCode: result?.exit_code, truncated: result?.truncation?.truncated,
     diffs: variant === 'edit' ? edits.map(edit => ({ path: path ?? '', oldText: edit.oldText, newText: edit.newText })) : variant === 'write' && string('content') !== undefined ? [{ path: path ?? '', oldText: null, newText: string('content')! }] : undefined,
     nativeName: tool.name, title: tool.name, variant, state, summary,
     input: variant === 'bash' ? string('command') ?? tool.state.arguments : variant === 'code' ? string('code') ?? tool.state.arguments : variant === 'image' ? undefined : formattedInput,

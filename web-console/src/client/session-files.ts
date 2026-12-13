@@ -1,11 +1,11 @@
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator } from '../../../protocol/app-server/v90';
+import type { CanonicalContentLocator } from '../../../protocol/app-server/v91';
 import { sameSessionFile } from '../../shared/session-file-identity.ts';
 import { validateRaster } from './raster';
 import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ArtifactResources, safeArtifactMime } from './artifacts';
-import type { SessionFileReference } from '../../../protocol/app-server/v90';
+import type { SessionFileReference } from '../../../protocol/app-server/v91';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 import { settlementFailureKind } from '../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../workspaces/authority';
@@ -137,14 +137,16 @@ export class FilePreviewCoordinator {
         || !Number.isSafeInteger(result.bytes) || result.bytes < result.data.byteLength || result.eof !== (result.data.byteLength >= result.bytes)) throw new Error('Invalid file metadata');
       return result.version;
     };
-    return new PreviewContentOwner({ current: () => this.sourceCurrent(source), immutable: source.kind === 'artifact',
+    // A committed delivery reads sealed bytes through the original session-file authority.
+    const immutable = source.kind === 'artifact' || source.file.snapshot != null;
+    return new PreviewContentOwner({ current: () => this.sourceCurrent(source), immutable,
       page: (offset, signal) => this.readPage(source, offset, signal),
       bytes: (signal, mode) => mode === 'geometry' && source.kind === 'session_file'
         ? readGeometrySource(signal => this.openSessionPreview(source, signal), signal) : this.read(source, signal),
       geometry: source.kind === 'session_file' && source.file.name.toLowerCase().endsWith('.stl')
         ? (signal, consumer) => readGeometrySource(signal => this.openSessionPreview(source, signal), signal, consumer) : undefined,
       document: (extension, signal) => this.derive(source, extension, signal), probe,
-      observe: source.kind === 'session_file' && this.host.observeDelivery ? (signal, changed) => this.demand.privateReads.run(signal, async () => {
+      observe: !immutable && this.host.observeDelivery ? (signal, changed) => this.demand.privateReads.run(signal, async () => {
         const observation = this.authority.capture();
         if (!observation || !this.sourceCurrent(source)) throw new Error('Obsolete file view');
         const watch = await this.host.observeDelivery!(observation.scope, { target: this.target, locator: source.locator, delivery_index: source.index, agent_id: source.agentId }, source.file, changed, signal);

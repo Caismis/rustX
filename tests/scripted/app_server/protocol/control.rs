@@ -151,7 +151,7 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
         use std::sync::Arc;
         struct ReleaseSettlement(Arc<InteractionSettleGate>);
         impl Drop for ReleaseSettlement {fn drop(&mut self){self.0.release();}}
-        for tool in ["read", "ask_user"] {
+        for tool in ["read", "ask_user_question"] {
             for first in ["response", "error", "invalid"] {
                 let f = Fixture::with_session_count(Some(tool), 1).await;
                 let connection = Arc::new(AppServerConnection::new(f.host.clone()));

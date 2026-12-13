@@ -189,7 +189,11 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         globalGuidance={scope === 'user' ? source.global_guidance : undefined} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.agent')} config={config} bodyDisabled={bodyDisabled} />)}
     {current === 'tools' && (structured
-      ? <ToolsPage source={source} document={config.document} scope={scope} revision={config.revision} bodyDisabled={bodyDisabled} />
+      ? <ToolsPage client={client} openExtensions={() => guard.guard(() => {
+        setExtensionFilter('native');
+        navigation.send({ type: 'SELECT', page: 'extensions' });
+        onFocus();
+      })} source={source} document={config.document} scope={scope} revision={config.revision} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.tools')} config={config} bodyDisabled={bodyDisabled} />)}
     {/* A malformed configuration closes extension grants, while the native
         managed-Python inventory remains available for inspection. */}

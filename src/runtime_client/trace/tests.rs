@@ -218,7 +218,7 @@ fn prepared_request(
             description: TOOL_DESCRIPTION.to_owned(),
             input_schema: serde_json::json!({
                 "type": "object",
-                "properties": { "arguments": { "type": "object", "properties": { "command": { "type": "string" } } } },
+                "properties": { "command": { "type": "string" } },
             })
             .into(),
         }],
@@ -517,7 +517,7 @@ fn bash_call(call_id: &str) -> ToolCall {
         id: ToolCallId::new(call_id),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30 } }),
+        arguments: serde_json::json!({ "command": "ls -la\necho done", "timeout": 30 }),
         arguments_error: None,
     }
 }
@@ -525,6 +525,94 @@ fn bash_call(call_id: &str) -> ToolCall {
 // ---------------------------------------------------------------------------
 // Native semantics
 // ---------------------------------------------------------------------------
+
+#[test]
+fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
+    use crate::runtime_client::trace_observation::{history_cut, history_page, history_value_read};
+    use base64::Engine as _;
+    use rustx_types::tools::invocation::NativeInvocationFact;
+    use rustx_types::tools::types::ToolInvocationId;
+
+    let store = store("conv_829cdfa7-11c2-7c14-9270-fff65910f499");
+    start(&store);
+    let call = ToolCall {
+        id: ToolCallId::new("parent"),
+        tool_id: ToolId::new(rustx_types::tools::types::CODE_MODE_TOOL_ID),
+        name: "codemode".into(),
+        arguments: serde_json::json!({"code": "await tools.read({path:'large'})"}),
+        arguments_error: None,
+    };
+    propose_tool_call(&store, "program", &call, 2);
+    append(
+        &store,
+        E::ToolExecutionStarted {
+            tool_call_id: call.id,
+            tool_id: call.tool_id,
+        },
+        3,
+    );
+    let child = |fact| E::NativeToolInvocation {
+        invocation_id: ToolInvocationId::Programmatic {
+            attempt_id: AttemptId::new("attempt-a"),
+            parent: ToolCallOccurrenceRef::new(
+                MessageId::new("program"),
+                ContentBlockIndex::new(0),
+            ),
+            child_sequence: 1,
+        },
+        tool_id: ToolId::new("tool-read"),
+        fact,
+    };
+    let arguments = serde_json::json!({"path":"大".repeat(10_000)}).to_string();
+    append(
+        &store,
+        child(NativeInvocationFact::Prepared {
+            tool_name: "read".into(),
+            arguments_digest: "digest".into(),
+            arguments: Some(arguments.clone()),
+            display: None,
+        }),
+        4,
+    );
+    let cut = history_cut(&store).unwrap();
+    let domain = "messages.message:program.code-mode:0";
+    let parent = history_page(&store, &cut, domain, 0, 1).unwrap();
+    assert_eq!(parent.total, 2);
+    assert_eq!(parent.next_offset, Some(1));
+    let page = history_page(&store, &cut, domain, 1, 1).unwrap();
+    assert_eq!(page.items[0].identity, "1");
+    assert!(page.items[0].deferred && page.items[0].value.is_none());
+    assert_eq!(page.next_offset, None);
+    append(&store, child(NativeInvocationFact::Started), 5);
+    let mut bytes = Vec::new();
+    let mut offset = 0;
+    loop {
+        let chunk = history_value_read(&store, &cut, domain, 1, &[], (offset, 8192)).unwrap();
+        assert_eq!(chunk.cut, cut);
+        bytes.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.bytes_base64)
+                .unwrap(),
+        );
+        let Some(next) = chunk.next_offset else { break };
+        assert_eq!(next, bytes.len() as u64);
+        offset = next;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["state"]["type"], "prepared");
+    assert_eq!(value["arguments"], arguments);
+    assert_eq!(value["tool_id"], "tool-read");
+    let later = history_cut(&store).unwrap();
+    let state =
+        history_value_read(&store, &later, domain, 1, &["state".into()], (0, 1024)).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(state.bytes_base64)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["type"],
+        "running"
+    );
+}
 
 /// Retries are actual requests under one logical Step, ordered by the native
 /// ordinal, and reopening the durable store reproduces the page exactly.
@@ -701,7 +789,7 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     start(&store);
     let frozen = request(&store, 0);
     let mut call = bash_call("call-inspect");
-    call.arguments["arguments"]["description"] = serde_json::json!("List the workspace <safely>");
+    call.arguments["description"] = serde_json::json!("List the workspace <safely>");
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
     completion(&store, &frozen, None, None, 4);
     append(
@@ -718,6 +806,7 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
         "tool-result",
         &call,
         ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![
@@ -758,14 +847,14 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     // Arguments come from the canonical proposal, exactly as recorded.
     assert_eq!(
         tool.arguments.as_ref().unwrap().value,
-        serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" } })
+        serde_json::json!({ "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" })
     );
     // The schema comes from the owning request's own frozen catalog.
     let definition = tool.definition.as_ref().expect("historical definition");
     assert_eq!(definition.name, "bash");
     assert_eq!(definition.description.text, TOOL_DESCRIPTION);
     assert_eq!(
-        definition.input_schema.value["properties"]["arguments"]["properties"]["command"]["type"],
+        definition.input_schema.value["properties"]["command"]["type"],
         serde_json::json!("string")
     );
     // The native Bash contract identifies `command` as shell source.
@@ -805,7 +894,7 @@ fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_byt
     let store = store("conv_5c27f0d1-93af-7a24-8e01-39d4cb3f1a22");
     start(&store);
     let frozen = request(&store, 0);
-    let raw = b" { \"arguments\": { \"timeout\": 30.00, \"command\": \"ls\" } } \n";
+    let raw = b" { \"timeout\": 30.00, \"command\": \"ls\" } \n";
     let mut call = bash_call("call-inspect-damaged-request");
     call.arguments = serde_json::from_slice(raw).unwrap();
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
@@ -1461,7 +1550,7 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
                     id: ToolCallId::new(call),
                     tool_id: ToolId::new(if call == "call-b" { "tool-b" } else { "tool-a" }),
                     name: "same-name".into(),
-                    arguments: serde_json::json!({ "arguments": { "index": call } }),
+                    arguments: serde_json::json!({ "index": call }),
                     arguments_error: None,
                 })
             })
@@ -1520,6 +1609,7 @@ fn parallel_tool_completion_keeps_exact_call_order_and_certainty() {
                 tool_call_id: ToolCallId::new(call),
                 tool_id: ToolId::new(tool),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status,
                     content: vec![],
@@ -1808,6 +1898,7 @@ fn summary_pages_carry_no_heavy_request_or_tool_payload() {
         "heavy-result",
         &call,
         ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![ToolResultContent::Text(TextBlock {
@@ -2354,6 +2445,7 @@ fn the_inspection_allowlist_exposes_session_facts_and_withholds_infrastructure()
         "allowlist-result",
         &call,
         ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Failed {
                 error: "exit status 2".into(),
@@ -2450,7 +2542,7 @@ fn oversized_values_are_explicitly_truncated() {
         id: ToolCallId::new("call-oversized"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "arguments": { "command": "x".repeat(200_000) } }),
+        arguments: serde_json::json!({ "command": "x".repeat(200_000) }),
         arguments_error: None,
     };
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
@@ -2641,7 +2733,9 @@ fn older_records_are_repaired_and_settle_by_identity() {
         &store,
         E::BackgroundExecutionCommitted {
             execution_id: execution.clone(),
-            tool_call_id: ToolCallId::new("background-call"),
+            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("background-call"),
+            },
             tool_id: ToolId::new("tool"),
             tool_name: "tool".into(),
         },
@@ -2795,7 +2889,7 @@ fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
             id: ToolCallId::new(format!("artifact-call-{index}")),
             tool_id: ToolId::new("artifact-tool"),
             name: "files".into(),
-            arguments: serde_json::json!({ "arguments": {} }),
+            arguments: serde_json::json!({}),
             arguments_error: None,
         };
         let owner = format!("artifact-owner-{index}");
@@ -2814,6 +2908,7 @@ fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
             &format!("artifact-result-{index}"),
             &call,
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content,
@@ -2922,6 +3017,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
             "bounded-result",
             &call,
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![
@@ -3029,6 +3125,7 @@ fn managed_storage_failure_diagnostics_preserve_native_execution_facts() {
             "storage-result",
             &call,
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Failed {
                     error: diagnostic.clone(),
@@ -3097,6 +3194,7 @@ fn mandatory_tool_identities_bound_whole_details_and_historical_result_blocks() 
             "identity-result",
             &call,
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![],
@@ -3185,6 +3283,7 @@ fn managed_output_locators_and_diagnostics_are_exact_recorded_facts() {
             "locator-result",
             &call,
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Failed {
                     error: diagnostic.clone(),
@@ -3307,6 +3406,7 @@ fn goal_status(objective: &str) -> ContextKind {
         },
         objective: objective.to_owned(),
         phase: crate::goal::GoalPhase::Active,
+        activation: crate::goal::GoalActivation::Armed,
         blocked_reason: None,
         autonomous_round_budget: 8,
         autonomous_rounds_consumed: 2,
@@ -3915,7 +4015,9 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",
             ),
-            tool_call_id: ToolCallId::new("call-background"),
+            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-background"),
+            },
             tool_id: ToolId::new("tool-shared"),
             tool_name: "shared".into(),
         },
@@ -3930,7 +4032,9 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
             child_agent_id: crate::runtime::identity::AgentId::new("agent-child"),
             child_conversation_id: ConversationId::new("conv_1d5e2a90-7b41-7c38-8a02-64f0be93c175"),
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-subagent"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-subagent"),
+                },
             },
             agent: "shared".into(),
             definition_digest: "digest".into(),
@@ -3974,7 +4078,9 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     {
         *subagent_id = next_activation.clone();
         *origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
-            tool_call_id: ToolCallId::new("call-message"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-message"),
+            },
         };
     }
     resumed_ownership.event_id =
@@ -4143,7 +4249,9 @@ fn tool_correlation_survives_paging_and_lifecycle_refresh() {
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",
             ),
-            tool_call_id: call.id.clone(),
+            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                call_id: call.id.clone(),
+            },
             tool_id: call.tool_id.clone(),
             tool_name: "bash".into(),
         },
@@ -4408,6 +4516,7 @@ fn a_lifecycle_update_restates_its_summary_rows_mutable_facts_exactly() {
         "lifecycle-result",
         &call,
         ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![ToolResultContent::Text(TextBlock {
@@ -4992,8 +5101,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
             append_in_step(&store, E::TurnStarted, 5, step);
         }
         let mut call = bash_call("reused-provider-call");
-        call.arguments =
-            serde_json::json!({"arguments": {"command": format!("{prefix}{}", "界".repeat(1000))}});
+        call.arguments = serde_json::json!({"command": format!("{prefix}{}", "界".repeat(1000))});
         let id = MessageId::new(format!("assistant-{step}"));
         let mut proposal = event(
             &store,
@@ -5348,8 +5456,8 @@ mod scale {
         assert_eq!(record.location.step_id, Some(TurnId::new("step-0")));
         let detail = projection.detail(&location.record_id).unwrap().unwrap();
         assert_eq!(
-            detail.tool.unwrap().arguments.unwrap().value["arguments"]["command"],
-            call.arguments["arguments"]["command"]
+            detail.tool.unwrap().arguments.unwrap().value["command"],
+            call.arguments["command"]
         );
         let wrong_block = TraceToolLocator {
             occurrence: crate::observation::tool::RuntimeClientToolOccurrence {

@@ -4,6 +4,9 @@ import { contentRefKey } from '../../../protocol/app-server/content-identity.ts'
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
+import { schedules } from './schedules.ts';
+import { ToolSettings } from './tool-settings.ts';
+import { effectiveTools } from './effective-tools.ts';
 import { editSourcePolicy, sourcePolicyUsage } from './source-policy.ts';
 import { isAttemptActive } from "../presentation/state.ts";
 import { archiveDestination } from "../app-server/archive.ts";
@@ -64,11 +67,12 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v90.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v90.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v90.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v90.ts').CheckpointPage>();
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
+  #toolSettings = new ToolSettings();
   #jobRead?: object;
   readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
   #context: DispatcherContext;
@@ -92,6 +96,7 @@ export class CommandDispatcher {
    * retarget a newer attachment.
    */
   setHost(host: AppServerHost): void {
+    if (this.#context.host !== host) this.#toolSettings = new ToolSettings();
     this.#context.host = host;
   }
 
@@ -110,6 +115,13 @@ export class CommandDispatcher {
   async submit(line: string): Promise<CommandOutcome> {
     const globalCommand = parseCommandLine(line);
     if (globalCommand?.name === "/plugins") return globalCommand.argument ? usage("/plugins") : { kind: "plugins" };
+    if (globalCommand?.name === '/schedules') {
+      const { host, session } = this.#context;
+      const view = this.#inspectionView;
+      try {
+        return await schedules(host, session, globalCommand.argument, () => this.#context.host === host && this.#inspectionView === view);
+      } catch (error) { return failure(error); }
+    }
     if (globalCommand?.name === "/settings") {
       try { return await this.#settings(globalCommand.argument); } catch (error) { return failure(error); }
     }
@@ -138,6 +150,8 @@ export class CommandDispatcher {
     argument: string,
   ): Promise<CommandOutcome> {
     const state = session.state;
+    const view = this.#inspectionView;
+    const readCurrent = () => this.#context.session === session && this.#inspectionView === view;
 
     try {
       switch (name) {
@@ -301,8 +315,15 @@ export class CommandDispatcher {
           return await this.#fork(session);
         case "/tree":
           return await this.#tree(session);
-        case "/tools":
-          return inspect("Tools", renderTools(state));
+        case "/tools": {
+          if (!argument) return inspect("Tools", renderTools(state));
+          const match = /^effective(?:\s+(\S+))?$/.exec(argument);
+          if (!match) return usage('/tools effective [agent-id]');
+          const frozen = await session.effectiveTools(match[1]);
+          if (!readCurrent()) return { kind: 'none' };
+          const owner = match[1] ? `Agent ${match[1]} · activation ${frozen.activation}` : 'Root';
+          return inspect('Effective Tools', effectiveTools(frozen.inspection, `Frozen · ${owner}`, frozen.mode));
+        }
         case "/skills": {
           try { await session.ensurePluginSkillOrigins(true); }
           catch (error) { return inspect('Skills', `${renderSkills(session.state)}\nPlugin origins unavailable · ${compactDiagnostic(error)}`); }
@@ -329,24 +350,6 @@ export class CommandDispatcher {
           const diagnostic=nativeState.type==='accepted'?nativeState.waiting:nativeState.type==='settled' && 'reason' in nativeState.outcome?nativeState.outcome.reason:undefined;
           const lines=[`${startId} · ${state}`,`Session ${session.sessionId} · Node ${nodeId}`,value.capacity_blocked?'Native ownership still blocks capacity and Session deletion.':'Native ownership settled.',...(diagnostic?[diagnostic]:[]),...(value.start.cancellation_requested_at?['Cancellation requested; it is not settlement proof.']:[]),...(value.start.recovery_blocked?[value.start.recovery_blocked]:[]),...value.effects.map(effect=>`${effect.ordinal}. ${effect.node.node} · ${effect.owner.type} · ${effect.physical_settlement_proven?'native proof confirmed':'waiting for native proof'}${effect.diagnostic?` · ${effect.diagnostic}`:''}`),...(value.result==null?[]:[`Committed result:\n${JSON.stringify(value.result,null,2)}`]),...(value.next_effect_ordinal==null?[]:[`/workflow-recovery ${startId} ${nodeId} ${value.next_effect_ordinal}`])];
           return inspect('Scheduled Workflow recovery',lines.join('\n'));
-        }
-        case '/schedules': {
-          const [node, after = '0', ...extra] = argument.trim() ? argument.trim().split(/\s+/) : [];
-          if (extra.length || !/^(0|[1-9][0-9]*)$/.test(after) || BigInt(after) > 18446744073709551615n) return usage('/schedules [node-id] [after-ordinal]');
-          const host = this.#context.host, view = this.#inspectionView;
-          const current = () => this.#context.session === session && this.#context.host === host && this.#inspectionView === view;
-          const metadata = node ? undefined : (await host.client.call('session/read', { session_id: session.sessionId }, 'session')).session;
-          if (!current()) return { kind: 'none' };
-          const nodeId = node ?? session.nodeId ?? metadata?.active_node;
-          if (!nodeId) return failure('Native Session node is unavailable.');
-          const page = await host.client.call('schedule/list', { session_id: session.sessionId, node_id: nodeId, after_ordinal: after, limit: 20 }, 'schedules');
-          if (!current()) return { kind: 'none' };
-          const rows = page.schedules.map(item => {
-            const rule = item.spec.type === 'at' ? `At ${item.spec.at_utc}` : item.spec.type === 'interval' ? `Every ${item.spec.every_seconds}s; UTC anchor ${item.spec.anchor_utc}` : `Cron ${item.spec.expression}; ${item.spec.time_zone}`;
-            const state = item.state === 'completed' ? 'No future occurrence' : item.state;
-            return `${item.id.ordinal}. ${item.title} · ${state}\n${item.target.type==='workflow'?`Workflow ${item.target.workflow_id}\n`:''}${rule}\nNext admission: ${item.next_due_utc ?? 'none'}${item.last_trigger ? `\nLatest admission: ${item.last_trigger.accepted_at}` : ''}${item.last_failure ? `\n${item.last_failure}` : ''}`;
-          });
-          return inspect(`Schedules · ${session.sessionId}/${nodeId}`, (rows.join('\n\n') || 'No schedules on this page.') + (page.next_ordinal == null ? '' : `\n\n/schedules ${nodeId} ${page.next_ordinal}`));
         }
         case "/goal":
           return await this.#goal(session, argument);
@@ -414,7 +417,18 @@ export class CommandDispatcher {
             : `${target.agent_id}: interruption intent accepted for ${target.activation_id}; settlement remains observable through /wait-agent.`);
         }
         case "/jobs": {
-          if (argument && argument !== 'next' && argument !== 'active') return usage('/jobs [active|next]');
+          const supervised = /^supervised(?:\s+(\d+))?$/.exec(argument);
+          if (supervised) {
+            const offset = Number(supervised[1] ?? 0);
+            if (!Number.isSafeInteger(offset)) return usage('/jobs supervised [offset]');
+            const read = this.#jobRead = {};
+            const { jobs, next_offset } = await session.supervisedJobs(offset);
+            if (this.#context.session !== session || this.#jobRead !== read) return { kind: 'none' };
+            const lines = jobs.map(job => `${job.id} · ${job.owner_agent_id} · ${job.status} · ${job.label}\n/job-output ${job.id} · /job-kill ${job.id}`);
+            if (next_offset != null) lines.push(`/jobs supervised ${next_offset}`);
+            return inspect('Supervised Jobs', lines.join('\n\n') || 'No Jobs.');
+          }
+          if (argument && argument !== 'next' && argument !== 'active') return usage('/jobs [active|next|supervised [offset]]');
           const previous = argument === 'next' ? this.#jobPages.get(session) : undefined;
           if (argument === 'next' && !previous) return transient('info', 'No next page. Start with /jobs or /jobs active.');
           const activeOnly = previous?.activeOnly ?? (argument === 'active');
@@ -426,6 +440,22 @@ export class CommandDispatcher {
           const rows = listing.jobs.map(job => `- ${job.job_id} · ${job.tool_name} · ${job.state}${job.deferred_fields?.length ? "; fields deferred: " + (job.deferred_fields ?? []).map(path => path.join(".")).join(", ") + "; /observation loads bounded original bytes" : ""}`).join("\n") || "No Jobs.";
           const more = listing.next_cursor ? '/jobs next loads older Jobs.' : 'End of Jobs.';
           return inspect('Jobs', `${rows}\nReturned ${listing.returned} of ${listing.matched} Jobs (limit ${listing.limit}). ${more}${activeOnly ? " Active at first page, current states shown." : ""}`);
+        }
+        case '/job-output': {
+          const match = /^(\S+)(?:\s+(wait)(?:\s+(\d+))?)?$/.exec(argument);
+          if (!match?.[1] || match[3] && (!/^[1-9]\d{0,19}$/.test(match[3]) || BigInt(match[3]) > 18446744073709551615n)) return usage('/job-output <job-id> [wait [timeout-ms]]');
+          const log = await session.jobOutput(match[1], Boolean(match[2]), match[3]);
+          if (!readCurrent()) return { kind: 'none' };
+          return inspect(`Job ${log.job.id}`, [`${log.job.owner_agent_id} · ${log.job.status} · ${log.job.label}`, log.job.detail,
+            log.timed_out && 'Observation timed out.', log.truncated && 'Output truncated.', log.full_output_path ?? log.job.full_output_path,
+            log.full_output_error, log.output || '(no output)'].filter(Boolean).join('\n'));
+        }
+        case '/job-kill': {
+          const [id, ...reason] = argument.split(/\s+/);
+          if (!id) return usage('/job-kill <job-id> [reason]');
+          const result = await session.killJob(id, reason.join(' ') || undefined);
+          if (!readCurrent()) return { kind: 'none' };
+          return inspect(`Job ${id}`, `${result.outcome} · ${result.job.status}\n${result.job.detail ?? ''}`);
         }
         case "/job-status":
         case "/job-wait":
@@ -568,9 +598,7 @@ export class CommandDispatcher {
     const text = (hasBudget ? words.slice(2) : words).join(" ");
     if (action === "create") {
       if (!text) return transient("error", "usage: /goal create [--budget <rounds>] <objective>");
-      // A typed native Goal control. Creating a Goal never sends a model
-      // request, and nothing follows it: an Active Goal continues on its own
-      // whenever the runtime reaches an eligible idle boundary.
+      // The native control owns activation and the returned revision.
       const view = await session.goal({
         action: "create",
         objective: text,
@@ -582,25 +610,26 @@ export class CommandDispatcher {
     if (!action || action === "show") return inspect("Goal", goalSummary(view));
     if (!view.current) return transient("error", "No current Goal. Use /goal create <objective>.");
     let mutation: import("../protocol/app-server.ts").GoalMutation;
-    if ((action === "pause" || action === "resume") && !text) mutation = { action };
+    if ((action === "pause" || action === "resume" || action === "complete") && !text) mutation = { action };
+    else if (action === "blocked" && text) mutation = { action: "block", reason: text };
     else if (action === "edit" && text) mutation = { action: "edit", objective: text };
     else if (action === "budget" && rounds !== undefined) mutation = { action: "budget", rounds };
-    else return transient("error", "usage: /goal [show | create [--budget <rounds>] <objective> | pause | resume | edit <objective> | budget <rounds>]");
+    else return transient("error", "usage: /goal [show | create [--budget <rounds>] <objective> | pause | resume | complete | blocked <reason> | edit <objective> | budget <rounds>]");
     const updated = await session.goal({ action: "mutate", expected: view.current.reference, mutation });
     return inspect("Goal", goalSummary(updated));
   }
 
   async #settings(argument: string): Promise<CommandOutcome> {
     const words = argument.match(/"(?:[^"\\]|\\.)*"|\S+/g)?.map(word => word.startsWith('"') ? JSON.parse(word) as string : word) ?? [];
-    const usage = transient("error", `usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit | ${sourcePolicyUsage}]`);
+    const usage = transient("error", `usage: /settings [repairs] | [user | workspace ["<canonical absolute path>"]] [repairs | rescan | approval plan|automatic|full_access|inherit | tools help | ${sourcePolicyUsage}]`);
     if (words.length === 1 && words[0] === "repairs") return this.#repairs("current");
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
     const client = host.client;
-    let target: import("../../../protocol/app-server/v90.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v91.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
-    else if (owner === "workspace" && words[0] === "source-policy") {
+    else if (owner === "workspace" && (words[0] === "source-policy" || words[0] === "tools")) {
       if (!session) return transient("error", 'No Session is focused. Specify a canonical Workspace path for the source policy.');
       const { summary } = await client.call("session/summary", { session_id: session.sessionId }, "session_summary");
       target = { kind: "workspace", directory: summary.cwd };
@@ -611,10 +640,12 @@ export class CommandDispatcher {
     const readSource = async () => materializeSource((await client.call('configuration/sourcesRead', { target }, 'source_settings')).projection,
       async (reference, offset) => (await client.call('configuration/sourceValueRead', { target, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk,
       () => true);
-    if (action === 'source-policy') return editSourcePolicy({ words, target, read: readSource, write: async (expected_revision, mutation) => {
+    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v91.ts').SourceMutation) => {
       const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
       return result.revision;
-    } });
+    };
+    if (action === 'source-policy') return editSourcePolicy({ words, target, read: readSource, write });
+    if (action === 'tools') return this.#toolSettings.run(client, target, words, readSource, write);
     let source = await readSource();
     if (action === "rescan") await client.call("configuration/reconcile", { target }, "configuration_receipt");
     else if (action === "approval") {
@@ -642,10 +673,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v90.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v91.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v90.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v91.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

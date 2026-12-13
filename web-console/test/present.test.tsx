@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution, SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v90';
+import type { ForegroundToolExecution, SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v91';
 import { presentRow, presentedDeliveries } from '../src/bindings/present';
 import { Tool } from '../src/app/agent/Tool';
 import { TurnDeliveries } from '../src/app/agent/TurnDeliveries';
@@ -10,7 +10,7 @@ import { localeController } from '../src/locale/controller';
 afterEach(() => { cleanup(); act(() => localeController.setLocale('en')); });
 const file = (name: string, description: string | null = null): SessionFileReference =>
   ({ scope: { conversation_id: 'original', device: '1', inode: '2' }, path: `out/${name}`, name, description, mime_type: 'text/plain' });
-const ARGS = JSON.stringify({ arguments: { files: [{ path: 'out/报告 file.md' }, { path: 'out/data set.csv' }] } });
+const ARGS = JSON.stringify({ files: [{ path: 'out/报告 file.md' }, { path: 'out/data set.csv' }] });
 const result = (status: ToolExecutionResult['status'], deliveries: SessionFileReference[] = []): ToolExecutionResult =>
   ({ status, duration_ms: "1", content: [{ type: 'text', text: 'Declared 1 deliverable(s)' }], deliveries });
 const tool = (state: ForegroundToolExecution['state']): ForegroundToolExecution =>
@@ -61,10 +61,11 @@ it('the call row never renders delivery cards, even for a settled success carryi
 
 it('committed cards: canonical order, four-card summary, separate Preview and Download, localized', () => {
   const files = ['报告 file.md', 'b.txt', 'c.rs', 'd.png', 'e.bin', 'f.txt', 'g.csv'].map((name, index) => file(name, index === 0 ? 'Final report (draft)' : null));
-  expect(presentedDeliveries({type:'by_message_id',message_id:'m'}, result({ type: 'failed', error: 'x' }, files))).toEqual([]);
-  expect(presentedDeliveries({type:'by_message_id',message_id:'m'}, { ...result({ type: 'success' }), content: [{ type: 'json', value: { deliveries: files } }] })).toEqual([]);
+  expect(presentedDeliveries({type:'by_message_id',message_id:'m'}, 'tool-present', result({ type: 'failed', error: 'x' }, files))).toEqual([]);
+  expect(presentedDeliveries({type:'by_message_id',message_id:'m'}, 'tool-present', { ...result({ type: 'success' }), content: [{ type: 'json', value: { deliveries: files } }] })).toEqual([]);
+  expect(presentedDeliveries({ type: 'by_message_id', message_id: 'script' }, 'tool-codemode', result({ type: 'failed', error: 'after delivery' }, files)).map(item => item.file)).toEqual(files);
   const openPreview = vi.fn(), download = vi.fn();
-  const ui = render(<PreviewContext.Provider value={{ openPreview, download }}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',deliveries:presentedDeliveries({type:'by_message_id',message_id:'canonical-tool'},result({type:'success'},files))}]}/></PreviewContext.Provider>);
+  const ui = render(<PreviewContext.Provider value={{ openPreview, download }}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',deliveries:presentedDeliveries({type:'by_message_id',message_id:'canonical-tool'}, 'tool-present', result({type:'success'},files))}]}/></PreviewContext.Provider>);
   const names = () => [...ui.container.querySelectorAll('[data-presented-name]')].map(node => node.textContent);
   expect(names()).toEqual(files.slice(0, 4).map(item => item.name));
   // Harness strips a trailing parenthetical; the extension stands in for an absent description.

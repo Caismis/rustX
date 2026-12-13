@@ -9,7 +9,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { validateRaster, RASTER_MAX_PIXELS } from '../src/client/raster';
 import { WorkspaceHostError, type DeliveryBytes, type DeliveryRead, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { DocumentRequest, DocumentResult } from '../shared/documents';
-import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v90';
+import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v91';
 import { Server } from './fixture';
 import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
 import { PreviewWorkspaceNotice } from '../src/app/components/PreviewWorkspace';
@@ -465,7 +465,7 @@ it('reactivation reloads the saved text prefix before restoring its scroll posit
 it('typed committed cards distinguish Preview and Download; prose/JSON/failed facts cannot grant access', () => {
   const openPreview = vi.fn(), download = vi.fn(), intents = { openPreview, download };
   const result: ToolExecutionResult = { status: { type: 'success' }, duration_ms: "0", content: [{ type: 'json', value: { deliveries: [file], path: file.path } }] };
-  const cards = (result: ToolExecutionResult) => <PreviewContext.Provider value={intents}><DeliveryCards conversationId="conversation-A" deliveries={presentedDeliveries({type:'by_message_id',message_id:'canonical-tool'},result)}/></PreviewContext.Provider>;
+  const cards = (result: ToolExecutionResult) => <PreviewContext.Provider value={intents}><DeliveryCards conversationId="conversation-A" deliveries={presentedDeliveries({type:'by_message_id',message_id:'canonical-tool'},'tool-present',result)}/></PreviewContext.Provider>;
   const ui = render(cards(result));
   expect(ui.queryAllByRole('button')).toHaveLength(0);
   ui.rerender(cards({ ...result, deliveries: [file] }));

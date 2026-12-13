@@ -7,7 +7,7 @@ physical settlement, bounded output, watches and Event Journal primitives.
 
 | Domain | Identity | Owner | Lifecycle | Model tools |
 | --- | --- | --- | --- | --- |
-| Job | `ToolExecutionId`, exposed as `job_id` | Conversation's `ConversationBackgroundRegistry` | Active → terminal, permanently | `job_list`, `job_status`, `job_wait`, `job_cancel` |
+| Job | `ToolExecutionId`, exposed as `job_id` | Conversation's `ConversationBackgroundRegistry` | Active → terminal, permanently | `job_list`, `job_output`, `job_kill` |
 | Agent | `AgentId`, exposed as `agent_id` | Parent Conversation's `SubagentRegistry` | Inactive → Admitting → Active → Stopping → Inactive; unresolved authority → Unavailable | `subagent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, composed automatically as one Root-only group when `agent.agents` is nonempty |
 | Activation | Internal `SubagentId`, exposed as `activation_id` | One Agent and the shared finite child supervisor | Admission → running → stopping/settlement → terminal | Controlled through its owning Agent |
 
@@ -20,20 +20,46 @@ conversation, history, selection identity or admitted authority.
 
 ## Job boundaries
 
-`commit_dispatch` transfers a prepared detached runner into the conversation
-registry under its admission gate. The Job owner decides cancellation versus
-terminal commit under the existing registry synchronization boundary. Cancellation
-intent is not physical settlement: an executor that proves success despite a
-racing request retains that truthful success. Terminal publication uses the
-canonical durable inbound path exactly once before observable terminal state.
+Before Bash starts, native admission checks that the environment can supervise
+the process and that all three Job controls are reachable. This applies to Root,
+Named and Workflow Agents, including calls through Code Mode. An authorized
+ancestor can manage descendant Jobs. A child cannot manage parent or sibling
+Jobs. A Session owner retains the registry, execution environment, and logs for
+each Conversation across child Activations.
 
-`job_status` takes an immediate authoritative snapshot. `job_wait` captures the
-exact immutable Job ID and uses the registry watch to await terminal physical
-settlement, without polling; an unknown ID fails immediately. `job_cancel`
-requests cancellation and waits through the same physical settlement contract.
-`job_list` returns up to 64 Jobs per page, newest admission first. Pass
-`next_cursor` as `cursor` to read older Jobs in the same conversation.
-Completion is proactive; waiting never consumes or suppresses its notification.
+A direct foreground call can specify a wait in seconds.
+
+```json
+{"command":"cargo test","description":"Run the Rust tests","timeout":30}
+```
+
+Completion, foreground cancellation, and handoff compete for the same process.
+If completion wins, Bash returns the real exit result. If cancellation wins,
+the foreground owner settles the process. If the command still runs when the
+wait ends, the registry takes ownership and the receipt identifies the Job with
+`background_reason: "foreground_timeout"`. The default wait is 120 seconds.
+`run_in_background: true` requests handoff at startup with reason `requested`.
+Neither path restarts the command or gives it a background deadline.
+
+Use the returned ID on the available route. For example, with script-only Jobs,
+the following script reads a snapshot and waits at most 30 seconds.
+
+```js
+return await tools.job_output({job_id: "job-123", wait: true, timeout_ms: 30000})
+```
+
+Substitute the receipt's ID. Omit `wait` for an immediate snapshot. Repeated
+reads leave the log intact. A timeout affects only the waiter. For an intentional
+stop, `await tools.job_kill({job_id:"job-123",reason:"Superseded by a new run"})`
+waits for physical settlement. Cancelling that wait cannot undo a committed
+stop. A terminal Job keeps its actual outcome. See [Job results](tool-reference.md#bash-and-jobs).
+
+`job_list({})` gives one finite snapshot. Completion reaches the owning inbox
+once. A notification can contain just the ID and status after a wait. An
+inactive child's completion also reaches authorized Root supervision without
+starting another Activation. Turn completion, script failure, frontend detach,
+and Profile removal leave transferred Jobs intact. Actual Conversation
+destruction or Server shutdown drains the owner.
 
 ## Agent boundaries
 
@@ -41,12 +67,12 @@ The registry mutex owns current-activation selection, message admission, closing
 admission, cancellation intent and activation transitions. There is zero or one
 active activation per Agent; no tool, transport or client makes that decision.
 
-`subagent` commits the durable Agent identity and first activation with frozen
-resolved authority. Creation starts a fresh child conversation; its optional
-context is explicit supplied input, not an implicit copy of parent history.
-Creation returns admission immediately; `wait_agent` supplies blocking behavior.
-There is no foreground/background Agent lifecycle switch or separate fork tool. Later `send_message(agent_id, message)` performs one owner
-operation under that mutex:
+`subagent({agent:"reviewer",prompt:"Check the diff",description:"Review"})`
+selects an admitted Profile and starts a fresh Conversation in the shared
+Workspace. The prompt carries the task and relevant context. The receipt gives
+`agent_id` and `activation_id` at admission. Use the instance ID for subsequent
+controls. `send_message({agent_id,message})` performs one operation under the
+registry mutex.
 
 - **Active:** admit the message to this activation's ordered guidance lane. The
   child commits it through its own canonical durable inbound authority and makes
@@ -107,16 +133,19 @@ through the admission signal or shared supervisor and waits for physical settlem
 The same mutex orders admission commit versus interruption; no control gap exists. The Agent then
 becomes Inactive and can resume. It never deletes the durable Agent.
 
-`wait_agent` captures the current activation under the registry lock. It waits
-for that activation to settle and release ownership; a later activation cannot
-retarget or prolong the wait. Inactive returns immediately with no activation
-target. During Admitting it captures the reserved generation and waits through
-commit or physical rollback. A rolled-back reservation returns that activation ID
-with no execution outcome; failed rollback returns a settlement error. A lost
-client wait response must not be automatically retried, since a fresh operation
-could capture a different activation. Physical settlement or canonical-publication
-abandonment returns an explicit settlement error, never successful wait/interrupt
-completion while the Agent remains Unavailable.
+With `agent_id`, `wait_agent` captures the current or latest Activation. A
+committed result returns immediately even if the Agent is now inactive. A new
+Activation cannot extend or redirect the wait. Without an ID, it waits for an
+inbox message, completion notice, or user input. A pending unreported message
+wakes it immediately. Repeated waits in one script remember reported events
+without consuming the canonical inbox.
+
+Both waits default to 30,000 ms. A user message can end either wait early.
+Check `reason` before treating a wakeup as completion. On `user_input`, return
+to process that input. A lost response may refer to a different Activation
+than a new call would capture. An unavailable owner returns a control error.
+Interrupt settles only the captured Activation and lists transferred Jobs in
+`background_job_ids`.
 
 `send_message` succeeds only after the child accepts input through canonical
 inbound. Active Guidance uses `GuidanceResult::Accepted`; resumed input uses
@@ -130,34 +159,23 @@ authoritative. Parent Tool cancellation can stop preparation before commit; once
 activation ownership commits the Agent owns settlement. Cancelling the waiting
 Tool releases its waiter, not that owned activation or already accepted input.
 
-`list_agents` pages through this parent Conversation's durable Agents, newest
-first by initial ownership sequence, breaking ties by ascending `agent_id`.
-`limit` defaults to 64 and accepts 1 through 64 identities per page. Start
-with `{}` to include all identities currently registered. Pass the opaque
-`next_cursor` back as `cursor` until `next_cursor` is null. `returned` counts
-this page, `matched` counts the entire original membership, and `truncated`
-means another page remains. Omit `cursor` to refresh membership. A cursor
-belongs to one parent registry and expires on restart. An invalid or expired
-cursor fails the call and requires a fresh listing.
-
-Each page reads `(AgentSnapshot, latest SubagentSnapshot)` pairs under one
-registry lock. Membership stays fixed across pages, while status reflects the
-page's read time. Compare `observation.revision` within the same
-`latest_activation`. Reactivation changes the activation and can reset its
-revision, without moving the Agent or adding another identity.
+`list_agents({})` returns one snapshot of the parent’s Agent registry. Only
+`running` instances contribute to the running count. Each instance retains its
+ID across Activations. Check `activation_id` when comparing snapshots. A large
+listing can use the ordinary complete output path.
 
 ## Authority, history and replay
 
-The resolved model, Tools, Skills, Plugins, resources, policies and workspace
-are frozen for the durable Agent at creation and reused by later activations.
-Configuration reload or resource reconciliation and named-profile edits do not silently change it.
-`DurableAgentAuthority` contains resolved authority and inherited execution/
-approval policy only. `ActivationAdmission` separately owns task/context, terminal
-contract and typed provenance. `CreationTool` and `MessageTool` identify their
-actual ToolCalls; `ClientControl` has no fabricated ToolCall. Finite Workflow
-children carry their real Workflow node origin. Activation admission supplies
-new input and execution identity, not a new profile lookup. Workflow-owned finite AgentRuns remain governed by WorkflowRuntime and
-are not exposed as resumable native Agents.
+An Agent keeps the model, tools, Skills, extensions, source bindings and
+Workspace selected at creation. A Profile change affects new instances.
+Each Activation captures permissions again. An applicable Deny takes effect
+even for a retained binding. The parent's launch approval grants no child
+permission. See [Profile admission and reactivation](agent-profiles.md).
+
+`ActivationAdmission` records input, the terminal contract and provenance.
+`CreationTool` and `MessageTool` identify the actual ToolCalls. `ClientControl`
+has no ToolCall. Finite Workflow AgentRuns carry their real Workflow node
+origin and remain under WorkflowRuntime ownership.
 
 Canonical child conversation history is authoritative after commit. Each
 activation's final report reaches the parent exactly once through canonical
@@ -165,6 +183,12 @@ inbound/history, correlated by stable Agent identity and activation identity.
 Activity snapshots, control acknowledgements and wait results are not parallel
 report/history channels. The Event Journal records ownership and execution facts;
 it does not replace canonical child content.
+
+For a final report over 64 KiB, the parent receives a UTF-8 prefix and a
+completion notice. The notice includes the original byte count and SHA-256.
+When the Execution Client confirms publication, the notice gives the file path
+and the parent's available `read` route. If publication fails, the notice says so.
+The complete report remains in the child's history.
 
 A resumed activation first reserves an exact generation under the registry mutex.
 The detached admission owner installs and fsyncs a recoverable physical authority
@@ -238,8 +262,7 @@ atomic owner cut, never by interpreting activation-history iteration order.
 Every live lifecycle transition uses that same combined cut. Clients never infer
 AgentState from Starting, terminal naming, or an activation cleanup flag;
 Starting projects the owner's Admitting and terminal-unproven projects Unavailable.
-Wait and interrupt both return `agent_wait`: captured activation/outcome plus the
-latest Agent snapshot.
+The native client response `agent_wait` is distinct from the [model results](tool-reference.md#agents).
 
 A child inspection read can race with the child closing its live source. After
 the read, Runtime Client checks the same activation's registry state again. A
@@ -401,15 +424,16 @@ Restored execution history grants no executable
 terminal protocol or resumed Workflow authority; physical reconciliation never
 replays a Workflow node.
 
-Job observation captures one immutable Job ID. Wait and cancel finish only with
-its durable terminal snapshot or the typed `job_publication_abandoned` failure
+Job observation captures one immutable Job ID. A wait that reaches terminal
+publication receives the durable snapshot or `job_publication_abandoned`
 once that Job's owner exhausts terminal publication and finishes its final
 failure callback. Publication failure leaves the logical lifecycle at
 `publishing_terminal`; clients display the failure without inventing terminal
 success. Cancelling the observing Tool alone stops observation.
 
-Model and client lists report `jobs`, `returned`, `matched`, `limit`, `truncated`
-and `next_cursor`. The first page fixes membership and `matched`. With
+The App Server's local `job/list` pages report `jobs`, `returned`, `matched`,
+`limit`, `truncated` and `next_cursor`. The first page fixes membership and
+`matched`. With
 `active_only: true`, that includes Jobs active when browsing started, even
 if they settle before their page is read. Each page shows current states.
 New admissions appear on a fresh listing. Continue with the same filter until

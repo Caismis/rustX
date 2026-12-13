@@ -269,7 +269,7 @@
       "treatment": "Harness one-primary-seat and toolbar interaction adapted to rustX typed commands/uploads and pure submission policy; measured native textarea replaces Lexical. Runtime and slot/store authority excluded. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. PR #404 review correction: preserve draft recovery and gate first submission on the shared Workspace approval transaction; native membership and anchors remain authoritative. Issue #406: Resident input/editor and launcher interaction adapted to native textarea, native first-submit transactions and upload receipts. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. #439: compact browser preference and focused-editor Escape arbitration reuse the submission policy and native cancellation owner. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. UI repair: busy-Enter Queue/Steer preference moved from below the Composer card to the General Settings row, matching Harness composer-enter. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Composer add menu: grouped native command discovery and integrated file intake; upstream baseline unchanged. Child capabilities: one shared input component, native scoped upload receipts and task titles; native child cursor cuts and preview ownership replace committed-only child input paths. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. PR #458 Shell navigation: one XState route owner, independent native lifecycle settlement and read-only Fork history; upstream reference unchanged. PR #458 editor settlement: stable revisioned Composer owner consumes known native acceptance independently of rendering; successful Discard replaces its persistent local incarnation. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. PR #478 review: exact live Root attachment enables an explicit cancellation-only focused editor during unavailable observation; ordinary disabled, draft editing and Child controls retain their existing behavior. No native cancellation is inferred for a new Conversation; upstream pin and imports are unchanged. Attachment alignment: DSH file picker entry, document drop overlay and attachment rail/cards; removed invented generic file limits while retaining native upload settlement and first-submit ownership. Child view alignment: continuable child keeps Send and independent Stop; native admission, cancellation and read recovery preserve their exact owners. Review repair: bind file-drop ownership to the retained composer DOM scope. Issue #487: client contract, error and first-submission owner import paths only; upstream reference unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.am baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/action-error",
         "../../client/errors",
         "../../client/uploads",
@@ -302,7 +302,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "cbc6ac92c1b6700001430b24ed52584ec63a06366a7202ea708189208bb0e20f",
+      "local_sha256": "232dd9c2798c3b883eb25dfebf62f6a7f177e8774db5c4ef3ef15d5503bfcab7",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -335,7 +335,7 @@
       ],
       "retained_dependencies": [
         "../../../../protocol/app-server/projection",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/agent-status",
         "../../locale/react",
         "../../presentation/primitives/DisclosureRow",
@@ -343,7 +343,7 @@
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "568bedb990e61124b81809b568b6494de0453f2a1b914f9a07651fa9a68cbd98"
+      "local_sha256": "2774e25420b1da92603f795d8421a2b3b34fbca83f92706a698e2fb2b9bfa2da"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -355,7 +355,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../../../protocol/app-server/domain-observation",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/jobs",
         "../../bindings/status-labels",
         "../../client/app-server",
@@ -375,7 +375,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "51aa772eb89aeea78311d035d00a542a7adfe1d0e128e005cc66b0f94a8841fd"
+      "local_sha256": "598a0a8767b1b283339fa39957973f2e47ea9a6181196a39d9eabf82c58ba1f1"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -386,7 +386,7 @@
       "upstream_sha256": "ae1b9aac19c1d50cfc915c909edfefd07ff54371a26af43ecc2e323d253914d7",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
         "../../client/selectors",
         "../../locale/react",
@@ -400,7 +400,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "cb4e6356e44b63d3cb0f4e278ba898c107464b76cb78013f3fcbcccbae0e653e"
+      "local_sha256": "a44199c933be401702853cc7c2003c9d6be3471cc48802772157ea97e74acefc"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -408,7 +408,7 @@
       "treatment": "Issue #518: Harness Tool add/remove row rendered from one committed native configuration_applied fact (bounded names with exact totals); a single change is one non-expandable row, several show counts collapsed and grouped names expanded. System-prompt and ordinary Context rows stay hidden, as in the Harness hidden-rows contract. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "0cb1121df57c18d158ab077ebf3ad69675b97d78137b7d53699db3dfa22f6eb1",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../locale/react",
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/icons",
@@ -419,7 +419,7 @@
         "Harness context injection history, request diffing and runtime authority"
       ],
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
-      "local_sha256": "135f3c95f0458d57fd7e43d786c38173796663b7b7ca78be3fd9ee58c53d8af8"
+      "local_sha256": "5ba4a2d2dd1fb944eddfaeeaec88d8249d81aaa1734dba691a473aab25c6c6e0"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -464,7 +464,7 @@
       "upstream_sha256": "c9e3bffd724e93ffe7fcb3566d02d2300ae6ab55678bd094f26e4e58d6c24713",
       "retained_dependencies": [
         "../../../../protocol/app-server/attempt-identity",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/model-retry",
         "../../client/model-retry-timing",
         "../../locale/react",
@@ -477,7 +477,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "2be0c741894796b66372012ca2c8ceff5bdacaed107f8aabc426f45bca806b6c",
+      "local_sha256": "79f01b990b060345cb26c12f3f29ee16a7df7b103b0011e55275145023d82012",
       "classification": "A"
     },
     {
@@ -522,7 +522,7 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../../../protocol/app-server/number",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/questionnaire",
         "../../locale/react",
         "../../locale/translation",
@@ -540,7 +540,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "9c012b56138ca057cca414593f10acbab1e51c6a43bb70fe2a2aceae7db29519",
+      "local_sha256": "ecb4bc4cce7d1e7f559bcb0573525377c1e07c1ccc2f6bcb19c5380c2a2f71a4",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-user-questions/src/client/QuestionComposer.tsx",
@@ -601,7 +601,7 @@
       "treatment": "Source-derived native inventory tree, hover pinning, keyboard navigation, hierarchy, metrics and sidebar-chat entry; no upstream runtime retained. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Workflow child catalog: derive membership from retained native Workflow activation references independently of opened inspection views; share bounded root Workflow reads and retain read-only navigation, status and loading feedback. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ne retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "f9ae4d3ed5ec8d5bde052316e7ccb85ec7fdb88af77e03d03527004e1b0b2ccf",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/workflow-children",
         "../../locale/react",
         "../../presentation/primitives/StateDot",
@@ -617,7 +617,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "be95a47e6424d6e630a48e7489a9ca8a55c50b860e837f36502aa7d1009055d6",
+      "local_sha256": "8377e8deb5b00520e899215eb0924dad08fa51ea5b64be3b1b5fa815d5d3f6c3",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -655,7 +655,7 @@
       "upstream_sha256": "a071eba1e77ee78bc4d7d90e0fd774f7242c200b4b39aa88f7424df41a95db4b",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/workflow-children",
         "../../client/agent-meters",
         "../../client/app-server",
@@ -670,7 +670,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "251f5aaa21b51c5204230b481750fd2da3aec6f2855f33c0686d518c84727a07"
+      "local_sha256": "30d9b4d1cba606b0ae90f381894bfab7c17a5611164dae6b436f12574699539d"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -681,7 +681,7 @@
       "treatment": "Fixed-pitch native-identity rail, active/pending marks and bounded hover/focus preview adapted to the rustX native Attempt outline and exact read-cut windows. One 64-item page and direct ordinal page access replace Harness runtime/loaded-only assumptions. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Repair: explicit latest versus historical outline-page intent. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. UI repair: Harness-parity rail — every native turn is a fixed-pitch virtual mark centered in the reading band with fades; unloaded marks read their native outline page before navigating; previews show native prompt and final response. Paging arrows and the ordinal input are removed. UI/UX alignment: one contiguous window through the live tail, as Harness ChatView/loadThrough; historical replacement windows and later-content paging removed. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. PR #453 scalability repair: fixed-pitch ordinal arithmetic replaces total-sized items, index maps and virtualizer measurements; only the native page and visible/focused range are retained. Click intent starts before outline I/O in the owning Conversation viewport. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. PR #458 Shell navigation: one XState route owner, independent native lifecycle settlement and read-only Fork history; upstream reference unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.seline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
         "../../client/selectors",
         "../../client/transcript",
@@ -695,7 +695,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "76f13c947d5369de258a35e50f28e30e83114ac3163544efc89bfd58c70c4bc9"
+      "local_sha256": "fd9b5550e7d935dd6863f95b9c53b4da32cb795f6efd047b78ac3374b3cf8e72"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
@@ -724,7 +724,7 @@
       "retained_dependencies": [
         "../../../../protocol/app-server/attempt-identity",
         "../../../../protocol/app-server/content-cache",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/transcript",
         "../../locale/react",
         "../../presentation/primitives/StateDot",
@@ -746,7 +746,7 @@
         "Cordis/plugin slots"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "6c45013c9ec3134f1ab9e951443717b783c0af73ca55ca02ebddd93f6413ce22"
+      "local_sha256": "dd23a2813f494a15b297a0ac38319ed6cd941051e1b3783c60a559d56e61dffd"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/StatsPills.tsx",
@@ -757,7 +757,7 @@
       "treatment": "Harness Detailed-mode ActivityPill and UsagePill, TurnUsagePanel and ui-conversation ContextMeter over native rustX ConversationStatistics, CompletedResponseView usage/models and ContextOccupancy with its native estimated breakdown; Compact mode, plugin dock slots and the cache-write bucket excluded; explicit usage-report coverage row added. The Turn usage trigger carries its own accessible name, since the narrow layout hides its words. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Compaction alignment: current Harness checkpoint secondary/hover tones and measured-versus-projected occupancy presentation; native replacement spans and committed primary context estimates own all figures. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. Issue #467: exact native decimal u64 usage and context quantities use BigInt for accounting and formatting; opaque source bytes and upstream reference unchanged. Issue #467: exact quantities and explicit bounded original deferred occupancy model reads preserve native model identity. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ine retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/StatDialog",
@@ -766,7 +766,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "4a3298631c3102a377cce8b065d8f8862f3cf85278053792fde6d417501fecb8"
+      "local_sha256": "398f74286bc127fa2509d85bbff73368d257a79a99551df7c787cb226faa11d1"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -777,7 +777,7 @@
       "treatment": "Adapts the Harness Workflow run and instance panel to native Workflow, node, Agent and Review identities. Status transitions control default disclosure; count-only hydration preserves manual choices and focused bodies. The UI creates no execution or child-control authority. Issue #510 integration: native Workflow file metadata and analysis; mandatory App Server v62 imports.  Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/workflow-children",
         "../../locale/react",
         "../../presentation/primitives/DisclosureRow",
@@ -794,7 +794,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "83a98e2f9382abf6b9641c2bf11ac6d17df426959456fc4870ec63ff62889df6",
+      "local_sha256": "8924f9f0ae1939fd3e3f9ab4dcea67de249feda9f8f3fc93315ccae3ac43eaf5",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -860,16 +860,18 @@
       "treatment": "rewritten selectors with Harness Modal and typed rustX dispatch Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. UI/UX alignment: completed-response Fork and Retry no longer open the chooser; the response-anchored rows, the retry id and their copy were removed. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. PR #458 Shell navigation: one XState route owner, independent native lifecycle settlement and read-only Fork history; upstream reference unchanged. Issue #467: bounded native observation, deferred source reads and exact view ownership; original presentation and license attribution retained. #467: App Server v48 current generated-protocol import path. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Tool directory completeness is hydrated before publication; no orphaned deferred loader is rendered. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.m baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "c6a89ae2771f36ff6da26886fbc6719369f41f9eae004e52561644c788df153f",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/projection",
         "../../client/app-server",
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/Button",
         "../../presentation/primitives/Modal",
+        "../useReadSnapshot",
         "./commandsCss",
         "./native",
         "./registry",
+        "@/components/ui/textarea",
         "@/presentation/primitives/Input",
         "react"
       ],
@@ -881,7 +883,7 @@
         "Harness queue and retry authority"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "10af307cfc90fe87654d0d6d4b153c6521462c34dfa2f0b233467ce22e5c3984"
+      "local_sha256": "18530c237dab9503ae3c4412c64840eb51f4d605a77e9263e3b617720a16511c"
     },
     {
       "upstream": "packages/api/session-controller/src/client/sessions/service.ts",
@@ -892,7 +894,7 @@
       "treatment": "Port DSH durable fork-title numbering and catalog-only child publication. Resolve the latest native completed-response boundary through finite immutable history pages; do not attach the source/child, switch the editor or send input. Session-list alignment: DSH row/menu/rename geometry and interaction patterns; browser-scoped pin preference, native completed-response Fork and permanent deletion retain rustX ownership. Archive is excluded. Unicode-scalar title bounds reserve numbering space; committed Session identity survives a later naming failure. Shared Fork naming: sidebar, response and slash-command entries use one post-commit naming policy. Native first-message previews supply the ordinary title when no explicit name exists, matching Harness first-prompt title behavior. Naming settles after navigation retirement within the same connection generation; failed naming preserves the committed child and source route. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "retained_dependencies": [
         "../../../../protocol/app-server/message-descriptor",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
         "../../locale/controller",
         "../../locale/translation"
@@ -901,7 +903,7 @@
         "Harness Session manager and Host RPC",
         "Cordis runtime and projection stores"
       ],
-      "local_sha256": "cc2945a4715d76b3cca80404f0807002e88a34d902570625a7cf211cb52251af"
+      "local_sha256": "467ee6acf426d89d1c4d71de1bd843117eacdfb9188140301ead5b13783a4ba8"
     },
     {
       "upstream": "packages/client/ui-primitives/src/rank-by-name.ts",
@@ -931,7 +933,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "../../../../protocol/app-server/child-observation",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
         "../../client/artifacts",
         "../../client/session-lifecycle/port",
@@ -962,7 +964,7 @@
         "Harness Cordis slots, stores and plugin runtime",
         "Harness Agent execution and session observation authority"
       ],
-      "local_sha256": "683e31835383544742ea1d226563cfa93ffe868f0eecabea99371ce6b2207baa",
+      "local_sha256": "518878e45ce2750c2f922a97b5fc5d9d97f9d4dc19acf1f382001d3b5789f6a0",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -1785,12 +1787,17 @@
       "treatment": "adapted: strip, phase labels, single-flight icon actions and inline Enter/Escape edit form; binds the rustX durable GoalPhase as the sole lifecycle authority (one Pause-or-Resume control, no activation flag), adds budget editor, rounds/revision meta and lost-response uncertainty; no create or clear control; WEB-12 removes ordinary diagnostic counters/lifecycle labels while preserving native controls and authoritative refs Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. Issue #467: bounded native Goal previews and original-objective read ownership; deferred fields and late revision fences preserve native Goal control authority. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Issue #487: client contract, error and first-submission owner import paths only; upstream reference unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "fcd9ec77f6e40cf4220a883f276d59be5641768a606ff128a5aa209222a637fa",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/composer-context",
         "../../client/contracts",
         "../../locale/react",
+        "../../presentation/primitives/Menu",
+        "../../presentation/primitives/Modal",
         "../../presentation/primitives/icons",
+        "@/components/ui/button",
+        "@/components/ui/textarea",
         "@/presentation/primitives/Input",
+        "lucide-react",
         "react"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
@@ -1803,7 +1810,7 @@
         "clear/tombstone control"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "b907a8f3e70b71087ea0b11778d04b375d6ad45737fdeadc0dc826067dbdfe08"
+      "local_sha256": "7a5061f42b45e8c2fb2bf26e7a0ef11f8abc0d5594820f64a1b37c35a27b8542"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/queue/QueueDock.tsx",
@@ -1812,7 +1819,7 @@
       "upstream_sha256": "682d5bb4aa11478acbac0f2e21ed1e129baddd18cbff732c64ae5bdb95fb738e",
       "retained_dependencies": [
         "../../../../protocol/app-server/message-kind",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/composer-context",
         "../../client/contracts",
         "../../client/session-uploads",
@@ -1835,7 +1842,7 @@
         "Harness per-row steer/reclassification and queue storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "5cd17a807813e11e32318fc027fa5c0c71de16e011fb04d2f2b1050a10621f07"
+      "local_sha256": "f12a1e6cba5d2831612247bbafa84d7dd4884a2042ef5cb53323fe64a38744f6"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/skeleton/TodoPanel.tsx",
@@ -1843,7 +1850,7 @@
       "treatment": "adapted: Harness empty-renders-nothing, collapsed per-status summary, bounded expanded list and status glyph family; binds rustX TodoTask identity/status, adds blocked_by and active_form. Issue #377 removes the composed-empty strip so extension-absent and composed-empty share one visual result; Harness turn-scoped plan clearing is deliberately excluded. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "1d1e9d87c12b505fc8bc2bdf9973fc349fb80b9385419e0247420ecdb1fc2f4a",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/composer-context",
         "../../locale/react",
         "../../locale/translation",
@@ -1859,7 +1866,7 @@
         "Harness locale runtime"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "87f0508449f277b87b4e7fe9db4d8dbf2ecd405125e403fa1c3d681af7c3b51c"
+      "local_sha256": "819020a79ee7292dd693bf8aab58d0ce75fcce5a6f5a872dc78eb4138cdcc091"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1937,11 +1944,11 @@
       "classification": "B",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/contracts"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "7acb5cd021fceb00de574280286dbde5e50084ef1a91e3c934fbd653c0b289be"
+      "local_sha256": "c278573410fee14aa872a5ba45c8a3245a01bdcf9f28974334fa41071e0e90b5"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -1952,7 +1959,7 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes. PR #404 review correction: preserve draft recovery and gate first submission on the shared Workspace approval transaction; native membership and anchors remain authoritative. #402 review: model choices consume only the native Session-creation ModelCatalogView; each submission binds its own authority, so transport transitions never remount the draft. A submission port fences only native continuation; acknowledged Session recovery uses the current navigation epoch. Issue #406: One unconditional composer seat with explicit no-Session/native Session binding; native creation remains first-submit-owned. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. PR #436: the retained workspaces/host import now resolves only to the environment-neutral contract and shared error; the concrete browser adapter and carrier dependency belong to workspaces/http-host, composed by App. #436 metadata dispatch repair: the Composer picker retains the shared Host mutation capability and locations from opening, sends its expected scope, settles display independently and surfaces definite refusal inside the picker. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. New conversation sidebar: show only the current browser draft, pinned above native sessions, without allocating a native identity; native creation acknowledgement retains ownership. Connection UX: allow local submission during attachment and show generic connecting status; native readiness and admission remain authoritative. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. PR #458 Shell navigation: one XState route owner, independent native lifecycle settlement and read-only Fork history; upstream reference unchanged. PR #458 editor settlement: stable revisioned Composer owner consumes known native acceptance independently of rendering; successful Discard replaces its persistent local incarnation. #464 review: the Workspace catalog observation follows the Product Host authority only, so a transport flap issues no Product Host request. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Issue #487: client contract, error and first-submission owner import paths only; upstream reference unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. PR #503 cold-navigation follow-up: local draft file intake is registered only at executable route publication; upstream source, dependencies and license remain unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.m baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. UI experience: reuse the observed workspace catalog and reserve unread control seats without temporary loading copy. Workspace addition uses rustX Product Host system and in-browser folder pickers. Composer subscribes to the shared Product Host catalog for workspace registration and selection. Main synchronization integrates App Server v78 with workspace resource operations and skill display metadata. Main synchronization integrates App Server v80 with workspace resource operations and skill display metadata. Issue #641: mandatory App Server protocol imports; upstream reference unchanged. First Send captures the Workspace authority without starting draft MCP discovery.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../../shared/workspaces/endpoint",
         "../../../shared/workspaces/host",
         "../../client/app-server",
@@ -1982,7 +1989,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "883150d5efa68eb87c5253489c11e7ac9f73b0d27f937e80ce611aa7cd418a7a",
+      "local_sha256": "83b5bd979e6c8d070261406e99662fc46755294c2d55c1775ce776857af0603a",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -2004,7 +2011,7 @@
       "treatment": "Extracted existing rustX native resource controls into independent resource modules; preserves the existing adapted disclosure and form presentation. Native source actors own revisions, inheritance and writes. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../locale/react",
         "../../settings/capability",
         "../../settings/forms/ConfigUnavailable",
@@ -2054,7 +2061,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "06ecc6c4619e1ce8da3a57f02e00b415a8678ec50dff54d70838d305f16ae2f8"
+      "local_sha256": "8862821690a9039711115102506c4b9792abdb6d1364ffadced1fba94fa3038e"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2062,7 +2069,7 @@
       "treatment": "Issue #544: MCP three-mode permission overrides as an independent resource card extracted beside AvailabilityDetail; native MCP identity mutations and UnitForm CAS remain authoritative. Upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../locale/react",
         "../../settings/forms/ConfigUnavailable",
         "../../settings/forms/ResourcePermissionFields",
@@ -2086,7 +2093,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d31d1419e4941c38090b5ee9abc02a37549c3c4a005548740a4ee4eecbb8f12b"
+      "local_sha256": "66925e6607691ceccaa6c6858f35b311ef4d3c3589638977a10ce88ed7f9b35f"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2094,7 +2101,7 @@
       "treatment": "Independent rustX resource editor with Harness-style section headings, setting rows and a shared save footer. Native source actors own revisions, inheritance and writes. The Skill picker uses the selected Session through App Server v83. Upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../../shared/workspaces/host",
         "../../../client/app-server",
         "../../../locale/react",
@@ -2109,6 +2116,8 @@
         "../../settings/models/ModelsPage",
         "../../settings/primitives/aria",
         "../../settings/projection",
+        "../../settings/tools/ChildToolFields",
+        "../../settings/tools/InstanceTools",
         "../../tool-catalog",
         "../shared/inventory",
         "./AgentIcon",
@@ -2162,69 +2171,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "a240d141bcf41920a047736ef7b08a860ddfc1c1e4c1c5915e7a60982aeb0c61"
-    },
-    {
-      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
-      "upstream": "packages/client/ui-schedule/src/client/CalendarIcon.tsx",
-      "destination": "web-console/src/app/scheduler/CalendarIcon.tsx",
-      "upstream_sha256": "3fc8c567b94dd2c0f290888d46d5b9683355744cab13963839a082b453ec8b30",
-      "classification": "B",
-      "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "react"
-      ],
-      "excluded_dependencies": [
-        "Harness Host and Peer services",
-        "Cordis slots and stores",
-        "Harness schedule mutation and delivery authority"
-      ],
-      "local_sha256": "b002c33b35bc71cac3dae4f59359bed49ddc3cbd04a93057f5a1d9b4ac50bfbd"
-    },
-    {
-      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
-      "upstream": "packages/client/ui-schedule/src/client/ClockPicker.tsx",
-      "destination": "web-console/src/app/scheduler/ClockPicker.tsx",
-      "upstream_sha256": "663dcca5ad134940bd149de5425597506bd7daf48e274b0da84b5560411eb968",
-      "classification": "B",
-      "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "./PickerPopover.tsx",
-        "./copy",
-        "./timing",
-        "clsx",
-        "react"
-      ],
-      "excluded_dependencies": [
-        "Harness Host and Peer services",
-        "Cordis slots and stores",
-        "Harness schedule mutation and delivery authority"
-      ],
-      "local_sha256": "5e16cb1d0b601db9a7e793433db56f2038d0df2d718012f36f961cdb3b063bbc"
-    },
-    {
-      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
-      "upstream": "packages/client/ui-schedule/src/client/DatePicker.tsx",
-      "destination": "web-console/src/app/scheduler/DatePicker.tsx",
-      "upstream_sha256": "8cb1efc82f8788abf0457b4574ce654a94b2ac5a5c9891adc784031fb7eb72a5",
-      "classification": "B",
-      "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [
-        "../../presentation/primitives/icons",
-        "./PickerPopover.tsx",
-        "./copy",
-        "clsx",
-        "react"
-      ],
-      "excluded_dependencies": [
-        "Harness Host and Peer services",
-        "Cordis slots and stores",
-        "Harness schedule mutation and delivery authority"
-      ],
-      "local_sha256": "91f67de3777b21aaf99b81c7af1414824f6e6f2df4fdb1e89c96d729970d8a4b"
+      "local_sha256": "990a00c89be628f60c1f31edf5f852d1e6933dc5bd559b8e9885367aa67ebb42"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2255,7 +2202,7 @@
       "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
         "../../locale/react",
         "../../presentation/primitives/Button",
@@ -2275,7 +2222,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "bf674245de61c62a3000c9dc5bc4cc5598ca28967b9849e92ed4526d97e28f19"
+      "local_sha256": "04238d0b4aa204b4b21c3bccde8ceb143ef6959a5d4acd5aa0055404e91a59c3"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2286,15 +2233,15 @@
       "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/app-server",
-        "../../client/selectors",
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/Modal",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
         "./TaskRule",
         "./TaskRuns",
+        "./TimingEditor",
         "./copy",
         "./model",
         "./schedCss",
@@ -2309,7 +2256,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "7c69e0f2500e65cad6bfea723da7e2fe58ae094638f2a7d58a18f550a4826263"
+      "local_sha256": "5c6f004fabc77e7f463efbe8681b53fd6b5cd4fa626e5c1c69ed223a555db962"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2320,12 +2267,11 @@
       "treatment": "Adapts the Harness task page to bounded native task discovery, exact Session/node selection and bilingual rustX controls. React rows and virtual measurements share the full native task identity across catalog reordering. Harness Host, Peer, delivery and scheduling authorities are excluded.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../shared/workspaces/host",
         "../../client/app-server",
         "../../locale/react",
-        "../../workspaces/authority",
         "./TaskCreateDialog",
         "./TaskDetail",
+        "./TimingEditor",
         "./copy",
         "./creation",
         "./model",
@@ -2347,7 +2293,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "79c3074ac3e1704734fd0dad90cf3ae1ff9121cf77d7974ba4b6d374c743e9d5"
+      "local_sha256": "ba17bda9a64a9352420db63b25e7fbad30e3947042fa43264443dc092f3c7d0c"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2358,18 +2304,17 @@
       "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
-        "../../../shared/json-numbers",
+        "../../../../protocol/app-server/v91",
         "../../locale/react",
         "./TimingEditor",
         "./copy",
+        "./editor",
         "./model",
         "./schedCss",
         "./taskManagerCss",
         "./timing",
         "@/components/ui/button",
         "@/components/ui/input",
-        "@/components/ui/textarea",
         "react"
       ],
       "excluded_dependencies": [
@@ -2377,7 +2322,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "c5ce6085a672ea2e013907c11d90eb0158650ed1d97a00a3b48a5c927e61e6e3"
+      "local_sha256": "f7219db02dc2f138087a05af03466413afc805b4d251d6b63dc3c1ea1110a539"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2388,18 +2333,17 @@
       "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../presentation/primitives/Menu",
-        "./ClockPicker",
-        "./DatePicker",
+        "../../../../protocol/app-server/v91",
+        "../../client/contracts",
         "./copy",
-        "./cron",
-        "./schedCss",
-        "./taskManagerCss",
+        "./editor",
+        "./model",
         "./timing",
-        "@/components/ui/autocomplete",
         "@/components/ui/button",
         "@/components/ui/input",
-        "lucide-react",
+        "@/components/ui/segmented-control",
+        "@/components/ui/select",
+        "@/components/ui/textarea",
         "react"
       ],
       "excluded_dependencies": [
@@ -2407,23 +2351,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "9f302e72bbe94b9190d62ec61cc4ebd8b403d4406fa43966007df96cc1618004"
-    },
-    {
-      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
-      "upstream": "packages/client/ui-schedule/src/client/task-cron.ts",
-      "destination": "web-console/src/app/scheduler/cron.ts",
-      "upstream_sha256": "6e8e0f90de055b1bd9bafbac6207c7d53ea221b73a9fdb1f9892b86d8138b318",
-      "classification": "B",
-      "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "retained_dependencies": [],
-      "excluded_dependencies": [
-        "Harness Host and Peer services",
-        "Cordis slots and stores",
-        "Harness schedule mutation and delivery authority"
-      ],
-      "local_sha256": "e5743b29205d414da06bedd61e0042c8d27acb8ae69175488ae35c2c30c3b32d"
+      "local_sha256": "bb99ae9b245aa85e9052b1c74febfdc073d5c1f1fb1d9806a1be74c8ec9558f4"
     },
     {
       "upstream": "packages/client/ui-settings-general/src/client/SettingsRoot.tsx",
@@ -2478,7 +2406,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "54079679735eb0f1c241f5c98230c631e09df9e99df9a054379e44f5ab23954a"
+      "local_sha256": "772132a14fd311dbabb64306a34597d287f8a440722b020ca2a2bb48f5f11ce0"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2486,7 +2414,7 @@
       "treatment": "adapted scope-bound disclosure cards, independent authored drafts, provenance and runtime facts; native Rust owns semantics; WEB-10 represents an unauthored command as null so a new HTTP draft has no stdio command WEB-RESET-03: native inert MCP list/detail cards, structured exact arrays, retained native credential redaction and whole definition CAS. infer native MCP transport for display without rewriting authored intent Inherited MCP identities are enumerated from the native resource inventory, which names each identity's winning scope; no browser catalog merge. #392: moved into the Extensions resource detail; MCP and named-Agent definitions and root availability are separate units with separate outcomes, and resource kinds without an authoring API show inventory/diagnostics/selection only. #392 repair: extension focus is typed by the Extensions page from the navigation domain. #393: native diagnostics and alerts share the error vocabulary. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. UI optimization: complete MCP creation fields, optional environment-reference disclosure, shared save admission and cancel actions; native source ownership unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Independent resource modules: MCP/Agent authoring and permission forms extracted to src/app/resources; this Settings detail now contains only managed Python inventory and grants. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../locale/react",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
@@ -2534,7 +2462,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "74129c9cb880a89ba2b5074e35cf1573b086fca09bb2f9e10367cd0b7b6d214d"
+      "local_sha256": "7d530677cc04fd1e25743bc6635af6bdfe1c9335989710f1c5688cfad9d8711b"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -2542,7 +2470,7 @@
       "treatment": "Typed native Model and Profile fields extracted from ModelsPage, grouped into a basic form and progressive advanced configuration. No external runtime authority. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "46f98375c76035f50f80e70090a60396560318b54b3ec83d2d2a659489382e1c",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../locale/react",
         "../../../locale/translation",
         "../../../presentation/settings/settingsContentCss",
@@ -2583,7 +2511,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "585522d1eed99833e097347fe57ee41783836372fc57aaf0387b9acc4556a371"
+      "local_sha256": "342f8f21c2200ae2197233be969a7c3fe10bbaf3050b1ae6dc5ceb48a580e3cf"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -2591,7 +2519,7 @@
       "treatment": "Native Provider/Model semantic-unit editing in a ZCode-inspired provider navigation/detail split and bounded Model dialog. Harness-derived controls retain native scope, catalog and exact-CAS authority. Existing Model/Profile fields are extracted into ModelFields.tsx; no ZCode implementation or runtime is copied. Configuration names and provider wire IDs remain separate; API format is a Model field. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "46f98375c76035f50f80e70090a60396560318b54b3ec83d2d2a659489382e1c",
       "retained_dependencies": [
-        "../../../../../protocol/app-server/v90",
+        "../../../../../protocol/app-server/v91",
         "../../../../shared/workspaces/host",
         "../../../client/app-server",
         "../../../locale/react",
@@ -2650,7 +2578,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "31a19703cfb8f98a9c7b71ca942a78d43e4a8e00ab3d78d0d8b184e7967932cc"
+      "local_sha256": "3b3d6cf297e6792bae31f6354621cf6bb72964653fc8921d3f298aa71b22d34b"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2659,7 +2587,7 @@
       "upstream_sha256": "465ce52a8988b3d841438eff50de0ba128ca6dae3dc34289bd9ae75791bd1fa5",
       "retained_dependencies": [
         "../../../../protocol/app-server/trace-identity",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../client/trace",
         "../../locale/react",
         "../../presentation/primitives/icons",
@@ -2738,7 +2666,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "7e51c7f80fc2caed37f80121e993658507e2b0b2b110d4bed80a666ca4c5240b"
+      "local_sha256": "38d222a179923824765c0f9d2f448b0abbef664a37268da9fdd681dfc62466f3"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2746,7 +2674,7 @@
       "treatment": "Issue #394: Harness presentation grammar adapted to native TraceProjection facts and local semantic display items; exact owner/facet selection, Calls scope, bounded keyed virtualization, native timing, React Aria Inspector and library-owned resize. No Harness runtime authority; see PROVENANCE.md parity table. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #407: one native-identity Turn projection shared by ledger and timeline, semantic System Prompt cells, and ordinal-independent interaction state. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Harness ledger boundaries: Request markers on the boundary above their Step's first output, label-only System rows, TTFT/decoding timeline colours and 系统提示词 wording. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Trajectory Harness parity (UI repair): details panel tabs, overview sections, DSH resize handle and narrow overlay; overview lane-label safe area, clipped zoom/pan domain and delayed block tooltip; ledger rows without rustX-only fold carets, call toggles, state words or Turn-structure inspector. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. Background task alignment: native dispatch acceptance, task settlement and historical observations retain independent ownership; header grouping, native timing and output formatting are presentation only. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.am baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "465ce52a8988b3d841438eff50de0ba128ca6dae3dc34289bd9ae75791bd1fa5",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/tools",
         "../../locale/react",
         "../../locale/translation",
@@ -2784,7 +2712,7 @@
           "treatment": "Summarize successful image results from recorded attachments."
         }
       ],
-      "local_sha256": "8152283d43a7f4003d37a4f860861849e035b4a44a4ea3a956374ac83ab2c0d1"
+      "local_sha256": "6206ca58fbcd696e0ac54cd52a448f0bc6914ecd885b28d12e45e15d74aa0f61"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2796,7 +2724,7 @@
         "../../../../protocol/app-server/content-identity",
         "../../../../protocol/app-server/model-tool-call",
         "../../../../protocol/app-server/trace-identity",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/jobs",
         "../../bindings/recorded-tool-details",
         "../../bindings/status-labels",
@@ -2880,7 +2808,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "2dab922b1986f60579cd6883ebe4d12107ee48f3f2c54360516d532a50f01693"
+      "local_sha256": "016940c2204bc58d938c31f51c6c903f7ec12490984d1c72d2ae911afbffe29d"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2921,7 +2849,7 @@
       "classification": "B",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../locale/react",
         "../../presentation/primitives/icons",
         "../agent/UserMessageVersions",
@@ -2949,7 +2877,7 @@
           "treatment": "Event-cell turn label (full/compact) and active-turn rail adapted onto native Turn/Step/Request controls."
         }
       ],
-      "local_sha256": "d86cd4f7439ae8d9d749762cbfd60e554182b6903ed9ffeb8778da0382e3908f"
+      "local_sha256": "7fc0d3d11ac203c7cbe61d5422576fdb4dc6dce72373487664af288e75889ea0"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTimeline.tsx",
@@ -2998,7 +2926,7 @@
       "retained_dependencies": [
         "../../../../protocol/app-server/content-identity",
         "../../../../protocol/app-server/trace-identity",
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../bindings/status-labels",
         "../../locale/translation",
         "./workflow"
@@ -3013,7 +2941,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "194cdd2a996bea9f98e7f689150b3e72c6fcd20e70320215db0db5247cdf5251",
+      "local_sha256": "f18eed49816c5c0a7c4ffd5b6b3144866322b63f43294825b5a53fa912279bc1",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3095,7 +3023,7 @@
       "treatment": "Issue #394: Harness presentation grammar adapted to native TraceProjection facts and local semantic display items; exact owner/facet selection, Calls scope, bounded keyed virtualization, native timing, React Aria Inspector and library-owned resize. No Harness runtime authority; see PROVENANCE.md parity table. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #407: one native-identity Turn projection shared by ledger and timeline, semantic System Prompt cells, and ordinal-independent interaction state. Issue #407 projection revision repair: coordinate gestures owned by semantic projection geometry independently of epoch-owned committed native-ID focus. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Trajectory Harness parity (UI repair): details panel tabs, overview sections, DSH resize handle and narrow overlay; overview lane-label safe area, clipped zoom/pan domain and delayed block tooltip; ledger rows without rustX-only fold carets, call toggles, state words or Turn-structure inspector. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.am baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "ed2ebfd8b4233022115d9757d50d3af6cf399690ccc4fcf36f9f3edcf8e7b173",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v90",
+        "../../../../protocol/app-server/v91",
         "../../locale/translation",
         "./layout"
       ],
@@ -3109,7 +3037,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "ed45fa180add3d5947b1070147edbd1f58be3ebe385b5677add3693ee02da9e1",
+      "local_sha256": "a1033eaacd7819b5eb7c4b15f01108cbccab59dd51fe95404ba3c2ea840dd006",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/timeline.ts",
@@ -3181,12 +3109,12 @@
         "../../../protocol/app-server/attempt-identity",
         "../../../protocol/app-server/message-kind",
         "../../../protocol/app-server/trace-identity",
-        "../../../protocol/app-server/v90"
+        "../../../protocol/app-server/v91"
       ],
       "excluded_dependencies": [
         "Harness Session controller, event stream and projection assembly"
       ],
-      "local_sha256": "3caccca237601fe12f639e113cf19f3bf6a9759a792292c487741550f096b53a",
+      "local_sha256": "2e808d1de84c2880d8577811bc6612527a38d9fb202d87e365e426be34463c02",
       "additional_sources": [
         {
           "upstream": "packages/api/session-controller/src/history.ts",
@@ -3257,7 +3185,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "3012a38b7d0ccedb3abefd0bdb86228077beb813cd2948cbdab1778d5e294d04"
+      "local_sha256": "10a8813507183012f64a37e9926b84f4057774fa08adba8d287f16a074b7a50d"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3317,7 +3245,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "9b6ebcd86f68f90863af4ea3b483e2cd4bb8ae239b0041219d6ae5013054cfed"
+      "local_sha256": "be0e321a7850ae992cbab8df4cccbdf5197d8c4eaa4157db85a0656b93deda31"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3334,7 +3262,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "2d4311ae907e66444f8011ed8c3ec6182907693a8d868684d80b3c3d388e39e6"
+      "local_sha256": "4273070d2548efb2bd8e984187b66048462fb8d1d778bc91d4fcddd40dfd132a"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3358,7 +3286,7 @@
           "treatment": "Selected English and Chinese frequency descriptions; no external runtime."
         }
       ],
-      "local_sha256": "bfbbe25d514113779f494656dd2bc9f64a4dd0274fb83c2c9c9863b11e14d7ad"
+      "local_sha256": "e1f5614c6fc2ac29c9727efdafcdb3f8a1594f02b04c47bee31598051972dd51"
     },
     {
       "upstream": "packages/client/ui-settings-general/src/client/locales.ts",
@@ -3388,7 +3316,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "64b4e1277d63b2bddb630aae00f0df46403a75c3346ad6630b3fc4c0fac07388"
+      "local_sha256": "bf622b56cb8a8c543a37b86d9b5489d95e10f07ed60ff4fa5b6d1d1f2445ccf0"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -3441,7 +3369,7 @@
           "treatment": "Use the localized read-family image title."
         }
       ],
-      "local_sha256": "a44cb1f3b515d46356493400fa79ba51575e1371a28183247b615d7500ae54e0"
+      "local_sha256": "8b3809611636ebc6cfeaaed6ab6f105ec11ea255acac725f8885a56041d2a8b1"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3530,7 +3458,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "9279fb76f7d9593b61dbec3403060afa774129ac392f6401702eb1e63d011732",
+      "local_sha256": "87491aa9f8f81777590cb24ab6346f969b45e7486c22572174f9dccedf2ac2de",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-approval/src/client/ApprovalCard.tsx",
@@ -3713,7 +3641,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "4917958c7b7d43d122abe8482a71d1d210d7c6bc401699388f0a06bb695845e2",
+      "local_sha256": "c14263ec6552c8be64a2a8b23f7dabe98b27fa61e7a2b27398dfee01392f6cfe",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/QuestionToolRow.tsx",
@@ -3855,7 +3783,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "9f61cab2b695637e491cf2889bc27db843b2de0720806619a4486a18e4b9babe",
+      "local_sha256": "842366e8faa5f618e1e3bf5c0d7b9403d35f66ad1b1eb9b6b15f6b44cdb7ec28",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/ToolRow.tsx",
@@ -3896,7 +3824,7 @@
         "Harness tool execution models",
         "File navigation and recursive detail grouping"
       ],
-      "local_sha256": "f01a8e8b9a0e0b14321cdee5ccea98af7f7ae04539a37a1d1a96372e8bd6d5de"
+      "local_sha256": "991ca6672a335db099631f519ac9cd5b8e06ab61facd058b6262a06d0b5ec908"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -6272,7 +6200,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "0fc6575c76979f485736468c4953187e7aa601d743ec740d4bbede40f9e070b7"
+      "local_sha256": "bca2cdcb04ff37d431d4f8e9e74a68d4110d8bfa5741f8f8ca486bd82a372f3a"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -6507,7 +6435,7 @@
       "upstream_sha256": "c2ce0834a8a2577c2182f7112cb8603164df803cb33535a5aa24a9bc9155f171",
       "retained_dependencies": [
         "../../protocol/app-server/trace-identity",
-        "../../protocol/app-server/v90",
+        "../../protocol/app-server/v91",
         "../src/app/trajectory/Trajectory",
         "../src/app/trajectory/TrajectoryCell",
         "../src/app/trajectory/layout",
@@ -6541,7 +6469,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "375432c968d99ae7af3f362f006c5d197ba3b4441a251bc6c1a8f500d26efc8e"
+      "local_sha256": "ee040cb143595102a29b612b573fe4fc7a6e1120052a9be9a904f3d85448d94e"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",
@@ -7774,6 +7702,30 @@
       "commit": "ca33fd6843b205e279c7ccb6cb73a472c78f5760",
       "upstream_sha256": "9a982bfa8c9a9ad36c8ae0ffe17c579cabf7956675b5ef7d4fca4883aaa29aec",
       "treatment": "Durable history reads independent of an active session."
+    },
+    {
+      "upstream": "packages/client/ui-schedule/src/client/CalendarIcon.tsx",
+      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
+      "upstream_sha256": "3fc8c567b94dd2c0f290888d46d5b9683355744cab13963839a082b453ec8b30",
+      "treatment": "The RRULE editor replaces the previous cron and picker components in #659."
+    },
+    {
+      "upstream": "packages/client/ui-schedule/src/client/ClockPicker.tsx",
+      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
+      "upstream_sha256": "663dcca5ad134940bd149de5425597506bd7daf48e274b0da84b5560411eb968",
+      "treatment": "The RRULE editor replaces the previous cron and picker components in #659."
+    },
+    {
+      "upstream": "packages/client/ui-schedule/src/client/DatePicker.tsx",
+      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
+      "upstream_sha256": "8cb1efc82f8788abf0457b4574ce654a94b2ac5a5c9891adc784031fb7eb72a5",
+      "treatment": "The RRULE editor replaces the previous cron and picker components in #659."
+    },
+    {
+      "upstream": "packages/client/ui-schedule/src/client/task-cron.ts",
+      "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
+      "upstream_sha256": "6e8e0f90de055b1bd9bafbac6207c7d53ea221b73a9fdb1f9892b86d8138b318",
+      "treatment": "The RRULE editor replaces the previous cron and picker components in #659."
     }
   ]
 }

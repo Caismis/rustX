@@ -1,7 +1,7 @@
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientTodoStatusTask } from '../../../protocol/app-server/v90';
+import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v91';
 
 /** Agent Status is historical, request-scoped model context. Nothing here is a
  * current-state authority: current Todo is `snapshot.todos`, current Goal is
@@ -145,11 +145,10 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
   }
   if (!section.active_count) return undefined;
   const values: string[] = [];
-  if (section.current) values.push(clip(todoSubject(section.current), DETAIL_LIMIT));
+  if (section.current) values.push(clip(section.current.content, DETAIL_LIMIT));
   // Counts restate the runtime's committed totals; they are never recomputed from
   // the bounded task list, which may omit entries.
   const counts = [tx('agent:copy.value-active', { p0: section.active_count })];
-  if (section.blocked_count > 0) counts.push(tx('agent:copy.value-blocked', { p0: section.blocked_count }));
   if (section.completed_count > 0) counts.push(tx('agent:copy.value-completed', { p0: section.completed_count }));
   values.push(counts.join(' · '));
   return { kind: 'todo', compact: tx('agent:status.todo', { n: section.active_count }), label: tx('agent:agent-status.todo'), values };
@@ -159,8 +158,6 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
 export function agentStatusSummary(tx: Translate, status: AgentStatusView): string {
   return agentStatusFacets(tx, status).map(facet => clip(facet.compact, VALUE_LIMIT)).join(' · ');
 }
-
-const todoSubject = (task: RuntimeClientTodoStatusTask) => task.status === 'in_progress' && task.active_form ? task.active_form : task.subject;
 
 /** The sampled runtime clock, in the timezone the runtime configured. Both the
  * instant and the zone are runtime-published, so one composition reads the same

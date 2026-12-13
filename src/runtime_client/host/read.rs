@@ -121,6 +121,11 @@ pub(super) fn source_domain_path(domain: &str) -> Option<(Vec<String>, bool)> {
     if domain == "resources.inspection" {
         return Some((vec!["inspection".into()], true));
     }
+    // A selected instance owns exactly one frozen profile. Read this row
+    // without walking the generation's growing named-profile inventory.
+    if domain == "resources.inspection.main" {
+        return Some((vec!["inspection".into(), "main".into()], true));
+    }
     let relative = domain
         .strip_prefix("model.")
         .or_else(|| domain.strip_prefix("attempt.model."))
@@ -1043,6 +1048,20 @@ impl ClientInner {
         path: &[String],
         (offset, max_bytes): (u64, u32),
     ) -> Result<Option<super::super::checkpoint::CheckpointValueChunk>, RuntimeClientError> {
+        if super::super::history_observation::code_mode_selection(domain).is_some() {
+            self.lock_published_state()
+                .projection
+                .validate_checkpoint_cut(cut)?;
+            return super::super::history_observation::value_read(
+                self.store.as_ref(),
+                cut,
+                domain,
+                item_offset,
+                path,
+                (offset, max_bytes),
+            )
+            .map(Some);
+        }
         if domain == "trace.records" {
             self.lock_published_state()
                 .projection
@@ -1201,8 +1220,8 @@ impl ClientInner {
                 prefix.push(format!("@{item_offset}"));
             }
             selected.splice(0..0, prefix);
-        } else if domain == "todos.tasks" {
-            selected.splice(0..0, ["tasks".into(), format!("@{item_offset}")]);
+        } else if domain == "todos.todos" {
+            selected.splice(0..0, ["todos".into(), format!("@{item_offset}")]);
         }
         let mut chunk = source.read(cut, domain, item_offset, &selected, offset, max_bytes)?;
         // Source layout paths are internal selectors. The public range identity

@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { CODE_MODE_TOOL_ID } from "../../protocol/app-server/code-mode.ts";
 import type { CorrelatedTool } from "../src/presentation/tools.ts";
 import type { ToolExecutionResult } from "../src/protocol/app-server.ts";
 import {
@@ -36,7 +37,7 @@ function tool(overrides: Partial<CorrelatedTool> = {}): CorrelatedTool {
     callId: "call-1",
     toolId: "tool-unknown",
     name: "unknown_tool",
-    argumentsText: "{\"arguments\":{}}",
+    argumentsText: "{}",
     lifecycle: { type: "assembled" },
     committed: false,
     resultCommitted: false,
@@ -167,13 +168,13 @@ describe("runtime-owned outcomes", () => {
     const specialized = card({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: "{\"arguments\":{\"command\":\"ls\"}}",
+      argumentsText: "{\"command\":\"ls\"}",
       lifecycle,
     });
     const generic = card({
       toolId: "tool-python-thing",
       name: "thing",
-      argumentsText: "{\"arguments\":{}}",
+      argumentsText: "{}",
       lifecycle,
     });
 
@@ -226,7 +227,7 @@ describe("progressive disclosure bounds call details too", () => {
    */
   it("bounds a huge generic argument object", () => {
     const items = Array.from({ length: 300 }, (_, index) => `item-${index}`);
-    const argumentsText = JSON.stringify({ arguments: { items } });
+    const argumentsText = JSON.stringify({ items });
     const collapsed = card({
       toolId: "tool-mcp-bulk",
       name: "bulk",
@@ -262,10 +263,10 @@ describe("progressive disclosure bounds call details too", () => {
     const call = {
       toolId: "tool-edit",
       name: "edit",
-      argumentsText: JSON.stringify({ arguments: {
+      argumentsText: JSON.stringify({
         path: "/workspace/src/lib.rs",
         edits: [{ oldText, newText }],
-      } }),
+      }),
       lifecycle: { type: "assembled" as const },
     };
 
@@ -293,7 +294,7 @@ describe("progressive disclosure bounds call details too", () => {
     const call = {
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: JSON.stringify({ arguments: { command } }),
+      argumentsText: JSON.stringify({ command }),
       lifecycle: { type: "running" as const },
     };
 
@@ -312,7 +313,7 @@ describe("progressive disclosure bounds call details too", () => {
   it("bounds a long partially streamed argument fragment", () => {
     // Not JSON yet, and with no line structure to bound: the raw fallback is
     // bounded by characters so a streaming fragment cannot fill the terminal.
-    const fragment = `{"arguments":{"query":"${"x".repeat(4_000)}`;
+    const fragment = `{"query":"${"x".repeat(4_000)}`;
     const call = {
       toolId: "tool-mcp-search",
       name: "search",
@@ -339,12 +340,12 @@ describe("progressive disclosure bounds call details too", () => {
     const call = {
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: JSON.stringify({ arguments: { command } }),
+      argumentsText: JSON.stringify({ command }),
       lifecycle: settled({
         content: [
           {
             type: "json" as const,
-            value: { exit_code: 0, stdout: output, stderr: "", combined: output },
+            value: { exit_code: 0, output, truncated: false },
           },
         ],
         exit_code: 0,
@@ -388,10 +389,10 @@ describe("progressive disclosure bounds call details too", () => {
     const rendered = card({
       toolId: "tool-write",
       name: "write",
-      argumentsText: JSON.stringify({ arguments: {
+      argumentsText: JSON.stringify({
         path: `a.rs\n${"b\n".repeat(50)}`,
         content: "x",
-      } }),
+      }),
     });
     // The subject shares the header line, and stays exactly one line of it.
     assert.match(rendered, /^◇ Write a\.rs …/m);
@@ -419,7 +420,7 @@ describe("progressive disclosure bounds call details too", () => {
     const collapsed = card({
       toolId: "tool-mcp-bulk",
       name: "bulk",
-      argumentsText: JSON.stringify({ arguments: { items } }),
+      argumentsText: JSON.stringify({ items }),
       lifecycle: settled({
         status: { type: "denied", reason: "human denied" },
         content: [{ type: "text", text: Array.from({ length: 50 }, (_, i) => `o${i}`).join("\n") }],
@@ -445,7 +446,7 @@ describe("the generic fallback", () => {
     const rendered = card({
       toolId: "tool-mcp-corpus-search",
       name: "search",
-      argumentsText: "{\"arguments\":{\"query\":\"AttemptSettled\",\"limit\":5}}",
+      argumentsText: "{\"query\":\"AttemptSettled\",\"limit\":5}",
       lifecycle: { type: "running" },
     });
     assert.match(rendered, /search/);
@@ -458,7 +459,7 @@ describe("the generic fallback", () => {
   });
 
   it("shows a partially streamed argument fragment without crashing", () => {
-    const rendered = card({ argumentsText: '{"arguments":{"command":' });
+    const rendered = card({ argumentsText: '{"command":' });
     assert.match(rendered, /\{"command":/);
   });
 
@@ -500,16 +501,14 @@ describe("specialized native renderers", () => {
     const rendered = card({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: "{\"arguments\":{\"command\":\"cargo test --all\",\"timeout\":600}}",
+      argumentsText: "{\"command\":\"cargo test --all\",\"timeout\":600}",
       lifecycle: settled({
         content: [
           {
             type: "json",
             value: {
               exit_code: 0,
-              stdout: "test result: ok. 842 passed\n",
-              stderr: "",
-              combined: "test result: ok. 842 passed\n",
+              output: "test result: ok. 842 passed\n",
             },
           },
         ],
@@ -526,28 +525,38 @@ describe("specialized native renderers", () => {
   });
 
   it("renders Bash launch receipts and their optional promotion output", () => {
-    const receipt = { job_id: "exec_one", state: "starting", tool: "bash", output_path: "/output", note: "Job tool guidance" };
+    const receipt = { job_id: "exec_one", status: "running", background_reason: "requested", full_output_path: "/output", output: "", truncated: false };
     const render = (value: typeof receipt) => card({
-      toolId: "tool-bash",
-      name: "bash",
-      argumentsText: '{"arguments":{"command":"printf hello"}}',
+      toolId: "tool-bash", name: "bash",
+      argumentsText: '{"command":"printf hello","description":"Inspect output"}',
       lifecycle: settled({ content: [{ type: "json", value }] }),
     });
-    assert.match(render(receipt), /Background task started \(exec_one\)[\s\S]*\/output/);
-    const promotion = { ...receipt, state: "running", promoted_after_seconds: 0.1, output_so_far: "hello", output_so_far_truncated: true };
-    const rendered = render(promotion);
-    assert.match(rendered, /Moved to background \(exec_one\)[\s\S]*\/output[\s\S]*Earlier output was truncated\.[\s\S]*hello/);
-    assert.doesNotMatch(rendered, /\(no output\)|exit 0|Job tool guidance/);
+    assert.match(render(receipt), /Bash Inspect output[\s\S]*Background Job · exec_one · running[\s\S]*\/output/);
+    const rendered = render({ ...receipt, background_reason: "foreground_timeout", output: "hello", truncated: true });
+    assert.match(rendered, /Foreground wait ended · exec_one · running[\s\S]*\/job-output exec_one[\s\S]*\/job-kill exec_one/);
+    assert.match(rendered, /Output truncated[\s\S]*\/output[\s\S]*hello/);
+    assert.doesNotMatch(rendered, /\(no output\)|exit 0|timed out/);
+  });
+
+  it("preserves the native reader guidance and the exact Client path even without a reader", () => {
+    for (const text of ['Read more with read({"path":"/client/log"}).', 'Read more in codemode with tools.read.', 'No reader is available to this agent.']) {
+      const rendered = card({ toolId: 'tool-bash', name: 'bash', argumentsText: '{"command":"report"}',
+        lifecycle: settled({ managed_output: { type: 'partial', locator: '/client/log', diagnostic: 'quota exceeded' },
+          content: [{ type: 'json', value: { output: 'preview' } }, { type: 'text', text }] }),
+      });
+      assert.ok(rendered.includes(text));
+      assert.match(rendered, /Saved prefix only · \/client\/log[\s\S]*quota exceeded/);
+    }
   });
 
   it("reports a Bash call with no output as having none", () => {
     const rendered = card({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: "{\"arguments\":{\"command\":\"true\"}}",
+      argumentsText: "{\"command\":\"true\"}",
       lifecycle: settled({
         content: [
-          { type: "json", value: { exit_code: 0, stdout: "", stderr: "", combined: "" } },
+          { type: "json", value: { exit_code: 0, output: "" } },
         ],
         exit_code: 0,
       }),
@@ -561,7 +570,7 @@ describe("specialized native renderers", () => {
         toolId: "tool-read",
         name: "read",
         argumentsText:
-          "{\"arguments\":{\"path\":\"/workspace/src/runtime/agent_loop.rs\",\"offset\":120,\"limit\":121}}",
+          "{\"path\":\"/workspace/src/runtime/agent_loop.rs\",\"offset\":120,\"limit\":121}",
       }),
       /Read[\s\S]*src\/runtime\/agent_loop\.rs[\s\S]*lines 120–240/,
     );
@@ -569,7 +578,7 @@ describe("specialized native renderers", () => {
       card({
         toolId: "tool-read",
         name: "read",
-        argumentsText: "{\"arguments\":{\"path\":\"/workspace/a.rs\",\"offset\":10}}",
+        argumentsText: "{\"path\":\"/workspace/a.rs\",\"offset\":10}",
       }),
       /from line 10/,
     );
@@ -578,7 +587,7 @@ describe("specialized native renderers", () => {
     const bare = card({
       toolId: "tool-read",
       name: "read",
-      argumentsText: "{\"arguments\":{\"path\":\"/workspace/a.rs\"}}",
+      argumentsText: "{\"path\":\"/workspace/a.rs\"}",
     });
     assert.ok(!/lines |from line |first /.test(bare));
   });
@@ -588,7 +597,7 @@ describe("specialized native renderers", () => {
       toolId: "tool-grep",
       name: "grep",
       argumentsText:
-        "{\"arguments\":{\"pattern\":\"AttemptSettled\",\"path\":\"src/runtime\",\"literal\":true}}",
+        "{\"pattern\":\"AttemptSettled\",\"path\":\"src/runtime\",\"literal\":true}",
       lifecycle: settled({
         content: [{ type: "text", text: "src/runtime/a.rs:12:   AttemptSettled,\nsrc/runtime/b.rs:40: AttemptSettled {" }],
       }),
@@ -599,16 +608,16 @@ describe("specialized native renderers", () => {
     assert.match(rendered, /src\/runtime\/a\.rs:12:.*AttemptSettled,/);
   });
 
-  it("renders Glob as a pattern and a path count", () => {
+  it("renders Find as a pattern and a path count", () => {
     const rendered = card({
-      toolId: "tool-glob",
-      name: "glob",
-      argumentsText: "{\"arguments\":{\"pattern\":\"**/*.rs\"}}",
+      toolId: "tool-find",
+      name: "find",
+      argumentsText: "{\"pattern\":\"**/*.rs\"}",
       lifecycle: settled({
         content: [{ type: "text", text: "a.rs\nb.rs\nc.rs" }],
       }),
     });
-    assert.match(rendered, /Glob/);
+    assert.match(rendered, /Find/);
     assert.match(rendered, /b\.rs/);
   });
 
@@ -616,10 +625,10 @@ describe("specialized native renderers", () => {
     const rendered = card({
       toolId: "tool-edit",
       name: "edit",
-      argumentsText: JSON.stringify({ arguments: {
+      argumentsText: JSON.stringify({
         path: "/workspace/src/lib.rs",
         edits: [{ oldText: "let x = 1;", newText: "let x = 2;" }],
-      } }),
+      }),
       lifecycle: settled({
         content: [{ type: "text", text: "Successfully replaced 1 block(s) in /workspace/src/lib.rs." }],
       }),
@@ -635,17 +644,17 @@ describe("specialized native renderers", () => {
     const rendered = card({
       toolId: "tool-write",
       name: "write",
-      argumentsText: JSON.stringify({ arguments: { path: "/workspace/notes.md", content: "a\nb\nc" } }),
+      argumentsText: JSON.stringify({ path: "/workspace/notes.md", content: "a\nb\nc" }),
       lifecycle: settled({
         content: [
-          { type: "text", text: "Successfully wrote 5 bytes to /workspace/notes.md" },
+          { type: "text", text: "Successfully wrote to /workspace/notes.md" },
         ],
       }),
     });
     assert.match(rendered, /Write/);
     assert.match(rendered, /\/workspace\/notes\.md/);
     assert.match(rendered, /3 lines/);
-    assert.match(rendered, /Successfully wrote 5 bytes/);
+    assert.match(rendered, /Successfully wrote to \/workspace\/notes.md/);
   });
 
   it("degrades to the generic presentation on an unexpected argument shape", () => {
@@ -655,12 +664,12 @@ describe("specialized native renderers", () => {
       ["tool-bash", "bash", '{"cmd":"ls"}'],
       ["tool-read", "read", '{"file":"a.rs"}'],
       ["tool-grep", "grep", '{"regex":"x"}'],
-      ["tool-glob", "glob", "[1,2,3]"],
+      ["tool-find", "find", "[1,2,3]"],
       ["tool-edit", "edit", '{"path":"/workspace/a.rs","edits":"not-a-list"}'],
       ["tool-write", "write", '{"path":"/workspace/a.rs"}'],
     ] as const;
     for (const [toolId, name, business] of shapes) {
-      const argumentsText = JSON.stringify({ arguments: JSON.parse(business) });
+      const argumentsText = JSON.stringify(JSON.parse(business));
       const rendered = card({ toolId, name, argumentsText });
       assert.match(rendered, new RegExp(name), toolId);
     }
@@ -670,7 +679,7 @@ describe("specialized native renderers", () => {
     const rendered = card({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: "{\"arguments\":{\"command\":\"ls\"}}",
+      argumentsText: "{\"command\":\"ls\"}",
       lifecycle: settled({ content: [{ type: "text", text: "plain output" }] }),
     });
     assert.match(rendered, /\$ ls/);
@@ -731,7 +740,7 @@ describe("boundedness in both dimensions", () => {
     const build = (payload: string) => ({
       toolId: "tool-mcp-ingest",
       name: "ingest",
-      argumentsText: JSON.stringify({ arguments: { payload } }),
+      argumentsText: JSON.stringify({ payload }),
     });
     const collapsed = assertBounded("generic JSON", build);
     assert.match(collapsed, /ingest/, "the identity survives the bound");
@@ -748,10 +757,10 @@ describe("boundedness in both dimensions", () => {
     const build = (payload: string) => ({
       toolId: "tool-edit",
       name: "edit",
-      argumentsText: JSON.stringify({ arguments: {
+      argumentsText: JSON.stringify({
         path: "/workspace/src/lib.rs",
         edits: [{ oldText: payload, newText: payload }],
-      } }),
+      }),
     });
     const collapsed = assertBounded("Edit", build);
     assert.match(collapsed, /src\/lib\.rs/);
@@ -762,7 +771,7 @@ describe("boundedness in both dimensions", () => {
     const build = (payload: string) => ({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: JSON.stringify({ arguments: { command: payload } }),
+      argumentsText: JSON.stringify({ command: payload }),
     });
     const collapsed = assertBounded("Bash", build);
     assert.match(collapsed, /\$ x/);
@@ -774,7 +783,7 @@ describe("boundedness in both dimensions", () => {
     assertBounded("Grep", (payload) => ({
       toolId: "tool-grep",
       name: "grep",
-      argumentsText: JSON.stringify({ arguments: { pattern: payload } }),
+      argumentsText: JSON.stringify({ pattern: payload }),
     }));
   });
 
@@ -782,7 +791,7 @@ describe("boundedness in both dimensions", () => {
     assertBounded("Read", (payload) => ({
       toolId: "tool-read",
       name: "read",
-      argumentsText: JSON.stringify({ arguments: { path: payload } }),
+      argumentsText: JSON.stringify({ path: payload }),
     }));
   });
 
@@ -790,7 +799,7 @@ describe("boundedness in both dimensions", () => {
     assertBounded("Write", (payload) => ({
       toolId: "tool-write",
       name: "write",
-      argumentsText: JSON.stringify({ arguments: { path: payload, content: "hi" } }),
+      argumentsText: JSON.stringify({ path: payload, content: "hi" }),
     }));
   });
 
@@ -798,7 +807,7 @@ describe("boundedness in both dimensions", () => {
     const build = (payload: string) => ({
       toolId: "tool-unknown",
       name: "unknown_tool",
-      argumentsText: "{\"arguments\":{}}",
+      argumentsText: "{}",
       lifecycle: settled({ content: [{ type: "text" as const, text: payload }] }),
     });
     const collapsed = assertBounded("result text", build);
@@ -840,22 +849,22 @@ describe("boundedness in both dimensions", () => {
     const build = (payload: string) => ({
       toolId: "tool-write",
       name: "write",
-      argumentsText: JSON.stringify({ arguments: { path: "/workspace/out.txt", content: "hi" } }),
+      argumentsText: JSON.stringify({ path: "/workspace/out.txt", content: "hi" }),
       lifecycle: settled({
         content: [
-          { type: "text" as const, text: `Successfully wrote 4 bytes to ${payload}` },
+          { type: "text" as const, text: `Successfully wrote to ${payload}` },
         ],
       }),
     });
     const collapsed = assertBounded("summary", build);
-    assert.match(collapsed, /wrote 4 bytes/, "the structural fact survives");
+    assert.match(collapsed, /Successfully wrote to x+/, "the write result survives truncation");
   });
 
   it("bounds a huge call and a huge result independently on one card", () => {
     const build = (payload: string) => ({
       toolId: "tool-mcp-ingest",
       name: "ingest",
-      argumentsText: JSON.stringify({ arguments: { payload } }),
+      argumentsText: JSON.stringify({ payload }),
       lifecycle: settled({ content: [{ type: "text" as const, text: payload }] }),
     });
     const collapsed = assertBounded("mixed", build);
@@ -943,7 +952,7 @@ describe("neutral Tool content and bounded lifecycle accents", () => {
     ];
     for (const toolId of ["tool-bash", "tool-read"]) {
       const bodies = statuses.map((status) => renderToolCard(tool({ toolId,
-        argumentsText: "{\"arguments\":{\"command\":\"echo ok\",\"path\":\"a.txt\"}}",
+        argumentsText: "{\"command\":\"echo ok\",\"path\":\"a.txt\"}",
         lifecycle: settled({ status, content: [{ type: "text", text: "ok OUTPUT_SENTINEL" }] }),
       }), context).split("\n").find((line) => line.includes("OUTPUT_SENTINEL")));
       assert.ok(bodies[0]);
@@ -984,10 +993,47 @@ it("audits title, output and metadata contrast on the neutral surface in truecol
 });
 
 
+it('keeps ordered child results and supervised Job actions when a script fails', () => {
+  const result = toolResult({ status: { type: 'failed', error: 'script failed' }, duration_ms: '2300', content: [{ type: 'text', text: 'partial script output' }] });
+  const success = { type: 'settled', status: { type: 'success' } } as const;
+  const script = tool({ toolId: CODE_MODE_TOOL_ID, name: 'codemode', lifecycle: { type: 'settled', result },
+    argumentsText: JSON.stringify({ code: 'await tools.read({path:"notes"})' }), resultCommitted: true, committedResult: result,
+    codeMode: { total: 3, children: [
+      { sequence: 1, tool_id: 'tool-read', name: 'read', arguments: '{"path":"notes"}', state: success,
+        result: toolResult({ content: [{ type: 'text', text: 'original child text' }] }) },
+      { sequence: 2, tool_id: 'tool-bash', name: 'bash', arguments: '{"command":"watch","run_in_background":true}', state: success,
+        result: toolResult({ content: [{ type: 'json', value: { job_id: 'exec_child', status: 'running', background_reason: 'requested' } }] }) },
+      { sequence: 3, tool_id: 'tool-present', name: 'present', arguments: '{"files":[{"path":"a.md"}]}', state: success,
+        result: toolResult({ deliveries: [{ scope: { conversation_id: 'child', device: '1', inode: '2' }, name: 'a.md', path: 'a.md', mime_type: 'text/markdown' }] }) },
+    ] } });
+  const folded = card(script);
+  assert.match(folded, /Code Mode · 3 child calls · failed · 2\.3s/);
+  assert.doesNotMatch(folded, /original child text/);
+  const detail = card(script, expanded);
+  assert.match(detail, /await tools.read[\s\S]*1\. read[\s\S]*original child text[\s\S]*2\. bash[\s\S]*\/job-kill exec_child[\s\S]*3\. present[\s\S]*Delivered 1 file/);
+  assert.match(detail, /script failed[\s\S]*partial script output/);
+});
+
+it('preserves question IDs, skipped answers and the distinction between any and targeted Agent waits', () => {
+  const ask = card({ toolId: 'tool-ask-user', name: 'ask_user_question',
+    argumentsText: JSON.stringify({ questions: [{ id: 'plan', question: 'Which plan?' }, { id: 'comment', question: 'Comment?' }] }),
+    lifecycle: settled({ content: [{ type: 'json', value: { answers: [{ id: 'plan', selected: [] }, { id: 'comment', selected: [], custom: 'later' }] } }] }) }, expanded);
+  assert.match(ask, /plan · skipped[\s\S]*comment · later/);
+  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"timeout_ms":12}' }), /Wait for Agent any Agent/);
+  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}' }), /Wait for Agent agent-1/);
+  for (const reason of ['user_input', 'timed_out', 'agent_completed']) {
+    const rendered = card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}',
+      lifecycle: settled({ content: [{ type: 'json', value: { reason, agent_id: 'agent-1', activation_id: 'activation-1' } }] }),
+    });
+    assert.ok(rendered.includes(`${reason} · agent-1 · activation-1`));
+    if (reason !== 'agent_completed') assert.doesNotMatch(rendered, /agent_completed/);
+  }
+});
+
 describe("native Goal activity", () => {
   it("renders semantic results and keeps exact evidence in expanded execution details", () => {
-    for (const [name, action, label] of [["create_goal", "", "Goal started"], ["update_goal", "complete", "Goal completed"], ["update_goal", "blocked", "Goal blocked"], ["get_goal", "", "Goal checked"]] as const) {
-      const execution = tool({ toolId: `native.${name}`, name, argumentsText: JSON.stringify({ arguments: { action } }), lifecycle: settled() });
+    for (const [name, action, label] of [["create_goal", "", "Goal started"], ["update_goal", "pause", "Goal paused"], ["update_goal", "edit", "Goal edited"], ["update_goal", "resume", "Goal resumed"], ["update_goal", "complete", "Goal completed"], ["update_goal", "blocked", "Goal blocked"], ["get_goal", "", "Goal checked"]] as const) {
+      const execution = tool({ toolId: `native.${name}`, name, argumentsText: JSON.stringify({ action }), lifecycle: settled() });
       const normal = plainText(renderToolCard(execution, context));
       assert.match(normal, new RegExp(label));
       assert.doesNotMatch(normal, /native\.|create_goal|update_goal|get_goal|call-1|action/);
@@ -1011,15 +1057,15 @@ it("Job and Agent controls display distinct identities without inventing lifecyc
   const message = rendererFor("tool-send_message").renderCall({ agent_id: "agent-42", message: "continue" });
   assert.equal(message?.title, "Message Agent");
   assert.equal(message?.subject, "agent-42");
-  const wait = rendererFor("tool-job_wait").renderCall({ job_id: "job-42" });
-  assert.equal(wait?.title, "Wait for Job");
+  const wait = rendererFor("tool-job_output").renderCall({ job_id: "job-42" });
+  assert.equal(wait?.title, "Job output");
   assert.equal(wait?.subject, "job-42");
   assert.equal(hasSpecializedRenderer("tool-execution"), false);
 });
 
 
 it('T08 T19 tiny opaque Tool integers retain the original raw JSON display', () => {
-  const text = card({argumentsText:"{\"arguments\":{\"native_counter\":18446744073709551615}}"});
+  const text = card({argumentsText:"{\"native_counter\":18446744073709551615}"});
   assert.match(text, /18446744073709551615/);
   assert.ok(!text.includes('18446744073709552000'));
 });
@@ -1038,14 +1084,13 @@ it('deferred canonical metadata never promotes J delivery fields into C content'
   assert.match(loaded, /original report.md/);
 });
 
-it("reads exactly one model envelope and keeps native invocation business fields independent", () => {
-  const wrapped = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"arguments":{"command":"printf actual"}}' });
-  assert.match(wrapped, /Bash \$ printf actual/);
+it("renders flat business fields without unwrapping a nested arguments property", () => {
   const flat = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"command":"printf flat"}' });
-  assert.doesNotMatch(flat, /Bash \$/);
-  const generic = card({ toolId: "mcp-search", name: "search", argumentsText: '{"arguments":{"arguments":{"query":"preserved"},"elevation_reason":"business reason"},"elevation_reason":"runtime reason"}' }, expanded);
+  assert.match(flat, /Bash \$ printf flat/);
+  const generic = card({ toolId: "mcp-search", name: "search", argumentsText: JSON.stringify({
+    arguments: { query: "preserved", elevation_reason: "business reason" }, elevation_reason: "runtime reason",
+  }) }, expanded);
   assert.match(generic, /"arguments"/);
   assert.match(generic, /"query": "preserved"/);
   assert.match(generic, /business reason/);
-  assert.doesNotMatch(generic, /runtime reason/);
 });

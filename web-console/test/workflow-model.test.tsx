@@ -3,7 +3,7 @@ import { chooseCossOption } from './coss-select';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v90';
+import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v91';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
@@ -20,7 +20,7 @@ const readTool: WorkflowToolChoice = { name: 'read', description: 'Read a file. 
   path: { type: 'string', description: 'The file to read.' }, offset: { type: 'integer' }, mode: { type: 'string', enum: ['text', 'lines'] }, options: { type: 'object' },
 }, required: ['path'], additionalProperties: false }, result: { type: 'text' } };
 function source(model = modelNode): WorkflowSource {
-  return { ...exampleSource('typed_agent'), vocabulary: { profiles: [], builtin_tools: [readTool] }, document: {
+  return { ...exampleSource('typed_agent'), vocabulary: { agent_nodes: [], profiles: [], builtin_tools: [readTool] }, document: {
     description: 'One model call.', block: { input: object, nodes: {workflow_start:{type:'start'}, ...{
       model,
       done: { type: 'return', outputs: []},

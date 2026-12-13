@@ -23,9 +23,9 @@ import { writeClipboard } from '../presentation/primitives/clipboard';
 import { Toast } from '../presentation/primitives/Toast';
 import { IconCheckOutline16, IconWarningOutline16 } from '../presentation/primitives/icons';
 import { IconClockOutline16 } from '../presentation/primitives/icons';
-import { useTaskCatalog } from '../app/scheduler/model';
+import { useTaskCatalog, forSession } from '../app/scheduler/model';
 import { useTaskCopy } from '../app/scheduler/copy';
-import { frequency, displayInstant } from '../app/scheduler/timing';
+import { displayInstant } from '../app/scheduler/timing';
 import { useLocale } from '../locale/react';
 import { schedCss } from '../app/scheduler/schedCss';
 import type { WorkspaceAssociations, WorkspaceMutation } from './associations';
@@ -166,9 +166,8 @@ const UNAVAILABLE_GRACE_MS = 750;
 function LiveSessionNode({ client, node, children, transition }: { client: AppServerClient; node: SessionNode; transition?: SessionTransition; children: (node: SessionNode) => ReactNode }) {
   const tx = useTranslation();
   const taskCopy = useTaskCopy(), locale = useLocale().active;
-  const { model, records } = useTaskCatalog(client);
-  useEffect(() => model.watchSession(node.id), [model, node.id]);
-  const tasks = records.filter(row => row.binding.session_id === node.id && row.state === 'enabled').sort((a, b) => (a.next_due_utc ?? '').localeCompare(b.next_due_utc ?? ''));
+  const { records } = useTaskCatalog(client, true);
+  const tasks = records.filter(row => forSession(row, node.id)).sort((a, b) => (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? ''));
   const activity = useClientSelector(client, state => {
     const view = state.views[node.id];
     const entry = sidebarThreadStatus(view, state.sessions.find(row => row.id === node.id));
@@ -211,6 +210,6 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
   const statusUnavailable = !activity.connected || (activity.synchronized && !runtimeStatus);
   return children({ ...node, running, runtimeStatus, statusUnavailable, pendingInteraction: undefined, observation: activity.observation,
     taskMark: tasks.length ? <span className={schedCss.clockMark} role="img" aria-label={taskCopy('header.count', { count: tasks.length })}><IconClockOutline16 size={14}/></span> : undefined,
-    taskHover: tasks.length ? <section className={schedCss.hoverTasks}><strong>{taskCopy('title')}</strong>{tasks.slice(0, 2).map(task => <p key={task.id.conversation_id + ':' + task.id.ordinal}>{task.title}<small>{frequency(task.spec, taskCopy, locale)}</small>{task.next_due_utc && <small>{displayInstant(task.next_due_utc, locale).absolute}</small>}</p>)}{tasks.length > 2 && <p>{taskCopy('sidebar.more', { count: tasks.length - 2 })}</p>}</section> : undefined,
+    taskHover: tasks.length ? <section className={schedCss.hoverTasks}><strong>{taskCopy('title')}</strong>{tasks.slice(0, 2).map(task => <p key={task.id}>{task.title}<small>{task.rrule}</small>{task.scheduledAt && <small>{displayInstant(task.scheduledAt, locale).absolute}</small>}</p>)}{tasks.length > 2 && <p>{taskCopy('sidebar.more', { count: tasks.length - 2 })}</p>}</section> : undefined,
   });
 }

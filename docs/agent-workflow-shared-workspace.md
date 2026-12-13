@@ -126,7 +126,7 @@ that earlier builds created under the product root are no longer managed by
 rustX; inspect and remove them with ordinary Git commands if they are no longer
 wanted. Remove `[worktree]` tables from Agent profiles, `workspace:` keys from
 Workflows, `candidate` Review subjects, and the five Agent controls from any
-`tools.builtin` list.
+`tools.builtin` map.
 
 ## Regression map
 
@@ -141,7 +141,7 @@ boundary_suites::`, `--test contracts --test provider`), **B** = `rust-boundarie
 | --- | --- | --- |
 | A01, A03, A13 | `domain_tool_metadata_matches_registered_authority` | C |
 | A02, A04, A06, A15 | `dispatch_allowlists_do_not_expose_child_or_workflow_private_tools` | C |
-| A05, A15 | `agent_controls_cannot_be_authored_in_root_or_named_profiles`, `sub258_the_model_cannot_name_its_own_delegation_authority` | C |
+| A05, A15 | `agent_controls_cannot_be_authored_in_root_or_named_profiles`, `even_an_available_tool_cannot_override_the_named_agent` | C |
 | A07 | `recursive_and_execution_selections_are_rejected_at_admission`, `cfg273_delegation_composes_dispatcher_without_granting_child_tools` | B, C |
 | A08, A09, A10, A14 | `issue462_agent_control_group_follows_one_admitted_generation` | C |
 | A11 | `real_child_resumes_same_identity_history_and_frozen_authority` | B |
@@ -156,7 +156,7 @@ boundary_suites::`, `--test contracts --test provider`), **B** = `rust-boundarie
 | B04, B05 | `an_ordinary_child_shares_a_dirty_git_workspace_without_worktrees`, `a_real_child_shares_the_session_workspace_subdirectory` | C, B |
 | B06 | `child_approval_allow_routes_to_child_and_runs_exact_invocation`, `child_approval_deny_routes_to_child_and_never_starts_executor` | C |
 | B07 | `a_subagent_child_runs_end_to_end_through_the_real_process_stack` | B |
-| B08, B15 | `real_child_resumes_same_identity_history_and_frozen_authority`, `proven_child_loss_has_identical_resume_authority_before_and_after_reopen` | B, C |
+| B08, B15 | `real_child_resumes_same_identity_history_and_frozen_authority`, `control_loss_blocks_agent_controls_before_and_after_reopen` | B, C |
 | B09 | `unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent`, `recovered_physical_receipt_requires_owner_release_and_durable_proof` | C |
 | B10 | `agent411_crash_reconciliation_cannot_invent_physical_resume_proof`, `agent411_recovery_never_reopens_unproven_physical_containment` | C |
 | B11 | `sibling_agents_run_concurrently_in_one_workspace` | C |
@@ -202,5 +202,5 @@ boundary_suites::`, `--test contracts --test provider`), **B** = `rust-boundarie
 | D05 | Session archive tests and `queued_old_review_cannot_resurrect_a_settled_workflow_node` | C |
 | D06 | `pre_integration_stores_are_refused_and_left_untouched` | C |
 | D07 | `a_version_30_hello_is_refused_before_composition`, `attachment_request_correlation_and_version_negotiation` | C |
-| D08 | `proven_child_loss_has_identical_resume_authority_before_and_after_reopen`, `real_child_resumes_same_identity_history_and_frozen_authority` | C, B |
+| D08 | `control_loss_blocks_agent_controls_before_and_after_reopen`, `real_child_resumes_same_identity_history_and_frozen_authority` | C, B |
 | D09 | Full unchanged suites in every lane | C, B, T, P, W |

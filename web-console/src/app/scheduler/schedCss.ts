@@ -1,23 +1,12 @@
 /* Tailwind utility strings replacing scheduler.module.css — shared across scheduler surfaces. */
 export const schedCss = {
   loading: 'text-muted-foreground text-xs m-0 py-2',
-  instructionLabel: 'block text-foreground text-[13px] font-medium mb-1.5',
   inlineActions: 'flex gap-2 flex-wrap justify-end',
-  sectionTitle: 'text-[13px] font-semibold text-foreground mt-4 mb-2',
-  result: 'whitespace-pre-wrap wrap-anywhere max-h-[280px] overflow-auto p-3 bg-muted/60 border border-border rounded-lg font-mono text-xs text-foreground',
   savedVersion: 'whitespace-pre-wrap wrap-anywhere max-h-[140px] overflow-auto p-3 bg-muted/60 border border-border rounded-lg font-mono text-xs text-foreground',
   technical: 'group text-muted-foreground text-xs py-4 wrap-anywhere',
   technicalSummary: 'flex w-fit items-center gap-1.5 rounded-md py-0.5 text-xs font-medium text-muted-foreground cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring',
   technicalList: 'grid grid-cols-[max-content_minmax(0,1fr)] gap-2 mt-2 mb-0 text-xs',
   technicalValue: 'm-0 select-text font-mono text-foreground',
-  steps: 'list-none m-0 p-0 divide-y divide-border/70 border-y border-border/70',
-  stepItem: 'flex justify-between gap-4 py-2 text-xs text-foreground',
-  stepStatus: 'text-muted-foreground',
-  zoneCombo: 'flex-[0_1_68%] min-w-0',
-  zonePopup: 'z-[1500] w-[min(420px,calc(100vw-32px))] max-h-[320px] overflow-auto p-1 rounded-xl border border-border bg-popover text-popover-foreground shadow-lg/10',
-  zoneList: 'outline-none',
-  zoneOption: 'px-3 py-1.5 rounded-lg text-[13px] cursor-pointer outline-none data-[highlighted]:bg-accent data-[selected]:bg-accent',
-  /* Preserved for Chat Workbench, SessionTasks, and CreatedTasks — zero regression */
   taskTab: 'flex min-h-0 h-full [&>aside]:flex-1 [&>aside]:border-0',
   clockMark: 'inline-flex items-center justify-center [color:var(--dsw-alias-label-tertiary)]',
   hoverTasks: '[border-top:0.5px_solid_var(--dsw-alias-border-l4)] mt-[8px] pt-[8px] text-[12px] [&_p]:mt-[6px] [&_p]:mb-0 [&_small]:block [&_small]:[color:var(--dsw-alias-label-tertiary)]',

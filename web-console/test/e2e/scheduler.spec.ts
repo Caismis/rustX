@@ -13,23 +13,11 @@ for (const locale of ['en', 'zh'] as const) for (const width of [1440, 390]) for
     const dialog = page.getByRole('dialog', { name: zh ? '设置自动化任务' : 'Set up an automation task' });
     await expect(dialog).toBeVisible();
     const instruction = dialog.getByRole('textbox', { name: zh ? '任务内容' : 'Task instruction', exact: true });
-    const repeat = dialog.getByRole('button', { name: zh ? '重复' : 'Repeat', exact: true });
-    const workspace = dialog.getByRole('button', { name: zh ? '工作区' : 'Workspace', exact: true });
-    const create = dialog.getByRole('button', { name: zh ? '创建' : 'Create', exact: true });
-    const geometry = await Promise.all([instruction, repeat.locator('xpath=ancestor::section[1]'), workspace.locator('xpath=../..'), create].map(locator => locator.boundingBox()));
-    const [instructionBox, timingBox, workspaceRowBox, createBox] = geometry;
-    const dialogBox = await dialog.boundingBox();
-    expect(instructionBox).not.toBeNull(); expect(timingBox).not.toBeNull(); expect(workspaceRowBox).not.toBeNull(); expect(createBox).not.toBeNull();
-    expect(Math.abs(instructionBox!.x - (dialogBox!.x + 24))).toBeLessThanOrEqual(1);
-    expect(Math.abs(dialogBox!.x + dialogBox!.width - instructionBox!.x - instructionBox!.width - 24)).toBeLessThanOrEqual(1);
-    expect(Math.abs(timingBox!.x - instructionBox!.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(timingBox!.x + timingBox!.width - instructionBox!.x - instructionBox!.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(workspaceRowBox!.x - instructionBox!.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(workspaceRowBox!.x + workspaceRowBox!.width - instructionBox!.x - instructionBox!.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(createBox!.x + createBox!.width - instructionBox!.x - instructionBox!.width)).toBeLessThanOrEqual(1);
-    await expect(dialog.getByRole('button', { name: zh ? '工作区' : 'Workspace', exact: true })).toHaveText('Workspace A');
-    const workspaceHeight = await dialog.getByRole('button', { name: zh ? '工作区' : 'Workspace', exact: true }).evaluate(button => button.getBoundingClientRect().height);
-    expect(workspaceHeight).toBeLessThanOrEqual(32);
+    const rule = dialog.getByRole('textbox', { name: zh ? '重复规则 (RRULE)' : 'Recurrence rule (RRULE)' });
+    await expect(rule).toHaveValue(/^DTSTART;TZID=.+:2026102\dT090000\nRRULE:FREQ=DAILY$/);
+    await expect(dialog.getByRole('combobox', { name: zh ? '目标会话' : 'Destination' })).toBeVisible();
+    await dialog.getByRole('textbox', { name: zh ? '任务名称' : 'Task name', exact: true }).fill(zh ? '每日评审' : 'Daily review');
+    await expect(instruction).toBeVisible();
     await dialog.getByRole('textbox', { name: zh ? '任务内容' : 'Task instruction', exact: true }).fill(zh ? '检查仓库最新变更，汇总需要关注的事项。' : 'Review the latest repository changes and summarize anything that needs attention.');
     await expect(dialog.getByRole('button', { name: zh ? '创建' : 'Create', exact: true })).toBeEnabled();
     await captureEvidence(page, `scheduler-${locale}-${width}-${theme}-create`);
@@ -42,7 +30,7 @@ for (const locale of ['en', 'zh'] as const) for (const width of [1440, 390]) for
     await dialog.getByRole('button', { name: zh ? '创建' : 'Create', exact: true }).click();
     await expect(dialog).toBeHidden();
     const requests = await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string; params: unknown }[] } }).schedulerFixture.requests());
-    expect(requests.filter(row => row.method === 'thread/start').map(row => row.params)).toEqual([{ settings: { cwd: '/workspace' } }]);
+    expect(requests.some(row => row.method === 'thread/start')).toBe(false);
     expect(requests.filter(row => row.method === 'schedule/command')).toHaveLength(1);
     expect(requests.some(row => ['thread/resume', 'turn/start'].includes(row.method))).toBe(false);
     await expect(page.locator('[data-shell-route="schedules"]')).toBeVisible();
@@ -68,7 +56,7 @@ for (const locale of ['en', 'zh'] as const) for (const width of [1440, 390]) for
     const name = page.getByRole('textbox', { name: zh ? '自动化任务名称' : 'Automation task name' });
     await name.fill(zh ? '每日仓库摘要' : 'Daily repository summary');
     await page.getByRole('button', { name: zh ? '保存修改' : 'Save changes', exact: true }).click();
-    await expect(page.getByText(zh ? '有未保存的修改' : 'Unsaved changes', { exact: true })).toHaveCount(0);
+    await expect(page.getByText(zh ? '有未保存的修改' : 'You have unsaved changes', { exact: true })).toHaveCount(0);
     await expect(name).toHaveValue(zh ? '每日仓库摘要' : 'Daily repository summary');
     await expect(page.getByText(zh ? '任务已更新' : 'Task updated', { exact: true })).toBeVisible();
     await page.clock.fastForward(5000);
@@ -76,47 +64,25 @@ for (const locale of ['en', 'zh'] as const) for (const width of [1440, 390]) for
     if (width === 390) await page.getByRole('button', { name: zh ? '关闭详情' : 'Close details' }).click();
     await page.getByRole('button', { name: new RegExp(zh ? '每周代码评审摘要' : 'Weekly code review summary') }).click();
     await page.getByRole('tab', { name: zh ? '任务运行记录' : 'Task runs' }).click();
-    await expect(page.getByText(zh ? '正在执行' : 'In progress', { exact: true })).toBeVisible();
+    await expect(page.getByText('occurrence-1', { exact: true })).toBeVisible();
     await expectStableScreenshot(page, prefix + '-workflow.png');
     expect(await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string }[] } }).schedulerFixture.requests().some(row => row.method === 'thread/resume'))).toBe(false);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth); expect(overflow).toBe(false);
   });
 }
-test('structured time controls preserve the selected IANA zone and submit the exact native rule', async ({ page }) => {
+test('the RRULE editor preserves the selected IANA zone and omits an unchanged destination', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
   await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
   await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
   await page.getByRole('button', { name: /Review repository changes/ }).click();
-  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Once', exact: true }).click();
-  const date = page.getByRole('button', { name: 'Date', exact: true });
-  const calendar = page.getByRole('dialog', { name: 'Date', exact: true });
-  await date.click();
-  const day = calendar.getByRole('gridcell', { name: '28', exact: true });
-  await day.click();
-  await expect(date).toHaveText('2026/10/28');
-  await day.press('Escape');
-  await expect(calendar).toBeHidden();
-  await expect(date).toBeFocused();
-  const time = page.getByRole('button', { name: 'Time', exact: true });
-  const clock = page.getByRole('dialog', { name: 'Time', exact: true });
-  await time.click();
-  const hour = clock.getByRole('listbox', { name: 'Hour', exact: true }).getByRole('option', { name: '14', exact: true });
-  await hour.click();
-  await hour.press('Escape');
-  await expect(clock).toBeHidden();
-  await expect(time).toBeFocused();
-  const zone = page.getByRole('combobox', { name: 'Time zone', exact: true });
-  await zone.click();
-  await zone.fill('America/New_York');
-  await page.getByRole('listbox', { name: 'Time zone', exact: true }).getByRole('option', { name: /America\/New_York$/ }).click();
+  const rrule = 'DTSTART;TZID=America/New_York:20281028T140000\nRRULE:FREQ=DAILY;COUNT=1';
+  await page.getByRole('textbox', { name: 'Recurrence rule (RRULE)' }).fill(rrule);
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(page.getByText('Task updated', { exact: true })).toBeVisible();
   const command = await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string; params: unknown }[] } }).schedulerFixture.requests().filter(row => row.method === 'schedule/command').at(-1));
   expect(command?.params).toMatchObject({ session_id: 'A', node_id: 'node_00000000-0000-7000-8000-000000000001',
-    command: { mutation: { type: 'update', timing: { type: 'at' } } } });
-  const at = (command?.params as { command: { mutation: { timing: { at: string } } } }).command.mutation.timing.at;
-  expect(at).toContain('2026-10-28T18:');
+    command: { mutation: { type: 'edit', action: 'update', id: 'schedule-1', revision: '9007199254740993', rrule } } });
+  expect(command?.params).not.toHaveProperty('command.mutation.target');
 });
 for (const locale of ['en', 'zh']) test(`Session clock opens a native task in the Workbench (${locale})`, async ({ page }) => {
   const zh = locale === 'zh';
@@ -143,7 +109,7 @@ for (const locale of ['en', 'zh']) test(`Session clock opens a native task in th
   await detail.getByRole('button', { name: zh ? '自动化任务操作' : 'Automation task actions', exact: true }).click();
   await page.getByRole('menuitem', { name: zh ? '暂停任务' : 'Pause task', exact: true }).click();
   const command = await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string; params: unknown }[] } }).schedulerFixture.requests().filter(row => row.method === 'schedule/command').at(-1));
-  expect(command?.params).toMatchObject({ session_id: 'A', node_id: 'node_00000000-0000-7000-8000-000000000001', command: { mutation: { type: 'set_enabled', enabled: false } } });
+  expect(command?.params).toMatchObject({ session_id: 'A', node_id: 'node_00000000-0000-7000-8000-000000000001', command: { mutation: { type: 'edit', action: 'update', active: false } } });
 });
 test('recovering a padded task name without Cancel acknowledges the normalized editor baseline', async ({ page }) => {
   await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
@@ -162,7 +128,7 @@ test('recovering a padded task name without Cancel acknowledges the normalized e
   const commands = await page.evaluate(() => window.schedulerRecovery.commands()); expect(commands[1]).toEqual(commands[0]);
   await page.evaluate(() => window.schedulerRecovery.complete());
   await expect(name).toHaveValue('Recovered intent'); await expect(name).toBeEnabled();
-  await expect(pane.getByText('Unsaved changes', { exact: true })).toHaveCount(0);
+  await expect(pane.getByText('You have unsaved changes', { exact: true })).toHaveCount(0);
   await expect(retry).toHaveCount(0);
 });
 for (const locale of ['en', 'zh']) test(`uncertain Workbench commands remain recoverable after Cancel and reconnect (${locale})`, async ({ page }) => {
@@ -190,7 +156,7 @@ for (const locale of ['en', 'zh']) test(`uncertain Workbench commands remain rec
   await name.fill('Different intent after recovery');
   await pane.getByRole('button', { name: zh ? '保存修改' : 'Save changes', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.schedulerRecovery.commands().length)).toBe(3);
-  await expect(pane.getByText(zh ? '有未保存的修改' : 'Unsaved changes', { exact: true })).toHaveCount(0);
+  await expect(pane.getByText(zh ? '有未保存的修改' : 'You have unsaved changes', { exact: true })).toHaveCount(0);
   const commands = await page.evaluate(() => window.schedulerRecovery.commands()); expect(commands[2].command_id).not.toBe(commands[0].command_id);
 });
 
@@ -278,6 +244,7 @@ for (const width of [761, 1440, 1920]) test(`creation dialog opened over the des
   const create = dialog.getByRole('button', { name: 'Create', exact: true });
   const instruction = dialog.getByRole('textbox', { name: 'Task instruction', exact: true });
   // A disabled Create has pointer-events: none, so hit-test it only once enabled.
+  await dialog.getByRole('textbox', { name: 'Task name', exact: true }).fill('Weekly triage');
   await instruction.fill('Summarize the weekly inbox triage.');
   await expect(create).toBeEnabled();
   expect(await hitSelf(cancel)).toBe(true);
@@ -295,7 +262,8 @@ for (const width of [761, 1440, 1920]) test(`creation dialog opened over the des
   await create.click();
   await expect(dialog).toBeHidden();
   const requests = await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string }[] } }).schedulerFixture.requests());
-  expect(requests.some(row => row.method === 'thread/start')).toBe(true);
+  expect(requests.some(row => row.method === 'thread/start')).toBe(false);
+  expect(requests.filter(row => row.method === 'schedule/command')).toHaveLength(1);
 });
 
 test('the modal narrow detail drawer covers the page chrome: New is unreachable until the drawer closes', async ({ page }) => {

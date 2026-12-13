@@ -576,32 +576,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    pub(crate) fn current_capability_source(
-        &self,
-    ) -> Option<crate::observation::capability_source::CapabilityReadSource> {
-        self.domain_sources
-            .get("capabilities")
-            .and_then(|(source, _, _)| match source.as_ref() {
-                super::super::domain::DomainSource::Capability(value) => {
-                    Some(value.value().clone())
-                }
-                _ => None,
-            })
-    }
-
-    pub(crate) fn current_model_capabilities(
-        &self,
-    ) -> Option<crate::model::catalog::ModelCapabilities> {
-        self.domain_sources
-            .get("model")
-            .and_then(|(source, _, _)| match source.as_ref() {
-                super::super::domain::DomainSource::Model(value) => {
-                    value.value().capabilities().cloned()
-                }
-                _ => None,
-            })
-    }
-
     pub(crate) fn install_resource_header(
         &mut self,
         header: crate::observation::resource_source::RuntimeClientResourcesView,
@@ -684,7 +658,7 @@ impl RuntimeClientProjection {
             domain if domain.starts_with("model.") => Some("model".to_owned()),
             domain if domain.starts_with("attempt.model.") => Some("attempt.model".to_owned()),
             domain if domain.starts_with("workflows.") => Some("workflows".to_owned()),
-            "todos.tasks" => Some("todos".to_owned()),
+            "todos.todos" => Some("todos".to_owned()),
             _ => Some(domain.to_owned()),
         }?;
         self.published_sources

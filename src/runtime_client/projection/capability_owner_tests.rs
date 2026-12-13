@@ -68,11 +68,8 @@ fn source(conversation: ConversationId) -> CapabilityReadSource {
         Arc::new(crate::tools::mcp::McpRuntimeLeaseAuthority::empty()),
         Arc::default(),
     ));
-    let source = CapabilityReadSource::new(
-        snapshot,
-        crate::capabilities::CapabilityAvailability::new(),
-        None,
-    );
+    let source =
+        CapabilityReadSource::new(snapshot, crate::capabilities::CapabilityAvailability::new());
     source.prepare();
     source
 }
@@ -97,6 +94,33 @@ fn compare_original(seed: &super::super::CheckpointSeed) {
     assert_eq!(
         serde_json::to_vec(&actual).unwrap(),
         serde_json::to_vec(&original).unwrap()
+    );
+}
+
+#[test]
+fn session_model_change_preserves_the_capability_catalog_and_revision() {
+    let mut projection = initialized(header(vec![tool(0)]));
+    let before = projection.checkpoint_seed();
+    let session = crate::scripted_suites::support::model::scripted_session_model(Arc::new(
+        crate::scripted_suites::support::model::NullAdapter,
+    ));
+    let model = session.read_source();
+    model.prepare();
+    publish_source_fact(&mut projection, |projection| {
+        projection.apply(ConversationObservation::SessionModelChanged { model });
+    });
+    let after = projection.checkpoint_seed();
+    assert!(Arc::ptr_eq(
+        &before.snapshot.capabilities,
+        &after.snapshot.capabilities
+    ));
+    assert_eq!(
+        before.read_cut.domain_revisions.get("capabilities"),
+        after.read_cut.domain_revisions.get("capabilities")
+    );
+    assert_ne!(
+        before.read_cut.domain_revisions.get("model"),
+        after.read_cut.domain_revisions.get("model")
     );
 }
 

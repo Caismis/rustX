@@ -1,20 +1,21 @@
-import { getNodeValue, parseTree, type ParseError } from 'jsonc-parser';
-import { modelToolCall } from '../../../../protocol/app-server/model-tool-call';
-import type { TracePreview } from '../../../../protocol/app-server/v90';
+import { parseTree, type ParseError } from 'jsonc-parser';
+import type { TracePreview } from '../../../../protocol/app-server/v91';
 
-/** Business input for a semantic ledger cell, from the bounded native preview.
- * Slice the original node so opaque number tokens and truncated prefixes stay
- * exact. Raw inspection continues to read the unchanged complete envelope. */
+/** Slicing the original JSON preserves numeric tokens and incomplete value prefixes. */
 export function modelToolArgumentPreview(preview: TracePreview | null | undefined): string | undefined {
   if (!preview) return;
   const errors: ParseError[] = [];
   const tree = parseTree(preview.text, errors, { disallowComments: true });
-  if (!tree || tree.type !== 'object' || errors.length && !preview.truncated) return;
-  // A duplicate outer arguments key has no unambiguous display projection.
-  // Validate and select the same single property, never first/last key mixes.
-  const fields = tree.children?.filter(property => property.children?.[0]?.value === 'arguments');
-  if (fields?.length !== 1 || !modelToolCall(getNodeValue(tree))) return;
-  const business = fields[0]?.children?.[1];
-  if (business?.type !== 'object') return;
-  return preview.text.slice(business.offset, business.offset + business.length);
+  if (tree?.type !== 'object' || errors.length && !preview.truncated) return;
+  const names = new Set<string>();
+  const fields: string[] = [];
+  for (const property of tree.children ?? []) {
+    const name: unknown = property.children?.[0]?.value;
+    if (typeof name !== 'string' || names.has(name)) return;
+    names.add(name);
+    if (name === 'elevation_reason' || !property.children?.[1]) continue;
+    fields.push(preview.text.slice(property.offset, property.offset + property.length));
+  }
+  if (preview.truncated && !fields.length) return;
+  return '{' + fields.join(',') + (errors.length ? '' : '}');
 }

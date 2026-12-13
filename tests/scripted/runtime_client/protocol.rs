@@ -143,6 +143,7 @@ fn protocol_errors_round_trip_with_stable_categories() {
 fn questionnaire() -> QuestionnaireSpecification {
     QuestionnaireSpecification {
         questions: vec![QuestionSpecification {
+            id: None,
             question: "Which direction?".to_owned(),
             header: "Direction".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -568,6 +569,7 @@ fn number_question_at_two_pow_63() -> InteractionRequest {
             },
             questionnaire: QuestionnaireSpecification {
                 questions: vec![QuestionSpecification {
+                    id: None,
                     question: "How much?".to_owned(),
                     header: "Amount".to_owned(),
                     answer: AnswerSpecification::Number(NumberAnswerSpecification {

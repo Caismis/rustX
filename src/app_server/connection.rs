@@ -1239,6 +1239,23 @@ impl AppServerConnection {
                                 } => authority
                                     .admit_compaction_transfer(Some(request_id), instructions),
                                 Method::JobWait { job_id, .. } => authority.admit_job_wait(&job_id),
+                                Method::JobOutput {
+                                    job_id,
+                                    wait,
+                                    timeout_ms,
+                                    ..
+                                } => authority.admit_job_output(&job_id, wait, timeout_ms),
+                                Method::JobKill { job_id, reason, .. } => {
+                                    // Native kill commits intent before its first await. Start it
+                                    // under the manager lease, then transfer only the settlement.
+                                    let mut kill = authority.admit_job_kill(&job_id, reason)?;
+                                    if let std::task::Poll::Ready(receipt) =
+                                        futures_util::poll!(&mut kill)
+                                    {
+                                        kill = Box::pin(std::future::ready(receipt));
+                                    }
+                                    Ok(kill)
+                                }
                                 Method::AgentWait { agent_id, .. } => {
                                     authority.admit_agent_wait(&agent_id)
                                 }
@@ -1285,7 +1302,11 @@ impl AppServerConnection {
         }
         if matches!(
             &method,
-            Method::CompactContext { .. } | Method::JobWait { .. } | Method::AgentWait { .. }
+            Method::CompactContext { .. }
+                | Method::JobWait { .. }
+                | Method::JobOutput { .. }
+                | Method::JobKill { .. }
+                | Method::AgentWait { .. }
         ) {
             return self
                 .admit_native_tail(method, route, request_lane, physical_association)

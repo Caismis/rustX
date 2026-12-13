@@ -328,7 +328,7 @@ fn issue459_replace_profile(document: &mut toml::Value, removed: &str, added: (&
 
 /// Issue #459: the removed-Profile form of the mixed contract. One source
 /// generation removes the pinned `fast`, adds `deep`, drops the admitted
-/// `job_status` tool and admits `reviewer`. The idle Session commits the
+/// `find` tool and admits `reviewer`. The idle Session commits the
 /// complete capability closure automatically and reports `fast` unavailable;
 /// selecting `deep` then runs on the committed tools, and the replaced
 /// closure is retired once its leases settle.
@@ -376,7 +376,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
                 "fast",
                 ("deep", "{\"temperature\":0.1,\"seed\":3}"),
             );
-            issue459_remove_builtin_tool(document, "job_status");
+            issue459_remove_builtin_tool(document, "find");
             issue459_admit_reviewer(document);
         })
         .await;
@@ -419,7 +419,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
                 .tool_registry()
                 .definitions()
                 .iter()
-                .all(|tool| tool.name != "job_status")
+                .all(|tool| tool.name != "find")
         );
         assert_eq!(
             committed
@@ -434,13 +434,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
             ["reviewer"]
         );
         let change = configuration_changes(&runtime).pop().unwrap();
-        assert!(
-            change
-                .tools
-                .removed
-                .names
-                .contains(&"job_status".to_owned())
-        );
+        assert!(change.tools.removed.names.contains(&"find".to_owned()));
 
         // `deep` is selected against the committed capabilities.
         let view = fixture
@@ -478,7 +472,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
             (&body["temperature"], &body["seed"]),
             (&json!(0.1), &json!(3))
         );
-        assert!(!issue459_tool_names(&body).contains(&"job_status".to_owned()));
+        assert!(!issue459_tool_names(&body).contains(&"find".to_owned()));
         drop(client);
         fixture.close().await;
     }))

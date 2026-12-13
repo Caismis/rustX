@@ -67,13 +67,16 @@ test('default foreground Bash promotes the original process after 120 seconds an
     const receipt = JSON.parse(toolReply);
     expect(receipt).toMatchObject({
       job_id: expect.any(String),
-      tool: 'bash',
-      state: 'running',
-      output_path: expect.stringMatching(/\.output$/),
-      promoted_after_seconds: 120,
+      status: 'running',
+      background_reason: 'foreground_timeout',
+      full_output_path: expect.stringMatching(/\.output$/),
+      output: expect.any(String),
+      truncated: expect.any(Boolean),
+      wall_time_seconds: expect.any(Number),
     });
-    const preview = receipt.output_so_far;
-    if (preview !== undefined) expect(preview).toContain(`before pid=${pid}`);
+    expect(receipt.wall_time_seconds).toBeGreaterThanOrEqual(120);
+    const preview = receipt.output;
+    if (preview) expect(preview).toContain(`before pid=${pid}`);
     const turn = page.locator('[data-turn-process][aria-expanded]').first();
     if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
     const call = page.locator('[data-tool-name="bash"][data-tool-call-id]').first();
@@ -85,12 +88,28 @@ test('default foreground Bash promotes the original process after 120 seconds an
     if (preview) await expect(cardPreview).toBeVisible();
     else await expect(cardPreview).toHaveCount(0);
     await expect(call.locator('[data-terminal] [data-state]')).toHaveCount(0);
-    await expect(call.locator('code')).toHaveText(/\.output$/);
+    await expect(call).toContainText(`Job · ${receipt.job_id}`);
+    await expect(call.locator('code')).toHaveText(receipt.full_output_path);
+    await call.getByRole('button', { name: 'Load task details' }).click();
+    await expect(call.getByRole('button', { name: `Stop task ${receipt.job_id}` })).toBeEnabled();
+    // A nonblocking output read can lose the execution connection to a concurrent read.
+    // Refresh only that transient response, keeping the same supervised Job.
+    const details = call.locator('[data-tool-details]');
+    const refresh = call.getByRole('button', { name: 'Refresh observation', exact: true });
+    await expect.poll(async () => {
+      if (await details.getByText('execution connection is busy', { exact: true }).isVisible() && await refresh.isEnabled()) {
+        await refresh.click();
+      }
+      return details.textContent();
+    }).toContain(`before pid=${pid}`);
     await page.screenshot({ path: test.info().outputPath('bash-promotion.png') });
     await call.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(page.getByRole('tab', { name: 'Trajectory', exact: true })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('tab', { name: 'Result', exact: true }).click();
-    const tracePreview = page.getByText(`before pid=${pid}`, { exact: true });
+    const result = page.getByRole('complementary', { name: 'Event details' }).getByRole('tabpanel');
+    await expect(result).toContainText(`Job · ${receipt.job_id}`);
+    await expect(result).toContainText(receipt.full_output_path);
+    const tracePreview = result.getByText(`before pid=${pid}`, { exact: true });
     if (preview) await expect(tracePreview).toBeVisible();
     else await expect(tracePreview).toHaveCount(0);
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
@@ -101,6 +120,7 @@ test('default foreground Bash promotes the original process after 120 seconds an
     const panel = page.locator('[data-session-panel-section="background-jobs"]');
     const row = panel.locator('[data-job-id]');
     await expect(row).toHaveCount(1);
+    await expect(row).toHaveAttribute('data-job-id', receipt.job_id);
     await expect(row).toHaveAttribute('data-job-state', 'running');
     await row.getByRole('button', { expanded: false }).click();
     await expect(row.getByText(`before pid=${pid}`, { exact: true })).toBeVisible();
@@ -116,8 +136,10 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await expect(page.getByText('The shell has stopped.', { exact: true })).toBeVisible();
     const notice = page.locator('[data-inbound-source="job"]');
     await notice.getByRole('button', { expanded: false }).click();
-    await expect(notice).toContainText(`after pid=${pid}`);
-    await expect(notice).not.toContainText('"combined":');
+    // Terminal messages identify the Job without replaying its captured log.
+    await expect(notice.locator('[data-tool-details]')).toContainText(receipt.job_id);
+    await expect(notice).toContainText('cancelled');
+    await expect(notice).not.toContainText(`after pid=${pid}`);
     expect(await launches()).toBe(`${pid}\n`);
     expect(witnessed).toHaveLength(1);
     await test.info().attach('promotion', { body: JSON.stringify({ pid, elapsedMs }), contentType: 'application/json' });

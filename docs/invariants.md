@@ -314,8 +314,8 @@ See [exact pending controls](app-server-protocol.md#exact-pending-inbound-contro
 and its cursor: bootstrap includes Goal at the inactive runtime cut; every live
 Goal change folds through the observation bridge and publishes a bounded
 `goal_changed` event. Each such event follows a committed durable transition:
-`GoalView` carries durable state only, so no snapshot or event can represent an
-Active-but-inert Goal, and there is no activation-only form. Goal revision and
+`GoalView` carries phase and activation. A disarmed Active Goal retains its
+objective, spent rounds and budget. Goal revision and
 client cursor remain distinct. Goal journal facts are audit-only, atomically
 committed with durable writes/admissions; state is never reconstructed from them.
 Model creation uses the current Human request's consumable AgentExecution
@@ -326,10 +326,9 @@ Foreground Goal writes share the existing lifecycle commit guard with drain.
 
 Goal mutations require an observed `GoalRef`; stale actions are rejected without
 retry. Autonomous accounting and ordinary Pending Inbound acceptance commit in
-one SQLite transaction. Durable `GoalPhase` is the one Goal lifecycle authority:
-`Active` is authorization to continue when runtime admission becomes eligible,
-and no process-local field can make it inert. Recovery restores the durable
-phase; explicitly opening the runtime is what lets an Active Goal continue.
+one SQLite transaction. Continuation requires a composed, armed, Active Goal
+with remaining budget and an eligible runtime. Disabling pursuit persists a
+disarmed snapshot. Reopening alone cannot arm it.
 Runtime drain and a Goal-round durability failure never rewrite `Active` to
 `Paused`. Explicit interruption of an autonomous Goal attempt durably commits
 `Active -> Paused` before cancelling that exact attempt, and refunds no accepted
@@ -1259,7 +1258,7 @@ The ownership contract is:
 | Rendering/input | TUI projection |
 | Attempt cancellation | `AgentCancellation` |
 | Tool cancellation observation | owner-observing `ExecutionCancellation` with one-way child derivation |
-| Runtime Questionnaire capability | crate-private runtime-bound `QuestionnaireRequester` (native `ask_user` and MCP MRTR only) |
+| Runtime Questionnaire capability | crate-private runtime-bound `QuestionnaireRequester` (native `ask_user_question` and MCP MRTR only) |
 | Drain/quiescence | `ConversationRuntime` / `ConversationLifecycle` |
 | Crash recovery | M9 recovery authority |
 
@@ -1282,13 +1281,9 @@ The ownership contract is:
   arguments, and after the Assistant `ToolCall` has committed canonically.
   Its `PreToolView` is read-only and contains no mutation handle, executor,
   cancellation owner, or dispatch capability.
-- `ToolRegistry::preflight` is the final `ask_user` argument contract. Its
-  tool-owned normalizer validates one ordinary bounded questionnaire object
-  before canonical schema validation. A successful `PreparedInvocation`
-  therefore cannot contain malformed nesting, unknown fields, duplicate
-  questions or labels, reserved client labels, an invalid option/preview mode,
-  or text outside the shared Unicode-scalar bounds. Stringified arrays and
-  booleans remain invalid; no coercion or JSON-in-string parsing exists.
+- `ask_user_question` preflight requires a nonempty array, unique IDs and
+  distinct nonempty option labels within each question. A malformed request
+  cannot publish an interaction. The runtime never coerces stringified input.
 - `Allow`, `Deny { reason }`, and `Ask { reason }` are the complete decision
   vocabulary. An approval request exposes only immutable decision facts. A
   response has no replacement argument field. Therefore `ToolCallId`,
@@ -1411,11 +1406,11 @@ client, then broadcasts one bounded request identity to live Thread subscribers.
 Detach never settles the native waiter. Live pending requests may replay on a
 fresh subscription; resolution, cancellation, child retirement and server restart
 cannot revive an old response claim. Human input availability does not grant
-`ask_user` or Host Tools to children: frozen native capabilities still decide.
+`ask_user_question` or Host Tools to children: frozen native capabilities still decide.
 
 The permit is also the boundary between two failure contracts. Before a permit
 exists, an exact root refusal is `Unavailable`: no `InteractionRequested` fact
-is committed and Approval/`ask_user` may fail closed through their ordinary
+is committed and Approval/`ask_user_question` may fail closed through their ordinary
 product result. After the permit is returned, the coordinator commits its own
 `InteractionRequested` fact. A failed reliable Requested route is then control
 loss, never `Unavailable`: the child does not receive a synthetic human result
@@ -1450,7 +1445,7 @@ requested / settled semantic facts = durable audit evidence (Event Journal)
 The Event Journal carries exactly two low-frequency interaction facts,
 `InteractionRequested { interaction_id, subject }` and
 `InteractionSettled { interaction_id, settlement }`, covering Approval and
-Questionnaire/`ask_user` alike. The coordinator reaches them only through the
+Questionnaire/`ask_user_question` alike. The coordinator reaches them only through the
 narrow `ConversationInteractionAudit` capability, which rejects every other
 payload; it holds no Ledger, Surface, publication, or general Journal
 authority. `InteractionRequested` opens `interaction:{id}` and
@@ -1523,8 +1518,8 @@ must still be refused.
   request facts in `events::interaction`. Client-side validation is UX;
   runtime-side validation is authoritative, and an answer the runtime refuses
   leaves the interaction pending rather than failing the enclosing tool
-  invocation. Native `ask_user` maps onto `SingleChoice`/`MultiChoice` with
-  `allow_custom: true`; a bounded MCP `enum` maps onto the same shapes with
+  invocation. Native questions support free text and single or multiple choices
+  with custom input. A bounded MCP `enum` maps onto choices with
   `allow_custom: false`, so a custom answer to an MCP choice is not a legal
   response shape at all.
 - **Each scalar shape names exactly one domain, end to end (Issue #242).** The
@@ -1585,7 +1580,7 @@ must still be refused.
   subject all carry `InteractionRequester { tool_id, tool_name, origin }` —
   registry-resolved facts, never a display string and never an MCP SDK value.
   A Runtime Client therefore names the MCP server that asked without inferring
-  anything, and a native `ask_user` prompt (`ToolOrigin::Builtin`) is never
+  anything, and a native `ask_user_question` prompt (`ToolOrigin::Builtin`) is never
   labelled as MCP. It is orthogonal to `InteractionSource`: where an
   interaction came from and who requested it are two independent facts.
 
@@ -1649,63 +1644,25 @@ The one control-capable Runtime Client attachment is the 0.1 interaction
 provider; read-only inspection attachments never provide interaction
 authority. If no control provider is present when an `Ask` is published, the
 coordinator returns `Unavailable` and approval fails closed as `Denied`; if
-`ask_user` cannot find the same provider, it returns an explicit failed
+`ask_user_question` cannot find the same provider, it returns an explicit failed
 ToolResult. No interaction path hangs or fabricates an answer.
 Detach/EOF/TUI exit never fabricates Allow, Deny, or cancellation for an
 already-published request. A later control attachment may answer still-live
 state, which it reconstructs from the authoritative snapshot and cursor
 projection.
 
-### Questionnaire and `ask_user`
+### Questionnaire and `ask_user_question`
 
-`ask_user` is one ordinary foreground-only Tool (Issue #544 matrix: Allow in
-every mode). Its answer is not a Tool Approval token. Its model-facing input
-is a single closed root object with required `questions`:
-1–4 questions; each has required `question` (1–4096 Unicode scalar values),
-`header` (1–16), 2–4 options, and optional `multi_select` (default false).
-Each option has a non-empty `label` (at most 60 scalar values) and
-`description` (at most 1024), plus an optional non-empty Markdown `preview`
-(at most 8192); custom answers are at most 4096. Previews are valid only for
-single-select questions. Related blocking questions are grouped into one
-invocation.
+One foreground call owns one interaction. Its native request identity arbitrates
+competing responses and cancellation. A model-supplied question ID correlates
+an answer only within that request. Without options the answer is free text.
+With options the default allows one selected label. `multi_select: true` allows
+several. Both permit custom input. Skipping returns an empty selection without
+custom text. UI preselection alone submits nothing.
 
-The model-facing schema contains no generation-facing regex for `question`,
-`header`, `label`, `description` or `preview`. Removing those patterns does not
-relax the native normalizer or shared Questionnaire validator: whitespace-only
-text, duplicate question text, duplicate labels, reserved custom-answer labels
-and invalid preview modes remain rejected before executor entry. Conflict
-diagnostics identify both zero-based paths and a correction without echoing
-authored values. Native argument diagnostics have an explicit UTF-8-safe byte
-bound; the ordinary model-facing result projection also enforces its existing
-output budget.
-
-Every rejected committed call still owns exactly one failed canonical result
-slot in original call order. It creates no pending questionnaire or requested
-fact. The next model request carries that result and renders the failure from
-`status.error`, without copying it into tool-owned content or inserting user
-messages. Only a subsequent model proposal can supply corrected arguments;
-validation rejection schedules no automatic re-execution.
-
-Those are the **tool's** authoring bounds. The runtime-owned contract is the
-typed question vocabulary: `ask_user` maps `multi_select: false` onto
-`SingleChoice { options, allow_custom: true }` and `multi_select: true` onto
-`MultiChoice { options, 1..=options.len(), allow_custom: true }`, so the
-custom-answer row is a declared property of the request rather than an
-unconditional client behaviour. Because those questions declare
-`allow_custom: true`, the client still always adds the `Type something.` row,
-and `Other`/`Next` remain reserved for exactly those questions. The model does
-not send `allow_free_text`.
-
-The client sends one typed whole-questionnaire response containing only
-question indices and typed decisions, and a choice decision names an **option
-index**, never a display label. Answers may be partial and are normalized into
-question order and canonical option order. One invocation publishes exactly
-one `InteractionCoordinator` questionnaire interaction and one durable
-requested fact — carrying the built-in `InteractionRequester` of `ask_user`,
-which no client can mistake for MCP — followed by exactly one submitted,
-declined, or attempt-cancelled settlement. A decline succeeds as
-`{"cancelled":true,"answers":[]}`; attempt cancellation and provider
-unavailability remain distinct runtime/tool outcomes.
+A cancelled request cannot resume a script through a late answer. Script
+approval supplies no questionnaire responses. An answer cannot confer execution
+permission or Goal or Scheduler authority. See [the question and answer fields](tool-reference.md#interaction-delivery-and-mcp-resources).
 
 ### MCP multi-round-trip tool calls (Issue #242)
 
@@ -1747,7 +1704,7 @@ translation and the opaque continuation state; provider adapters are
 uninvolved and never see `InputRequiredResult`.
 
 - **One interaction mechanism, not two.** The MRTR path consumes the same
-  crate-private `QuestionnaireRequester` the native `ask_user` tool uses. No
+  crate-private `QuestionnaireRequester` the native `ask_user_question` tool uses. No
   `Arc<InteractionCoordinator>` is exposed on `ToolExecutionContext`, no
   generic public interaction capability exists, and a third-party
   `ToolExecutor` still observes only `ExecutionCancellation`.
@@ -1816,7 +1773,7 @@ uninvolved and never see `InputRequiredResult`.
   initial call as round 1, so a server may drive at most nine `input_required`
   continuations; the eleventh round is refused before its interaction is
   published. A round carries at most four input requests, a questionnaire at
-  most four questions (the shared `ask_user` bound), `requestState` at most
+  most four questions (the MCP bound), `requestState` at most
   8 KiB, one round's input-request payload at most 64 KiB, and one
   continuation's `inputResponses` at most 16 KiB. There is no configuration
   switch and no generic limits framework.
@@ -1994,7 +1951,8 @@ restrictions remain typed admission rules.
 
 Todo and Goal current state belongs to the Conversation, not configuration.
 Turning a Plugin off removes its model-facing capability and live presentation;
-it does not rewrite canonical historical results or erase its domain state.
+it preserves committed history. Disabling Goal disarms pursuit. Disabling
+Scheduler management leaves the ProductRoot service running.
 The native `effective_plugins` projection reports the published composition;
 historical-only inspection does not invent current configuration.
 
@@ -2093,10 +2051,8 @@ conversation's durable authorities after the runtime is gone.
 
 ### ApprovalMode control plane
 
-`ApprovalMode` is runtime control state, defaulting to `Policy` and optionally
-configured as `approvalMode` in current project/runtime settings. It is not
-Session history, so resume uses current configuration and never restores stale
-`FullAccess`.
+The Session owns `plan`, `automatic`, or `full_access`. Children inherit the
+invoking execution's frozen mode. A Profile cannot raise it.
 
 The runtime maintains `effective_approval_mode` and
 `desired_approval_mode`. While busy, a request changes only desired state; the
@@ -2504,7 +2460,7 @@ before restart.
   reattached.
 - **Capabilities are deny-by-construction.** The child's `ToolRegistry` is
   exactly the Builtin set its named definition resolved to — never "every
-  currently active native tool" — with no `subagent` and no `ask_user`
+  currently active native tool" — with no `subagent` and no `ask_user_question`
   registration, so recursion and headless-only surfaces are impossible by
   construction rather than by policy. The startup input is the typed
   `SubagentChildSpec` carrying the frozen `ResolvedSubagentSpec`; no
@@ -3356,7 +3312,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v63).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v91).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -3479,7 +3435,7 @@ Accepted Skill source files (`SKILL.md`, scripts, references, and assets)
 remain current filesystem resources, read at use time through ordinary native
 tool semantics at their host paths. The Skill catalog publishes the host path
 established at discovery time, and ordinary Workspace authorization is not
-weakened: native Read/Write/Edit/Grep/Glob already accept absolute host paths.
+weakened: native Read/Write/Edit/Grep/Find/Ls already accept absolute host paths.
 A package rewrite is observed only at the next quiescent re-discovery.
 Discovery does not hash or watch package payloads.
 
@@ -3505,7 +3461,9 @@ Discovery does not hash or watch package payloads.
   none. `Exact`, disabled selection, configuration hints, and Workflow-only or
   hook-only demand confer no Resource authority. Resource-only peers can serve
   these helpers without an ordinary Tools catalog. Helper names are reserved
-  native identities.
+  native identities. Each call requires one server and negotiates only that
+  binding. Direct use requires both direct group and server exposure. A raw tool
+  override cannot change Resource authority. Only the peer interprets its cursor.
 - **Resource grants and bindings publish with the capability snapshot.** A
   changed authorized source set is a capability change even when the helper
   names and schemas stay the same. Resource-only grants contribute source
@@ -3988,17 +3946,33 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   still commit atomically in original call order. Domain owners (Todo, Goal, …)
   retain their own synchronization. Ownership and permission are never combined
   into one axis.
-- Every ordinary model Tool call uses a strict envelope with required
-  `arguments` business input. Tools that can require approval expose optional
-  `elevation_reason`. Flat calls, unknown outer fields, reserved `__rustx_*`
-  envelope fields and invalid metadata fail preflight. Agent dispatch consumes
-  Bash’s optional `arguments.run_in_background` after validating the call.
-- Business schema semantics are independent of runtime metadata. Business
-  properties may use runtime-looking names. The compiler preserves original
-  resource identities, dialects and reference scopes rather than decorating
-  the business root. For valid metadata, `canonical(B)` equals
-  `compiled({arguments:B,...metadata})`, including finite objects,
-  property-name constraints, compositions and recursive references.
+- The registry admits one business schema and executor per tool across direct
+  and script calls. Only root `elevation_reason` is reserved. Preflight removes
+  it once and validates the flat business object under the original schema.
+  Nested fields and business properties named `arguments` remain data.
+- Access, exposure, and preparation are separate. `only` hides direct business
+  declarations while retaining admitted script tools and their preparation.
+  Disabled capabilities are absent even from computed calls. Discovery cannot
+  change a provider's declarations mid-request.
+- Before a script starts, [whole-input approval](permission-modes.md#code-mode-approval)
+  binds its principal, occurrence, and exact program. Cancellation before start
+  prevents every dispatch. Each child still checks explicit resource policy,
+  schema, binding, revision, and domain grants. An explicit Ask needs actual
+  outer human approval. A child cannot open a nested approval.
+- Each child has a unique `ToolInvocationId::Programmatic`. Technical retries
+  preserve it. Siblings never share a mutation receipt. Only real outer calls
+  and results occupy model history. The Event Journal records observations.
+- A successful `todo_write` stages an ordered replacement visible to subsequent
+  calls. Typed snapshots commit with the outer result even on script failure.
+  Recovery reads the last committed snapshot on the chosen branch. A promise
+  or UI event alone cannot establish durability. Committed deliveries and
+  domain mutations survive an outer error. Only successful scripts commit
+  staged `store` writes, in canonical call order. Failure never authorizes replay.
+- Worker reservations cannot consume the only execution permit required by a
+  child. Shortage fails before startup. Return, exceptions, deadlines and
+  cancellation close admission and settle untransferred work. Terminal
+  publication follows physical reclamation. Missing proof retains the owner
+  and capacity. A rejected promise establishes no such proof.
 - Schema compilation has no host file or network authority. Native resource
   owners supply resource bytes in a self-contained document; bundled resource
   IDs preserve reference semantics but never authorize retrieval. Missing
@@ -4031,15 +4005,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
 - The registry rejects duplicate ids/names, empty identities, invalid or non-root
   JSON Schema, invalid policies and background-capable controls. A call whose id
   and name disagree is a contract violation, never an id-first fallback.
-- The native executor implementation and its execution-ownership policy are
-  independent: each ordinary native tool (Read/Write/Edit/Glob/Grep/Bash)
-  independently selects ownership through the concrete bounded
-  `NativeToolPolicies` configuration and may use any legal execution policy
-  (`ForegroundOnly`, `BackgroundOnly`). Product defaults are foreground.
-  A native Bash model call may request a conversation-owned job.
-  Job/Agent controls and native image reading are fixed foreground-only and
-  outside the configurable ownership set. Permission is the Issue #544 mode
-  matrix, not a per-tool never/always axis.
+- Tool exposure cannot transfer execution ownership. Bash requires supervision
+  before startup. Job and Agent controls operate in the foreground.
 - Invocation order is frozen: resolve tool, extract/resolve invocation
   metadata, strip metadata, apply tool-owned business-argument normalization,
   validate the normalized arguments against the canonical schema, dispatch
@@ -4173,9 +4140,9 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
 ## Tool execution liveness deadlines (Issue #204)
 
 - **The Agent Loop's generic Tool lifecycle is the only generic deadline
-  owner.** One admitted foreground ToolCall is bounded by the runtime's
-  `ToolExecutionDeadlinePolicy`: an immutable **hard deadline** on total
-  execution lifetime and an optional **idle-liveness** window. Executors own
+  owner.** Where generic timeouts apply, `ToolExecutionDeadlinePolicy` gives
+  a hard deadline and optional idle window. Code Mode has no implicit script
+  timeout. Its explicit deadline covers work it still owns. Executors own
   physical execution, cancellation propagation, progress evidence, and
   settlement evidence; no executor independently owns a generic timeout, and
   no executor can choose a conflicting canonical timeout status.
@@ -4252,12 +4219,10 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   provenance; the executor's typed settlement evidence (or the guard's
   expiry) then supplies the outcome certainty. There is exactly one
   terminal ToolResult per call.
-- **Bash keeps its process through promotion.** The foreground budget
-  defaults to 120 seconds or the configured hard deadline, whichever is
-  shorter. An explicit `timeout` sets the budget up to 600 seconds. A Bash
-  process still running at the budget can transfer to conversation ownership.
-  When cancellation wins before transfer, Bash proves physical settlement
-  through the supervisor.
+- **Bash keeps its process through handoff.** The default foreground wait is
+  120 seconds. A positive `timeout` overrides it. The wait ending cannot signal
+  or restart the process. If cancellation wins before handoff, the foreground
+  owner proves physical settlement through the supervisor.
 - **A deadline never strands batch siblings.** A per-call deadline cancels
   only its own execution; every accepted sibling call still settles exactly
   once, and the batch commits in canonical model call order.
@@ -4373,10 +4338,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   regions: construction rejects an artifact root that equals the workspace
   root, nests inside it, or contains it — including symlink-resolved
   overlap — so runtime-private output files are not included in the default
-  cwd-based Glob/Grep traversal. An explicit absolute path still resolves
-  under the ordinary native file-tool contract: Write/Edit treat it as a
-  host path, while Read, Glob, and Grep refuse one outside the Session's
-  admitted Client workspace. The conversation's
+  cwd-based search. Native file tools resolve absolute paths on the bound
+  Execution Client. The Conversation's
   managed tool-output namespaces are disjoint from artifact and workspace
   roots. Namespace bindings, filesystem identities and ownership markers
   authorize only those private temporary directories, never the temporary
@@ -4788,191 +4751,37 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
 
 ## Native tools and Bash (M5)
 
-- Native Write/Edit resolve relative model paths against the
-  authoritative execution cwd (`Workspace::root()`) and use absolute paths
-  as ordinary host filesystem paths. Both forms are lexically normalized for
-  `.` and `..` before filesystem behavior, without requiring intermediate
-  components to exist. They no longer impose workspace containment. Native
-  Read, `read_image`, Glob, and Grep share the lexical normalization but
-  require the
-  result to stay inside the Session's admitted Client workspace — their
-  physical reads and traversal cross the Execution Client boundary, and an
-  unbound
-  Session answers `Session execution unavailable`. Workspace remains the runtime/Bash cwd authority, while
-  `locator.rs` remains the runtime read resolver for advertised managed-output
-  paths and unrelated runtime invariants; `ManagedToolOutput` owns the narrow
-  model-mutation rejection for that namespace. Final-component symlinks are
-  followed by atomic
-  Write/Edit commits so the link itself is not replaced.
-- The model-facing contracts of the ordinary native tools are
-  `read {path, offset?, limit?}`, `write {path, content}`, `edit {path,
-  edits:[{oldText, newText}]}`, `glob {pattern, path?, limit?}`,
-  `grep {pattern, path?, glob?, ignoreCase?, literal?, context?, limit?}`,
-  `bash {command, description?, timeout?, run_in_background?}`, and capability-gated
-  `read_image {path}`. Bash description is presentation metadata only. Read accepts
-  offset zero and normalizes it to one; Grep defaults to 100 matches and
-  Glob to 1000 results, with larger caller limits accepted.
-  Adopting the schema convention never imports another agent's runtime,
-  subprocess model, permission system, ignore behavior, or result ordering.
-  `file_path` is intentionally not an alias for `path` and is rejected by
-  the canonical schemas, as are unrelated obsolete spellings.
-- **Cwd-oriented file paths.** Native file tools resolve a relative `path`
-  with `Workspace::root().join(path)` and use absolute `path` values
-  directly. Resolution is a small native file-tool boundary, not a second
-  authorization system. An invalid filesystem operation is a normal failed
-  result, never an Agent Loop failure. Read/Grep/Glob may inspect advertised
-  managed output, while ManagedToolOutput rejects model-originated Write/Edit
-  mutations of that runtime-owned namespace.
-- **One Edit invocation is one atomic transformation from one original file
-  snapshot to one final file snapshot.** Every `oldText` is resolved against
-  that same snapshot; exact matching is preferred and an NFKC-based fallback
-  normalizes trailing whitespace, smart quotes, dashes, and special spaces.
-  Effective occurrences use non-overlapping counting, ambiguous or
-  overlapping ranges fail, and all validation precedes one atomic commit.
-  BOM and the original LF/CRLF/CR style are restored. Any failure leaves the
-  file unchanged. The registry normalizes known malformed Edit arguments
-  before canonical schema validation; the provider and Agent Loop remain
-  unaware of those variants.
-- **Glob and Grep observe one shared file universe.** The Execution
-  Client's private `search` module — not either tool, and not a traversal
-  crate's defaults — owns that policy, enumerated descriptor-relative
-  below the retained workspace `PackageDirectory`: relative roots are
-  cwd-oriented and absolute roots must stay inside the Session's admitted
-  Client workspace, hidden files visible, ignore files (`.gitignore`,
-  `.ignore`, git global excludes, `.git/info/exclude`) deliberately not
-  applied, symlinks never followed (neither directory-symlink recursion nor
-  a file symlink's target enters the universe, and a symlinked root is
-  refused), normalized root-relative
-  paths, and deterministic lexical enumeration. A caller filter — Glob's
-  `pattern`, Grep's optional `glob` — only narrows that shared set; neither
-  tool can reach a file the other cannot see. The substrate is not a tool:
-  it is never registered, never model-facing, and never a generic
-  search-provider framework.
-- Native search is linked, never spawned: `globset`,
-  `grep-regex`, and `grep-searcher` are implementation dependencies of the
-  Client-side shared substrate and of the Grep engine. The runtime never
-  depends on a
-  system-installed or vendored `rg` executable, none of those crates'
-  defaults are part of a model-facing contract, and `grep-searcher` never
-  owns workspace traversal — it only decides how matching happens inside a
-  file the substrate handed it.
-- Glob and Grep results are deterministically ordered and bounded: Glob
-  returns lexically ordered POSIX root-relative paths, and Grep returns
-  `path:line: text` matches plus `path-line- text` context. Both use a
-  complete-line 50KB text projection and actionable continuation messages;
-  Grep also shortens long lines to 500 Unicode characters. Read owns the
-  corresponding sequential 2000-line/50KB head and never uses head/tail
-  preview semantics.
-- These five tools publish plain text, not JSON envelopes. Their 50KB
-  content budgets remain below the unchanged global 64KB model-result safety
-  boundary, which remains a last-resort limiter for Bash, MCP, and other
-  tools. Every recoverable cutoff tells the model the next offset/limit or
-  refinement to request.
-- Grep distinguishes a content policy from an execution failure. A file
-  whose bytes are not valid UTF-8 is not searched, contributes no matches,
-  and is not an error — binary content is never fabricated as text. A file
-  the shared traversal enumerated but that cannot be *read* is an explicit
-  Grep failure naming the path: silently reporting it as "no matches" would
-  remove a file from the searched universe without telling the caller.
-- The model-facing Bash `timeout` is measured in **seconds** and is
-  converted to the internal `Duration` at the Bash input-contract boundary.
-  No unit conversion exists anywhere below it: the executor, supervisor,
-  process-group lifecycle, cancellation, timeout settlement, descendant
-  termination, and output capture keep their existing native representation.
-- Finite background Jobs expose `job_list`, `job_status`, `job_wait` and
-  `job_cancel`; durable native Agents expose `subagent`, `list_agents`,
-  `send_message`, `wait_agent` and `interrupt_agent`. Separate registries own
-  separate domains, with shared lower-level cancellation/settlement machinery.
-  Listings are bounded and conversation-scoped. Jobs never resume; Agents may
-  resume under the same identity with a fresh activation. No generic
-  model-facing execution handle, kind discriminator or action mega-tool exists.
-- Model-facing output is bounded by named limits. Text overflow is not an
-  artifact (Issue #86): native Bash and MCP logical results (a managed
-  Python tool's results included — Python tools are MCP tools) all
-  cross the shared Tool Plane normalization seam in `tools/output.rs`. The
-  managed tool-output store owns two deliberately distinct lifecycles over
-  one authorized read-only root. `FOREGROUND_TOOL_RESULT_PREVIEW_BYTES`
-  (currently 16 KiB) is the shared foreground projection threshold;
-  `MAX_MODEL_TOOL_RESULT_BYTES` (currently 64 KiB) is the absolute
-  canonical/model-facing safety bound for every complete
-  `ToolExecutionResult::model_facing_projection`, including tool-owned
-  content, runtime-owned status feedback, and managed continuation; and
-  managed output is complete
-  auxiliary execution text, not canonical history or a semantic artifact.
-  Foreground output at or below the threshold remains a direct result and
-  creates no file. Past the threshold the contract splits by adapter: the
-  native Bash path lazily allocates exactly one result spill
-  (`<temp>/rx-<16 hex>/r-<16 hex>.txt`, independent random names,
-  `create_new`), writes the complete representation once, and publishes a
-  bounded deterministic preview plus typed continuation metadata
-  (`ToolExecutionResult::managed_output`, never a magic tool-JSON key,
-  never a `FileReference`, never a semantic artifact, and never a model
-  `File` modality); on that path allocation failure is `Unavailable` and a
-  write failure retains the locator as `Partial`. When a foreground MCP
-  preview omits content, the Session stores the complete redacted MCP
-  response as a sealed JSON artifact. The model can page through it with
-  `Read` using the artifact ID. A separate Execution Client capture may
-  supply a normalized text copy. If that capture is unavailable, the
-  artifact remains readable and the remote `is_error` verdict is preserved.
-  Failure to store a required original is reported explicitly.
-  Result size alone never turns semantic
-  success into failure. Failing tool results are intentionally passed back
-  to the model as bounded correction evidence. `ToolExecutionStatus` remains
-  the typed canonical state; `ToolExecutionResult::model_facing_projection`
-  is the single provider-independent owner of status rendering,
-  content/continuation priority, UTF-8-safe truncation, and the aggregate byte
-  bound. Provider adapters only translate that projection and do not choose
-  failure policy or truncate independently. The bounded preview is the
-  canonical replayable record and the model can Read/Grep the complete
-  auxiliary path explicitly only when a locator exists.
-  MCP content blocks — a managed Python tool's results included — are
-  budgeted collectively, so UTF-8/JSON framing is never delegated to bounded
-  subprocess stdout capture. The upstream `rmcp` `CallToolResult` is already
-  fully materialized when it reaches the adapter; bounding the HTTP receive
-  itself remains issue #578.
-  A **background** execution instead owns one live-output channel from the
-  dispatch commit point on (`<temp>/rx-<16 hex>/e-<16 hex>.output`): the file is
-  allocated before the accepted result advertises its absolute path
-  (`output_path`) with Read/Grep continuation guidance. Bash appends from the
-  first byte; MCP writes its final complete deterministic result
-  there when it becomes available. Accepted and terminal messages reuse the
-  exact same path, no secondary `r-<16 hex>.txt` is created, and the
-  terminal canonical projection remains bounded while structurally retaining
-  the typed locator/guidance. An output-storage failure of an
-  already-advertised background path settles as explicit `Partial`, never a
-  false `Complete` claim.
-- Background output ownership has a concrete linearization order: dispatch
-  allocation precedes accepted publication; the origin owns its sink until
-  its executor future returns; the runner invokes terminal settlement only
-  after that return; and registry terminal publication is the structural
-  settlement winner. No MCP writer remains after settlement can win,
-  so cancellation cannot be followed by a late result write that mutates
-  settled output/result state. The complete managed payload remains auxiliary
-  output only; canonical history contains the bounded projection and typed
-  continuation, never the full oversized payload.
-- The advertised background live-output locator participates in EVERY
-  terminal settlement after the dispatch commits — execution status and
-  output completeness are independent axes, and no post-accept Bash
-  return path escapes with `managed_output: None`. A settlement whose
-  storage was healthy and whose subprocess never started (input parse
-  failure, non-unix refusal, supervisor spawn failure) settles Failed
-  with the locator as COMPLETE EMPTY output: the zero bytes in the
-  already-advertised file are the complete textual output of an
-  execution that produced none. A settlement whose storage was NOT
-  healthy (the sink could not be opened after the dispatch committed)
-  settles Failed with the locator as explicitly PARTIAL and a diagnostic
-  naming the storage failure — never falsely Complete, never dropped.
-  Foreground Tool Plane normalization keeps its own spill lifecycle (lazy
-  allocation, no file below the preview bound, allocation failure is an
-  invocation failure); the post-accept axis invariant is a
-  background-execution property rooted at the dispatch commit. Every
-  advertised path holds valid UTF-8 text: each byte stream is decoded
-  with its own incremental UTF-8 decoder (invalid sequences become
-  U+FFFD) before fragments are multiplexed, so a sequence split across
-  read boundaries can never be corrupted by interleaving and Read/Grep
-  always work on advertised paths. Genuine semantic artifacts
-  (real files a tool produces for the user) keep the existing
-  `ArtifactStore`/`FileReference` publication path.
+- Relative paths use the execution cwd. Absolute paths name files on the bound
+  Client. Missing bindings cannot fall back to Server paths. `read` takes a
+  path and optional logical line offset and count. Document decoding, image
+  normalization, artifact identity and transport chunks remain internal.
+- `write` and `edit` share ownership of each actual target through physical
+  settlement. All edits must match uniquely against one original snapshot.
+  An invalid or overlapping edit prevents the entire write. Preserve the BOM
+  and line endings outside changed spans.
+- `find` and `grep` honor ignore rules and include nonignored hidden entries.
+  `ls` lists one directory. A positive limit selects rows. Only observing an
+  additional match proves the limit excluded one. Grep obtains matches and
+  context together. Capture complete selected rows before preview clipping.
+  An interrupted traversal reports incomplete coverage even with zero matches.
+- A result can have model text, typed details, and a script value. All derive
+  from one business outcome. A nonzero exit or MCP error remains inspectable.
+  Full paths identify actual Client output. A partial log, unavailable Client,
+  or storage failure must remain distinguishable from preview truncation.
+  A transport record size does not limit the total business result.
+- Bash admission requires a process owner and reachable `job_list`, `job_output`,
+  and `job_kill`. Completion, cancellation and handoff have one winner.
+  `timeout` measures foreground waiting in seconds, default 120.
+  `run_in_background` requests immediate handoff. The same process and log
+  move to the registry once. Script exit, cancellation and foreground deadlines
+  cannot end a transferred Job. Log loss cannot trigger a relaunch.
+- A Job owner or authorized ancestor can read a repeatable snapshot. A wait
+  timeout affects only the waiter. A confirmed stop requires physical settlement.
+  A terminal Job retains its outcome. A child's activation can end while its
+  Jobs continue. See [Job and Agent ownership](jobs-and-agents.md).
+- A targeted `wait_agent` captures one current or latest Activation. A later
+  Activation cannot change its result. An untargeted wait observes the inbox
+  without consuming canonical messages. User input can interrupt either wait.
 - Test infrastructure owns every `ConversationToolRuntime` storage root by
   RAII: `common::tool_runtime`/`tool_runtime_with_store` (integration and
   scripted suites alike) return a fixture that holds the runtime and a
@@ -4984,26 +4793,9 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   `rustx-agent-crate-tests-*`, `rustx-crt-*`, `rustx-art-*`,
   `rustx-reg-*`) that accumulated in `/tmp` are gone, and nothing
   recreates them.
-- Tool-owned structured content and runtime-owned managed-output metadata
-  are different domains with different typed fields.
-  `ToolResultContent::Json` is arbitrary tool-owned structured data:
-  rustX reserves NO ordinary JSON field names, and no generic runtime
-  code may infer semantics from properties that happen to be named
-  `full_output`, `partial_output`, or `note` — an MCP or future
-  plugin tool may legally return such properties as ordinary business
-  data, and they project verbatim. Managed textual-output continuation
-  (the absolute read-only locator, the typed complete-vs-partial state,
-  and any output-storage diagnostic) is explicit rustX-owned metadata on
-  `ToolExecutionResult::managed_output` — one typed source of truth,
-  never encoded as magic tool-JSON keys and never a semantic artifact.
-  The generic background terminal publication consumes only that typed
-  metadata: the absolute locator and its fixed Read/Grep guidance are
-  structurally retained under bounding, advisory diagnostics are bounded
-  to `MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES`, and the complete
-  complete model-facing result projection — status, body, and continuation —
-  never exceeds `MAX_MODEL_TOOL_RESULT_BYTES`. The bounded textual record
-  remains the canonical replayable history; managed output files are
-  auxiliary.
+- Runtime continuation details stay separate from arbitrary business JSON.
+  A property named `note` or `full_output_path` in a third-party response
+  cannot grant file access. The output owner records retention status.
 - Bash owns a distinct process group per invocation inside a dedicated
   invocation session created by a small per-invocation supervisor;
   cancellation/timeout signals the owned group (`TERM`, then a bounded
@@ -5911,7 +5703,7 @@ retroactive blocking, pre-tool argument or identity rewriting, question/form
 frameworks, generalized permission/risk policy, subagent lifecycle
 observation (Issue #60), and `TurnStoppingPolicy`/forced continuation are
 **absent by decision**, not TODO compatibility hooks. Native Approval plus the
-bounded Questionnaire/`ask_user` seam is now the concrete Issue #100 capability; it
+bounded Questionnaire/`ask_user_question` seam is now the concrete Issue #100 capability; it
 does not imply any of those broader frameworks.
 
 ## Conversation runtime coordinator (Issue #61)
@@ -8249,28 +8041,21 @@ when required by lineage/dependency closure; no stronger global audit is implied
 
 ## Scheduler temporal ownership
 
-- An occurrence fires only when its trigger receipt, revision advancement and
-  ordinary durable inbound or pinned Workflow Accepted request commit together.
-  A timer observation is not admission.
-- Scheduler never calls ModelAdapter or appends canonical history. Runtime-origin
-  scheduled messages confer no Human mutation grant.
-- Cold StorageOnly and runtime writers share one registry slot per conversation.
-  Runtime residency remains a separate per-Session constraint. Writer absence
-  requires explicit connection closure and allocation release; an uncertain
-  retirement cannot be replaced or treated as absent during deletion.
-- Native pending correlation owns outstanding-target capacity across schedule
-  updates, deletion and display pruning. One outstanding target per schedule and
-  at most 256 per conversation are checked inside the admission transaction.
-- Stable command receipts preserve the first successful relative-time decision.
-  IDs are never reused and no-op mutations do not consume a revision. Human
-  request scopes share at most eight committed mutations; retries, deletion and
-  retention cannot reset or transfer the persisted budget. A backend authority
-  value is not proof of a live root Human request.
-- Discovery reads are bounded, cancellable and physically counted through actual
-  release. Unavailable sources retain last-success facts; live catalog authority
-  alone removes membership. Per-conversation hints and periodic finite passes
-  preserve progress even when notifications are lost. Cron uses pinned calendar
-  policy and preserves committed UTC candidates across timezone-data changes.
+- The user’s ProductRoot owns definitions, revisions, pins and dispatch claims.
+  An explicit target edit binds a new context. Other edits preserve the target.
+  Origin deletion leaves independent schedules and committed claims intact.
+  Deleting a fixed target pauses delivery. Recovery cannot substitute a Session.
+- The conditional claim commit orders dispatch against edits and deletion.
+  The claim fixes one occurrence ID, payload, pin, and target Session ID. Target
+  admission commits separately. Only its receipt can advance `lastDelivery`.
+  Lost acknowledgements require same-ID reconciliation. Business effects cannot
+  be replayed to repair metadata.
+- Valid RRULE occurrences count from DTSTART. Busy fixed targets coalesce to
+  the latest pending occurrence. Missed triggers never create a catch-up queue.
+  A persisted instant cannot fire again after timezone changes.
+- Root management requires the enabled extension and mutations require genuine
+  user authority. A schedule never carries a script approval into a future run.
+  The Scheduler cannot synthesize Human input or model history.
 - Workflow Claim is a unique native execution capability. Required node receipts
   precede effects. Reopen/reconcile never replays a Claimed graph; missing native
   physical proof retains its capacity, resource ownership and deletion blocker.
@@ -8285,13 +8070,9 @@ when required by lineage/dependency closure; no stronger global audit is implied
 - An uncertain client command keeps its original ID/payload across discarded
   drafts and view remounts. Explicit recovery remains available independently of
   the editor; an unchanged read cannot release an admitted unknown operation.
-- Scheduled Workflow/interaction origins name the durable start directly and
-  contain no synthetic Attempt, ToolCall or turn. Human model mutation authority
-  is borrowed only from fresh native root request scope; Runtime input preserves
-  that scope without replenishing its lifetime eight-mutation budget.
-- Enabled schedules and nonterminal Workflow starts block Session deletion, and
-  schedule generation participates in delete-preview authority. Forks do
-  not copy definitions, starts, receipts or temporal control authority.
+- Scheduled interactions name the actual durable start. Claims and nonterminal
+  executions retain their original owner across definition changes. A fork
+  cannot duplicate temporal authority.
 - Drain closes the final Scheduler commit gate and joins driver/read/storage/load
   ownership before reporting quiescence. See [Scheduler](scheduler.md).
 

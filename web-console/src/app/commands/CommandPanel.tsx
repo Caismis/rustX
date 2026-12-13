@@ -3,13 +3,15 @@ import { useTranslation, useNotice } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Rewritten from ui-commands/PopupSelectView.tsx; see PROVENANCE.md. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { AppServerClient } from '../../client/app-server';
-import type { CheckpointPage } from '../../../../protocol/app-server/v90';
+import type { CheckpointPage } from '../../../../protocol/app-server/v91';
 import { lineageSwitchSafe } from '../../bindings/projection';
 import { Modal } from '../../presentation/primitives/Modal';
 import { Button } from '../../presentation/primitives/Button';
 import { CommandSession, type HistoricalSelection, type HistoryAction } from './native';
 import type { CommandId } from './registry';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { commandsCss } from './commandsCss';
+import { Textarea } from '@/components/ui/textarea';
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
 export type Choice = { kind: 'history'; action: HistoryAction; selection: HistoricalSelection } | { kind: 'node'; nodeId: string; conversationId: string };
@@ -21,15 +23,16 @@ export function CommandPanel({ request, client, sessionId, current, close, succe
 }) {
   const tx = useTranslation();
   const [rows, setRows] = useState<Row[]>([]), [query, setQuery] = useState(''), [active, setActive] = useState(0);
-  const [busy, setBusy] = useState(true), [error, setError] = useNotice(), [detail, setDetail] = useNotice();
+  const [pending, setBusy] = useState(false), [error, setError] = useNotice(), [detail, setDetail] = useNotice();
   const [next, setNext] = useState<number | null | undefined>();
-  const [toolsPage, setToolsPage] = useState<CheckpointPage>();
-  const alive = useRef(true), selecting = useRef(false);
+  const [objective, setObjective] = useState('');
+  const [lockedAt, setLockedAt] = useState<object>();
+  const lifetime = useRef<AbortSignal>(undefined), selecting = useRef(false);
   const options = useRef<HTMLDivElement>(null);
-  const [scope] = useState(() => new CommandSession(client, sessionId, () => alive.current && current()));
+  const valid = () => !lifetime.current?.aborted && current();
+  const [scope] = useState(() => new CommandSession(client, sessionId, valid));
   const view = useSyncExternalStore(client.subscribe, client.getSnapshot).views[sessionId];
   const blocked = ['branch', 'tree'].includes(request.id) && !lineageSwitchSafe(view);
-  const valid = () => alive.current && current();
   const historical = request.id === 'fork' || request.id === 'branch';
   const loadBoundaries = async (offset: number) => {
     const action = request.id;
@@ -54,22 +57,29 @@ export function CommandPanel({ request, client, sessionId, current, close, succe
     setRows(tree.nodes.map(node => ({ id: node.id, label: node.id, detail: message('commands:tree.node-detail', { conversation: node.conversation_id, origin: message(`commands:tree.origin.${node.origin.type}`), parent: node.parent ? message('commands:copy.parent-value', { p0: node.parent }) : '' }), choice: { kind: 'node', nodeId: node.id, conversationId: node.conversation_id } })));
     setNext(tree.next_offset); setActive(0);
   };
-  useEffect(() => {
-    alive.current = true;
+  const initial = useReadSnapshot<{ toolsPage?: CheckpointPage }>((signal, publish) => {
+    lifetime.current = signal;
     const load = async () => {
       switch (request.id) {
         case 'fork': case 'branch':
           setDetail(request.id === 'fork' ? message('commands:copy.independent-session-choose-the-exact-user-boundary-its-prompt-returns-to-the-composer') : message('commands:copy.create-a-native-branch-and-switch-the-idle-session-to-it-the-selected-prompt-returns-to-th'));
           await loadBoundaries(0); break;
-        case 'tools': { const page = await scope.tools(); if (valid()) { setToolsPage(page); succeeded(); } break; }
+        case 'tools': return scope.tools();
         case 'tree': setDetail(message('commands:copy.native-session-lineage-opening-another-node-switches-the-idle-resident-runtime-the-origina')); await loadTree(0); break;
-        case 'goal': setError(message('commands:copy.goal-controls-are-in-the-goal-dock')); break;
+        case 'goal': break;
         default: { const exhaustive: never = request.id; throw new Error(String(exhaustive)); }
       }
     };
-    void load().catch(cause => { if (valid()) setError(String(cause)); }).finally(() => { if (valid()) setBusy(false); });
-    return () => { alive.current = false; };
-  }, []);
+    void load().then(toolsPage => {
+      if (signal.aborted || !valid()) return;
+      publish({ toolsPage });
+      if (toolsPage) succeeded();
+    }, cause => {
+      if (signal.aborted || !valid()) return;
+      setError(String(cause)); publish({});
+    });
+  }, [scope]);
+  const busy = pending || !initial, toolsPage = initial?.toolsPage;
   const choose = async (choice: Choice) => {
     if (selecting.current || busy || blocked || !valid()) return;
     selecting.current = true;
@@ -78,6 +88,38 @@ export function CommandPanel({ request, client, sessionId, current, close, succe
   const filtered = rows.filter(row => `${searchVocabulary(row.label)} ${searchVocabulary(row.detail ?? '')}`.toLowerCase().includes(query.toLowerCase()));
   useEffect(() => { options.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [active, query]);
   const stale = !scope.current();
+  if (request.id === 'goal') {
+    const goal = view?.snapshot?.goal;
+    const canCreate = !!goal && (!goal.current || goal.current.phase === 'complete');
+    const disabled = busy || stale || !canCreate || lockedAt === goal;
+    const create = async () => {
+      if (disabled || selecting.current || !scope.current() || !objective.trim()) return;
+      selecting.current = true; setBusy(true); setError('');
+      const outcome = await client.createGoal(sessionId, objective.trim());
+      selecting.current = false;
+      if (!valid()) return;
+      setBusy(false);
+      if (outcome.status === 'obsolete') return;
+      if (outcome.status === 'applied' && outcome.observed) { succeeded(); close(); return; }
+      if (outcome.status === 'rejected') setError(outcome.reason);
+      if (outcome.status === 'uncertain' || !outcome.observed) {
+        setLockedAt(client.getSnapshot().views[sessionId]?.snapshot?.goal ?? undefined);
+        if (outcome.status !== 'rejected') setError(message(outcome.status === 'uncertain'
+          ? 'agent:copy.goal-control-outcome-uncertain-it-was-not-replayed-waiting-for-an-authoritative-reread'
+          : 'agent:copy.goal-control-applied-controls-stay-locked-until-the-authoritative-goal-state-is-reread'));
+      }
+    };
+    return <Modal open title={tx('commands:goal.create')} closeLabel={tx('commands:command-panel.close-dialog')} onClose={close}>
+      <div className="flex flex-col gap-3" data-coss-surface="">
+        {goal?.current?.phase === 'complete' && <p>{tx('commands:goal.finished')} {goal.current.objective}</p>}
+        <label htmlFor="new-goal-objective">{tx('agent:goal-dock.goal-objective')}</label>
+        <Textarea id="new-goal-objective" data-modal-autofocus="" disabled={disabled} value={objective} onChange={event => setObjective(event.target.value)}/>
+        {(!canCreate || stale) && <p role="status">{tx('commands:goal.changed')}</p>}
+        {error && <p role="alert">{error}</p>}
+        <Button disabled={disabled || !objective.trim()} onClick={() => void create()}>{tx('commands:goal.create')}</Button>
+      </div>
+    </Modal>;
+  }
   return <Modal closeLabel={tx('commands:command-panel.close-dialog')} open title={request.id === 'tree' ? tx('commands:command-panel.session-tree') : tx('commands:command-panel.value', { p0: request.id })} onClose={close}>
     <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{detail}</p>
     {toolsPage && <>

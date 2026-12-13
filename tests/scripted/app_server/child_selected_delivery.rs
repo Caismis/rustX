@@ -15,7 +15,7 @@ fn giant_selected_delivery(
         id: ToolCallId::new("selected-child-call"),
         tool_id: ToolId::new("tool-present"),
         name: "present".into(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({"files":[{"path":file.path}]}),
         arguments_error: None,
     };
     child
@@ -41,6 +41,7 @@ fn giant_selected_delivery(
             duration_ms: u64::MAX,
             exit_code: None,
             artifacts: vec![],
+            todo_effects: Vec::new(),
             deliveries: vec![file],
             truncation: None,
             workflow: None,

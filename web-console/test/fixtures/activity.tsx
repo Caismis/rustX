@@ -15,7 +15,7 @@ import { SessionPanel } from '../../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../../src/app/agent/session-panel-state';
 import { InboundMessage } from '../../src/app/agent/InboundMessage';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v90';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v91';
 import { Server, snapshot, childConversation } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
@@ -61,7 +61,7 @@ server.handlers.set('job/list', request => {
 server.handlers.set('job/output', request => {
   if (request.method !== 'job/output') throw new Error('Wrong operation');
   const current = liveOutputs.get(request.params.job_id);
-  return { type: 'job_output', text: current?.text ?? '', truncated: current?.truncated ?? false };
+  return { type: 'job_output', result: { job: { id: request.params.job_id, owner_agent_id: 'root', kind: 'bash', label: 'Build', status: 'running', started_at: null }, output: current?.text ?? '', truncated: current?.truncated ?? false, timed_out: false } };
 });
 server.handlers.set('job/status', () => (domainReceipt('jobs.'+(s.jobs![0]).job_id,[s.jobs![0]])));
 server.handlers.set('job/wait', () => (jobReceipt(s.jobs![0])));
@@ -88,11 +88,11 @@ function ImageTrace() {
   const [facet, setFacet] = useState<TrajectoryFacet>('overview');
   const [fixture] = useState(() => {
     const record = traceTool(295);
-    Object.assign(record.tool!, { name: 'read_image', tool_id: 'tool-read-image', outcome: 'success' });
+    Object.assign(record.tool!, { name: 'read', tool_id: 'tool-read', outcome: 'success' });
     record.attachments = [{ artifact_id: 'artifact_1', image: true }];
     const detail = toolDetail(295);
     detail.tool!.definition = null;
-    detail.tool!.arguments = { value: { arguments: { path: imagePath } }, truncated: false };
+    detail.tool!.arguments = { value: { path: imagePath }, truncated: false };
     detail.tool!.result!.blocks = [
       { type: 'text', text: { text: imageReceipt, truncated: false } },
       { type: 'image', artifact: record.attachments[0]! },
@@ -114,8 +114,8 @@ window.activityFixture = {
 };
 function Fixture() {
   const state = useSyncExternalStore(server.client.subscribe, server.client.getSnapshot);
-  const backgroundChat = <><section aria-label="Background launch in chat"><Tool tool={{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'background-launch' }, block_index: 0 }, assembly_complete: true, message_id: 'background-launch', block_index: 0, call_id: 'launch-call', tool_id: 'tool-bash', name: 'bash', state: { type: 'settled', arguments: '{"arguments":{"command":"sleep 5","run_in_background":true}}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: { job_id: 'job-launched', tool: 'bash', state: 'starting', output_path: '/workspace/output.txt' } }] } } }}/></section>
+  const backgroundChat = <><section aria-label="Background launch in chat"><Tool tool={{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'background-launch' }, block_index: 0 }, assembly_complete: true, message_id: 'background-launch', block_index: 0, call_id: 'launch-call', tool_id: 'tool-bash', name: 'bash', state: { type: 'settled', arguments: '{"command":"sleep 5","run_in_background":true}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: { job_id: 'job-launched', background_reason: 'requested', status: 'starting', full_output_path: '/workspace/output.txt' } }] } } }}/></section>
     <section aria-label="Background completion in chat"><InboundMessage message={{ role: 'user', id: 'background-job-finished-terminal', source: 'runtime', kind: 'message', content: [{ type: 'text', text: 'Background execution job-finished (bash) settled: failed\n\nResult:\nBuild output failed verification' }] }}/></section></>;
-  return <SessionPanelProvider><div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}><header style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 16, maxWidth: 760, margin: '24px auto 0', padding: '0 16px', background: 'var(--dsw-alias-bg-base)' }}><h1 style={{ fontSize: 14, minWidth: 0, flex: 1 }}>Jobs and Agents</h1><SessionPanelToggle client={server.client} sessionId="A"/><button type="button">Session actions</button></header><div style={{ position: 'relative', flex: 1, minHeight: 0, ['--dsh-chat-content-width' as string]: 'min(760px, calc(100% - 32px))' }}><SessionPanel client={server.client} sessionId="A"/><div data-fixture-transcript="" style={{ maxWidth: 760, margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box', padding: 16 }}><div id="subagent-header-actions"/>{backgroundChat}<ArtifactContext.Provider value={artifacts}><Tool tool={{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:"image-message"},block_index:0},assembly_complete:true, message_id: "image-message", block_index: 0, call_id: "read-image", tool_id: "tool-read-image", name: "read_image", state: { type: "settled", arguments: JSON.stringify({ arguments: { path: imagePath } }), result: { status: { type: "success" }, duration_ms: "1", content: [{ type: 'text', text: imageReceipt }, { type: "image", artifact_id: "artifact_1" }] } } }}/></ArtifactContext.Provider><AgentCard agent={state.views.A.snapshot!.agents![0]} client={server.client} sessionId="A"/><RuntimeFacts snapshot={state.views.A.snapshot!}/><div style={{ height: 1600 }} aria-label="Long conversation"/></div></div></div></SessionPanelProvider>;
+  return <SessionPanelProvider><div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}><header style={{ position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 16, maxWidth: 760, margin: '24px auto 0', padding: '0 16px', background: 'var(--dsw-alias-bg-base)' }}><h1 style={{ fontSize: 14, minWidth: 0, flex: 1 }}>Jobs and Agents</h1><SessionPanelToggle client={server.client} sessionId="A"/><button type="button">Session actions</button></header><div style={{ position: 'relative', flex: 1, minHeight: 0, ['--dsh-chat-content-width' as string]: 'min(760px, calc(100% - 32px))' }}><SessionPanel client={server.client} sessionId="A"/><div data-fixture-transcript="" style={{ maxWidth: 760, margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box', padding: 16 }}><div id="subagent-header-actions"/>{backgroundChat}<ArtifactContext.Provider value={artifacts}><Tool tool={{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:"image-message"},block_index:0},assembly_complete:true, message_id: "image-message", block_index: 0, call_id: "read-image", tool_id: "tool-read", name: "read", state: { type: "settled", arguments: JSON.stringify({ path: imagePath }), result: { status: { type: "success" }, duration_ms: "1", content: [{ type: 'text', text: imageReceipt }, { type: "image", artifact_id: "artifact_1" }] } } }}/></ArtifactContext.Provider><AgentCard agent={state.views.A.snapshot!.agents![0]} client={server.client} sessionId="A"/><RuntimeFacts snapshot={state.views.A.snapshot!}/><div style={{ height: 1600 }} aria-label="Long conversation"/></div></div></div></SessionPanelProvider>;
 }
 createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('image-trace') ? <ImageTrace/> : <Fixture/>);

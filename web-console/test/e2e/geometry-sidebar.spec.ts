@@ -52,7 +52,7 @@ async function deliveredModel(page: Page, largeStep?:string) {
     await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Inspect the CAD model');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByText('The model files are ready to inspect.', { exact: true })).toBeVisible();
+    await expect(page.getByText('The model files are ready to inspect.', { exact: true })).toBeVisible({ timeout: largeStep ? 70_000 : undefined });
     await expectSettled(page, wire);
     return fixture;
   } catch (error) { await fixture.stop(false); throw error; }

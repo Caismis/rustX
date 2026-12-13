@@ -3,12 +3,14 @@ import { useTranslation } from '../../locale/react';
 // Adapted from DeepSeek Harness ui-goal GoalBar: the strip, phase labels, icon
 // actions, single-flight controls and inline edit form. rustX GoalDomain owns
 // phase, revision, budget, CAS and every value/transition limit; this card owns
-// only its draft, action feedback and a lock pending authority. Durable
-// GoalPhase is the sole lifecycle authority (Issue #351), so an Active Goal
-// offers Pause and a stopped one offers Resume — never both, and never a
-// separate arm/play step. There is no create, clear or complete control here.
+// only its draft, action feedback and a lock pending authority.
+import { MoreHorizontalIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { Menu } from '../../presentation/primitives/Menu';
+import { Modal } from '../../presentation/primitives/Modal';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { GoalMutation, GoalRef, RuntimeClientGoalSnapshot } from '../../../../protocol/app-server/v90';
+import type { GoalMutation, GoalRef, RuntimeClientGoalSnapshot } from '../../../../protocol/app-server/v91';
 import type { GoalDockState } from '../../bindings/composer-context';
 import type { GoalControlOutcome } from '../../client/contracts';
 import {
@@ -61,6 +63,8 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
 };
   const goal = state?.goal;
   const [editing, setEditing] = useState<{ field: Field; draft: string }>();
+  const [menu, setMenu] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ action: 'block' | 'complete'; expected: GoalRef; reason: string }>();
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const readingObjective = useRef(false), readGeneration = useRef(0);
@@ -77,7 +81,11 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
   // A new identity invalidates the local form: a surviving draft must not
   // write over a different Goal.
   const id = goal?.reference.id;
-  useEffect(() => { setEditing(undefined); setError(undefined); }, [id]);
+  const [formId, setFormId] = useState(id);
+  if (formId !== id) {
+    setFormId(id);
+    setEditing(undefined); setError(undefined); setConfirmation(undefined); setMenu(false);
+  }
   // A draft is never saved over an authoritative value its author did not see.
   // Revision-only changes (an admitted autonomous round) keep the draft.
   const objective = goal?.objective, budget = goal?.autonomous_round_budget;
@@ -136,10 +144,14 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
     if (event.key === 'Escape') { event.preventDefault(); cancel(); }
     else if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save(); }
   };
-  // Issue #351: the status line is the durable phase and nothing else.
-  // `Active` is authorization to continue, so there is no Inactive Goal and
-  // no separate Play control beside it.
-  const label = tx('agent:copy.value-goal', { p0: STATUS[goal.phase] });
+  const disarmed = goal.phase === 'active' && goal.activation === 'disarmed';
+  const label = disarmed ? tx('agent:goal-dock.disarmed') : tx('agent:copy.value-goal', { p0: STATUS[goal.phase] });
+  const stale = confirmation && (confirmation.expected.id !== id || confirmation.expected.revision !== goal.reference.revision);
+  const confirm = () => {
+    if (!confirmation || stale || locked || confirmation.action === 'block' && !confirmation.reason.trim()) return;
+    setConfirmation(undefined);
+    void run(confirmation.action === 'complete' ? { action: 'complete' } : { action: 'block', reason: confirmation.reason.trim() });
+  };
 
   return <section data-goal-dock="" className="box-border flex-none my-0 mx-auto w-[calc(100%-2*var(--dsh-composer-side-clearance)-4*var(--dsh-composer-dock-inset))] max-w-[calc(var(--dsh-composer-card-max-width)-4*var(--dsh-composer-dock-inset))] [border:0.5px_solid_var(--dsw-alias-border-l1)] rounded-[var(--dsw-radius-md)] bg-[var(--dsw-specific-tip)]" aria-label={tx('agent:goal-dock.goal')} data-goal-phase={goal.phase}>
     <div className="box-border flex items-center gap-[10px] w-full min-h-[36px] pt-[4px] pr-[5px] pb-[4px] pl-[12px] max-[520px]:flex-wrap" title={goal.phase === 'blocked' ? goal.blocked_reason ?? undefined : undefined}>
@@ -154,13 +166,32 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
         <button type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={editing.field === 'objective' ? tx('agent:goal-dock.save-goal-objective') : tx('agent:goal-dock.save-round-budget')} disabled={locked || !draftValid} onClick={save}><IconCheckOutline14 /></button>
         <button type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={tx('agent:goal-dock.cancel-goal-edit')} disabled={pending} onClick={cancel}><IconCloseOutline16 size={14} /></button>
       </> : <>
-        {goal.phase === 'active'
+        {goal.phase === 'active' && !disarmed
           ? <button type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={tx('agent:goal-dock.pause-goal')} disabled={locked} onClick={() => void run({ action: 'pause' })}><IconPauseOutline16 size={14} /></button>
           : <button type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={tx('agent:goal-dock.resume-goal')} disabled={locked} onClick={() => void run({ action: 'resume' })}><IconPlayOutline16 size={14} /></button>}
         <button ref={objectiveButton} type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={tx('agent:goal-dock.edit-goal-objective')} disabled={locked || reading || goal.objective_deferred && !loadObjective} onClick={() => void open('objective')}><IconEditOutline16 size={14} /></button>
         <button ref={budgetButton} type="button" className="inline-flex items-center justify-center w-[28px] h-[28px] p-0 border-none rounded-full [corner-shape:round]! bg-transparent [color:var(--dsw-alias-label-tertiary)] cursor-pointer hover:not-disabled:bg-[var(--dsw-alias-interactive-bg-hover)] hover:not-disabled:[color:var(--dsw-alias-label-secondary)] focus-visible:[outline:2px_solid_var(--dsw-alias-label-tertiary)] focus-visible:-outline-offset-2 disabled:opacity-40 disabled:cursor-default" aria-label={tx('agent:goal-dock.edit-round-budget')} disabled={locked} onClick={() => void open('budget')}><BudgetGlyph /></button>
+        <Menu className="flex" open={menu} onClose={() => setMenu(false)} align="end" items={[
+          { id: 'block', label: tx('agent:goal-dock.block') },
+          { id: 'complete', label: tx('agent:goal-dock.complete') },
+        ]} onSelect={action => {
+          setMenu(false);
+          if (!locked && (action === 'block' || action === 'complete')) setConfirmation({ action, expected: goal.reference, reason: '' });
+        }} anchor={<Button type="button" size="icon-xs" variant="ghost" className="rounded-full text-[var(--dsw-alias-label-tertiary)] sm:size-7" disabled={locked || reading} aria-label={tx('agent:goal-dock.more')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><MoreHorizontalIcon className="size-4" aria-hidden="true"/></Button>}/>
       </>}</div>
     </div>
+    {confirmation && <Modal open title={tx(confirmation.action === 'block' ? 'agent:goal-dock.block' : 'agent:goal-dock.complete')}
+      closeLabel={tx('agent:goal-dock.cancel-goal-edit')} onClose={() => setConfirmation(undefined)}>
+      <div className="flex flex-col gap-3 wrap-anywhere" data-coss-surface="">
+        <p>{goal.objective}</p>
+        {confirmation.action === 'block' ? <>
+          <label htmlFor="goal-block-reason">{tx('agent:goal-dock.reason')}</label>
+          <Textarea id="goal-block-reason" data-modal-autofocus="" disabled={locked || stale} value={confirmation.reason} onChange={event => setConfirmation({ ...confirmation, reason: event.target.value })}/>
+        </> : <p>{tx('agent:goal-dock.terminal')}</p>}
+        {stale && <p role="alert">{tx('commands:goal.changed')}</p>}
+        <Button disabled={locked || stale || confirmation.action === 'block' && !confirmation.reason.trim()} onClick={confirm}>{tx(confirmation.action === 'block' ? 'agent:goal-dock.block' : 'agent:goal-dock.complete')}</Button>
+      </div>
+    </Modal>}
     {goal.phase === 'blocked' && goal.blocked_reason && <p className="m-0 pt-0 px-[12px] pb-[6px] text-[12px] leading-[18px] wrap-anywhere [color:var(--dsw-alias-label-tertiary)]">{tx('agent:goal-dock.blocked')}{' '}{goal.blocked_reason}</p>}
     {(goal.objective_deferred || goal.blocked_reason_deferred) && <p className="m-0 pt-0 px-[12px] pb-[6px] text-[12px] leading-[18px] wrap-anywhere [color:var(--dsw-alias-label-tertiary)]" role="status">{tx('common:activity.loading')}</p>}
     {error && <p className="m-0 pt-0 px-[12px] pb-[6px] text-[12px] leading-[18px] wrap-anywhere [color:var(--dsw-alias-label-tertiary)] [color:var(--dsw-alias-state-error-primary)]!" role="alert">{error}</p>}

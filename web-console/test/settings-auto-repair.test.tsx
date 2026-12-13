@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
 import { useState } from 'react';
-import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v90';
+import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v91';
 import { RepairNotice, repairNoticeText } from '../src/app/RepairNotice';
 import { repairChangeLabel } from '../src/app/settings/advanced/AutoRepair';
 import { inspectionAcknowledger, RepairAcknowledgements } from '../src/app/repair-notices';
@@ -538,7 +538,7 @@ it('words every change from native vocabulary alone', () => {
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: '' })).toBe('Removed an unknown top-level field');
   expect(repairChangeLabel(en, { kind: 'removed_field', object_path: 'models.*.profiles.*' })).toBe('Removed an unknown field from models.*.profiles.*');
   expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 4, name: null, reason: 'unknown' })).toBe('Removed agent.tools.builtin[4]: no such Native Tool');
-  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 2, name: 'read', reason: 'duplicate' })).toBe('Removed agent.tools.builtin[2], a repeated read');
+  expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 2, name: 'job_output', reason: 'derived' })).toBe('Removed job_output (agent.tools.builtin[2]) because it is provided automatically');
   expect(repairChangeLabel(en, { kind: 'removed_native_tool', position: 0, name: 'todo', reason: 'plugin_owned' })).toBe('Removed todo (agent.tools.builtin[0]): it is provided by an Extension');
   const zh = translator('zh');
   expect(repairChangeLabel(zh, { kind: 'removed_field', object_path: '' })).toBe('已删除一个未知的顶层字段');

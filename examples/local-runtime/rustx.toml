@@ -54,7 +54,8 @@ enabled = true
 
 # Ordinary Tool exposure does not change execution or approval policy.
 [agent.tools]
-builtin = ["read", "write", "edit", "glob", "grep", "bash", "present"]
+builtin = { read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }
+derived = { agents = "direct" }
 
 # Explicit provider/model declarations. Provider-native request parameters are
 # JSON-encoded object strings, passed opaquely to the provider.

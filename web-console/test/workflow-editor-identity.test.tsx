@@ -23,7 +23,7 @@ it('refuses an old Agent form command when its ID now belongs to a Tool, without
   await act(async () => { await Promise.resolve(); });
   const commands: ((document: WorkflowDocument) => WorkflowDocument)[] = [];
   render(<DraftOwner value={{ editor, commits: new FieldCommits() }}><AgentPanel port={port} document={editor.getSnapshot().context.document!} block={[]} id={id}
-    vocabulary={{ profiles: ['planner'], builtin_tools: [] }} edit={apply => commands.push(apply)} navigate={() => {}} onSelect={() => {}} /></DraftOwner>);
+    vocabulary={{ agent_nodes: [], profiles: ['planner'], builtin_tools: [] }} edit={apply => commands.push(apply)} navigate={() => {}} onSelect={() => {}} /></DraftOwner>);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Agent profile' })));
   await act(async () => fireEvent.click(await screen.findByRole('menuitemradio', { name: 'planner' })));
   expect(commands).toHaveLength(1);

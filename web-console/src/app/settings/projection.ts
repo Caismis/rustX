@@ -2,7 +2,7 @@ import type { Translate } from '../../locale/translation';
 import type {
   ConfigurationApplication, McpView, McpWrite, Origin, ProcessPolicyImpact, ResourceFamily, RuntimeLayer,
   SourceMutation, SourceScope, SourceSettings, SourceTarget, UnitApplication,
-} from '../../../../protocol/app-server/v90';
+} from '../../../../protocol/app-server/v91';
 import type { ConnectionState } from '../../client/contracts';
 
 /** Each Settings target names one exact configuration owner. The catalog scope
@@ -47,11 +47,14 @@ export function authoredUnit(document: RuntimeLayer | null | undefined, mutation
     case 'provider': case 'restore_provider': return document.providers?.[unit.id];
     case 'model': return document.models?.[unit.id];
     case 'root_model': return document.agent?.model;
+    case 'code_mode': return document.agent?.tools?.codemode;
+    case 'derived_tools': return document.agent?.tools?.derived;
     case 'native_tools': return document.agent?.tools?.builtin;
     case 'source_tools': return document.agent?.tools?.sources?.[unit.id];
     case 'skills': return document.agent?.skills;
     case 'todo': return document.agent?.plugins?.todo;
     case 'goal': return document.agent?.plugins?.goal;
+    case 'scheduler': return document.agent?.plugins?.scheduler;
     case 'agent_status': return document.agent?.plugins?.agent_status;
     case 'agents': return document.agent?.agents;
     case 'workflow_enabled': return document.agent?.workflows?.includes(unit.id);
@@ -90,11 +93,14 @@ export function unitProvenancePath(mutation: SourceMutation): string | undefined
     case 'provider': case 'restore_provider': return `providers.${unit.id}`;
     case 'model': return `models.${unit.id}`;
     case 'root_model': return 'agent.model';
+    case 'code_mode': return 'agent.tools.codemode';
+    case 'derived_tools': return 'agent.tools.derived';
     case 'native_tools': return 'agent.tools.builtin';
     case 'source_tools': return `agent.tools.sources.${unit.id}`;
     case 'skills': return 'agent.skills';
     case 'todo': return 'agent.plugins.todo';
     case 'goal': return 'agent.plugins.goal';
+    case 'scheduler': return 'agent.plugins.scheduler';
     case 'agent_status': return 'agent.plugins.agent_status';
     case 'agents': return 'agent.agents';
     case 'workflow_enabled': return 'agent.workflows';

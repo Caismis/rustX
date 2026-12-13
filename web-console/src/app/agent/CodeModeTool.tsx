@@ -7,8 +7,8 @@ import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v90';
-import { codeModeReader, readToolOccurrence, useToolInput } from './tool-source';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v91';
+import { codeModeReader, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';
 import type { ToolDisclosureChoice } from './Tool';
@@ -29,12 +29,11 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const needsSettlement = projected.state.type === 'assembled' && projected.committed_result == null
     && projected.occurrence.locator.type === 'by_ledger_position';
   const shouldRead = ready && (needsSettlement || (open && projected.committed_result_deferred));
-  const resolved = useCodeModeRead(identity, shouldRead ? String(revision) : undefined, async active => {
-    if (!source) return;
+  const reader = ready ? codeModeReader(source, projected) : undefined;
+  const resolved = useCodeModeRead(identity, shouldRead ? JSON.stringify([revision, open]) : undefined, async active => {
+    if (!reader || !source) return;
     try {
-      const { tool } = await readToolOccurrence(source, projected.occurrence.locator, projected.block_index,
-        () => active() && source.owned(), source.historyFrozen === true);
-      return tool;
+      return await reader.occurrence(open, () => active() && source.owned());
     } catch {
       return undefined;
     }
@@ -43,7 +42,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const result = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   const view = toolCard(tool);
   const run = useCodeModeRun({ identity, revision: revision == null ? undefined : String(revision), children: open,
-    read: ready ? codeModeReader(source, projected) : undefined });
+    inline: tool.code_mode, read: reader });
   const control = run.value?.control ?? tool.code_mode?.control_failure;
   const total = run.value?.total ?? tool.code_mode?.total;
   const failed = control != null || view.state === 'failure' || view.state === 'uncertain';
@@ -69,7 +68,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
       {input.pending ? <p role="status">{tx('common:activity.loading')}</p> : input.error ? <p role="alert">{input.error} <button type="button" onClick={input.retry}>{tx('agent:message.retry-tool')}</button></p>
         : typeof code === 'string' ? <CodeBlock code={code} lang="javascript" copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>
           : <p>{tx('tools:code-mode.source-unavailable')}</p>}
-      {ready && <CodeModeChildren run={run}/>}
+      {(ready || tool.code_mode) && <CodeModeChildren run={run} parent={tool.occurrence} messageId={tool.message_id}/>}
       {view.output && <pre className="whitespace-pre-wrap break-words">{view.output}</pre>}
       {tool.committed_result_deferred && !view.output && <p>{tx('tools:code-mode.details-unavailable')}</p>}
       {control && <p role="alert" className="whitespace-pre-wrap break-words">{control}</p>}

@@ -293,15 +293,17 @@ pub(super) async fn dispatch_runtime(
             control: crate::goal::GoalControl::Show,
             ..
         } => read_domain(authority, "goal".into()).await,
-        Method::Goal { target: _, control } => native_result(authority.goal_control(control)),
-        Method::JobOutput { job_id, .. } => {
-            let (text, truncated) =
-                tokio::task::spawn_blocking(move || authority.job_output(&job_id))
-                    .await
-                    .map_err(|_| domain(ErrorData::OperationFailed))?
-                    .map_err(client_error)?;
-            Ok(MethodResult::JobOutput { text, truncated })
-        }
+        Method::Goal { target: _, control } => match authority.goal_control(control) {
+            Err(RuntimeClientError::InvalidRequest { message }) => {
+                Err(super::super::rpc_error::goal_refusal(&message))
+            }
+            result => native_result(result),
+        },
+        Method::SupervisedJobs { offset, .. } => native_result(
+            tokio::task::spawn_blocking(move || authority.supervised_jobs(offset))
+                .await
+                .map_err(|_| domain(ErrorData::OperationFailed))?,
+        ),
         Method::JobStatus { job_id, .. } => {
             read_domain(authority, format!("jobs.{}", job_id.as_str())).await
         }
@@ -411,7 +413,11 @@ pub(super) async fn dispatch_runtime(
                 .map(|page| MethodResult::ConversationTurns { page })
                 .map_err(client_error),
         },
-        Method::CompactContext { .. } | Method::JobWait { .. } | Method::AgentWait { .. } => {
+        Method::CompactContext { .. }
+        | Method::JobWait { .. }
+        | Method::JobOutput { .. }
+        | Method::JobKill { .. }
+        | Method::AgentWait { .. } => {
             unreachable!("native tails are admitted by the connection owner")
         }
         Method::SessionBoundaries {
@@ -821,6 +827,11 @@ pub(super) fn native_result(
         }
         RuntimeClientResult::ConversationTurns { page } => MethodResult::ConversationTurns { page },
         RuntimeClientResult::GoalMutation { reference } => MethodResult::GoalMutation { reference },
+        RuntimeClientResult::SupervisedJobs { jobs, next_offset } => {
+            MethodResult::SupervisedJobs { jobs, next_offset }
+        }
+        RuntimeClientResult::JobOutput { result } => MethodResult::JobOutput { result },
+        RuntimeClientResult::JobKill { result } => MethodResult::JobKill { result },
         RuntimeClientResult::JobPage { page } => MethodResult::JobPage { page },
         RuntimeClientResult::JobCancellationAccepted { job_id } => {
             MethodResult::JobCancellationAccepted { job_id }
@@ -952,6 +963,34 @@ mod tests {
             Some(super::ErrorData::JobPublicationAbandoned { job_id })
         );
         assert!(error.message.contains("no durable terminal result"));
+    }
+
+    #[test]
+    fn supervised_job_refusals_preserve_the_requested_job() {
+        use crate::runtime_client::types::RuntimeClientError;
+        let job_id = crate::runtime::identity::ToolExecutionId::new(
+            "exec_0199c989-03a0-7000-8000-000000000001",
+        );
+        let unknown = super::native_result(Err(RuntimeClientError::UnknownBackgroundExecution {
+            execution_id: job_id.clone(),
+        }))
+        .unwrap_err();
+        assert_eq!(
+            unknown.data,
+            Some(super::ErrorData::UnknownJob {
+                job_id: job_id.clone()
+            })
+        );
+        let unconfirmed = super::native_result(Err(RuntimeClientError::JobSettlementUnconfirmed {
+            job_id: job_id.clone(),
+            message: "containment unconfirmed".into(),
+        }))
+        .unwrap_err();
+        assert_eq!(
+            unconfirmed.data,
+            Some(super::ErrorData::JobSettlementUnconfirmed { job_id })
+        );
+        assert_eq!(unconfirmed.message, "containment unconfirmed");
     }
 
     #[test]

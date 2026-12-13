@@ -1,17 +1,8 @@
 # Development Plan
 
-The [native Scheduler foundation](scheduler.md) implements manager-owned hot/cold
-writes, atomic durable At/interval/Cron inbound admission, and one supervised App
-Server wake loop. StorageOnly reservations share the native writer registry while
-remaining separate from runtime residency. Indexed native pending correlation
-bounds outstanding targets; deletion and drain use the same ownership fence.
-
-The Scheduler #85 implementation covers bounded cancellable discovery, persisted
-eight-mutation request budgets, retention and the verified Cron 4.0.2 calendar
-policy. Supported-scale performance
-acceptance, pinned Workflow start/claim/recovery, live request-scoped model
-authority and protocol/TUI/Web controls remain required.
-M9.7 remains incomplete until those gates pass. Fleet is outside this scope.
+The [native Scheduler](scheduler.md) owns user-scoped RRULE definitions and
+dispatch claims. The destination owns admission, execution and recovery for
+ordinary prompts and pinned Workflows.
 
 Issue #383 converges native context capabilities over #380's captured Attempt
 configuration. Agent Status and Goal use one registered contribution lifecycle,
@@ -201,35 +192,20 @@ Implemented in the M5 tool plane PR (Issue #8):
 - The canonical `ToolExecutor` contract and validating `ToolRegistry`
   (definition/executor ownership, registration validation, deterministic
   model-facing ordering, preflight boundary with JSON Schema validation)
-- Two independent policy axes: `ToolExecutionPolicy`
-  (foreground/background ownership) and `ToolConcurrencyPolicy`
-  (sequential/parallel batch scheduling)
-- The compiled `ModelToolDefinition` with the strict invocation envelope,
-  Bash's optional `arguments.run_in_background`, and the reserved `__rustx_`
-  envelope namespace
+- Flat `ModelToolDefinition` inputs and root `elevation_reason` metadata.
+  Direct and [Code Mode](tool-source-selection.md) calls share the business
+  validator, executor, and domain owner.
 - `ToolExecutionId` and the conversation-owned
   `ConversationBackgroundRegistry` with the dispatch ownership commit,
   lifecycle state machine, cancel-vs-complete linearization, and
   exactly-once terminal inbound publication
-- Separate finite Job controls (`job_list`, `job_status`, `job_wait`,
-  `job_cancel`) and durable Agent controls (`subagent`, `list_agents`,
+- Separate Job controls (`job_list`, `job_output`, `job_kill`) and durable
+  Agent controls (`subagent`, `list_agents`,
   `send_message`, `wait_agent`, `interrupt_agent`), each routed to its domain
   owner. No unified model-facing execution handle or action mega-tool remains.
 - The runtime-owned Agent Status `background_execution` built-in section
-- Native Read, Write, Edit, Glob, Grep, and Bash tools plus the workspace
-  boundary, artifact store, managed tool-output store, and explicit tool
-  environment. Their
-  model-facing schemas follow established Pi coding-agent conventions
-  (`read` takes `offset`/`limit`, `edit` takes an atomic `edits` array of
-  `oldText`/`newText`, `grep` takes `ignoreCase`/`literal`/`context`/
-  `limit`, `bash` takes a `timeout` in seconds); Glob and Grep share one
-  private Rust-native search substrate built on the ripgrep crates, with no
-  `rg` executable dependency
-- The concrete bounded `NativeToolPolicies` configuration: each ordinary
-  native tool independently selects its `ToolInvocationPolicy` (execution +
-  concurrency axes; foreground-only sequential by default), with
-  Job/Agent control Tools fixed foreground-only sequential outside the
-  configurable set
+- Native file, directory, search and Bash tools. See the [tool reference](tool-reference.md)
+  for schemas, results, Job handoff, Client paths and pinned sources.
 - One canonical conversation mailbox owned by the conversation tool
   runtime, drained by the Agent Loop at every safe boundary; a configured
   mailbox must belong to the runtime's own conversation (construction-time
@@ -1126,22 +1102,13 @@ changes through runtime control. The TUI remains a projection/client: it
 renders pending Approval and Questionnaire facts and sends only typed responses;
 it never suppresses or auto-answers them. Snapshot/cursor/resubscribe remains
 the repair authority. A missing provider fails closed at Approval publication
-and makes `ask_user` return an explicit failed ToolResult; detach never
+and makes `ask_user_question` return an explicit failed ToolResult; detach never
 answers, denies, or cancels an already-published interaction.
 
-The native `ask_user` capability is an ordinary foreground, sequential,
-approval-never Tool. Its executor receives only a crate-private,
-attempt-bound `QuestionnaireRequester`, whose cancellation input is the
-owner-observing `ExecutionCancellation` view. It requests one bounded
-questionnaire through this same coordinator and returns a normal ToolResult.
-The model-facing input is a single closed root object with required
-`questions`: 1–4 questions, 2–4 authored options each, question text up to
-4096, headers up to 16, labels up to 60, descriptions up to 1024, previews up
-to 8192, custom answers up to 4096 Unicode scalar values, optional
-single-select previews, and optional `multi_select` defaulting to false.
-Custom text is always a client-owned row; `allow_free_text`, authored `Other`,
-and stringified arrays/booleans are not part of the contract. Related blocking
-questions are grouped into one invocation, which publishes one interaction.
+The native `ask_user_question` tool uses an attempt-bound `QuestionnaireRequester`.
+One request carries all questions and their distinct IDs. The user can select
+labels, supply custom text, or skip individual questions. Cancellation invalidates
+the request. See [question fields](tool-reference.md#interaction-delivery-and-mcp-resources).
 Its semantic argument normalizer runs in `ToolRegistry::preflight`, so a
 successful `PreparedInvocation` is already a validated questionnaire. It has
 no filesystem/network/process authority, no attempt-cancellation authority,
@@ -1175,7 +1142,7 @@ non-durable, never recovered — and adds the missing durable *evidence* half of
 the same plane. Two low-frequency Event Journal facts,
 `InteractionRequested { interaction_id, subject }` and
 `InteractionSettled { interaction_id, settlement }`, cover Approval and
-Questionnaire/`ask_user`. The coordinator reaches them only through the narrow
+Questionnaire/`ask_user_question`. The coordinator reaches them only through the narrow
 `ConversationInteractionAudit` capability, which rejects every other payload
 so an audit seam can never become a second authorization path.
 `InteractionRequested` opens `interaction:{id}` and `InteractionSettled`
@@ -1555,10 +1522,10 @@ across ordinary rounds. Scheduler #85 = WHEN a target becomes eligible.
 `Workflow completed != business checks passed != Goal complete`.
 Workflow requires neither Goal nor Scheduler. A Goal-driven normal Agent round
 may call a discovered Workflow Tool. Loop exhaustion does not start another round;
-Goal-level accounting and continuation belong to #84, as revised by #351:
-durable `GoalPhase` is the one Goal lifecycle authority and `Active` is
-authorization to continue when runtime admission becomes eligible. Pausing
-future rounds is a durable Goal transition; cancelling current admitted
+Goal-level accounting and continuation belong to the Goal owner. Automatic
+continuation requires an armed, Active Goal with remaining budget and an
+eligible runtime. Disabling Goal disarms pursuit. Pausing future rounds is a
+durable Goal transition. Cancelling current admitted
 execution is a runtime act. Interrupting an autonomous Goal attempt does both,
 in that order; runtime shutdown does neither to the Goal. A pending Review or
 question is not automatically Goal Blocked. Recovering Goal state never recovers an

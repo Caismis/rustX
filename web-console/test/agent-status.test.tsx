@@ -2,7 +2,7 @@ import { checkpointSnapshot, foldRuntimeEvent, statusIdentity } from '../../prot
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v90';
+import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v91';
 import { App } from '../src/app/App';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
@@ -20,13 +20,13 @@ const status = (id: string, opportunities: AgentStatusView['opportunities'], sec
 const fresh = (target: string): AgentStatusView['opportunities'] => ({ fresh_inbound: { target_message_id: target } });
 const batch = (cursor: string): AgentStatusView['opportunities'] => ({ post_tool_batch: { transcript_anchor: cursor } });
 const todoSection = (subject: string): RuntimeClientStatusSection =>
-  ({ type: 'todo', current: { id: '1', subject, status: 'in_progress', blocked: false, active_form: `Doing ${subject}` }, tasks: [], active_count: 1, blocked_count: 0, completed_count: 0, deleted_count: 0, omitted_count: 0 });
+  ({ type: 'todo', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
 
 const user = (id: string, cursor: string, text = `Ask ${id}`): RuntimeClientTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'user', id, source: 'human', content: [{ type: 'text', text }] } } });
 const assistant = (id: string, cursor: string, text = `Answer ${id}`): RuntimeClientTranscriptEntry =>
-  ({ cursor, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text }, { type: 'tool_call', id: `call-${id}`, tool_id: 'bash', name: 'bash', arguments: { arguments: {} } }] } },
-    tool_calls: [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:id},block_index:1},assembly_complete:true, message_id: id, block_index: 1, call_id: `call-${id}`, tool_id: 'bash', name: 'bash', state: { type: 'settled', arguments: "{\"arguments\":{}}", result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } }] });
+  ({ cursor, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text }, { type: 'tool_call', id: `call-${id}`, tool_id: 'bash', name: 'bash', arguments: {} }] } },
+    tool_calls: [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:id},block_index:1},assembly_complete:true, message_id: id, block_index: 1, call_id: `call-${id}`, tool_id: 'bash', name: 'bash', state: { type: 'settled', arguments: "{}", result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } }] });
 /** A canonical ToolResult entry. Its standalone body is suppressed by ordinary Web
  * rendering — the native call projection already draws the result beside the call —
  * yet it keeps its authoritative transcript position. */
@@ -174,7 +174,7 @@ describe('Agent Status has one representation, and current Todo is never read fr
   it('a snapshot whose only Todo evidence is Agent Status history still has no current Todo dock', () => {
     const historical = withTranscript(CONVERSATION(), [status('s1', fresh('u1'), [todoSection('Todo A')])]);
     expect(todoDock(historical)).toEqual({ kind: 'absent' });
-    expect(todoDock({ ...historical, todos: { tasks: [], next_id: '1' } })).toEqual({ kind: 'current', tasks: [] });
+    expect(todoDock({ ...historical, todos: { todos: [], counts: { pending: 0, inProgress: 0, completed: 0 } } })).toEqual({ kind: 'current', tasks: [] });
   });
 
   it('placement reads only opportunity facts, never sections, prose or arrival order', () => {
@@ -187,7 +187,7 @@ describe('Agent Status has one representation, and current Todo is never read fr
 
 describe('cold attach, live folding and resync converge on one placement', () => {
   const statuses = [status('s1', fresh('u1'), [todoSection('Todo A')]), status('s2', batch('3'))];
-  const full = () => withTranscript(CONVERSATION(), statuses, { ...snapshot(), todos: { tasks: [{ id: '1', subject: 'Todo A', status: 'in_progress' }], next_id: '2' } });
+  const full = () => withTranscript(CONVERSATION(), statuses, { ...snapshot(), todos: { todos: [{ content: 'Todo A', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } });
   const mount = async (initial: RuntimeClientSnapshot, holdHistory = false) => {
     server = new Server(); if (holdHistory) server.held.add('session/transcript'); server.snapshots.set('A', initial);
     await server.attached('A');
@@ -272,7 +272,7 @@ it('T14 giant status and inbound identities fold and place by their exact native
 
 it('Goal status is model context, with no raw JSON or empty Current context disclosure in chat', () => {
  const goal: MessageBlock = { role: 'user', id: 'goal-status', source: 'runtime', kind: { context: { goal_status: {
-   reference: { id: 'goal-1', revision: '1' }, objective: 'Finish a novel outline', phase: 'active', blocked_reason: null,
+   reference: { id: 'goal-1', revision: '1' }, objective: 'Finish a novel outline', phase: 'active', activation: 'armed', blocked_reason: null,
    autonomous_round_budget: 10, autonomous_rounds_consumed: 0, origin: { kind: 'runtime_control' }, last_round_message_id: null,
  } } }, content: [{ type: 'text', text: 'Current Goal observation. Model-only Goal JSON' }] };
  expect(isRuntimeStatusContext({ role: 'user', kind: 'context/goal_status' })).toBe(true);

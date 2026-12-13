@@ -429,8 +429,8 @@ impl CheckpointSeed {
         budget.value("model_status", &model_status);
         let todos = cached!(todos, |capture| source.todos.as_ref().map(|todos| {
             crate::tools::todo::TodoSnapshot {
-                tasks: capture.page("todos.tasks", &todos.tasks),
-                next_id: todos.next_id,
+                todos: capture.page("todos.todos", &todos.todos),
+                counts: todos.counts,
             }
         }));
         self.capture_evidence(&messages, &mut capture);
@@ -593,8 +593,8 @@ impl CheckpointSeed {
                 .todos
                 .as_ref()
                 .map(|todos| crate::tools::todo::TodoSnapshot {
-                    tasks: capture.page("todos.tasks", &todos.tasks),
-                    next_id: todos.next_id,
+                    todos: capture.page("todos.todos", &todos.todos),
+                    counts: todos.counts,
                 }),
             goal,
         };
@@ -1163,12 +1163,15 @@ impl CheckpointSeed {
                 &source.goal.iter().collect::<Vec<_>>(),
                 |_item: &&crate::observation::goal::RuntimeClientGoalView| "goal".into()
             ),
-            "todos.tasks" => list!(
+            "todos.todos" => list!(
                 source
                     .todos
                     .as_ref()
-                    .map_or(&[][..], |todos| todos.tasks.as_slice()),
-                |item: &crate::tools::todo::TodoTask| item.id.to_string()
+                    .map_or(&[][..], |todos| todos.todos.as_slice()),
+                |item: &crate::tools::todo::TodoTask| format!(
+                    "{:x}",
+                    <sha2::Sha256 as sha2::Digest>::digest(item.content.as_bytes())
+                )
             ),
             "messages" => self.checkpoint_messages_page(cut, domain, offset, limit),
             "transcript.entries" => list!(&source.transcript.entries, |entry: &Arc<

@@ -35,7 +35,7 @@ lists transport and bootstrap options. Starting an independent Client requires a
 private machine bootstrap issued by the Server. The Client owns Workspace
 filesystem access, supervisors, stdio MCP and Managed Python. Python/uv
 requirements belong to the Client workflows that use them. Provider configuration
-and the canonical Session store live on the Server. MCP Code Mode starts
+and the canonical Session store live on the Server. Code Mode starts
 `rustx-code-mode-worker` through `interactive-supervisor`. Both are resolved
 beside the installed Server executable, including when you launch it through
 a symlink. If a Code Mode call reports a missing worker, restore the companion

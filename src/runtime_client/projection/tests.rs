@@ -188,6 +188,7 @@ fn checkpoint_keeps_goal_control_state_when_history_exhausts_inline_budget() {
         },
         objective: "g".repeat(512),
         phase: crate::goal::GoalPhase::Active,
+        activation: crate::goal::GoalActivation::Armed,
         blocked_reason: None,
         autonomous_round_budget: 3,
         autonomous_rounds_consumed: 1,
@@ -1564,10 +1565,10 @@ async fn drive_anchor_race(
 /// the later position when it folded the composition. There are no
 /// sleeps and no timing assumptions anywhere: every ordering above is a
 /// rendezvous.
-/// The scripted provider of the anchor race: one turn that calls `todo`,
+/// The scripted provider of the anchor race: one turn that calls `todo_write`,
 /// then plain answers.
 ///
-/// The tool is `todo` on purpose. The Todo module is the one status module
+/// The tool is `todo_write` on purpose. The Todo module is the one status module
 /// eligible for a `PostToolBatch` opportunity, so this batch both settles
 /// a canonical `ToolResult` batch and makes the next primary step compose
 /// a `PostToolBatch`-only status.
@@ -1575,8 +1576,8 @@ fn anchor_race_model() -> Arc<FakeModel> {
     let call = crate::tools::types::ToolCall {
         id: ToolCallId::new("call-anchor-1"),
         tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
-        name: "todo".to_owned(),
-        arguments: serde_json::json!({ "arguments": { "action": "create", "subject": "Anchor the status" } }),
+        name: "todo_write".to_owned(),
+        arguments: serde_json::json!({ "todos": [{"content": "Anchor the status", "status": "pending"}] }),
         arguments_error: None,
     };
     let arguments_json = serde_json::to_string(&call.arguments).expect("serialize todo arguments");
@@ -1818,23 +1819,10 @@ fn agent_status_opportunity_view_publishes_one_combined_observation() {
 fn todo_status_section_round_trips_the_wire_shape() {
     let wire = serde_json::json!({
         "type": "todo",
-        "current": {
-            "id": 7,
-            "subject": "Review the boundary",
-            "active_form": "Reviewing the boundary",
-            "status": "in_progress",
-            "blocked": false
-        },
-        "tasks": [{
-            "id": 8,
-            "subject": "Write the regression",
-            "status": "pending",
-            "blocked": true
-        }],
+        "current": { "content": "Review the boundary", "status": "in_progress" },
+        "tasks": [{ "content": "Write the regression", "status": "pending" }],
         "active_count": 2,
-        "blocked_count": 1,
         "completed_count": 3,
-        "deleted_count": 1,
         "omitted_count": 0
     });
     let section: RuntimeClientStatusSection =
@@ -2307,6 +2295,7 @@ fn committed_compactions_are_visible_without_exposing_summary_content() {
 
 fn success_result() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: Vec::new(),
@@ -2324,6 +2313,7 @@ fn cancelled_result(
     phase: ToolCancellationPhase,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled { reason, phase },
         content: Vec::new(),
@@ -3692,6 +3682,7 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
         },
     );
     let result = ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
             reason: CancellationReason::RuntimeShutdown,
@@ -3789,6 +3780,7 @@ fn issue202_outcome_unknown_flows_through_projection_unchanged() {
         },
     );
     let result = ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::OutcomeUnknown {
             detail: "executor lost contact after dispatch".to_owned(),
@@ -4281,6 +4273,9 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
             tool_name: "alpha".into(),
             origin: crate::tools::types::ToolOrigin::Builtin,
             mode: crate::tools::types::ToolInvocationMode::Foreground,
+            approval_mode: crate::runtime::types::ApprovalMode::Automatic,
+            elevation_reason: Some("review requested".into()),
+            cwd: Some("a".repeat(257)),
             arguments: serde_json::json!({"path": "original"}),
             reason: "native policy".to_owned(),
         },
@@ -4309,6 +4304,22 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
         audit: Some((requested_audit, crate::durable::TranscriptCursor::new(1))),
     });
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
+    let approval = snapshot.pending_interactions[0].approval.as_ref().unwrap();
+    assert_eq!(
+        approval.approval_mode,
+        crate::runtime::types::ApprovalMode::Automatic
+    );
+    assert_eq!(
+        approval.elevation_reason.as_deref(),
+        Some("review requested")
+    );
+    assert!(approval.cwd.is_none());
+    assert!(
+        approval
+            .deferred_fields
+            .iter()
+            .any(|path| path == &["request", "kind", "cwd"])
+    );
     assert_eq!(
         snapshot.pending_interactions,
         vec![crate::observation::interaction::interaction_request_header(
@@ -4388,6 +4399,9 @@ fn routed_interactions_keep_multiple_sources_and_removals_independent() {
             tool_name: "alpha".into(),
             origin: crate::tools::types::ToolOrigin::Builtin,
             mode: crate::tools::types::ToolInvocationMode::Foreground,
+            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            elevation_reason: None,
+            cwd: None,
             arguments: serde_json::json!({"id": id}),
             reason: "independent prompt".to_owned(),
         },
@@ -4908,7 +4922,9 @@ fn agent_activation_snapshot(
         child_agent_id: AgentId::new("agent-child"),
         child_conversation_id: ConversationId::new("conv_57d68983-5497-771e-8aaa-5f1356061697"),
         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-            tool_call_id: ToolCallId::new("call-1"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-1"),
+            },
         },
         agent: "explore".to_owned(),
         definition_digest: "sha256:d1".to_owned(),
@@ -5471,7 +5487,6 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
     let frozen = model.inline();
     publish_source_fact(&mut projection, |projection| {
         projection.apply(ConversationObservation::AttemptAdmitted {
-            read_image_active: false,
             attempt_id: attempt(),
             model,
             resource_revision: crate::runtime::identity::RuntimeResourceRevision::new(7),

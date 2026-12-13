@@ -652,6 +652,7 @@ mod tests {
         // Carrier-only fixture: derived report size has no relationship to the
         // input document's transfer allowance. Real compilation is covered by stdio.
         let report = WorkflowCheckReport {
+            agent_nodes: Vec::new(),
             revision: None,
             structure: WorkflowStructure::Valid {
                 outputs: BTreeMap::from([(

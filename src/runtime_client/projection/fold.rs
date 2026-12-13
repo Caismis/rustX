@@ -84,11 +84,7 @@ impl RuntimeClientProjection {
                         result: settled, ..
                     } = &mut slot.state
                     {
-                        settled.content.clear();
-                        settled.artifacts.clear();
-                        settled.deliveries.clear();
-                        settled.workflow = None;
-                        settled.managed_output = None;
+                        crate::observation::tool::defer_result(settled);
                     }
                 });
                 let Some(attempt) = self.snapshot.attempt.as_mut() else {
@@ -262,19 +258,10 @@ impl RuntimeClientProjection {
                     attempt.in_flight = super::shared_snapshot::CowDomain::default();
                     self.publication_start = None;
                     self.live_frontiers.clear();
-                } // The task list is derived from canonical results, exactly
-                // as the runtime's own list is: a committed `todo` result
-                // *is* the list moving. A result whose payload does not
-                // decode is left out rather than allowed to replace a good
-                // list with a broken one — the runtime writes these, so an
-                // undecodable one is a defect, not a list.
-                //
-                // The fold is guarded on the composition fact rather than on
-                // the message: a runtime that composes no Todo extension must
-                // present no current list at all, and canonical history it
-                // inherited — which still legitimately contains `todo`
-                // results, and still renders as transcript history — must
-                // never be able to manufacture one.
+                }
+                // A committed sidecar can replace a composed Todo list even
+                // when the outer script failed. Inherited history must never
+                // enable a disabled Todo extension.
                 if let Some(current) = self.snapshot.todos.as_mut()
                     && let Some(Ok(todos)) = crate::tools::todo::published_snapshot(&block)
                 {
@@ -626,7 +613,7 @@ impl RuntimeClientProjection {
                     None
                 };
                 vec![RuntimeClientEvent::JobUpdated {
-                    job: view,
+                    job: Box::new(view),
                     position,
                     evicted_job_id,
                 }]
@@ -829,7 +816,6 @@ impl RuntimeClientProjection {
                 }]
             }
             ConversationObservation::AttemptAdmitted {
-                read_image_active,
                 attempt_id,
                 model,
                 resource_revision,
@@ -875,7 +861,6 @@ impl RuntimeClientProjection {
                         .map_or_else(Vec::new, |current| current.foreground.owned()),
                     model: model.inline().map(Box::new),
                     execution_settings: Some(super::super::settings::AdmittedSettings {
-                        read_image_active: Some(read_image_active),
                         resource_revision,
                         approval_mode,
                     }),
@@ -908,26 +893,16 @@ impl RuntimeClientProjection {
                     }
                 }
             }
-            ConversationObservation::SessionModelChanged { model, capability } => {
-                let capability =
-                    capability.expect("model observation capability prepared outside Projection");
-                self.snapshot.capabilities = Arc::new(capability.header());
-                self.capability_head = capability.prepared_head();
-                self.install_source_frontiers(capability.frontiers());
+            ConversationObservation::SessionModelChanged { model } => {
                 let model_status = model.status();
                 let model = model.inline().map(Box::new);
                 self.install_model_frontier(model.is_some());
                 self.snapshot.model = (model.as_deref().cloned()).into();
                 self.snapshot.model_status = Some(model_status);
-                vec![
-                    RuntimeClientEvent::SessionModelChanged {
-                        model,
-                        model_status,
-                    },
-                    RuntimeClientEvent::CapabilityUpdated {
-                        capabilities: self.snapshot.capabilities.as_ref().clone(),
-                    },
-                ]
+                vec![RuntimeClientEvent::SessionModelChanged {
+                    model,
+                    model_status,
+                }]
             }
             ConversationObservation::Shutdown => {
                 self.snapshot.shutting_down = true;

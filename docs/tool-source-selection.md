@@ -1,142 +1,234 @@
 # Tool source policies and Code Mode
 
-MCP definitions use their configured source IDs, such as `github`. Managed Python
-packages use `python:<package>`, such as `python:data-analysis`. A policy selects
-access to one source for one Agent. Use `[agent.tools.sources]` in Root
-`rustx.toml` and `[tools.sources]` in a Named Agent file. `subagent` and Workflow
-Agent overrides use the same policy shape. A supplied `tools` override replaces
-the entire Tool dimension for that invocation.
+[Agent profiles](agent-profiles.md) select capabilities. The runtime derives
+both direct declarations and the script directory from the same selection.
+[Permissions](permission-modes.md) decide whether an admitted call may start.
+See the [tool reference](tool-reference.md) for inputs and results.
+
+## Routes and owners
+
+Root uses `[agent.tools]` in `rustx.toml`. Named Profiles use `[tools]`.
+Workflow Agents use the selected Profile with their own typed overrides.
+`codemode` defaults to `"on"` even without MCP.
+
+| `codemode` | Direct calls | Inside a script |
+| --- | --- | --- |
+| `"off"` | Only tools with direct exposure | No script entry. Explicit script-only selections stay unavailable |
+| `"on"` | Direct tools and `codemode` | All admitted direct and script-only tools |
+| `"only"` | `codemode` alone among business tools | Same capabilities and preparation as `"on"` |
+
+Disabled tools are absent from both routes, including discovery and dynamic
+calls. Scripts cannot call `codemode` recursively. A Workflow Agent still calls
+its runtime-owned `workflow_output` directly in `only`.
+
+| Owner | Tools | Default exposure when selected with Code Mode on |
+| --- | --- | --- |
+| Builtin map | `read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `ask_user_question`, `present` | `direct` in the full preset. Missing keys grant nothing |
+| Todo extension | `todo_write` | `direct` |
+| Root Goal and Scheduler extensions | Three Goal and four Scheduler tools | `code_mode` |
+| Root delegation allowlist | Five Agent controls when at least one Profile is admitted | `code_mode` |
+| Bash or Agent supervision | Three required Job controls | `code_mode` |
+| Enabled All binding | Three MCP Resource helpers | `code_mode` |
+| Global mode | `codemode` | Direct in `on` and `only` |
+
+With all 29 tools admitted at these defaults, `on` declares 11 fixed tools
+(the nine builtins, `todo_write`, and `codemode`). External registrations and
+runtime protocols are separate.
 
 ```toml
-description = "Review issues and data"
-instructions = "Inspect the changes and check the indexed references."
+[agent.tools]
+codemode = "on"
 
-[tools]
-builtin = ["read", "grep"]
+[agent.tools.builtin]
+read = "direct"
+find = "direct"
+grep = "direct"
+ls = "direct"
+bash = "direct"
+write = "code_mode"
+edit = "code_mode"
+ask_user_question = "direct"
+present = "disabled"
 
-[tools.sources]
-github = { exposure = "direct", selection = ["get_issue"] }
-reference = { exposure = "code_mode", selection = "all" }
-"python:data-analysis" = { exposure = "direct", selection = ["run_python", "inspect_dataframe"] }
-unused = { exposure = "disabled", selection = "all" }
+[agent.tools.derived]
+jobs = "direct"
+
+[agent.plugins.todo]
+enabled = true
+exposure = "direct"
+
+[agent.plugins.scheduler]
+enabled = true
+exposure = "code_mode"
 ```
 
-| `exposure` | Effect |
-| --- | --- |
-| `direct` | Advertise the selected Tools individually in the model's Tool definitions. |
-| `code_mode` | Make the selected Tools available to scripts through the Agent's single `code_mode` Tool. |
-| `disabled` | Grant no Tool or Resource access through this policy and contribute no preparation demand. |
+`tools.derived.jobs`, `agents`, and `mcp_resources` are optional exposure
+preferences. They accept `direct` or `code_mode`. Omission selects `direct` in
+`off` and `code_mode` otherwise, subject to the underlying grant. Explicit
+script-only Jobs in `off` leave Bash and Agent launch unavailable before startup.
+Removing that preference restores automatic routing. Existing supervised work
+retains native inspection and stop controls.
 
-Every entry requires both fields. Use `selection = "all"` for source-wide
-access or a nonempty array of distinct raw Tool names for an exact selection.
-Names are literal, including spaces, Unicode and punctuation. MCP source IDs
-are nonempty and kept as authored. The `python:` prefix is reserved for Managed
-Python packages, whose names use lowercase ASCII letters and digits separated
-by single hyphens. Disabled policies can retain a valid selection for later use.
-Bare selections and empty arrays are rejected. Native Tools use an explicit
-`builtin` list.
+A Workspace builtin map replaces the entire User map. `{}` clears it. Each
+source policy and each extension object also replaces its lower object as a
+unit. Mode and derived preferences overlay individually. Removing an override
+restores inheritance. Only `enabled = true` activates an extension. Disabling
+Todo hides the panel and contributions while retaining committed branch state.
+Disabling Goal disarms further rounds. Re-enabling requires authorized resume
+to continue pursuit. Disabling Scheduler removes Agent management access while
+existing schedules continue to run.
 
-A Workspace policy replaces the full User policy for that source. To turn off
-inherited access, use a complete `disabled` policy. To restore inheritance,
-remove the Workspace entry. An empty source map contributes no replacements.
-Named profiles are complete files. A same-name Workspace profile shadows the
-User file as a whole. See [Agent profiles](agent-profiles.md).
+## External sources
 
-To select a Plugin Tool, address its registered source and use the original Tool
-name. For example, under `[agent.tools.sources]`, use
-`"plugin:cad:tools" = { exposure = "direct", selection = ["search"] }`. The
-model-facing Direct name is `mcp__cad__tools__search`. The allocator sanitizes
-unsupported characters and adds a deterministic suffix on collision or when the
-name would exceed 64 ASCII bytes. Dispatch and permissions use the raw Tool name.
+Use a standalone server ID, `plugin:<binding>:<server>`, or `python:<package>`.
+A policy requires `exposure` and `selection`. `selection` is `"all"` or a
+nonempty list of distinct raw names. A disabled policy keeps its selection but
+contributes no access or preparation demand for that Agent.
 
-Rust-owned Extension Tools enter through native composition, while a Tool named
-`todo` published by a source is an ordinary source Tool. The Todo Extension is
-selected through `plugins.todo`. Final registry composition rejects a
-model-facing name collision.
+```toml
+[agent.tools.sources.github]
+exposure = "code_mode"
+selection = "all"
+
+[agent.tools.sources.github.tool_exposure]
+get_issue = "direct"
+delete_branch = "disabled"
+
+[agent.tools.sources."plugin:cad:tools"]
+exposure = "code_mode"
+selection = ["search", "export"]
+
+[agent.tools.sources."plugin:cad:tools".tool_exposure]
+search = "direct"
+
+[agent.tools.sources."python:analysis"]
+exposure = "direct"
+selection = ["run_python"]
+```
+
+An MCP `tool_exposure` key matches an exact raw name, including case and
+punctuation. Missing keys inherit the source exposure. An override cannot
+revive a disabled source or expand an Exact selection. Keys outside an Exact
+selection are invalid. Under All, an unmatched override stays inactive after
+resolution. A missing selected Exact name fails admission when the catalog
+binds. Clearing a key restores inheritance.
+
+Package installation alone grants no access. User, Workspace, and Session
+bindings select the winning package before Agent selection. A disabled winning
+binding suppresses its Skills and servers. Disabling only one source in a
+Profile leaves sibling servers and Skills alone. Version changes require fresh
+checks of the winning binding, selected names, and live contracts at the next
+admission. Permission lookup uses source identity and raw name, independently
+of the rendered provider name or JavaScript alias.
 
 ## Preparation and frozen access
 
-Definition discovery is inert. First Send starts the native startup budget for
-preparation already required by the Session. Direct MCP needs complete qualified
-declarations before the first model request. It can reuse a qualified catalog
-snapshot without a Session connection. A miss needs live discovery, and a
-missing Exact name fails that source's admission. The startup deadline also
-covers required Workflow and hook preparation. Merely browsing configuration,
-creating a Session without submission, or attaching does not arm that deadline.
-See [MCP startup policy](configuration.md#runtime-policies).
+Settings and **Effective Tools** inspect native metadata without starting a
+worker or connecting to pending servers. Effective Tools shows the owner,
+configured or inherited value, direct visibility, script access, and reasons
+for restrictions. Saved changes can differ from a live instance.
 
-An MCP Code Mode policy on its own binds lazily on first search, schema lookup
-or call. `sources()` lists admitted identities without connecting. When a source
-binds, rustX checks every Exact name against the complete catalog and freezes
-that catalog for the execution scope. Managed Python packages selected in either
-mode use native package preparation. Unreferenced packages stay inert.
+First Send prepares direct MCP demand, including exact direct overrides, before
+`only` hides declarations. A qualified snapshot can supply the catalog without
+a Session connection. Direct All needs a catalog to resolve inherited names.
+Mixed exposure shares one catalog and connection owner. Purely script-only MCP
+stays lazy, including when every Exact tool overrides a direct default. Managed
+Python retains its package preparation. Workflow Tool nodes and MCP hooks own
+their independent demand.
 
-A Root Attempt pins its admitted capability generation. A Named Agent instance
-freezes its effective profile, grants and source bindings at creation, and
-reuses them across activations through `send_message`. Its Code Mode sources
-bind their catalogs on first use and retain those catalogs across activations.
-Profile edits and catalog refreshes can affect later admissions. An existing
-instance uses its retained authority, and execution still checks the live
-Tool contract before dispatch.
-
-A Workflow Tool node and its direct Tool allowlist use exact selectors with
-`origin: builtin` and `name`, or `origin: source` with `source_id` and the raw
-`name`. Workflow Agent steps have their own admitted profile. Authorized MCP
-hooks prepare and call their exact `server` and `tool` independently. Neither
-Workflow Tool nor hook demand grants access to an Agent profile.
+A Root Attempt pins its configuration. A Named Agent retains its Profile and
+source bindings across Activations. First use binds a lazy catalog for that
+scope. Later refreshes do not replace it. Calls still check live contracts.
 
 ## MCP Resources
 
-An admitted source with an enabled All policy grants access through the native
-`list_mcp_resources`, `list_mcp_resource_templates`, and `read_mcp_resource`
-helpers. One or more grants compose one helper set. Exact and disabled policies
-grant no Resources. A helper negotiates the granted source if needed and checks
-Resources support on its transport before dispatch. A source without support
-reports `unsupported` and the frozen helper set stays available. Resource-only
-peers can serve the helpers even with zero ordinary Tools. See [Root Agent
-configuration](configuration.md#root-agent) for the helper arguments and paging.
+An enabled All binding can grant Resources even if the server has no tools.
+Exact grants none. A direct helper needs both a direct group route and a direct
+server. In `on` and `only`, scripts can use either enabled server exposure.
+A direct override for `get_issue` in the example leaves GitHub Resources
+script-only. Each call checks the named server before connecting. Only that
+server negotiates support. Pass its `nextCursor` back as `cursor` unchanged.
 
 ## Code Mode script API
 
-Call `code_mode` with `{"code":"..."}`, where `code` is an async JavaScript
-function body executed in a supervised QuickJS worker. The worker has ordinary
-JavaScript computation and the following host APIs.
-
-| API | Result or effect |
-| --- | --- |
-| `await sources()` or `await sources({cursor})` | Lists admitted Code Mode sources with description and binding state. Returns a page with `items` and an optional continuation `cursor`. |
-| `await api({source, query?, cursor?})` | Lists Tool names, descriptions and `{source, tool}` references for that source. `query` is a case-insensitive substring match on name or description. Continue with the same source and query. |
-| `await api({source, tool})` | Returns the exact Tool declaration with `inputSchema` and `outputSchema` when the peer provides one. |
-| `await tools.call({source, tool}, args)` | Calls a granted Tool with an arguments object. A typed result includes `status`, `settlement` and `projection`. A `complete` projection includes `content` and any `structuredContent`. Each call uses native validation, approval, scheduling, cancellation and observation. |
-| `await tools.readResult({artifact_id, byte_offset?})` | Reads up to 64 KiB of UTF-8 JSON from an original returned during this script. Start at zero, append each page's `text`, and follow `next_byte_offset` until it is null. |
-| `text(value)` or `return value` | Emits a selected JSON-compatible value to the Agent. An undefined return emits nothing. |
-| `image({artifact_id, alt?})` | Emits a managed image from a Tool result produced in this script. |
+A model call has a single JSON input, for example
+`{"code":"return await api('jobs', 'scheduler')"}`. The following examples
+show the contents of `code`. The on-demand QuickJS worker runs an async function
+body with top-level `await` and `return`. It has no Node runtime, imports,
+timers, direct filesystem or network access, or `models` helper.
 
 ```js
-const reference = { source: 'reference', tool: 'lookup' };
-const declaration = await api(reference);
-const result = await tools.call(reference, { key: 'release-notes' });
-return { name: declaration.name, status: result.status, data: result.structuredContent ?? result.content ?? null };
+// @options: {"max_output_tokens":2000,"timeout_ms":60000}
+const names = await tools.find({pattern: "*.rs", limit: 10})
+text(names)
+return await api("read", {query: "list jobs"})
 ```
 
-Catalog cursors are opaque and scoped to the issuing directory or query.
-Catalog pages target 256 KiB within the 1 MiB bridge frame limit. A result
-outside the inline window returns `projection: "referenced"`. Pass
-`result.original.artifact_id` to `tools.readResult` for the ordered MCP response,
-including `structuredContent` and every content block. An optional
-`managedOutput` references the separately normalized text. Settled Tool failures
-retain their typed status.
-A bridge rejection carries a bounded error with `code` and `message`. Await
-calls before returning. Use `Promise.all` for up to four pending Tool calls.
-Each script is limited to 256
-Tool calls, 64 pending bridge requests, 64 KiB of emitted output, a 64 MiB
-JavaScript heap and a 512 KiB stack. Bridge values have a nesting limit of 64.
-Use `BigInt` for integers outside JavaScript's safe integer range, within the
-signed or unsigned 64-bit range.
+The optional `// @options:` line must be first. `max_output_tokens` defaults to
+10,000 within available output capacity. Overflow retains a head and tail and
+uses the full output file. `timeout_ms` has no default. An explicit deadline
+starts after authorization and covers startup, computation, and calls the
+script still owns. Parent cancellation and explicit parent budgets also apply.
 
-The parent Code Mode call uses `tool_deadline_policy.hard_deadline_ms` from
-executor start, with a default of 120,000 ms. Worker startup, lazy catalog
-binding and all Tool calls share that deadline. Each child Tool call also has
-its own configured execution limits and can use only the time remaining before
-the parent deadline. The parent uses a hard deadline only. The worker provides
-no filesystem, network or subprocess API.
+| JavaScript | Meaning |
+| --- | --- |
+| `await api(...queries)` | TypeScript signatures for tools, namespaces, or `{query,namespace?,limit?}` searches. Default search limit 6. Long namespaces start with a name overview |
+| `ALL_TOOLS` | Currently resolved `{name,description}` entries. Pending namespaces can still add entries |
+| `await searchTools(query, {limit,namespace})` | BM25 search. Both options are optional. Default limit 8 |
+| `await describeTool(name)` and `await describeNamespace(name)` | Details or `undefined` for a missing entry |
+| `await tools.read({path:"README.md"})` or `await tools[name](args)` | Call one admitted tool with its business object |
+| `text(value)` and `return value` | Emit a string or JSON value. An undefined return emits nothing |
+| `image(value)` | Emit a data URL, `{image_url}`, or `{type:"image",data,mimeType}` for PNG, JPEG, GIF, or WebP. Remote URLs are invalid |
+| `console.log`, `info`, `warn`, `error`, `debug` | Collect messages in a separate console block |
+| `store(key,value)` and `load(key)` | Stage and read branch-local JSON. `store(key,undefined)` deletes a key |
+| `exit()` | Finish successfully and clean up outstanding work |
+
+`api("jobs")`, `api("agent")`, `api("todo")`, `api("goal")`, and
+`api("scheduler")` describe reachable groups. Global searches show known tools
+and pending namespaces. An explicit namespace query or call can bind that
+server. Discovery never appends provider schemas. A known tool can be called
+without a discovery step. Nonidentifier characters become `_`. A name that
+matches several tools after normalization requires disambiguation.
+
+### Start a command and keep its receipt
+
+```js
+const result = await tools.bash({
+	command: "cargo test",
+	description: "Run the Rust tests",
+	run_in_background: true
+})
+store("testJob", result.job_id)
+return {id: result.job_id, status: result.status, log: result.full_output_path}
+```
+
+A later script can inspect the same Job. A timeout here ends only the wait.
+
+```js
+const id = load("testJob")
+if (id === undefined) return await tools.job_list({})
+const view = await tools.job_output({job_id: id, wait: true, timeout_ms: 30000})
+return {status: view.job.status, timedOut: view.timed_out, output: view.output}
+```
+
+### Results and commit order
+
+MCP calls resolve to `CallToolResult`, including `isError`, `content`, and any
+`structuredContent`. Other tools with an output schema return structured data.
+Text tools return strings. See [tool results](tool-reference.md) for typed
+business failures. The bridge rejects invalid arguments, denied calls, cycles,
+nonfinite numbers, and values it cannot encode exactly.
+
+Each script reads the committed state at admission plus its own staged changes.
+Only a successful script and native commit publish those changes. Concurrent
+scripts merge in canonical outer call order. The last successful write wins per
+key. Resume and branch selection follow committed history. Disabling Code Mode
+preserves that history. A failed merge, timeout, or exception discards this
+script's staged writes. Earlier file changes, deliveries, Todo effects, and
+handed-off Jobs can still exist. Inspect them before any further action.
+
+Await the start receipt to confirm handoff. Return, `exit()`, exceptions, and
+cancellation close admission and drain unfinished calls the script owns.
+Handed-off Jobs, Activations, and independent Runs retain their owners. A
+pending promise with no runnable JavaScript and no host call fails because it
+cannot progress. Waiting on a real question or Job keeps a host call active.

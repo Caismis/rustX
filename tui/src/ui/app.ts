@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v90.ts';
+import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v91.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -1573,7 +1573,10 @@ export class RustxTuiApp {
         }
         const children = view?.children.slice() ?? [];
         for (const item of header ? page.items.slice(1) : page.items) {
-          const child = codeModeChild(item);
+          const child = codeModeChild(item.deferred
+            ? { ...item, value: await session.originalItem(page, item), deferred: false }
+            : item);
+          if (!owns()) return;
           if (child.sequence <= (children.at(-1)?.sequence ?? 0)) throw new Error('Invalid Code Mode child order.');
           children.push(child);
         }

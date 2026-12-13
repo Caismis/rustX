@@ -13,7 +13,7 @@ afterEach(cleanup);
 const preview = (text: string, truncated = false) => ({ text, truncated });
 
 it('keeps runtime metadata out of semantic tool cells and search while preserving raw detail', () => {
-  const envelope = { arguments: { command: 'ls -la' }, elevation_reason: 'runtime escalation only' };
+  const envelope = { command: 'ls -la', elevation_reason: 'runtime escalation only' };
   const raw = JSON.stringify(envelope), record = traceTool(1), detail = toolDetail(1);
   record.tool!.arguments = preview(raw);
   detail.tool!.arguments = { value: envelope, truncated: false };
@@ -35,18 +35,16 @@ it('keeps runtime metadata out of semantic tool cells and search while preservin
 });
 
 it.each([
-  ['{"arguments":{"command":"ls -la"}}', false, '{"command":"ls -la"}'],
-  ['{"elevation_reason":"outer reason","arguments":{"command":"bounded input', true, '{"command":"bounded input'],
-  ['{"elevation_reason":"outer reason","arguments":{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}}', false, '{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}'],
-  ['{"arguments":{"arguments":{"value":1},"mode":"business mode","elevation_reason":"business reason"},"elevation_reason":"outer reason"}', false, '{"arguments":{"value":1},"mode":"business mode","elevation_reason":"business reason"}'],
-  ['{"arguments":{"command":"done"},"elevation_reason":"truncated outer', true, '{"command":"done"}'],
+  ['{"command":"ls -la"}', false, '{"command":"ls -la"}'],
+  ['{"elevation_reason":"outer reason","command":"bounded input', true, '{"command":"bounded input'],
+  ['{"elevation_reason":"outer reason","n":18446744073709551615,"decimal":1.0000,"exponent":1e400}', false, '{"n":18446744073709551615,"decimal":1.0000,"exponent":1e400}'],
+  ['{"arguments":{"elevation_reason":"business reason"},"elevation_reason":"outer reason"}', false, '{"arguments":{"elevation_reason":"business reason"}}'],
+  ['{"command":"done","elevation_reason":"truncated outer', true, '{"command":"done"'],
   ['{"elevation_reason":"truncated before business', true, undefined],
-  ['{"command":"flat invocation"}', false, undefined],
-  ['{"arguments":null}', false, undefined],
-  ['{"arguments":[]}', false, undefined],
-  ['{"arguments":{"command":"malformed complete', false, undefined],
+  ['{"arguments":null}', false, '{"arguments":null}'],
+  ['{"arguments":[]}', false, '{"arguments":[]}'],
+  ['{"command":"malformed complete', false, undefined],
   ['{"arguments":{"first":1},"arguments":{"last":2}}', false, undefined],
-  ['{"arguments":{"first":1},"arguments":{"last":', true, undefined],
 ] as const)('projects exactly one business node from %s', (raw, truncated, business) => {
   expect(modelToolArgumentPreview(preview(raw, truncated))).toBe(business);
   const record = traceTool(2);

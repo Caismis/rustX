@@ -19,6 +19,7 @@ impl ToolExecutor for FixedTool {
         crate::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: vec![ToolResultContent::Text(TextBlock {
@@ -55,7 +56,7 @@ fn fixed_tool() -> ToolDefinition {
 
 pub(super) fn tool_call_step(turn: usize, definition: &ToolDefinition) -> Vec<GatedStep> {
     let id = ToolCallId::new(format!("read-{turn:08}"));
-    let arguments = r#"{"arguments":{"path":"fixture.txt"}}"#;
+    let arguments = r#"{"path":"fixture.txt"}"#;
     vec![
         GatedStep::Emit(ModelEvent::Started),
         GatedStep::Emit(ModelEvent::ToolCallStarted {

@@ -1,8 +1,45 @@
-//! Exact-node Scheduler controls, independent of runtime attachment or residency.
+//! Authenticated `ProductRoot` schedules and exact-node Workflow recovery.
 use super::AppServerConnection;
 use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{domain, manager_error};
+
+// Bound both the number of native records fetched and the serialized response.
+// A catalog cursor always resumes at the first omitted definition.
+const MAX_SCHEDULES: u32 = 100;
+
+fn page_limit(limit: u32) -> Result<u32, RpcError> {
+    if limit == 0 {
+        return Err(domain(ErrorData::InvalidParams));
+    }
+    Ok(limit.min(MAX_SCHEDULES))
+}
+
+fn bound_schedules(
+    entries: &mut Vec<crate::scheduler::ScheduleValue>,
+    offset: u64,
+    limit: u32,
+) -> Result<Option<u64>, RpcError> {
+    let mut remaining = crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
+    for (index, entry) in entries.iter().enumerate() {
+        if index < limit as usize
+            && let Some(bytes) = crate::observation::bounded::bounded_structural_len_with_budget(
+                entry,
+                remaining.saturating_sub(1),
+                None,
+            )
+        {
+            remaining -= bytes + 1;
+            continue;
+        }
+        if index == 0 {
+            return Err(domain(ErrorData::CatalogItemTooLarge));
+        }
+        entries.truncate(index);
+        return Ok(Some(offset.saturating_add(index as u64)));
+    }
+    Ok(None)
+}
 
 impl AppServerConnection {
     #[allow(clippy::too_many_lines)] // Exhaustive routing retains each operation owner through its native result.
@@ -18,12 +55,21 @@ impl AppServerConnection {
                 limit,
                 query,
             } => {
-                let page = self
+                let limit = page_limit(limit)?;
+                let mut page = self
                     .host
                     .manager()
                     .schedule_catalog(session_id.as_ref(), after.as_ref(), limit, query.as_deref())
                     .await
                     .map_err(manager_error)?;
+                let offset = after.map_or(0, |cursor| cursor.offset);
+                if let Some(offset) = bound_schedules(&mut page.entries, offset, limit)? {
+                    page.next = Some(
+                        crate::local_runtime::session_runtime_manager::ScheduleCatalogCursor {
+                            offset,
+                        },
+                    );
+                }
                 Ok(MethodResult::ScheduleCatalog { page })
             }
             Method::WorkflowScheduledRecovery {
@@ -51,27 +97,20 @@ impl AppServerConnection {
             Method::ScheduleList {
                 session_id,
                 node_id,
-                after_ordinal,
+                offset,
                 limit,
             } => {
-                let schedules = self
+                let limit = page_limit(limit)?;
+                let mut schedules = self
                     .host
                     .manager()
-                    .schedule_list(&session_id, &node_id, after_ordinal, limit)
+                    .schedule_list(&session_id, &node_id, offset, limit + 1)
                     .await
                     .map_err(manager_error)?;
-                let full = usize::try_from(limit).is_ok_and(|limit| schedules.len() == limit);
-                let next_ordinal = schedules
-                    .last()
-                    .filter(|_| full)
-                    .map(|schedule| schedule.id.ordinal);
-                let schedules = schedules
-                    .into_iter()
-                    .map(crate::scheduler::ScheduleHeader::from)
-                    .collect();
+                let next_offset = bound_schedules(&mut schedules, offset, limit)?;
                 Ok(MethodResult::Schedules {
                     schedules,
-                    next_ordinal,
+                    next_offset,
                 })
             }
             Method::ScheduleGet {
@@ -88,7 +127,6 @@ impl AppServerConnection {
                 Ok(MethodResult::Schedule { schedule })
             }
             method @ (Method::ScheduleCommand { .. }
-            | Method::ScheduleRecoverStorage { .. }
             | Method::WorkflowScheduledCancel { .. }
             | Method::WorkflowScheduledReconcile { .. }) => {
                 let manager = self.host.manager().clone();
@@ -133,16 +171,6 @@ impl AppServerConnection {
                             .schedule_command(&session_id, &node_id, command)
                             .await
                             .map(|result| MethodResult::ScheduleCommand { result })
-                            .map_err(manager_error),
-                        Method::ScheduleRecoverStorage {
-                            session_id,
-                            node_id,
-                        } => manager
-                            .recover_schedule_storage(&session_id, &node_id)
-                            .await
-                            .map(|summary| MethodResult::ScheduleStorageRecovered {
-                                generation: summary.generation,
-                            })
                             .map_err(manager_error),
                         _ => unreachable!("closed Scheduler mutation family"),
                     };

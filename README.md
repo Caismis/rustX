@@ -26,11 +26,12 @@ rustX currently supports:
 - OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages;
 - a tool-using Agent Loop with context assembly, compaction, and reasoning
   streams;
-- native Read, Write, Edit, Grep, Glob, and Bash tools, plus Skills, MCP tools,
-  and custom Python tools;
-- a `todo` task list the model keeps as it works — an optional closed Rust-owned
-  Plugin, off unless explicitly enabled — drawn as a live panel above the editor and
-  printed in full by `/todos`;
+- [native tools](docs/tool-reference.md) for files, search, Bash, Jobs, and
+  interaction, plus Skills, MCP tools, and custom Python tools,
+- [Code Mode](docs/tool-source-selection.md#code-mode-script-api) for calling
+  admitted tools from JavaScript and returning selected results,
+- an optional per-Conversation Todo list replaced by `todo_write`, shown in the
+  live panel and printed in full by `/todos`,
 - cancellation, recovery, runtime supervision, and background tool
   execution;
 - runtime-owned model selection and switching;
@@ -107,12 +108,12 @@ backend is required.
 
 `--workspace` establishes the runtime's authoritative execution cwd and the
 conventional project/source tree. It is not a general filesystem sandbox for
-native Read, Write, Edit, Grep, or Glob.
+native file and search tools.
 
 Agent resources have exactly two roots: User `~/rustx/.agents` and Workspace
 `<workspace>/.agents`. Workspace same-name resources shadow the complete User
 resource, including malformed higher definitions. Resource existence grants no
-Root authority. Root Native Tools use the explicit `agent.tools.builtin` whitelist;
+Root authority. Root Native Tools use the `agent.tools.builtin` exposure map;
 MCP and Managed Python Tools use `agent.tools.sources`. Named Agents own independent
 complete Tool profiles.
 
@@ -134,12 +135,10 @@ The model receives names, descriptions and absolute instruction paths, then
 reads matching instructions on demand through Read or Bash.
 The [CFG3 reference](docs/configuration.md) defines the complete ownership model.
 
-For those native file tools, relative paths resolve from the execution cwd and
-absolute paths are valid host filesystem paths. `.` and `..` are resolved
-lexically before filesystem or symlink behavior. Runtime-owned
-`ManagedToolOutput` can be inspected through supported read/search paths, but
-model-originated Write/Edit cannot mutate that managed output. Grep and Glob
-remain in-process, and their `.gitignore` behavior is unchanged.
+Absolute paths resolve on the bound Execution Client. A truncated tool result
+can include a full output path there. Use `read` with logical line offsets for
+text or the same tool for supported images. `grep` and `find` honor ignore
+rules and include nonignored hidden files. `ls` lists one directory.
 
 This is a user-facing path model, not a general security-sandbox guarantee.
 See the [architecture](docs/architecture.md) and
@@ -157,8 +156,9 @@ never removes project files. The five Agent controls (`subagent`,
 automatically for the Root Agent when `agent.agents` admits at least one Agent.
 See [the shared-workspace contract](docs/agent-workflow-shared-workspace.md).
 
-Root and named-Agent native Extensions default off, including Todo, Goal and
-Agent Status. Installable Agent Plugins 1.0 packages contribute Skills and MCP
+Native extensions default off. Root can enable Todo, Goal, Scheduler, and
+Agent Status. Named and Workflow Agents select their own Todo and Agent Status.
+Installable Agent Plugins 1.0 packages contribute Skills and MCP
 servers through scoped `plugin_packages` bindings. See the
 [CAD review example](examples/local-runtime/agent-plugins/README.md).
 

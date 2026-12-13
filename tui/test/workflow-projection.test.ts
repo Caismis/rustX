@@ -146,7 +146,7 @@ it("keeps native Workflow Tool instances out of model-call argument projection",
   const coupled = replaceFromSnapshot(snapshot({ messages, workflows }), runtimeCursor(0));
   const correlation = correlateTools(coupled);
   assert.equal(correlation.byCallId.size, 1);
-  assert.equal(correlation.byCallId.get("outer")?.argumentsText, '{"arguments":{"report":"source.md"}}');
+  assert.equal(correlation.byCallId.get("outer")?.argumentsText, '{"report":"source.md"}');
   const shown = plainText(renderToolCard(correlation.byCallId.get("outer")!, { expanded: true, budget: { maxLines: 30, maxChars: 4000 } }));
   assert.match(shown, /script.*Tool tool-bash/);
   assert.doesNotMatch(shown, /Bash \$/);

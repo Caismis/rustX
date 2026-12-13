@@ -312,6 +312,15 @@ export function resultJson(result: ToolResultBody): unknown {
   return undefined;
 }
 
+/** All review surfaces show the same immutable target and elevation request. */
+export function approvalContext(kind: Pick<Extract<import("../../protocol/app-server.ts").InteractionKind, { type: "approval" }>, 'cwd' | 'elevation_reason'>, conversation: string): string[] {
+  return [
+    `Target · ${conversation}`,
+    ...(kind.cwd ? [`Working directory · ${kind.cwd}`] : []),
+    ...(kind.elevation_reason ? toLines(`Elevation · ${kind.elevation_reason}`) : []),
+  ];
+}
+
 /** A stable, readable rendering of any published JSON value. */
 export function formatJson(value: unknown): string[] {
   try {
@@ -402,7 +411,7 @@ const bashRenderer: ToolPresentationRenderer = {
     }
     const description = text(fields?.["description"]);
     const safeDescription = description?.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
-    const timeout = count(fields?.["timeout"]);
+    const timeout = fields?.["run_in_background"] === true ? undefined : count(fields?.["timeout"]);
     const [first, ...rest] = toLines(command);
     return {
       title: "Bash",
@@ -420,30 +429,24 @@ const bashRenderer: ToolPresentationRenderer = {
       return undefined;
     }
     const jobId = text(payload["job_id"]);
-    const outputPath = text(payload["output_path"]);
-    if (jobId !== undefined && outputPath !== undefined && payload["tool"] === "bash") {
-      const promoted = typeof payload["promoted_after_seconds"] === "number";
-      const detail = [outputPath];
-      if (payload["output_so_far_truncated"] === true) {
-        detail.push(role.meta("Earlier output was truncated."));
-      }
-      detail.push(...toLines(text(payload["output_so_far"]) ?? ""));
-      return {
-        summary: [role.meta(`${promoted ? "Moved to background" : "Background task started"} (${jobId})`)],
-        detail,
-      };
+    const output = text(payload["output"]);
+    if (output === undefined && !jobId) return undefined;
+    const summary: string[] = [];
+    if (jobId) {
+      const reason = payload["background_reason"] === "foreground_timeout" ? "Foreground wait ended" : "Background Job";
+      summary.push(
+        `${reason} · ${jobId} · ${text(payload["status"]) ?? "status unavailable"}`,
+        `/job-output ${jobId} · /job-output ${jobId} wait · /job-kill ${jobId}`,
+      );
     }
-    const combined = text(payload["combined"]);
-    const stdout = text(payload["stdout"]);
-    const stderr = text(payload["stderr"]);
-    const body =
-      combined !== undefined && combined.length > 0
-        ? toLines(combined)
-        : [...toLines(stdout ?? ""), ...toLines(stderr ?? "")];
-    if (body.length === 0) {
-      return { summary: [role.meta("(no output)")] };
-    }
-    return { detail: body };
+    const detail = [
+      payload["truncated"] === true ? "Output truncated" : undefined,
+      text(payload["full_output_path"]), text(payload["full_output_error"]),
+      text(payload["signal"]),
+      ...resultText(result),
+      ...toLines(output || "(no output)"),
+    ].filter((line): line is string => line !== undefined);
+    return { summary, detail };
   },
 };
 
@@ -467,6 +470,9 @@ const readRenderer: ToolPresentationRenderer = {
   },
   renderResult(result, _args) {
     const body = resultText(result);
+    for (const block of result.content ?? []) {
+      if (block.type === "image") body.push(role.meta(`Image · ${block.artifact_id}`));
+    }
     if (body.length === 0) {
       return undefined;
     }
@@ -509,6 +515,9 @@ const grepRenderer: ToolPresentationRenderer = {
     if (fields?.["ignoreCase"] === true) {
       scope.push("ignore case");
     }
+    const context = count(fields?.["context"]), limit = count(fields?.["limit"]);
+    if (context !== undefined) scope.push(`context ${context}`);
+    if (limit !== undefined) scope.push(`limit ${limit}`);
     return {
       title: "Grep",
       subject: role.toolSubject(JSON.stringify(pattern)),
@@ -524,7 +533,7 @@ const grepRenderer: ToolPresentationRenderer = {
   },
 };
 
-const globRenderer: ToolPresentationRenderer = {
+const findRenderer: ToolPresentationRenderer = {
   renderCall(args) {
     const fields = record(args);
     const pattern = text(fields?.["pattern"]);
@@ -533,9 +542,10 @@ const globRenderer: ToolPresentationRenderer = {
     }
     const path = text(fields?.["path"]);
     return {
-      title: "Glob",
+      title: "Find",
       subject: role.toolSubject(pattern),
-      detail: path === undefined ? [] : [role.meta(path)],
+      detail: [...(path === undefined ? [] : [role.meta(path)]),
+        ...(count(fields?.["limit"]) === undefined ? [] : [role.meta(`limit ${fields?.["limit"]}`)])],
     };
   },
   renderResult(result, _args) {
@@ -612,39 +622,22 @@ const writeRenderer: ToolPresentationRenderer = {
   },
 };
 
-/**
- * The task list.
- *
- * Every settled `todo` result carries the complete list as structured JSON so
- * the panel above the editor can be derived from it. Drawing that JSON in the
- * transcript as well would print the whole plan twice on every call, so the
- * card shows the runtime's own one-line summary of what the call did and
- * leaves the list to the panel.
- */
 const todoRenderer: ToolPresentationRenderer = {
   renderCall(args) {
-    const fields = record(args);
-    const action = text(fields?.["action"]);
-    if (action === undefined) {
-      return undefined;
-    }
-    const id = count(fields?.["id"]);
-    const subject = text(fields?.["subject"]);
-    const status = text(fields?.["status"]);
-    const parts = [
-      id === undefined ? undefined : `#${id}`,
-      subject,
-      status === undefined ? undefined : `→ ${status}`,
-    ].filter((part): part is string => part !== undefined);
+    const todos = record(args)?.["todos"];
+    if (!Array.isArray(todos)) return undefined;
     return {
       title: "Todo",
-      subject: `${role.toolSubject(action)}${parts.length === 0 ? "" : ` ${parts.join(" ")}`}`,
-      detail: [],
+      subject: todos.length ? `Replace list · ${todos.length} tasks` : "Clear list",
+      detail: todos.map(item => {
+        const task = record(item);
+        return `${text(task?.["status"])} · ${text(task?.["content"])}`;
+      }),
     };
   },
-  renderResult(result, _args) {
-    const body = resultText(result);
-    return body.length === 0 ? undefined : { summary: body, detail: [] };
+  renderResult(result) {
+    const counts = record(record(resultJson(result))?.["counts"]);
+    return counts ? { summary: [`${counts["completed"]} completed · ${counts["inProgress"]} in progress · ${counts["pending"]} pending`] } : undefined;
   },
 };
 
@@ -697,34 +690,76 @@ const presentRenderer: ToolPresentationRenderer = {
  */
 const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
   ["tool-bash", bashRenderer],
-  ["tool-read-image", {
-    renderCall(args) { const path = text(record(args)?.["path"]); return { title: "Read image", subject: path }; },
-    renderResult(result) { return { detail: (result.content ?? []).flatMap(block => block.type === "image" ? [`Image artifact: ${block.artifact_id}`] : block.type === "text" ? toLines(block.text) : []) }; },
+  ["tool-ask-user", {
+    renderCall(args) {
+      const questions = record(args)?.["questions"];
+      if (!Array.isArray(questions)) return undefined;
+      return { title: "Ask user", detail: questions.flatMap(item => {
+        const question = record(item);
+        return [String(question?.["id"]) + " · " + String(question?.["question"]), ...formatJson(item)];
+      }) };
+    },
+    renderResult(result) {
+      const answers = record(resultJson(result))?.["answers"];
+      if (!Array.isArray(answers)) return undefined;
+      return { detail: answers.map(item => {
+        const answer = record(item);
+        const selected = answer?.["selected"];
+        const values = Array.isArray(selected) ? [...selected] : [];
+        const custom = text(answer?.["custom"]);
+        if (custom !== undefined) values.push(custom || '""');
+        return String(answer?.["id"]) + " · " + (values.length ? values.join(", ") : "skipped");
+      }) };
+    },
   }],
   ["tool-read", readRenderer],
   ["tool-grep", grepRenderer],
-  ["tool-glob", globRenderer],
+  ["tool-find", findRenderer],
   ["tool-edit", editRenderer],
   ["tool-write", writeRenderer],
-  ["tool-todo", todoRenderer],
+  ["tool-todo-write", todoRenderer],
   ["tool-present", presentRenderer],
   ...Object.entries({
-    job_list: "List Jobs", job_status: "Job status", job_wait: "Wait for Job", job_cancel: "Cancel Job",
+    job_list: "List Jobs", job_output: "Job output", job_kill: "Stop Job", ls: "List directory",
+    list_mcp_resources: "List MCP resources", list_mcp_resource_templates: "List MCP resource templates", read_mcp_resource: "Read MCP resource",
+    schedule_list: "List schedules", schedule_create: "Create schedule", schedule_edit: "Edit schedule", schedule_view: "View schedule",
     subagent: "Create Agent", list_agents: "List Agents", send_message: "Message Agent",
-    wait_agent: "Wait for Agent activation", interrupt_agent: "Interrupt Agent activation",
+    wait_agent: "Wait for Agent", interrupt_agent: "Interrupt Agent activation",
   }).map(([name, title]): [ToolId, ToolPresentationRenderer] => [
-    `tool-${name}`,
+    name.startsWith("schedule_") ? `native.${name}` : `tool-${name}`,
     {
       renderCall(args) {
         const fields = record(args);
         if (!fields) return undefined;
         return {
           title,
-          subject: text(fields["agent_id"]) ?? text(fields["job_id"]) ?? text(fields["agent"]),
+          subject: text(fields["agent_id"]) ?? text(fields["job_id"]) ?? text(fields["agent"]) ?? text(fields["server"]) ?? text(fields["path"])
+            ?? text(fields["title"]) ?? text(fields["id"]) ?? (name === "wait_agent" ? "any Agent" : undefined),
           // Arguments and results remain published evidence, never a source
           // of lifecycle state for the Agent or Job activity panels.
           detail: toLines(JSON.stringify(fields, null, 2)),
         };
+      },
+      renderResult(result) {
+        const payload = record(resultJson(result));
+        if (!payload) return undefined;
+        if (name === 'wait_agent') {
+          const reason = text(payload['reason']);
+          if (!reason) return undefined;
+          const summary = [reason, text(payload['agent_id']), text(payload['activation_id']),
+            reason === 'agent_completed' ? text(payload['status']) : undefined].filter(Boolean).join(' · ');
+          return { summary: [summary], ...genericResultLines(result) };
+        }
+        if (name !== 'job_list' && name !== 'job_output' && name !== 'job_kill') return undefined;
+        const jobs = name === 'job_list' && Array.isArray(payload['jobs']) ? payload['jobs'] : [payload['job']];
+        const actions: string[] = [];
+        for (const item of jobs) {
+          const job = record(item), id = text(job?.['id']), status = text(job?.['status']);
+          if (!id || !status) return undefined;
+          actions.push(`${id} · ${status} · /job-output ${id} · /job-kill ${id}`);
+        }
+        if (payload['timed_out'] === true) actions.unshift('Observation timed out.');
+        return { summary: actions, ...genericResultLines(result) };
       },
     },
   ]),

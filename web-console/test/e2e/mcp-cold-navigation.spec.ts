@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startupToolSchema, startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { mcpHttpStartupGate } from './http-mcp-startup-gate';
+import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { startupToolSchema, mcpHttpStartupGate } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, connectionAction, returnHome } from './shell-actions';

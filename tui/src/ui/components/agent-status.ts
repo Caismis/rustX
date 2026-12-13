@@ -39,7 +39,6 @@
 import type {
   AgentStatusView,
   RuntimeClientStatusSection,
-  RuntimeClientTodoStatusTask,
 } from "../../protocol/app-server.ts";
 import { role } from "../theme.ts";
 
@@ -136,14 +135,11 @@ function facetOf(
       }
       const values: string[] = [];
       if (section.current != null) {
-        values.push(clip(todoSubject(section.current), DETAIL_LIMIT));
+        values.push(clip(section.current.content, DETAIL_LIMIT));
       }
       // Counts restate the runtime's own committed totals; they are never
       // recomputed from the bounded task list, which may omit entries.
       const counts = [`${section.active_count} active`];
-      if (section.blocked_count > 0) {
-        counts.push(`${section.blocked_count} blocked`);
-      }
       if (section.completed_count > 0) {
         counts.push(`${section.completed_count} completed`);
       }
@@ -212,13 +208,6 @@ export function renderAgentStatusDetail(status: AgentStatusView): string[] {
     }
   }
   return lines;
-}
-
-/** The in-progress label when the runtime published one, else the subject. */
-function todoSubject(task: RuntimeClientTodoStatusTask): string {
-  return task.status === "in_progress" && task.active_form != null
-    ? task.active_form
-    : task.subject;
 }
 
 /**

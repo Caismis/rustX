@@ -25,7 +25,7 @@ import {
   progress,
   selectTodos,
 } from "../src/presentation/todos.ts";
-import { sanitizeData, sanitizeField, sanitizeLine } from "../src/sanitize.ts";
+import { sanitizeData, sanitizeField } from "../src/sanitize.ts";
 import type { MessageBlock, ToolExecutionResult } from "../src/protocol/app-server.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { rendererFor } from "../src/ui/components/tool-renderers.ts";
@@ -48,12 +48,13 @@ import {
   transcriptCursor,
 } from "./support/fixtures.ts";
 
-function task(id: number, subject: string, overrides: Partial<TodoTask> = {}): TodoTask {
-  return { id: String(id), subject, status: "pending", ...overrides };
+function task(content: string, overrides: Partial<TodoTask> = {}): TodoTask {
+  return { content, status: "pending", ...overrides };
 }
 
-function snapshotOf(tasks: TodoTask[]): TodoSnapshot {
-  return { tasks, next_id: String(tasks.length + 1) };
+function snapshotOf(todos: TodoTask[]): TodoSnapshot {
+  const count = (status: TodoTask["status"]) => todos.filter(todo => todo.status === status).length;
+  return { todos, counts: { pending: count("pending"), inProgress: count("in_progress"), completed: count("completed") } };
 }
 
 function todoResult(snapshot: TodoSnapshot, summary = "Updated #1"): ToolExecutionResult {
@@ -71,7 +72,7 @@ function attached(
   messages: MessageBlock[] = [],
 ): PresentationState {
   return replaceFromSnapshot(
-    clientSnapshot({ messages, todos, effective_plugins: { todo: {} } }),
+    clientSnapshot({ messages, todos, effective_plugins: { goal: null, agent_status: null, todo: {} } }),
     runtimeCursor(1),
   );
 }
@@ -113,8 +114,8 @@ function committed(
 describe("the native observed task list", () => {
   it("is the list the runtime derived, whatever the loaded transcript holds", () => {
     const latest = snapshotOf([
-      task(1, "Write the parser", { status: "completed" }),
-      task(2, "Write the tests", { status: "in_progress" }),
+      task("Write the parser", { status: "completed" }),
+      task("Write the tests", { status: "in_progress" }),
     ]);
     assert.deepEqual(selectTodos(attached(latest)), latest);
     assert.deepEqual(progress(latest), { done: 1, total: 2 });
@@ -129,7 +130,7 @@ describe("the native observed task list", () => {
    * showed no list at all, while the runtime still had one.
    */
   it("survives a fresh attach whose transcript page has scrolled past the result", () => {
-    const list = snapshotOf([task(1, "Write the parser", { status: "in_progress" })]);
+    const list = snapshotOf([task("Write the parser", { status: "in_progress" })]);
     const since = Array.from({ length: 65 }, (_, index) =>
       assistantMessage(`message-${index}`, `after ${index}`),
     );
@@ -144,10 +145,10 @@ describe("the native observed task list", () => {
   });
 
   it("only the native read-domain fact replaces the current task list", () => {
-    const first = snapshotOf([task(1, "Write the parser")]);
+    const first = snapshotOf([task("Write the parser")]);
     const latest = snapshotOf([
-      task(1, "Write the parser", { status: "completed" }),
-      task(2, "Write the tests"),
+      task("Write the parser", { status: "completed" }),
+      task("Write the tests"),
     ]);
     let state = attached(first);
     state = committed(
@@ -166,7 +167,7 @@ describe("the native observed task list", () => {
   });
 
   it("ignores results of other tools and rejected todo calls", () => {
-    const published = snapshotOf([task(1, "Write the parser")]);
+    const published = snapshotOf([task("Write the parser")]);
     let state = attached(published);
     state = committed(
       state,
@@ -174,7 +175,7 @@ describe("the native observed task list", () => {
         "m2",
         "c2",
         "tool-bash",
-        todoResult(snapshotOf([task(7, "Not a task list")])),
+        todoResult(snapshotOf([task("Not a task list")])),
       ),
       2,
     );
@@ -196,7 +197,7 @@ describe("the native observed task list", () => {
   });
 
   it("keeps the good list when a payload is malformed", () => {
-    const published = snapshotOf([task(1, "Write the parser")]);
+    const published = snapshotOf([task("Write the parser")]);
     let state = attached(published);
     state = committed(
       state,
@@ -205,7 +206,7 @@ describe("the native observed task list", () => {
         "c2",
         TODO_TOOL_ID,
         toolResult({
-          content: [{ type: "json", value: { tasks: [{ id: "one" }], next_id: 2 } }],
+          content: [{ type: "json", value: { todos: [{ content: 123 }] } }],
         }),
       ),
       2,
@@ -214,11 +215,6 @@ describe("the native observed task list", () => {
       selectTodos(state),
       published,
       "an undrawable payload is ignored, never promoted over a good list",
-    );
-    assert.deepEqual(
-      selectTodos(attached({ next_id: "1" } as unknown as TodoSnapshot)),
-      { tasks: [], next_id: "1" },
-      "a snapshot whose list omits its tasks is the empty list, not a guess",
     );
   });
 
@@ -232,7 +228,7 @@ describe("the native observed task list", () => {
    * renders as a tool message, and it still leaves the panel absent.
    */
   it("shows no current list for a runtime that composes no Todo extension", () => {
-    const historical = snapshotOf([task(1, "Write the parser")]);
+    const historical = snapshotOf([task("Write the parser")]);
     let state = todoDisabled([
       toolMessage(
         "m1",
@@ -285,10 +281,7 @@ describe("the native observed task list", () => {
   });
 
   it("is empty, not absent, when the conversation never used the tool", () => {
-    assert.deepEqual(selectTodos(attached({ tasks: [], next_id: "1" })), {
-      tasks: [],
-      next_id: "1",
-    });
+    assert.deepEqual(selectTodos(attached(snapshotOf([]))), snapshotOf([]));
     assert.equal(
       selectTodos(emptyPresentationState(sessionModel("alpha/model-a"))),
       undefined,
@@ -302,30 +295,16 @@ describe("task text a terminal must not be handed", () => {
   const ESC = String.fromCharCode(27);
 
   it("keeps every field to one line, whatever the payload says", () => {
-    const state = attached({
-      tasks: [
-        {
-          id: "1",
-          subject: `safe${String.fromCharCode(10)}spoofed`,
-          status: "in_progress",
-          active_form: `writing${String.fromCharCode(9)}fast`,
-          owner: `me${String.fromCharCode(13)}`,
-        },
-      ],
-      next_id: "2",
-    });
-    const list = selectTodos(state);
-    const subject = list?.tasks?.[0]?.subject ?? "";
-    assert.ok(!/[\n\r\t]/.test(subject), subject);
-    assert.ok(!/[\n\r\t]/.test(list?.tasks?.[0]?.active_form ?? ""));
-    assert.ok(!/[\n\r\t]/.test(list?.tasks?.[0]?.owner ?? ""));
+    const state = attached(snapshotOf([task("safe\nspoofed\tfield\r")]));
+    const content = selectTodos(state)?.todos[0]?.content ?? "";
+    assert.ok(!/[\n\r\t]/.test(content), content);
   });
 
   it("bounds the panel in physical rows, not in tasks", () => {
     const tasks = Array.from({ length: 6 }, (_, index) =>
-      task(index + 1, `line${String.fromCharCode(10)}break ${index}`),
+      task(`line${String.fromCharCode(10)}break ${index}`),
     );
-    const state = attached({ tasks, next_id: "7" });
+    const state = attached(snapshotOf(tasks));
     const panel = renderTodoPanel(selectTodos(state), { columns: 80, rows: 3 });
     assert.equal(
       plainText(panel).split(String.fromCharCode(10)).length,
@@ -335,16 +314,7 @@ describe("task text a terminal must not be handed", () => {
   });
 
   it("never lets an escape sequence through to the terminal", () => {
-    const state = attached({
-      tasks: [
-        {
-          id: "1",
-          subject: `${ESC}[31mred${ESC}[0m${ESC}]0;retitled${String.fromCharCode(7)}`,
-          status: "pending",
-        },
-      ],
-      next_id: "2",
-    });
+    const state = attached(snapshotOf([task(`${ESC}[31mred${ESC}[0m${ESC}]0;retitled${String.fromCharCode(7)}`)]));
     const panel = renderTodoPanel(selectTodos(state), { columns: 80 });
     assert.ok(!plainText(panel).includes(ESC), "no ESC survives sanitization");
     assert.equal(
@@ -409,8 +379,8 @@ describe("what the tool card may hand a terminal", () => {
       {
         callId: "call-todo",
         toolId: TODO_TOOL_ID,
-        name: "todo",
-        argumentsText: JSON.stringify({ arguments: args }),
+        name: "todo_write",
+        argumentsText: JSON.stringify(args),
         lifecycle:
           result === undefined ? { type: "assembled" } : { type: "settled", result },
         committed: result !== undefined,
@@ -420,183 +390,22 @@ describe("what the tool card may hand a terminal", () => {
     );
   }
 
-  /**
-   * The call band is drawn from the model's own arguments while the
-   * assistant message is still streaming — before any executor, and
-   * therefore before any rejection, has seen them. Input validation cannot
-   * unprint what was already printed, so the card is the boundary.
-   *
-   * Asserted on the card itself, never on `plainText(card)`: `plainText`
-   * strips every SGR sequence, including the ones an argument smuggled in,
-   * so an assertion made through it passes on a card that is handing the
-   * terminal exactly what this test exists to catch.
-   */
-  it("draws a rejected call's arguments without handing them to the terminal", () => {
-    const card = todoCard({
-      action: `create${LF}spoofed`,
-      subject: `${ESC}[2J${ESC}]0;owned${BEL}safe${LF}second line`,
-      status: `pending${RLO}gnidnep`,
-    });
-    assert.ok(!card.includes(`${ESC}[2J`), "no screen clear reaches the terminal");
-    assert.ok(!card.includes(`${ESC}]0;`), "no window retitle reaches the terminal");
-    assert.ok(!card.includes(BEL), "no OSC terminator reaches the terminal");
-    assert.ok(!card.includes(RLO), "no bidi override reaches the terminal");
-    assert.equal(
-      card.split(LF).length,
-      1,
-      "a newline in an argument cannot buy the call band a second row",
-    );
+  it("reduces decoded escapes, line breaks, and bidi controls before styling", () => {
+    const content = `${ESC}[8mhidden${ESC}[0m${LF}${RLO}ship${ESC}]0;owned${BEL}`;
+    const card = todoCard({ todos: [task(content)] });
+    for (const escape of [`${ESC}[8m`, `${ESC}]0;`, BEL, RLO]) assert.ok(!card.includes(escape));
+    assert.match(plainText(card), /pending · .*hidden/);
+    assert.equal(card.split(LF).length, 2);
+    assert.notEqual(card, plainText(card));
   });
 
-  /**
-   * `ESC[8m` is *conceal*, and it is an SGR sequence — the same shape the
-   * theme itself emits. That is the whole difficulty: a card is assembled
-   * out of styled fragments, so a filter applied to the finished line cannot
-   * tell the model's `ESC[8m` from the client's `ESC[2m`, and one that
-   * spares "our own colours" spares this too. The reduction therefore
-   * happens before styling, where provenance is still known.
-   *
-   * The assertion is an equality rather than a search: the dangerous card
-   * must render identically to the card of the same arguments with the
-   * escapes already removed — no hidden text, no extra styling, nothing.
-   */
-  it("keeps model-written SGR out of a card it cannot distinguish it in", () => {
-    const dangerous = todoCard({
-      action: "create",
-      subject: `${ESC}[8mhidden${ESC}[0m visible`,
-    });
-    assert.ok(
-      !dangerous.includes(`${ESC}[8m`),
-      "a concealed run would hide text the reader is being shown",
-    );
-    assert.equal(
-      dangerous,
-      todoCard({ action: "create", subject: "[8mhidden[0m visible" }),
-      "the payload draws as the inert text it should have been",
-    );
-    assert.ok(
-      plainText(dangerous).includes("[8mhidden[0m visible"),
-      "and the reader can see what the model actually wrote",
-    );
-  });
-
-  /**
-   * The card draws the same characters the runtime refuses, and it draws
-   * them before the runtime has seen them. `U+061C` is the one that would
-   * have survived both halves of that boundary at once: the runtime's rule
-   * was `is_control` plus a hand-listed bidi set, and the client's was that
-   * same set written as a character class.
-   */
-  it("draws no bidi control at all, including the one that is not a control character", () => {
-    const ALM = String.fromCharCode(0x061c);
-    const settled = (subject: string): ToolExecutionResult => ({
-      status: { type: "success" },
-      content: [
-        { type: "text", text: `[pending] #1 ${subject}` },
-        { type: "json", value: { tasks: [{ subject }] } },
-      ],
-      duration_ms: "0",
-      artifacts: [],
-    });
-    const card = todoCard(
-      { action: "create", subject: `ship${ALM}dangerous`, owner: `me${ALM}` },
-      settled(`ship${ALM}dangerous`),
-    );
-    assert.ok(!card.includes(ALM), "no reading-order reversal reaches the terminal");
-    // The two bands neutralize it differently, and deliberately: an argument
-    // is short model-written text where a mark tells the reader something
-    // was removed, and a result body is arbitrary tool output where one mark
-    // per stray byte would be noise. So the dangerous card is exactly the
-    // card of the marked arguments and the plain body.
-    assert.equal(
-      card,
-      todoCard(
-        {
-          action: "create",
-          subject: `ship${String.fromCharCode(0xfffd)}dangerous`,
-          owner: `me${String.fromCharCode(0xfffd)}`,
-        },
-        settled("shipdangerous"),
-      ),
-      "the card is exactly the card of the same text with it already gone",
-    );
-  });
-
-  /**
-   * A published argument is JSON *text*: `"\u001b"` in it is six harmless
-   * characters until `JSON.parse` turns them into one `ESC`. Reducing the
-   * text alone would leave every renderer that reads a parsed field exposed.
-   */
-  it("reduces the arguments a renderer reads, not just the text they arrived in", () => {
-    const card = renderToolCard(
-      {
-        callId: "call-todo",
-        toolId: TODO_TOOL_ID,
-        name: "todo",
-        argumentsText: "{\"arguments\":{\"action\":\"create\",\"subject\":\"\\u001b[8mhidden\"}}",
-        lifecycle: { type: "assembled" },
-        committed: false,
-        resultCommitted: false,
-      },
-      cardContext,
-    );
-    assert.ok(!card.includes(`${ESC}[8m`), "the decoded escape never reaches the card");
-    assert.ok(plainText(card).includes("[8mhidden"));
-  });
-
-  /**
-   * Metadata is nested, and `get` renders `metadata.<key>: <value>`, so a
-   * key is drawn as literally as a subject is. The runtime rejects a key
-   * that carries a control character; the card is the second half of that
-   * boundary, on the side that holds the terminal.
-   */
-  it("draws a result summary without handing it to the terminal", () => {
-    const card = todoCard(
-      { action: "get", id: 1 },
-      {
-        status: { type: "success" },
-        content: [
-          {
-            type: "text",
-            text: `[pending] #1 Ship${LF}metadata.${ESC}]0;owned${BEL}key: ${RLO}value`,
-          },
-          { type: "json", value: { subject: `${ESC}[8mhidden`, owner: `me${RLO}` } },
-        ],
-        duration_ms: "0",
-        exit_code: undefined,
-        artifacts: [],
-      },
-    );
-    assert.ok(!card.includes(`${ESC}]0;`), "no window retitle reaches the terminal");
-    assert.ok(!card.includes(`${ESC}[8m`), "nor a concealed run out of the result JSON");
-    assert.ok(!card.includes(BEL));
-    assert.ok(!card.includes(RLO));
-  });
-
-  /**
-   * A failure reason is runtime-published prose drawn into an always-visible
-   * band, and it is the one string on a card that a *tool* — not the model —
-   * chooses. It goes through the same reduction.
-   */
-  it("draws a rejection reason without handing it to the terminal", () => {
-    const card = todoCard(
-      { action: "create", subject: "Ship" },
-      {
-        status: { type: "failed", error: `${ESC}[8mrejected${ESC}]0;owned${BEL}` },
-        content: [],
-        duration_ms: "0",
-        artifacts: [],
-      },
-    );
-    assert.ok(!card.includes(`${ESC}[8m`));
-    assert.ok(!card.includes(`${ESC}]0;`));
-    assert.ok(!card.includes(BEL));
-  });
-
-  it("keeps the styling this client emitted", () => {
-    const card = todoCard({ action: "create", subject: "Write the parser" });
-    assert.notEqual(card, plainText(card), "the card is still styled");
-    assert.match(plainText(card), /Todo\s+create Write the parser/);
+  it("reduces rejection reasons and unstructured results before styling", () => {
+    const payload = `${ESC}[8mrejected${ESC}]0;owned${BEL}${RLO}`;
+    const card = todoCard({ todos: [] }, toolResult({
+      status: { type: "failed", error: payload }, content: [{ type: "text", text: payload }],
+    }));
+    assert.match(plainText(card), /Clear list/);
+    for (const escape of [`${ESC}[8m`, `${ESC}]0;`, BEL, RLO]) assert.ok(!card.includes(escape));
   });
 });
 
@@ -604,25 +413,17 @@ describe("the task panel", () => {
   it("draws nothing when there is nothing to show", () => {
     assert.equal(renderTodoPanel(undefined, { columns: 80 }), "");
     assert.equal(renderTodoPanel(snapshotOf([]), { columns: 80 }), "");
-    assert.equal(
-      renderTodoPanel(snapshotOf([task(1, "Gone", { status: "deleted" })]), {
-        columns: 80,
-      }),
-      "",
-      "a list of tombstones is an empty list",
-    );
   });
 
-  it("shows progress, the active task, and its dependencies", () => {
+  it("shows progress and the active task in native order", () => {
     const panel = plainText(
       renderTodoPanel(
         snapshotOf([
-          task(1, "Write the parser", { status: "completed" }),
-          task(2, "Write the tests", {
+          task("Write the parser", { status: "completed" }),
+          task("Write the tests", {
             status: "in_progress",
-            active_form: "writing the tests",
           }),
-          task(3, "Ship", { blocked_by: ["1", "2"] }),
+          task("Ship"),
         ]),
         { columns: 80 },
       ),
@@ -631,16 +432,16 @@ describe("the task panel", () => {
       panel,
       [
         "● Todos (1/3)",
-        "├─ ✓ #1 Write the parser",
-        "├─ ◐ #2 Write the tests (writing the tests)",
-        "└─ ○ #3 Ship ⛓ #1,#2",
+        "├─ ✓ Write the parser",
+        "├─ ◐ Write the tests",
+        "└─ ○ Ship",
       ].join("\n"),
     );
   });
 
   it("omits per-row ids when nothing points at one", () => {
     const panel = plainText(
-      renderTodoPanel(snapshotOf([task(1, "Write the parser")]), { columns: 80 }),
+      renderTodoPanel(snapshotOf([task("Write the parser")]), { columns: 80 }),
     );
     assert.equal(panel, ["● Todos (0/1)", "└─ ○ Write the parser"].join("\n"));
   });
@@ -648,7 +449,7 @@ describe("the task panel", () => {
   it("dims the heading once every task is complete", () => {
     const panel = plainText(
       renderTodoPanel(
-        snapshotOf([task(1, "Write the parser", { status: "completed" })]),
+        snapshotOf([task("Write the parser", { status: "completed" })]),
         { columns: 80 },
       ),
     );
@@ -657,11 +458,11 @@ describe("the task panel", () => {
 
   it("drops completed rows before unfinished ones and names what it hid", () => {
     const tasks = [
-      task(1, "Completed first", { status: "completed" }),
-      task(2, "Completed second", { status: "completed" }),
-      task(3, "Completed third", { status: "completed" }),
-      task(4, "Pending first"),
-      task(5, "Pending second"),
+      task("Completed first", { status: "completed" }),
+      task("Completed second", { status: "completed" }),
+      task("Completed third", { status: "completed" }),
+      task("Pending first"),
+      task("Pending second"),
     ];
     assert.equal(
       plainText(renderTodoPanel(snapshotOf(tasks), { columns: 80, rows: 5 })),
@@ -697,7 +498,7 @@ describe("the task panel", () => {
 
   it("clips a row rather than wrapping the panel", () => {
     const panel = plainText(
-      renderTodoPanel(snapshotOf([task(1, "x".repeat(200))]), { columns: 40 }),
+      renderTodoPanel(snapshotOf([task("x".repeat(200))]), { columns: 40 }),
     );
     for (const line of panel.split("\n")) {
       assert.ok(line.length <= 40, `${line.length} > 40: ${line}`);
@@ -709,27 +510,13 @@ describe("the task panel", () => {
 describe("the todo tool card", () => {
   const renderer = rendererFor(TODO_TOOL_ID);
 
-  it("names the action, the task, and the requested status", () => {
-    const call = renderer.renderCall({
-      action: "update",
-      id: 2,
-      status: "in_progress",
-    });
-    assert.equal(call?.title, "Todo");
-    assert.equal(plainText(call?.subject ?? ""), "update #2 → in_progress");
-  });
-
-  it("shows the runtime's summary and never redraws the whole list", () => {
-    const result = renderer.renderResult?.(
-      { ...todoResult(snapshotOf([task(1, "Write the parser")]), "Created #1: Write the parser (pending)"), deliveries: [] },
-      { action: "create" },
-    );
-    assert.deepEqual(result?.summary, ["Created #1: Write the parser (pending)"]);
-    assert.deepEqual(
-      result?.detail,
-      [],
-      "the published list belongs to the panel, not to a second copy in the transcript",
-    );
+  it("describes replacement, clearing and the native totals", () => {
+    const snapshot = snapshotOf([task("Write the parser"), task("Tests", { status: "completed" })]);
+    assert.equal(renderer.renderCall({ todos: [] })?.subject, "Clear list");
+    assert.deepEqual(renderer.renderCall({ todos: snapshot.todos })?.detail, ["pending · Write the parser", "completed · Tests"]);
+    assert.deepEqual(renderer.renderResult?.({ ...todoResult(snapshot), deliveries: [] }, {})?.summary,
+      ["1 completed · 0 in progress · 1 pending"]);
+    assert.deepEqual(progress({ ...snapshot, todos: [] }), { done: 1, total: 2 });
   });
 });
 
@@ -742,13 +529,11 @@ describe("/todos", () => {
     const body = plainText(
       renderTodoInspection(
         snapshotOf([
-          task(1, "Write the parser", { status: "completed" }),
-          task(2, "Write the tests", {
+          task("Write the parser", { status: "completed" }),
+          task("Write the tests", {
             status: "in_progress",
-            active_form: "writing the tests",
           }),
-          task(3, "Ship", { blocked_by: ["2"] }),
-          task(4, "Gone", { status: "deleted" }),
+          task("Ship"),
         ]),
       ),
     );
@@ -758,15 +543,14 @@ describe("/todos", () => {
         "1/3 completed · 1 in progress · 1 pending",
         "",
         "In progress",
-        "  ◐ #2 Write the tests (writing the tests)",
+        "  ◐ Write the tests",
         "",
         "Pending",
-        "  ○ #3 Ship ⛓ #2",
+        "  ○ Ship",
         "",
         "Completed",
-        "  ✓ #1 Write the parser",
+        "  ✓ Write the parser",
       ].join("\n"),
-      "tombstones are never listed",
     );
   });
 
@@ -781,7 +565,7 @@ it('T11 T15 empty loaded Todo prefix remains distinct from native empty and abse
   const deferred = renderTodoPanel(empty, { columns: 80, deferredTasks: '1000' });
   assert.match(deferred, /Todo content deferred/);
   assert.match(deferred, /1000 native task records/);
-  assert.match(deferred, /\/observation todos\.tasks/);
+  assert.match(deferred, /\/observation todos\.todos/);
   assert.equal(renderTodoPanel(empty, { columns: 80 }), '');
   assert.equal(renderTodoPanel(undefined, { columns: 80, deferredTasks: '1000' }), '');
   assert.match(renderTodoInspection(empty, true, '1000'), /content deferred/);

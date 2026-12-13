@@ -265,7 +265,10 @@ impl ParkingBackgroundTool {
                     input_schema: serde_json::json!({"type": "object"}).into(),
                     execution_policy: ToolExecutionPolicy::BackgroundOnly,
                     replay_policy: ToolReplayPolicy::Never,
-                    origin: ToolOrigin::Builtin,
+                    origin: ToolOrigin::Host {
+                        namespace: None,
+                        name: "bg".into(),
+                    },
                 },
                 started,
                 release: release.clone(),
@@ -304,6 +307,7 @@ impl ToolExecutor for ParkingBackgroundTool {
                     .await
                     .expect("release channel stays open");
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -532,12 +536,8 @@ async fn host_fixture_before_activation(
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.extensions =
                     crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
-                activation.profile.tools.builtin = tools
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools =
+                    crate::scripted_suites::common::fixture_tool_selection(&tools);
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -775,6 +775,7 @@ fn durable_event(
 
 fn durable_tool_result() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: vec![ToolResultContent::Text(TextBlock {
@@ -844,7 +845,7 @@ fn durable_history_fixture() -> DurableHistoryFixture {
         id: ToolCallId::new("child-call-1"),
         tool_id: ToolId::new("tool-read"),
         name: "read".to_owned(),
-        arguments: serde_json::json!({"arguments":{"path": "README.md"}}),
+        arguments: serde_json::json!({"path": "README.md"}),
         arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
@@ -2281,12 +2282,12 @@ async fn incremental_projection_independent_snapshot_capture() {
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(3),
             call_id: call_id.clone(),
-            arguments_delta: "{\"arguments\":".into(),
+            arguments_delta: "{".into(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(3),
             call_id: call_id.clone(),
-            arguments_delta: "{}}".into(),
+            arguments_delta: "}".into(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallCompleted {
             block_index: ContentBlockIndex::new(3),
@@ -2294,7 +2295,7 @@ async fn incremental_projection_independent_snapshot_capture() {
                 id: call_id,
                 tool_id: definition.id,
                 name: definition.name,
-                arguments: serde_json::json!({"arguments": {}}),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         }),
@@ -3806,7 +3807,7 @@ async fn canonical_history_has_one_owner_at_a_time() {
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(0),
             call_id: call_id.clone(),
-            arguments_delta: "{\"arguments\":{}}".to_owned(),
+            arguments_delta: "{}".to_owned(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallCompleted {
             block_index: ContentBlockIndex::new(0),
@@ -3814,7 +3815,7 @@ async fn canonical_history_has_one_owner_at_a_time() {
                 id: call_id,
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
-                arguments: serde_json::json!({"arguments": {}}),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         }),
@@ -6132,6 +6133,83 @@ fn dispatch_background_fixture(
     execution_id
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome() {
+    use crate::runtime_client::RequestId;
+    use crate::tools::background::{JobKillOutcome, JobStatus};
+
+    let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
+    let (tool, mut started, release) = ParkingBackgroundTool::new();
+    let executor: Arc<dyn ToolExecutor> = Arc::new(tool);
+    let id = dispatch_background_fixture(&fixture, &executor, "supervised-job");
+    await_background_started(&mut started, "supervised runner").await;
+    let (attachment, _) = fixture
+        .host
+        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let list = attachment.handle_request(RuntimeClientRequest::SupervisedJobs {
+        id: RequestId::new(1),
+        offset: 0,
+    });
+    let Some(RuntimeClientResult::SupervisedJobs {
+        jobs,
+        next_offset: None,
+    }) = list.result
+    else {
+        panic!("complete supervised Job list")
+    };
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, id);
+    assert_eq!(jobs[0].owner_agent_id, AgentId::new("agent-a"));
+    assert_eq!(jobs[0].status, JobStatus::Running);
+    assert!(matches!(
+        attachment.job_output(&id, true, Some(0)).await,
+        Err(RuntimeClientError::InvalidRequest { .. })
+    ));
+    let read = attachment
+        .handle_request_async(RuntimeClientRequest::JobOutput {
+            id: RequestId::new(2),
+            job_id: id.clone(),
+            wait: true,
+            timeout_ms: Some(1),
+        })
+        .await;
+    let Some(RuntimeClientResult::JobOutput { result }) = read.result else {
+        panic!("bounded log read")
+    };
+    assert!(result.timed_out);
+    assert_eq!(result.job.status, JobStatus::Running);
+    let kill = attachment.handle_request_async(RuntimeClientRequest::JobKill {
+        id: RequestId::new(3),
+        job_id: id.clone(),
+        reason: Some("stop requested".into()),
+    });
+    tokio::pin!(kill);
+    assert!(futures_util::poll!(&mut kill).is_pending());
+    assert_eq!(
+        fixture.runtime.background_status(&id).unwrap().state,
+        BackgroundLifecycle::Cancelling
+    );
+    release.send_replace(true);
+    let settled = tokio::time::timeout(BACKGROUND_LIVENESS_GUARD, kill)
+        .await
+        .unwrap();
+    let Some(RuntimeClientResult::JobKill { result }) = settled.result else {
+        panic!("settled job")
+    };
+    // The parked executor completed successfully despite accepting cancellation.
+    assert_eq!(result.outcome, JobKillOutcome::AlreadyFinished);
+    assert_eq!(result.job.status, JobStatus::Completed);
+    let output = attachment.job_output(&id, false, None).await.unwrap();
+    assert_eq!(
+        output,
+        attachment.job_output(&id, true, None).await.unwrap()
+    );
+    assert!(
+        matches!(output, RuntimeClientResult::JobOutput { result } if !result.timed_out && result.job.id == id)
+    );
+}
+
 /// The background lifecycle projection: Starting/Running/Cancelling/
 /// terminal transitions project from the authoritative registry, the
 /// protocol cancel is acceptance-not-settlement, and terminal records
@@ -7020,12 +7098,14 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         id: ToolId::new("tool-a"),
         name: "a".to_owned(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
+        origin: crate::scripted_suites::common::fixture_origin("a"),
         ..tool_a.definition.clone()
     };
     let definition_b = ToolDefinition {
         id: ToolId::new("tool-b"),
         name: "b".to_owned(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
+        origin: crate::scripted_suites::common::fixture_origin("b"),
         ..tool_b.definition.clone()
     };
     let mut tools = ToolRegistry::new();
@@ -7050,7 +7130,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(0),
             call_id: call_a.clone(),
-            arguments_delta: "{\"arguments\":{}}".to_owned(),
+            arguments_delta: "{}".to_owned(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallCompleted {
             block_index: ContentBlockIndex::new(0),
@@ -7058,7 +7138,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
                 id: call_a.clone(),
                 tool_id: definition_a.id.clone(),
                 name: definition_a.name.clone(),
-                arguments: serde_json::json!({"arguments": {}}),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         }),
@@ -7073,7 +7153,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         GatedStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(1),
             call_id: call_b.clone(),
-            arguments_delta: "{\"arguments\":{}}".to_owned(),
+            arguments_delta: "{}".to_owned(),
         }),
         GatedStep::Emit(ModelEvent::ToolCallCompleted {
             block_index: ContentBlockIndex::new(1),
@@ -7081,7 +7161,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
                 id: call_b.clone(),
                 tool_id: definition_b.id.clone(),
                 name: definition_b.name.clone(),
-                arguments: serde_json::json!({"arguments": {}}),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         }),
@@ -7329,12 +7409,8 @@ async fn host_fixture_probe_with_native_tools(
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.extensions =
                     crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
-                activation.profile.tools.builtin = tools
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools =
+                    crate::scripted_suites::common::fixture_tool_selection(&tools);
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -7443,12 +7519,8 @@ async fn runtime_only_fixture(
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.extensions =
                     crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
-                activation.profile.tools.builtin = tools
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools =
+                    crate::scripted_suites::common::fixture_tool_selection(&tools);
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -7852,12 +7924,8 @@ async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) ->
                     Some(crate::runtime::agent_profile::AgentSkillSelection::All);
                 activation.profile.extensions =
                     crate::scripted_suites::common::plugin_document(tool_runtime.extensions());
-                activation.profile.tools.builtin = tools
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools =
+                    crate::scripted_suites::common::fixture_tool_selection(&tools);
                 activation
             },
             base_tool_registry: Arc::new(tools),

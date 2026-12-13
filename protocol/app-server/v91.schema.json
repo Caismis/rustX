@@ -648,6 +648,19 @@
               "description": "The native named profile to resolve at `AgentRun` admission.",
               "type": "string"
             },
+            "tools": {
+              "description": "Each present dimension replaces the Profile's whole selection, including an empty selection.",
+              "$ref": "#/$defs/ToolSelectionDocument"
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "plugins": {
+              "$ref": "#/$defs/ChildPlugins"
+            },
             "task": {
               "description": "The task instruction for this `AgentRun`: fixed text and explicit\nreferences, as a Model message's content.",
               "type": "array",
@@ -1748,6 +1761,236 @@
         }
       ]
     },
+    "ToolSelectionDocument": {
+      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
+      "type": "object",
+      "properties": {
+        "codemode": {
+          "$ref": "#/$defs/CodeMode",
+          "default": "on"
+        },
+        "builtin": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {}
+        },
+        "derived": {
+          "$ref": "#/$defs/DerivedToolPreferences",
+          "default": {}
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourcePolicyDocument"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeMode": {
+      "description": "Global projection is applied after composing the principal's dependencies.",
+      "type": "string",
+      "enum": [
+        "off",
+        "on",
+        "only"
+      ]
+    },
+    "SourceExposure": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "direct",
+        "code_mode"
+      ]
+    },
+    "DerivedToolPreferences": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mcp_resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "code_mode"
+      ]
+    },
+    "SourcePolicyDocument": {
+      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
+      "type": "object",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceToolSelection"
+        },
+        "tool_exposure": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exposure",
+        "selection"
+      ]
+    },
+    "SourceToolSelection": {
+      "description": "Source-wide authority or a nonempty set of original tool names.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllTools"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      ]
+    },
+    "AllTools": {
+      "type": "string",
+      "enum": [
+        "all"
+      ]
+    },
+    "ChildPlugins": {
+      "description": "A child may replace exactly these native extensions.",
+      "type": "object",
+      "properties": {
+        "agent_status": {
+          "$ref": "#/$defs/ChildAgentStatus",
+          "default": {
+            "enabled": false,
+            "time": {
+              "enabled": true
+            },
+            "background": {
+              "enabled": true
+            }
+          }
+        },
+        "todo": {
+          "$ref": "#/$defs/ToolExtensionDocument",
+          "default": {
+            "enabled": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChildAgentStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "time": {
+          "$ref": "#/$defs/ChildTimeStatus",
+          "default": {
+            "enabled": true
+          }
+        },
+        "background": {
+          "$ref": "#/$defs/ChildBackgroundStatus",
+          "default": {
+            "enabled": true
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChildTimeStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChildBackgroundStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "ToolExtensionDocument": {
+      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "WorkflowAgentOutput": {
       "description": "The authored output contract of a Workflow Agent node, as Dify's Agent:\nthe final reply is the `text` variable, or a declared schema adds the\nreserved `workflow_output` terminal and its fields are the variables.",
       "oneOf": [
@@ -2740,6 +2983,11 @@
           "description": "Anchored at block index zero even when the message has no content blocks.",
           "type": "string",
           "const": "message_metadata"
+        },
+        {
+          "description": "The ordered, nonempty Todo effect array of a Tool result, encoded as\n`CanonicalJsonV1` at index zero independently of model content blocks.",
+          "type": "string",
+          "const": "todo_effects"
         }
       ]
     },
@@ -3669,6 +3917,9 @@
         "phase": {
           "$ref": "#/$defs/GoalPhase"
         },
+        "activation": {
+          "$ref": "#/$defs/GoalActivation"
+        },
         "blocked_reason": {
           "type": [
             "string",
@@ -3706,6 +3957,7 @@
         "reference",
         "objective",
         "phase",
+        "activation",
         "autonomous_round_budget",
         "autonomous_rounds_consumed",
         "origin"
@@ -3730,13 +3982,21 @@
       ]
     },
     "GoalPhase": {
-      "description": "The single durable Goal lifecycle authority.\n\n- `Active`: continuation is authorized when runtime admission is eligible.\n- `Paused` / `Blocked`: continuation is not authorized.\n- `Complete`: terminal.",
+      "description": "Durable lifecycle phase. An Active Goal can be disarmed by configuration.\n\n- `Active`: continuation requires armed pursuit and remaining budget.\n- `Paused` / `Blocked`: continuation is not authorized.\n- `Complete`: terminal.",
       "type": "string",
       "enum": [
         "active",
         "paused",
         "blocked",
         "complete"
+      ]
+    },
+    "GoalActivation": {
+      "description": "Durable pursuit authorization. Enabling the extension cannot re-arm a Goal.",
+      "type": "string",
+      "enum": [
+        "armed",
+        "disarmed"
       ]
     },
     "GoalOrigin": {
@@ -4083,7 +4343,7 @@
               "description": "The first committed in-progress task, when any.",
               "anyOf": [
                 {
-                  "$ref": "#/$defs/RuntimeClientTodoStatusTask"
+                  "$ref": "#/$defs/TodoTask"
                 },
                 {
                   "type": "null"
@@ -4094,7 +4354,7 @@
               "description": "Remaining committed active tasks in creation order.",
               "type": "array",
               "items": {
-                "$ref": "#/$defs/RuntimeClientTodoStatusTask"
+                "$ref": "#/$defs/TodoTask"
               },
               "default": []
             },
@@ -4105,22 +4365,8 @@
               "minimum": 0,
               "maximum": 9007199254740991
             },
-            "blocked_count": {
-              "description": "Number of active tasks blocked by active dependencies.",
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
             "completed_count": {
               "description": "Number of committed completed tasks.",
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "deleted_count": {
-              "description": "Number of committed deleted tasks.",
               "type": "integer",
               "format": "uint",
               "minimum": 0,
@@ -4142,9 +4388,7 @@
           "required": [
             "type",
             "active_count",
-            "blocked_count",
             "completed_count",
-            "deleted_count",
             "omitted_count"
           ]
         }
@@ -4269,66 +4513,29 @@
         }
       }
     },
-    "RuntimeClientTodoStatusTask": {
-      "description": "One bounded Todo task in the Agent Status client view.",
+    "TodoTask": {
       "type": "object",
       "properties": {
-        "id": {
-          "description": "The conversation-owned task id.",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "subject": {
-          "description": "The bounded task subject.",
+        "content": {
+          "description": "Nonempty and unique in the list after trimming.",
           "type": "string"
         },
-        "active_form": {
-          "description": "The bounded in-progress label, when present.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "status": {
-          "description": "The committed lifecycle status.",
           "$ref": "#/$defs/TodoStatus"
-        },
-        "blocked": {
-          "description": "Whether an active dependency still blocks this task.",
-          "type": "boolean"
         }
       },
       "additionalProperties": false,
       "required": [
-        "id",
-        "subject",
-        "status",
-        "blocked"
+        "content",
+        "status"
       ]
     },
     "TodoStatus": {
-      "description": "The lifecycle status of one task.",
-      "oneOf": [
-        {
-          "description": "Queued, not started.",
-          "type": "string",
-          "const": "pending"
-        },
-        {
-          "description": "Being worked on now.",
-          "type": "string",
-          "const": "in_progress"
-        },
-        {
-          "description": "Finished.",
-          "type": "string",
-          "const": "completed"
-        },
-        {
-          "description": "Tombstoned. Terminal, and kept so historical dependencies still\nresolve.",
-          "type": "string",
-          "const": "deleted"
-        }
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed"
       ]
     },
     "TraceRequestOption": {
@@ -6349,8 +6556,8 @@
         {
           "type": "object",
           "properties": {
-            "tool_call_id": {
-              "$ref": "#/$defs/ToolCallId"
+            "invocation_id": {
+              "$ref": "#/$defs/ToolInvocationId"
             },
             "kind": {
               "type": "string",
@@ -6360,14 +6567,14 @@
           "additionalProperties": false,
           "required": [
             "kind",
-            "tool_call_id"
+            "invocation_id"
           ]
         },
         {
           "type": "object",
           "properties": {
-            "tool_call_id": {
-              "$ref": "#/$defs/ToolCallId"
+            "invocation_id": {
+              "$ref": "#/$defs/ToolInvocationId"
             },
             "kind": {
               "type": "string",
@@ -6377,7 +6584,7 @@
           "additionalProperties": false,
           "required": [
             "kind",
-            "tool_call_id"
+            "invocation_id"
           ]
         },
         {
@@ -6408,6 +6615,83 @@
           "required": [
             "kind",
             "node_id"
+          ]
+        }
+      ]
+    },
+    "ToolInvocationId": {
+      "description": "Caller correlation for one native invocation. Capability source is\nindependently represented by [`ToolOrigin`].",
+      "oneOf": [
+        {
+          "description": "An accepted canonical Assistant call, owned by the Agent Loop.",
+          "type": "object",
+          "properties": {
+            "call_id": {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            "caller": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "caller",
+            "call_id"
+          ]
+        },
+        {
+          "description": "A concrete fixed-program node visit, owned by `WorkflowRuntime`.",
+          "type": "object",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/WorkflowNodeInstance"
+            },
+            "retry": {
+              "description": "Which call of the visit: 0, then one more per retry, so each call\nis its own invocation with its own approval and events.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "caller": {
+              "type": "string",
+              "const": "workflow"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "caller",
+            "node"
+          ]
+        },
+        {
+          "description": "A leaf admitted by a program running inside one canonical Tool occurrence.",
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "parent": {
+              "$ref": "#/$defs/ToolCallOccurrenceRef"
+            },
+            "child_sequence": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "caller": {
+              "type": "string",
+              "const": "programmatic"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "caller",
+            "attempt_id",
+            "parent",
+            "child_sequence"
           ]
         }
       ]
@@ -6550,6 +6834,25 @@
     "WorkflowId": {
       "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML.",
       "type": "string"
+    },
+    "ToolCallOccurrenceRef": {
+      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
+      "type": "object",
+      "properties": {
+        "assistant_message_id": {
+          "description": "The canonical Assistant that issued the call.",
+          "$ref": "#/$defs/MessageId"
+        },
+        "block_index": {
+          "description": "The `ToolCall` block within that Assistant's content.",
+          "$ref": "#/$defs/ContentBlockIndex"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "assistant_message_id",
+        "block_index"
+      ]
     },
     "ConfigurationChange": {
       "description": "The typed semantic summary of one actual configuration commit.\n\nRecorded once per commit that changed something; never for preparation,\na file notification or a commit with no effective semantic change. It\nnames what changed, not the bodies: the exact prompt and Tool schemas a\nrequest used remain in that request's own immutable snapshot.",
@@ -8059,6 +8362,23 @@
               "description": "The registry-resolved execution mode.",
               "$ref": "#/$defs/ToolInvocationMode"
             },
+            "approval_mode": {
+              "description": "Permission mode captured when this exact input was reviewed.",
+              "$ref": "#/$defs/ExecutionPermissionMode"
+            },
+            "elevation_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "description": "Execution target's working directory, when applicable.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "arguments": {
               "description": "The already validated business arguments.  This is descriptive\ndata only; it is never accepted back as replacement input."
             },
@@ -8079,6 +8399,7 @@
             "tool_name",
             "origin",
             "mode",
+            "approval_mode",
             "arguments",
             "reason"
           ]
@@ -8135,7 +8456,7 @@
       "type": "object",
       "properties": {
         "questions": {
-          "description": "One to four related blocking questions.",
+          "description": "Nonempty set of related blocking questions.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/QuestionSpecification"
@@ -8151,6 +8472,13 @@
       "description": "One question in a questionnaire.",
       "type": "object",
       "properties": {
+        "id": {
+          "description": "Model-supplied correlation within one Ask request. Interaction routing\nalways uses the coordinator's separately allocated interaction ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "question": {
           "description": "The full question shown above the answer surface.",
           "type": "string"
@@ -8458,102 +8786,6 @@
         "description"
       ]
     },
-    "ToolInvocationId": {
-      "description": "Caller correlation for one native invocation. Capability source is\nindependently represented by [`ToolOrigin`].",
-      "oneOf": [
-        {
-          "description": "An accepted canonical Assistant call, owned by the Agent Loop.",
-          "type": "object",
-          "properties": {
-            "call_id": {
-              "$ref": "#/$defs/ToolCallId"
-            },
-            "caller": {
-              "type": "string",
-              "const": "agent"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "caller",
-            "call_id"
-          ]
-        },
-        {
-          "description": "A concrete fixed-program node visit, owned by `WorkflowRuntime`.",
-          "type": "object",
-          "properties": {
-            "node": {
-              "$ref": "#/$defs/WorkflowNodeInstance"
-            },
-            "retry": {
-              "description": "Which call of the visit: 0, then one more per retry, so each call\nis its own invocation with its own approval and events.",
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "caller": {
-              "type": "string",
-              "const": "workflow"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "caller",
-            "node"
-          ]
-        },
-        {
-          "description": "A leaf admitted by a program running inside one canonical Tool occurrence.",
-          "type": "object",
-          "properties": {
-            "attempt_id": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "parent": {
-              "$ref": "#/$defs/ToolCallOccurrenceRef"
-            },
-            "child_sequence": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "caller": {
-              "type": "string",
-              "const": "programmatic"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "caller",
-            "attempt_id",
-            "parent",
-            "child_sequence"
-          ]
-        }
-      ]
-    },
-    "ToolCallOccurrenceRef": {
-      "description": "Exact rustX canonical ownership of a Tool call, independent of provider IDs.\nMessage identity is remapped by lineage; the canonical content position stays fixed.",
-      "type": "object",
-      "properties": {
-        "assistant_message_id": {
-          "description": "The canonical Assistant that issued the call.",
-          "$ref": "#/$defs/MessageId"
-        },
-        "block_index": {
-          "description": "The `ToolCall` block within that Assistant's content.",
-          "$ref": "#/$defs/ContentBlockIndex"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "assistant_message_id",
-        "block_index"
-      ]
-    },
     "ToolOrigin": {
       "description": "Where a tool comes from.",
       "oneOf": [
@@ -8803,8 +9035,28 @@
         }
       ]
     },
+    "ExecutionPermissionMode": {
+      "description": "The runtime-wide execution-permission mode.\n\nModes are built into Rust and are not extensible through TOML presets.\nChanging mode never changes Tool Registry membership, model-facing names,\ntool Schema, MCP discovery, or capability selection.",
+      "oneOf": [
+        {
+          "description": "Native reads and approved bookkeeping are allowed; Write/Edit may\nautomatically change only workspace-root `PLAN.md`; Bash requires a\nproven read-only classification. Other defaults refuse without a\nnonblank `elevation_reason`.",
+          "type": "string",
+          "const": "plan"
+        },
+        {
+          "description": "Retain Plan's deterministic fast paths. Remaining defaults go through\nthe shared Auxiliary permission reviewer. Denied calls may escalate\nwith `elevation_reason`.",
+          "type": "string",
+          "const": "automatic"
+        },
+        {
+          "description": "Default calls are allowed without Auxiliary or ordinary human review.\nEffective explicit `deny` and `ask` resource settings still apply.",
+          "type": "string",
+          "const": "full_access"
+        }
+      ]
+    },
     "InteractionRequester": {
-      "description": "The canonical, provider-independent identity of whoever asked the human.\n\nThese are the registry-resolved facts of the tool invocation that reached\nthe interaction boundary — never a display string, never an rmcp value, and\nnever something a Runtime Client infers from the prompt text. The same\nimmutable value flows through the live request, the Event Journal subject,\nthe Runtime Client projection, and the TUI, so an MCP-originated prompt can\nalways name the server that asked:\n\n```text\nToolOrigin::Mcp { server_id: \"github\" } + tool_name \"create_issue\"\n    -> \"Requested by MCP server: github / Tool: create_issue\"\nToolOrigin::Builtin + tool_name \"ask_user\"\n    -> the native wording, never labelled as MCP\n```\n\nIt is deliberately orthogonal to\n`InteractionSource` (`rustx::runtime::interaction::InteractionSource`):\n*where* an interaction came from (primary or subagent) and *who* requested\nit (native tool or MCP server) are two independent facts and are never\ncollapsed into one field.",
+      "description": "The canonical, provider-independent identity of whoever asked the human.\n\nThese are the registry-resolved facts of the tool invocation that reached\nthe interaction boundary — never a display string, never an rmcp value, and\nnever something a Runtime Client infers from the prompt text. The same\nimmutable value flows through the live request, the Event Journal subject,\nthe Runtime Client projection, and the TUI, so an MCP-originated prompt can\nalways name the server that asked:\n\n```text\nToolOrigin::Mcp { server_id: \"github\" } + tool_name \"create_issue\"\n    -> \"Requested by MCP server: github / Tool: create_issue\"\nToolOrigin::Builtin + tool_name \"ask_user_question\"\n    -> the native wording, never labelled as MCP\n```\n\nIt is deliberately orthogonal to\n`InteractionSource` (`rustx::runtime::interaction::InteractionSource`):\n*where* an interaction came from (primary or subagent) and *who* requested\nit (native tool or MCP server) are two independent facts and are never\ncollapsed into one field.",
       "type": "object",
       "properties": {
         "tool_id": {
@@ -9687,10 +9939,10 @@
             "schedules": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/ScheduleHeader"
+                "$ref": "#/$defs/ScheduleValue"
               }
             },
-            "next_ordinal": {
+            "next_offset": {
               "type": [
                 "string",
                 "null"
@@ -9714,7 +9966,7 @@
             "schedule": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ScheduleSnapshot"
+                  "$ref": "#/$defs/ScheduleValue"
                 },
                 {
                   "type": "null"
@@ -9746,24 +9998,6 @@
           "required": [
             "type",
             "result"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "generation": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
-            "type": {
-              "type": "string",
-              "const": "schedule_storage_recovered"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "generation"
           ]
         },
         {
@@ -10461,11 +10695,37 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
+            "jobs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/JobSnapshot"
+              }
             },
-            "truncated": {
-              "type": "boolean"
+            "next_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "type": "string",
+              "const": "supervised_jobs"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "jobs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/JobOutput"
             },
             "type": {
               "type": "string",
@@ -10475,8 +10735,24 @@
           "additionalProperties": false,
           "required": [
             "type",
-            "text",
-            "truncated"
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/JobKill"
+            },
+            "type": {
+              "type": "string",
+              "const": "job_kill"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
           ]
         },
         {
@@ -10795,7 +11071,7 @@
           "type": "object",
           "properties": {
             "summary": {
-              "$ref": "#/$defs/SessionSummary2"
+              "$ref": "#/$defs/SessionSummary"
             },
             "type": {
               "type": "string",
@@ -10814,7 +11090,7 @@
             "sessions": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/SessionSummary2"
+                "$ref": "#/$defs/SessionSummary"
               }
             },
             "next_offset": {
@@ -13100,25 +13376,11 @@
       ]
     },
     "ScheduleId": {
-      "description": "A conversation-scoped identity whose ordinal is never reused.",
-      "type": "object",
-      "properties": {
-        "conversation_id": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "ordinal": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "conversation_id",
-        "ordinal"
-      ]
+      "description": "Opaque within the authenticated `ProductRoot`.",
+      "type": "string"
     },
     "ScheduleBinding": {
-      "description": "Native destination; changing it requires a new schedule.",
+      "description": "Exact target of a native delivery, independent of its definition owner.",
       "type": "object",
       "properties": {
         "session_id": {
@@ -13453,18 +13715,15 @@
       ]
     },
     "ScheduleCatalogPage": {
-      "description": "A finite catalog page. Failed sources remain explicit instead of becoming empty.",
       "type": "object",
       "properties": {
         "entries": {
-          "description": "Matching native task headers in keyset order.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ScheduleCatalogEntry"
+            "$ref": "#/$defs/ScheduleValue"
           }
         },
         "next": {
-          "description": "Continue the same query here, including pages containing no matches.",
           "anyOf": [
             {
               "$ref": "#/$defs/ScheduleCatalogCursor"
@@ -13473,47 +13732,18 @@
               "type": "null"
             }
           ]
-        },
-        "unavailable": {
-          "description": "Sources which could not be read; their prior display data is not absence.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ScheduleBinding"
-          }
         }
       },
       "required": [
-        "entries",
-        "unavailable"
+        "entries"
       ]
     },
-    "ScheduleCatalogEntry": {
-      "description": "One task and its independently owned Session display metadata.",
-      "type": "object",
-      "properties": {
-        "schedule": {
-          "description": "Header only; task instructions and pinned descriptors are deferred.",
-          "$ref": "#/$defs/ScheduleHeader"
-        },
-        "session": {
-          "description": "Saved display metadata; reading it never activates the Session.",
-          "$ref": "#/$defs/SessionSummary"
-        }
-      },
-      "required": [
-        "schedule",
-        "session"
-      ]
-    },
-    "ScheduleHeader": {
-      "description": "Bounded product list projection. Reminder text is read through exact Get.",
+    "ScheduleValue": {
+      "description": "Public value. Execution settings, claims and pin internals stay in native storage.",
       "type": "object",
       "properties": {
         "id": {
           "$ref": "#/$defs/ScheduleId"
-        },
-        "binding": {
-          "$ref": "#/$defs/ScheduleBinding"
         },
         "revision": {
           "type": "string",
@@ -13522,518 +13752,211 @@
         "title": {
           "type": "string"
         },
-        "target": {
-          "$ref": "#/$defs/ScheduleTargetHeader"
+        "kind": {
+          "$ref": "#/$defs/ScheduleKind"
         },
-        "spec": {
-          "$ref": "#/$defs/ScheduleSpec"
+        "rrule": {
+          "type": "string"
         },
-        "state": {
-          "$ref": "#/$defs/ScheduleState"
-        },
-        "next_due_utc": {
+        "prompt": {
           "type": [
             "string",
             "null"
-          ],
-          "format": "date-time"
+          ]
         },
-        "last_trigger": {
+        "workflow_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ScheduleTriggerReceipt"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "completed_at": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        },
-        "completion_reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScheduleCompletionReason"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "last_failure": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "binding",
-        "revision",
-        "title",
-        "target",
-        "spec",
-        "state"
-      ]
-    },
-    "ScheduleTargetHeader": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "conversation_inbound"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "workflow_id": {
               "$ref": "#/$defs/WorkflowId"
             },
-            "type": {
-              "type": "string",
-              "const": "workflow"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "workflow_id"
-          ]
-        }
-      ]
-    },
-    "ScheduleSpec": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "at_utc": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "type": {
-              "type": "string",
-              "const": "at"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "at_utc"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "anchor_utc": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "every_seconds": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "type": {
-              "type": "string",
-              "const": "interval"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "anchor_utc",
-            "every_seconds"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "expression": {
-              "type": "string"
-            },
-            "time_zone": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "cron"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "expression",
-            "time_zone"
-          ]
-        }
-      ]
-    },
-    "ScheduleState": {
-      "type": "string",
-      "enum": [
-        "enabled",
-        "disabled",
-        "completed"
-      ]
-    },
-    "ScheduleTriggerReceipt": {
-      "type": "object",
-      "properties": {
-        "trigger_id": {
-          "$ref": "#/$defs/ScheduleTriggerId"
-        },
-        "accepted_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "target": {
-          "$ref": "#/$defs/ScheduledTargetReceipt"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "trigger_id",
-        "accepted_at",
-        "target"
-      ]
-    },
-    "ScheduledTargetReceipt": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "message_id": {
-              "$ref": "#/$defs/MessageId"
-            },
-            "sequence": {
-              "$ref": "#/$defs/InboundSequence"
-            },
-            "type": {
-              "type": "string",
-              "const": "conversation_inbound"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "message_id",
-            "sequence"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "start_id": {
-              "$ref": "#/$defs/ScheduledWorkflowStartId"
-            },
-            "run_id": {
-              "$ref": "#/$defs/WorkflowRunId"
-            },
-            "type": {
-              "type": "string",
-              "const": "workflow"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "start_id",
-            "run_id"
-          ]
-        }
-      ]
-    },
-    "ScheduleCompletionReason": {
-      "type": "string",
-      "enum": [
-        "one_shot_admitted",
-        "calendar_exhausted",
-        "time_range_exhausted"
-      ]
-    },
-    "SessionSummary": {
-      "description": "Native display metadata, shared by exact identity reads and catalog rows.",
-      "type": "object",
-      "properties": {
-        "ownership_generation": {
-          "description": "Native execution ownership generation, encoded as an exact decimal integer.\nChanges only when active-node ownership is replaced; never a display timestamp.",
-          "type": "string"
-        },
-        "cwd": {
-          "description": "Canonical durable Session cwd, projected without loading a runtime.",
-          "type": "string"
-        },
-        "id": {
-          "description": "Session identity.",
-          "$ref": "#/$defs/SessionId"
-        },
-        "name": {
-          "description": "The user-defined display name, when this Session has one.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "generated_title": {
-          "description": "Automatic label; manual name takes precedence when both are present.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionGeneratedTitle"
-            },
             {
               "type": "null"
             }
           ]
         },
-        "preview": {
-          "description": "The first ordinary user message of this Session's root lineage,\nbounded to one line. It labels a row without a saved name/title, and\nit is the client-facing projection of the persisted\n`display_preview`: the catalog stores the derived line so listing,\npagination, and search never open a conversation store. `None` is\nlegitimate — no ordinary user message exists yet, or the first one\nhas no renderable text — and yields the client-side identity\nfallback.",
+        "workflow_arguments": true,
+        "pinned_workflow_version": {
           "type": [
             "string",
             "null"
           ]
-        },
-        "updated_at": {
-          "description": "Latest committed human-message time, or creation time for a new Session.",
-          "type": "string",
-          "format": "date-time"
-        },
-        "active_node": {
-          "description": "Active node in the session.",
-          "$ref": "#/$defs/SessionNodeId"
-        },
-        "has_branches": {
-          "description": "A Session with multiple nodes can expose message versions.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "ownership_generation",
-        "cwd",
-        "id",
-        "updated_at",
-        "active_node"
-      ]
-    },
-    "SessionGeneratedTitle": {
-      "description": "Saved automatic display metadata, independent of a user's chosen name.",
-      "type": "object",
-      "properties": {
-        "text": {
-          "type": "string"
-        },
-        "provenance": {
-          "$ref": "#/$defs/SessionTitleProvenance"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "text",
-        "provenance"
-      ]
-    },
-    "SessionTitleProvenance": {
-      "description": "A copied label never claims that generation ran in the destination.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "conversation_id": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "message_id": {
-              "$ref": "#/$defs/MessageId"
-            },
-            "call_id": {
-              "$ref": "#/$defs/AuxiliaryCallId"
-            },
-            "type": {
-              "type": "string",
-              "const": "local"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "conversation_id",
-            "message_id",
-            "call_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "source_session": {
-              "$ref": "#/$defs/SessionId"
-            },
-            "type": {
-              "type": "string",
-              "const": "inherited"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "source_session"
-          ]
-        }
-      ]
-    },
-    "ScheduleCatalogCursor": {
-      "description": "A keyset position. It confers no allocation or execution authority.",
-      "type": "object",
-      "properties": {
-        "session_id": {
-          "description": "Original Session of the last inspected node.",
-          "$ref": "#/$defs/SessionId"
-        },
-        "node_id": {
-          "description": "Last inspected node, ordered by its stable native identity.",
-          "$ref": "#/$defs/SessionNodeId"
-        },
-        "after_ordinal": {
-          "description": "Last inspected task ordinal; the maximum value skips the exhausted node.",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "session_id",
-        "node_id",
-        "after_ordinal"
-      ]
-    },
-    "ScheduleSnapshot": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/ScheduleId"
-        },
-        "binding": {
-          "$ref": "#/$defs/ScheduleBinding"
-        },
-        "revision": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "title": {
-          "type": "string"
         },
         "target": {
           "$ref": "#/$defs/ScheduleTarget"
         },
-        "spec": {
-          "$ref": "#/$defs/ScheduleSpec"
+        "status": {
+          "$ref": "#/$defs/ScheduleStatus"
         },
-        "state": {
-          "$ref": "#/$defs/ScheduleState"
-        },
-        "next_due_utc": {
+        "scheduledAt": {
           "type": [
             "string",
             "null"
           ],
           "format": "date-time"
         },
-        "last_trigger": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScheduleTriggerReceipt"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "completed_at": {
+        "scheduledAtLocal": {
           "type": [
             "string",
             "null"
-          ],
+          ]
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string",
           "format": "date-time"
         },
-        "completion_reason": {
+        "lastDelivery": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ScheduleCompletionReason"
+              "$ref": "#/$defs/LastDelivery"
             },
             {
               "type": "null"
             }
           ]
         },
-        "last_failure": {
-          "type": [
-            "string",
-            "null"
+        "lastError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleFailure"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
       "additionalProperties": false,
       "required": [
         "id",
-        "binding",
         "revision",
         "title",
+        "kind",
+        "rrule",
         "target",
-        "spec",
-        "state"
+        "status",
+        "timezone",
+        "updatedAt"
+      ]
+    },
+    "ScheduleKind": {
+      "type": "string",
+      "enum": [
+        "rrule"
       ]
     },
     "ScheduleTarget": {
-      "description": "Exactly one admitted native target, never a generic callback.",
       "oneOf": [
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
+            "sessionId": {
+              "$ref": "#/$defs/SessionId"
             },
-            "type": {
+            "kind": {
               "type": "string",
-              "const": "conversation_inbound"
+              "const": "session"
             }
           },
           "additionalProperties": false,
           "required": [
-            "type",
-            "text"
+            "kind",
+            "sessionId"
           ]
         },
         {
           "type": "object",
           "properties": {
-            "pinned": true,
-            "arguments": true,
-            "type": {
+            "sessionId": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "kind": {
               "type": "string",
-              "const": "workflow"
+              "const": "new_once"
             }
           },
           "additionalProperties": false,
           "required": [
-            "type",
-            "pinned",
-            "arguments"
+            "kind",
+            "sessionId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
+      ]
+    },
+    "ScheduleStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "ended"
+      ]
+    },
+    "LastDelivery": {
+      "type": "object",
+      "properties": {
+        "occurrenceId": {
+          "type": "string"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deliveredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "targetSessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "occurrenceId",
+        "scheduledAt",
+        "deliveredAt",
+        "targetSessionId"
+      ]
+    },
+    "ScheduleFailure": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ScheduleCatalogCursor": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "offset"
       ]
     },
     "ScheduleCommandResult": {
@@ -14042,7 +13965,7 @@
           "type": "object",
           "properties": {
             "receipt": {
-              "$ref": "#/$defs/ScheduleCommandReceipt"
+              "$ref": "#/$defs/ScheduleValue"
             },
             "status": {
               "type": "string",
@@ -14061,20 +13984,6 @@
             "id": {
               "$ref": "#/$defs/ScheduleId"
             },
-            "revision": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
-            "request_budget": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ScheduleRequestBudget"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "status": {
               "type": "string",
               "const": "deleted"
@@ -14083,15 +13992,14 @@
           "additionalProperties": false,
           "required": [
             "status",
-            "id",
-            "revision"
+            "id"
           ]
         },
         {
           "type": "object",
           "properties": {
             "current": {
-              "$ref": "#/$defs/ScheduleSnapshot"
+              "$ref": "#/$defs/ScheduleValue"
             },
             "status": {
               "type": "string",
@@ -14133,93 +14041,7 @@
             "status",
             "reason"
           ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "mutation_budget_exhausted"
-            }
-          },
-          "required": [
-            "status"
-          ],
-          "additionalProperties": false
         }
-      ]
-    },
-    "ScheduleCommandReceipt": {
-      "description": "Compact committed command result, retained independently of display history.",
-      "type": "object",
-      "properties": {
-        "request_budget": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScheduleRequestBudget"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "id": {
-          "$ref": "#/$defs/ScheduleId"
-        },
-        "revision": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "spec": {
-          "$ref": "#/$defs/ScheduleSpec"
-        },
-        "state": {
-          "$ref": "#/$defs/ScheduleState"
-        },
-        "next_due_utc": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "revision",
-        "spec",
-        "state"
-      ]
-    },
-    "ScheduleRequestBudget": {
-      "type": "object",
-      "properties": {
-        "human_message_id": {
-          "$ref": "#/$defs/MessageId"
-        },
-        "original_attempt_id": {
-          "$ref": "#/$defs/AttemptId"
-        },
-        "mutations_used": {
-          "type": "integer",
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255
-        },
-        "mutation_limit": {
-          "type": "integer",
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "human_message_id",
-        "original_attempt_id",
-        "mutations_used",
-        "mutation_limit"
       ]
     },
     "ChangesSummary": {
@@ -14672,15 +14494,26 @@
       ]
     },
     "SessionFileReference": {
-      "description": "An explicit delivery fact. Bytes and the leaf inode remain mutable.",
+      "description": "Native source metadata. Only a sealed snapshot authorizes delivery bytes.",
       "type": "object",
       "properties": {
         "scope": {
           "description": "Immutable historical resolution scope.",
           "$ref": "#/$defs/SessionFileScope"
         },
+        "snapshot": {
+          "description": "Populated only after the complete source has been sealed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverySnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
-          "description": "Normalized relative path under that root, never an `ArtifactId`.",
+          "description": "Normalized Client source, relative to the workspace when inside it.",
           "type": "string"
         },
         "name": {
@@ -14729,6 +14562,23 @@
         "conversation_id",
         "device",
         "inode"
+      ]
+    },
+    "DeliverySnapshot": {
+      "description": "A sealed file and its actual originating invocation, including nested calls.",
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "invocation": {
+          "$ref": "#/$defs/ToolInvocationId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "invocation"
       ]
     },
     "ArchiveDownloadDescriptor": {
@@ -17310,6 +17160,26 @@
         "name": {
           "type": "string"
         },
+        "tool_id": {
+          "$ref": "#/$defs/ToolId"
+        },
+        "arguments": {
+          "description": "No input was prepared if cancellation won before preparation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExecutionResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "display": {
           "anyOf": [
             {
@@ -17337,58 +17207,90 @@
       "required": [
         "sequence",
         "name",
+        "tool_id",
         "state"
       ]
     },
-    "ProgrammaticToolDisplay": {
+    "ToolExecutionResult": {
+      "description": "The normalized outcome of one tool execution.\n\n`ToolMessageBlock` composes this type instead of duplicating its fields,\nkeeping one source of truth for tool results.",
       "type": "object",
       "properties": {
-        "source": {
-          "type": "string"
-        },
-        "tool_icons": {
+        "todo_effects": {
+          "description": "Accepted Todo replacements in native child admission order. Persisted\nas message metadata, outside tool-owned model content.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/McpIcon"
+            "$ref": "#/$defs/TodoEffect"
           }
         },
-        "source_icons": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/McpIcon"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "source"
-      ]
-    },
-    "McpIcon": {
-      "type": "object",
-      "properties": {
-        "src": {
-          "type": "string"
-        },
-        "mimeType": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sizes": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "theme": {
+        "workflow": {
+          "description": "Immutable native Workflow identity on the existing outer result.\nHistorical identity only: no execution state or continuation authority.\nIts retention is exactly that of this result, never a separate registry.",
           "anyOf": [
             {
-              "$ref": "#/$defs/McpIconTheme"
+              "$ref": "#/$defs/WorkflowToolIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "Typed execution status, including unknown external outcomes.",
+          "$ref": "#/$defs/ToolExecutionStatus"
+        },
+        "content": {
+          "description": "Tool-owned result content.\n\nThis content is TOOL-OWNED: [`ToolResultContent::Json`] is arbitrary\ntool-owned structured data, and the runtime never infers semantics\nfrom its property names. rustX reserves no ordinary JSON field names;\nruntime-owned facts live in the typed fields of this struct. A\nprovider-independent, bounded model-facing representation is produced\nby [`Self::model_facing_projection`]; producers do not append runtime\nstatus or managed-output continuation text here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolResultContent"
+          },
+          "default": []
+        },
+        "duration_ms": {
+          "description": "Execution duration in integer milliseconds (stable for persistence).",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "exit_code": {
+          "description": "Process exit code where the tool executed a process.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "artifacts": {
+          "description": "Immutable managed Artifact references produced by the execution.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileReference"
+          },
+          "default": []
+        },
+        "deliveries": {
+          "description": "Sealed Present deliveries, including successful child invocations retained\nby their canonical outer result even when that outer call fails.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionFileReference"
+          }
+        },
+        "truncation": {
+          "description": "Truncation metadata where output was truncated.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TruncationState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "managed_output": {
+          "description": "Runtime-owned managed textual-output continuation metadata: where\nthe complete — or honestly partial — textual output of this result\nlives in the conversation's managed tool-output store (Issue #86).\nAbsent for results whose output fits the model-facing content.\n\nThis is the one typed source of truth for complete-vs-partial\nmanaged output; producers never encode these facts as magic\nproperties of tool-owned JSON, and generic runtime publication code\nconsumes only this typed field, never arbitrary JSON keys.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedOutputContinuation"
             },
             {
               "type": "null"
@@ -17396,80 +17298,117 @@
           ]
         }
       },
+      "required": [
+        "status",
+        "duration_ms"
+      ]
+    },
+    "TodoEffect": {
+      "type": "object",
+      "properties": {
+        "child": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TodoChild"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot": {
+          "$ref": "#/$defs/TodoSnapshot"
+        }
+      },
       "additionalProperties": false,
       "required": [
-        "src"
+        "snapshot"
       ]
     },
-    "McpIconTheme": {
-      "type": "string",
-      "enum": [
-        "light",
-        "dark"
-      ]
-    },
-    "CodeModeChildState": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "prepared"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
+    "TodoChild": {
+      "description": "The enclosing Tool message supplies the parent occurrence, including after\nlineage remaps the Assistant id. Direct replacements have no child identity.",
+      "type": "object",
+      "properties": {
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
         },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "running"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "$ref": "#/$defs/ToolExecutionStatus"
-            },
-            "type": {
-              "type": "string",
-              "const": "settled"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "status"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "reason": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "control_failed"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "reason"
-          ]
+        "child_sequence": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "maximum": 4294967295
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attempt_id",
+        "child_sequence"
+      ]
+    },
+    "TodoSnapshot": {
+      "description": "The business result and the snapshot persisted for each accepted replacement.",
+      "type": "object",
+      "properties": {
+        "todos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TodoTask"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/TodoCounts"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "todos",
+        "counts"
+      ]
+    },
+    "TodoCounts": {
+      "type": "object",
+      "properties": {
+        "pending": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "inProgress": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "completed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pending",
+        "inProgress",
+        "completed"
+      ]
+    },
+    "WorkflowToolIdentity": {
+      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
+      "type": "object",
+      "properties": {
+        "workflow_id": {
+          "$ref": "#/$defs/WorkflowId"
+        },
+        "program_digest": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workflow_id",
+        "program_digest"
       ]
     },
     "ToolExecutionStatus": {
@@ -17593,108 +17532,6 @@
           "type": "string",
           "const": "during_execution"
         }
-      ]
-    },
-    "ToolExecutionResult": {
-      "description": "The normalized outcome of one tool execution.\n\n`ToolMessageBlock` composes this type instead of duplicating its fields,\nkeeping one source of truth for tool results.",
-      "type": "object",
-      "properties": {
-        "workflow": {
-          "description": "Immutable native Workflow identity on the existing outer result.\nHistorical identity only: no execution state or continuation authority.\nIts retention is exactly that of this result, never a separate registry.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WorkflowToolIdentity"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "status": {
-          "description": "Typed execution status, including unknown external outcomes.",
-          "$ref": "#/$defs/ToolExecutionStatus"
-        },
-        "content": {
-          "description": "Tool-owned result content.\n\nThis content is TOOL-OWNED: [`ToolResultContent::Json`] is arbitrary\ntool-owned structured data, and the runtime never infers semantics\nfrom its property names. rustX reserves no ordinary JSON field names;\nruntime-owned facts live in the typed fields of this struct. A\nprovider-independent, bounded model-facing representation is produced\nby [`Self::model_facing_projection`]; producers do not append runtime\nstatus or managed-output continuation text here.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ToolResultContent"
-          },
-          "default": []
-        },
-        "duration_ms": {
-          "description": "Execution duration in integer milliseconds (stable for persistence).",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "exit_code": {
-          "description": "Process exit code where the tool executed a process.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32",
-          "minimum": -2147483648,
-          "maximum": 2147483647
-        },
-        "artifacts": {
-          "description": "Immutable managed Artifact references produced by the execution.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/FileReference"
-          },
-          "default": []
-        },
-        "deliveries": {
-          "description": "Runtime-owned explicit declarations of mutable native Session files.\nOnly successful canonical Tool results authorize delivery cards.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/SessionFileReference"
-          }
-        },
-        "truncation": {
-          "description": "Truncation metadata where output was truncated.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TruncationState"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "managed_output": {
-          "description": "Runtime-owned managed textual-output continuation metadata: where\nthe complete — or honestly partial — textual output of this result\nlives in the conversation's managed tool-output store (Issue #86).\nAbsent for results whose output fits the model-facing content.\n\nThis is the one typed source of truth for complete-vs-partial\nmanaged output; producers never encode these facts as magic\nproperties of tool-owned JSON, and generic runtime publication code\nconsumes only this typed field, never arbitrary JSON keys.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ManagedOutputContinuation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "status",
-        "duration_ms"
-      ]
-    },
-    "WorkflowToolIdentity": {
-      "description": "Runtime-owned identity, independent of model `ToolCall` text.\nRetained with the canonical outer result, not with an execution owner.",
-      "type": "object",
-      "properties": {
-        "workflow_id": {
-          "$ref": "#/$defs/WorkflowId"
-        },
-        "program_digest": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "workflow_id",
-        "program_digest"
       ]
     },
     "ToolResultContent": {
@@ -17861,7 +17698,7 @@
       ]
     },
     "ManagedOutputContinuation": {
-      "description": "Runtime-owned managed textual-output continuation metadata of one tool\nresult (Issue #86): where the complete — or honestly partial — textual\noutput of the execution lives in the conversation's managed tool-output\nstore.\n\nThis is rustX runtime metadata, explicitly typed and separate from\narbitrary tool-owned structured content (`ToolResultContent::Json`). It\nis not a semantic artifact, not a `FileReference`, and not a File\nmodality: textual output stays textual. The locator is an advisory\nmodel-facing absolute path inside the read-only managed tool-output\nroot — it is a locator, never filesystem authority.\n\nThe two managed-output lifecycles both use this type: a foreground\nresult references its lazy result spill (`r-<16 hex>.txt`) only\nwhen the complete representation crossed the shared preview threshold,\nwhile a background result references its dispatch-allocated live-output\nfile (`e-<16 hex>.output`). A size-only cutoff is never a semantic tool\nfailure; `Partial`/`Unavailable` make output-storage failure explicit.",
+      "description": "Capture-time evidence about the selected output of one operation. A path\nis advisory and never grants filesystem access. Partial results and storage\nfailures do not change the business outcome of the operation.",
       "oneOf": [
         {
           "description": "Capture retained complete output at this absolute temporary locator.\nThe bounded result content is a preview. Later OS removal does not\nrewrite this capture-time fact or guarantee full-output reconstruction.",
@@ -17905,7 +17742,7 @@
           ]
         },
         {
-          "description": "No managed-output file exists. Separate Session artifacts may still\ncontain the complete result.",
+          "description": "No usable managed-output path was confirmed. Separate Session artifacts\nmay still contain the complete result.",
           "type": "object",
           "properties": {
             "diagnostic": {
@@ -17920,6 +17757,138 @@
           "required": [
             "type",
             "diagnostic"
+          ]
+        }
+      ]
+    },
+    "ProgrammaticToolDisplay": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "tool_icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        },
+        "source_icons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpIcon"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "McpIcon": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpIconTheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "src"
+      ]
+    },
+    "McpIconTheme": {
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "CodeModeChildState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "prepared"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "running"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/ToolExecutionStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "settled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "control_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason"
           ]
         }
       ]
@@ -18706,7 +18675,7 @@
           "type": "string"
         },
         "arguments": {
-          "description": "Arbitrary JSON arguments for the tool call."
+          "description": "Flat tool input, including any root permission metadata supplied by the model."
         },
         "arguments_error": {
           "description": "Why the model's argument text was unusable, with a bounded fragment\nof that text.\n\nWhen present, `arguments` is the `{}` placeholder. Replay sends only\nthe placeholder, and preflight settles the call as a failed result\nwithout executing it.",
@@ -19242,6 +19211,153 @@
         "ordinal",
         "prompt",
         "response"
+      ]
+    },
+    "JobSnapshot": {
+      "description": "A Job never includes its invocation arguments or result body in a listing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ToolExecutionId"
+        },
+        "owner_agent_id": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/JobStatus"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "full_output_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "owner_agent_id",
+        "kind",
+        "label",
+        "status"
+      ]
+    },
+    "JobStatus": {
+      "description": "The stable native Job vocabulary shared by direct and programmatic tools.",
+      "type": "string",
+      "enum": [
+        "starting",
+        "running",
+        "stopping",
+        "settling",
+        "completed",
+        "failed",
+        "denied",
+        "cancelled",
+        "timed_out",
+        "outcome_unknown"
+      ]
+    },
+    "JobOutput": {
+      "description": "A repeatable observation of the current log. Only this observation can time out.",
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobSnapshot"
+        },
+        "output": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "full_output_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "full_output_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "output",
+        "truncated",
+        "timed_out"
+      ]
+    },
+    "JobKill": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobSnapshot"
+        },
+        "outcome": {
+          "$ref": "#/$defs/JobKillOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "outcome"
+      ]
+    },
+    "JobKillOutcome": {
+      "description": "Stop receipts are issued only after physical settlement and durable publication.",
+      "type": "string",
+      "enum": [
+        "stopped",
+        "already_finished"
       ]
     },
     "RuntimeClientJobPage": {
@@ -19810,7 +19926,7 @@
           "description": "Root Goal capability, frozen for this launch.",
           "anyOf": [
             {
-              "$ref": "#/$defs/GoalExtensionConfig"
+              "$ref": "#/$defs/ToolExtensionConfig"
             },
             {
               "type": "null"
@@ -19875,9 +19991,21 @@
       "type": "object",
       "additionalProperties": false
     },
-    "GoalExtensionConfig": {
-      "description": "Frozen Goal composition; domain bounds are native, not launch settings.",
+    "ToolExtensionConfig": {
+      "description": "Presence represents domain composition. Omission retains the owning group's default.",
       "type": "object",
+      "properties": {
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "WorkflowSnapshot": {
@@ -20212,26 +20340,6 @@
           "description": "It ran `loop_count` rounds.",
           "type": "string",
           "const": "loop_completed"
-        }
-      ]
-    },
-    "ExecutionPermissionMode": {
-      "description": "The runtime-wide execution-permission mode.\n\nModes are built into Rust and are not extensible through TOML presets.\nChanging mode never changes Tool Registry membership, model-facing names,\ntool Schema, MCP discovery, or capability selection.",
-      "oneOf": [
-        {
-          "description": "Native reads and approved bookkeeping are allowed; Write/Edit may\nautomatically change only workspace-root `PLAN.md`; Bash requires a\nproven read-only classification. Other defaults refuse without a\nnonblank `elevation_reason`.",
-          "type": "string",
-          "const": "plan"
-        },
-        {
-          "description": "Retain Plan's deterministic fast paths. Remaining defaults go through\nthe shared Auxiliary permission reviewer. Denied calls may escalate\nwith `elevation_reason`.",
-          "type": "string",
-          "const": "automatic"
-        },
-        {
-          "description": "Default calls are allowed without Auxiliary or ordinary human review.\nEffective explicit `deny` and `ask` resource settings still apply.",
-          "type": "string",
-          "const": "full_access"
         }
       ]
     },
@@ -21225,13 +21333,6 @@
       "description": "Facts frozen together with the attempt model under native admission.",
       "type": "object",
       "properties": {
-        "read_image_active": {
-          "description": "Whether the admitted catalog publishes native image reading.\nAbsent only when historical admission evidence is unavailable.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "resource_revision": {
           "$ref": "#/$defs/RuntimeResourceRevision"
         },
@@ -21449,6 +21550,21 @@
         "mode": {
           "$ref": "#/$defs/ToolInvocationMode"
         },
+        "approval_mode": {
+          "$ref": "#/$defs/ExecutionPermissionMode"
+        },
+        "elevation_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "deferred_fields": {
           "type": "array",
           "items": {
@@ -21464,6 +21580,7 @@
         "tool_name",
         "reason",
         "mode",
+        "approval_mode",
         "deferred_fields"
       ]
     },
@@ -21626,6 +21743,16 @@
           "description": "The failure is durably published.",
           "type": "string",
           "const": "failed"
+        },
+        {
+          "description": "The child attempt timed out.",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The child attempt exhausted its execution limit.",
+          "type": "string",
+          "const": "limit_exceeded"
         },
         {
           "description": "The cancellation is durably published.",
@@ -22202,7 +22329,7 @@
       "type": "object",
       "properties": {
         "configured_tools": {
-          "description": "Configured Tool intent before effective model gating.",
+          "description": "Tools selected for this capability generation, in registry order.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/RuntimeClientTool"
@@ -22213,7 +22340,7 @@
           "$ref": "#/$defs/CapabilityRevision"
         },
         "tools": {
-          "description": "The deterministic active Tool catalog in registry order. Model\nrequests and execution use exactly this set.",
+          "description": "The active Tool catalog in registry order.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/RuntimeClientTool"
@@ -22350,7 +22477,7 @@
           "type": "string"
         },
         "location": {
-          "description": "The canonical absolute host path of the package's `SKILL.md`.\n\nThis is a real filesystem path, not a runtime-owned virtual locator:\na Skill package is an ordinary host directory, and the same path\nserves Read, Bash, Grep, and Glob alike.",
+          "description": "The canonical absolute host path of the package's `SKILL.md`.\n\nThis is a real filesystem path, not a runtime-owned virtual locator:\na Skill package is an ordinary host directory, and the same path\nserves Read, Bash, Grep, and Find alike.",
           "type": "string"
         }
       },
@@ -22752,10 +22879,10 @@
           }
         },
         "tool_selection": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AgentToolSelection"
-          }
+          "$ref": "#/$defs/ToolSelectionDocument"
+        },
+        "routes": {
+          "$ref": "#/$defs/EffectiveToolRoutes"
         },
         "skills": {
           "type": "array",
@@ -22794,6 +22921,7 @@
         "tools",
         "agent_controls",
         "tool_selection",
+        "routes",
         "skills",
         "agents",
         "workflows",
@@ -22853,108 +22981,224 @@
         "origin"
       ]
     },
-    "AgentToolSelection": {
-      "description": "Agent admission/projection intent, lowered from `ToolSelectionDocument`.\nThis is never a Workflow Tool leaf or a frozen child executable identity.",
-      "oneOf": [
-        {
+    "EffectiveToolRoutes": {
+      "type": "object",
+      "properties": {
+        "native": {
           "type": "object",
-          "properties": {
-            "name": {
-              "type": "string"
-            },
-            "origin": {
-              "type": "string",
-              "const": "builtin"
-            }
-          },
-          "required": [
-            "origin",
-            "name"
-          ]
+          "additionalProperties": {
+            "$ref": "#/$defs/EffectiveToolRoute"
+          }
         },
-        {
+        "registered": {
           "type": "object",
-          "properties": {
-            "source_id": {
-              "$ref": "#/$defs/ToolSourceId"
-            },
-            "name": {
-              "type": "string"
-            },
-            "origin": {
-              "type": "string",
-              "const": "source"
-            }
-          },
-          "required": [
-            "origin",
-            "source_id",
-            "name"
-          ]
+          "additionalProperties": {
+            "$ref": "#/$defs/EffectiveToolRoute"
+          }
         },
-        {
+        "sources": {
           "type": "object",
-          "properties": {
-            "source_id": {
-              "$ref": "#/$defs/ToolSourceId"
-            },
-            "origin": {
-              "type": "string",
-              "const": "all"
-            }
-          },
-          "required": [
-            "origin",
-            "source_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "source_id": {
-              "$ref": "#/$defs/ToolSourceId"
-            },
-            "selection": {
-              "$ref": "#/$defs/SourceToolSelection"
-            },
-            "origin": {
-              "type": "string",
-              "const": "code_mode"
-            }
-          },
-          "required": [
-            "origin",
-            "source_id",
-            "selection"
-          ]
+          "additionalProperties": {
+            "$ref": "#/$defs/EffectiveSourceRoutes"
+          }
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "native",
+        "registered",
+        "sources"
       ]
     },
-    "ToolSourceId": {
-      "description": "A configured MCP source or a canonical Managed Python package.\nNamespace parsing happens only at the authoring boundary; runtime dispatch\nmatches these variants, never display strings.",
-      "type": "string"
-    },
-    "SourceToolSelection": {
-      "description": "Source-wide authority or a nonempty set of original tool names.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/AllTools"
+    "EffectiveToolRoute": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/ToolOwner"
         },
-        {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "minItems": 1,
-          "uniqueItems": true
+        "configured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "direct": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "script": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "origin": {
+          "$ref": "#/$defs/ExposureOrigin"
+        },
+        "permissions": {
+          "description": "Absence means that the relevant binding is unknown or target-dependent.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourcePermissionSet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permission_origins": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionOrigins"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "owner",
+        "direct",
+        "script",
+        "origin"
       ]
     },
-    "AllTools": {
+    "ToolOwner": {
+      "description": "Native ownership and route decisions are frozen together. An unavailable route\nremains inspectable without authorizing discovery or invocation.",
       "type": "string",
       "enum": [
-        "all"
+        "builtin",
+        "todo",
+        "goal",
+        "scheduler",
+        "jobs",
+        "agents",
+        "mcp_resources",
+        "source",
+        "hosted",
+        "workflow",
+        "code_mode"
+      ]
+    },
+    "RouteStatus": {
+      "type": "string",
+      "enum": [
+        "allowed",
+        "disabled",
+        "out_of_scope",
+        "missing_dependency",
+        "jobs_unavailable",
+        "code_mode_off",
+        "hidden_by_only",
+        "script_only",
+        "unresolved",
+        "pending",
+        "unmatched_override",
+        "wrapper_recursion"
+      ]
+    },
+    "ExposureOrigin": {
+      "type": "string",
+      "enum": [
+        "configured",
+        "inherited",
+        "automatic",
+        "owner"
+      ]
+    },
+    "PermissionOrigins": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/PermissionOrigin"
+        },
+        "automatic": {
+          "$ref": "#/$defs/PermissionOrigin"
+        },
+        "full_access": {
+          "$ref": "#/$defs/PermissionOrigin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "plan",
+        "automatic",
+        "full_access"
+      ]
+    },
+    "PermissionOrigin": {
+      "type": "string",
+      "enum": [
+        "mode_default",
+        "source",
+        "exact_tool",
+        "workflow",
+        "workflow_node",
+        "profile",
+        "registration"
+      ]
+    },
+    "EffectiveSourceRoutes": {
+      "type": "object",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
+        },
+        "demand": {
+          "$ref": "#/$defs/SourceDemand"
+        },
+        "status": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "script": {
+          "$ref": "#/$defs/RouteStatus"
+        },
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/EffectiveToolRoute"
+          }
+        },
+        "resources": {
+          "$ref": "#/$defs/EffectiveToolRoute"
+        },
+        "resource_tools": {
+          "description": "Per-helper exceptions use the helper's native name, never a rendered alias.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/EffectiveToolRoute"
+          }
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exposure",
+        "demand",
+        "status",
+        "script",
+        "tools",
+        "resources",
+        "resource_tools"
+      ]
+    },
+    "SourceDemand": {
+      "type": "string",
+      "enum": [
+        "none",
+        "lazy",
+        "prepare"
       ]
     },
     "ExtensionInspection": {
@@ -22978,7 +23222,8 @@
       "enum": [
         "agent_status",
         "todo",
-        "goal"
+        "goal",
+        "scheduler"
       ]
     },
     "AgentProfileDiagnostic": {
@@ -23137,6 +23382,10 @@
         }
       ]
     },
+    "ToolSourceId": {
+      "description": "A configured MCP source or a canonical Managed Python package.\nNamespace parsing happens only at the authoring boundary; runtime dispatch\nmatches these variants, never display strings.",
+      "type": "string"
+    },
     "ToolSelectionError": {
       "oneOf": [
         {
@@ -23271,6 +23520,18 @@
             "kind": {
               "type": "string",
               "const": "goal"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "scheduler"
             }
           },
           "required": [
@@ -23823,91 +24084,6 @@
         "body_deferred"
       ]
     },
-    "TodoSnapshot": {
-      "description": "The complete state of one conversation's list.\n\nThis is the persistence format: it is what a successful mutation\npublishes, and it is what `ConversationTodoList::rebuilt` reads back.",
-      "type": "object",
-      "properties": {
-        "tasks": {
-          "description": "Every task, tombstones included, in creation order.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TodoTask"
-          },
-          "default": []
-        },
-        "next_id": {
-          "description": "The id the next created task will receive.",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "next_id"
-      ]
-    },
-    "TodoTask": {
-      "description": "One task of the conversation's list.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "description": "The task id, unique within the current list generation.\n\n`clear` resets the allocator, so an id names one task for as long as\nthe list it belongs to lives — not for as long as the conversation\ndoes.",
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        },
-        "subject": {
-          "description": "The imperative one-line subject.",
-          "type": "string"
-        },
-        "description": {
-          "description": "Optional long-form detail.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "active_form": {
-          "description": "Optional present-continuous label, shown while the task is in\nprogress.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "status": {
-          "description": "The lifecycle status.",
-          "$ref": "#/$defs/TodoStatus"
-        },
-        "blocked_by": {
-          "description": "The ids this task waits on, ascending and deduplicated.",
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-          }
-        },
-        "owner": {
-          "description": "Optional free-form owner label.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "metadata": {
-          "description": "Optional free-form metadata. An empty record is dropped entirely.",
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": true
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "subject",
-        "status"
-      ]
-    },
     "RuntimeClientGoalView": {
       "type": "object",
       "properties": {
@@ -23937,6 +24113,9 @@
         },
         "phase": {
           "$ref": "#/$defs/GoalPhase"
+        },
+        "activation": {
+          "$ref": "#/$defs/GoalActivation"
         },
         "blocked_reason": {
           "type": [
@@ -23987,6 +24166,7 @@
         "objective",
         "objective_deferred",
         "phase",
+        "activation",
         "blocked_reason_deferred",
         "autonomous_round_budget",
         "autonomous_rounds_consumed",
@@ -28500,6 +28680,70 @@
         "node_count"
       ]
     },
+    "SessionGeneratedTitle": {
+      "description": "Saved automatic display metadata, independent of a user's chosen name.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/SessionTitleProvenance"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "provenance"
+      ]
+    },
+    "SessionTitleProvenance": {
+      "description": "A copied label never claims that generation ran in the destination.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "conversation_id": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "message_id": {
+              "$ref": "#/$defs/MessageId"
+            },
+            "call_id": {
+              "$ref": "#/$defs/AuxiliaryCallId"
+            },
+            "type": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "conversation_id",
+            "message_id",
+            "call_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source_session": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "const": "inherited"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source_session"
+          ]
+        }
+      ]
+    },
     "EditorPage": {
       "type": "object",
       "properties": {
@@ -28626,7 +28870,7 @@
         "complete"
       ]
     },
-    "SessionSummary2": {
+    "SessionSummary": {
       "description": "Session catalog surfaces carry the exact active-node status without one\nclient RPC or transcript attachment per sidebar row.",
       "type": "object",
       "properties": {
@@ -30644,31 +30888,6 @@
         "execution_client"
       ]
     },
-    "SourcePolicyDocument": {
-      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
-      "type": "object",
-      "properties": {
-        "exposure": {
-          "$ref": "#/$defs/SourceExposure"
-        },
-        "selection": {
-          "$ref": "#/$defs/SourceToolSelection"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "exposure",
-        "selection"
-      ]
-    },
-    "SourceExposure": {
-      "type": "string",
-      "enum": [
-        "disabled",
-        "direct",
-        "code_mode"
-      ]
-    },
     "PluginPreparation": {
       "type": "string",
       "enum": [
@@ -31917,13 +32136,33 @@
     "ToolsLayer": {
       "type": "object",
       "properties": {
+        "codemode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derived": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivedToolPreferences"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "builtin": {
           "type": [
-            "array",
+            "object",
             "null"
           ],
-          "items": {
-            "type": "string"
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
           }
         },
         "sources": {
@@ -31971,7 +32210,7 @@
         "todo": {
           "anyOf": [
             {
-              "$ref": "#/$defs/TodoExtensionDocument"
+              "$ref": "#/$defs/ToolExtensionDocument"
             },
             {
               "type": "null"
@@ -31981,7 +32220,17 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/GoalExtensionDocument"
+              "$ref": "#/$defs/ToolExtensionDocument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scheduler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExtensionDocument"
             },
             {
               "type": "null"
@@ -32044,29 +32293,6 @@
           "description": "Whether Background participates in an available Agent Status opportunity.",
           "type": "boolean",
           "default": true
-        }
-      },
-      "additionalProperties": false
-    },
-    "TodoExtensionDocument": {
-      "description": "The authored Todo extension (Issue #259).\n\nTodo is *one* capability with several faces, and `enabled` composes all\nof them together or none of them:\n\n```text\nenabled = true    conversation-owned ConversationTodoList authority\n                  the model-facing `todo` Tool\n                  the bounded read-only Todo status presentation\n                  the Runtime Client / TUI Todo projection\n\nenabled = false   none of the above for this runtime; canonical history\n                  keeps every Todo ToolCall/ToolResult it already holds\n```\n\nIt carries no contributor settings today. That is a statement about the\nextension, not a placeholder: the list's bounds, transitions, and\ndependency rules are owned by\n`ConversationTodoList` and are\nnot launch configuration.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "description": "Whether this composition includes the Todo extension at all.",
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "additionalProperties": false
-    },
-    "GoalExtensionDocument": {
-      "description": "Authored opt-in Goal composition.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
         }
       },
       "additionalProperties": false
@@ -32206,6 +32432,23 @@
           },
           "default": []
         },
+        "plugins": {
+          "$ref": "#/$defs/NativeAgentExtensionsDocument",
+          "default": {
+            "agent_status": {
+              "enabled": false,
+              "time": {
+                "enabled": true
+              },
+              "background": {
+                "enabled": true
+              }
+            },
+            "todo": {
+              "enabled": false
+            }
+          }
+        },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
           "type": "string"
@@ -32237,7 +32480,9 @@
           "description": "The exact source-qualified capability selection.",
           "$ref": "#/$defs/ToolSelectionDocument",
           "default": {
-            "builtin": [],
+            "codemode": "on",
+            "builtin": {},
+            "derived": {},
             "sources": {}
           }
         },
@@ -32259,27 +32504,6 @@
             "inherit": true
           }
         },
-        "plugins": {
-          "description": "Closed native Extension composition. Omission selects none. Root\nproduct defaults are an explicit lower-priority authoring layer,\nindependent of this complete document's semantics.",
-          "$ref": "#/$defs/NativeAgentExtensionsDocument",
-          "default": {
-            "agent_status": {
-              "enabled": false,
-              "time": {
-                "enabled": true
-              },
-              "background": {
-                "enabled": true
-              }
-            },
-            "todo": {
-              "enabled": false
-            },
-            "goal": {
-              "enabled": false
-            }
-          }
-        },
         "permissions": {
           "description": "Source-default three-mode permission object (Issue #544).",
           "anyOf": [
@@ -32290,27 +32514,6 @@
               "type": "null"
             }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ToolSelectionDocument": {
-      "description": "Shared Agent and Workflow Agent override selection. Extensions are composed\nby their native owner and never enter this ordinary capability vocabulary.",
-      "type": "object",
-      "properties": {
-        "builtin": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "sources": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/SourcePolicyDocument"
-          },
-          "default": {}
         }
       },
       "additionalProperties": false
@@ -32333,18 +32536,18 @@
           }
         },
         "todo": {
-          "description": "The Todo extension: the conversation-owned task list, its\nmodel-facing `todo` Tool, and its bounded status presentation\n(Issue #259).",
-          "$ref": "#/$defs/TodoExtensionDocument",
+          "description": "The Todo extension: the conversation-owned task list, its\nmodel-facing `todo_write` Tool, and its bounded status presentation\n(Issue #259).",
+          "$ref": "#/$defs/ToolExtensionDocument",
           "default": {
             "enabled": false
           }
         },
         "goal": {
           "description": "Root-only persistent Goal pursuit, disabled by default.",
-          "$ref": "#/$defs/GoalExtensionDocument",
-          "default": {
-            "enabled": false
-          }
+          "$ref": "#/$defs/ToolExtensionDocument"
+        },
+        "scheduler": {
+          "$ref": "#/$defs/ToolExtensionDocument"
         }
       },
       "additionalProperties": false
@@ -33965,9 +34168,9 @@
           "const": "unknown"
         },
         {
-          "description": "A later repeat of an ordinary selection; the first occurrence stays.",
+          "description": "Automatically composed Jobs or MCP Resources.",
           "type": "string",
-          "const": "duplicate"
+          "const": "derived"
         },
         {
           "description": "An Agent control Tool composed automatically when agents are admitted.",
@@ -34070,12 +34273,22 @@
           ],
           "maxLength": 128
         },
-        "workflows": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/WorkflowId"
-          },
-          "default": []
+        "plugins": {
+          "$ref": "#/$defs/ChildPlugins",
+          "default": {
+            "agent_status": {
+              "enabled": false,
+              "time": {
+                "enabled": true
+              },
+              "background": {
+                "enabled": true
+              }
+            },
+            "todo": {
+              "enabled": false
+            }
+          }
         },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
@@ -34108,7 +34321,9 @@
           "description": "The exact source-qualified capability selection.",
           "$ref": "#/$defs/ToolSelectionDocument",
           "default": {
-            "builtin": [],
+            "codemode": "on",
+            "builtin": {},
+            "derived": {},
             "sources": {}
           }
         },
@@ -34128,27 +34343,6 @@
           "$ref": "#/$defs/AgentProjectInstructionsDocument",
           "default": {
             "inherit": true
-          }
-        },
-        "plugins": {
-          "description": "Closed native Extension composition. Omission selects none. Root\nproduct defaults are an explicit lower-priority authoring layer,\nindependent of this complete document's semantics.",
-          "$ref": "#/$defs/NativeAgentExtensionsDocument",
-          "default": {
-            "agent_status": {
-              "enabled": false,
-              "time": {
-                "enabled": true
-              },
-              "background": {
-                "enabled": true
-              }
-            },
-            "todo": {
-              "enabled": false
-            },
-            "goal": {
-              "enabled": false
-            }
           }
         },
         "permissions": {
@@ -34534,6 +34728,22 @@
       "description": "The native names an author can choose from in this scope: discovered\nnamed Agent profiles and the builtin Tools a Tool node can select.\nChoices, never admission: the native check decides.",
       "type": "object",
       "properties": {
+        "resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowAgentChoices"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkflowAgentInspection"
+          }
+        },
         "profiles": {
           "type": "array",
           "items": {
@@ -34549,8 +34759,95 @@
       },
       "additionalProperties": false,
       "required": [
+        "agent_nodes",
         "profiles",
         "builtin_tools"
+      ]
+    },
+    "WorkflowAgentChoices": {
+      "type": "object",
+      "properties": {
+        "main": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolSelectionDocument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolSelectionDocument"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolSourceId"
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agents",
+        "sources",
+        "skills"
+      ]
+    },
+    "WorkflowAgentInspection": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/WorkflowNodeAddress"
+        },
+        "profile": {
+          "$ref": "#/$defs/SubagentName"
+        },
+        "inspection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInspection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permissions": {
+          "description": "Entry into this Agent is authorized separately from its own Tools.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourcePermissionSet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permission_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "profile"
       ]
     },
     "WorkflowToolChoice": {
@@ -36113,6 +36410,40 @@
           "required": [
             "kind",
             "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "$ref": "#/$defs/ToolExecutionId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "unknown_job"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "job_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "$ref": "#/$defs/ToolExecutionId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "job_settlement_unconfirmed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "job_id"
           ]
         },
         {
@@ -39815,7 +40146,7 @@
                 "limit": {
                   "type": "integer",
                   "format": "uint32",
-                  "minimum": 0,
+                  "minimum": 1,
                   "maximum": 4294967295
                 },
                 "query": {
@@ -39852,7 +40183,7 @@
                 "node_id": {
                   "$ref": "#/$defs/SessionNodeId"
                 },
-                "after_ordinal": {
+                "offset": {
                   "type": "string",
                   "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
                 },
@@ -39860,14 +40191,14 @@
                   "type": "integer",
                   "format": "uint32",
                   "minimum": 1,
-                  "maximum": 100
+                  "maximum": 4294967295
                 }
               },
               "additionalProperties": false,
               "required": [
                 "session_id",
                 "node_id",
-                "after_ordinal",
+                "offset",
                 "limit"
               ]
             }
@@ -39948,35 +40279,6 @@
           "properties": {
             "method": {
               "type": "string",
-              "const": "schedule/recoverStorage"
-            },
-            "params": {
-              "type": "object",
-              "properties": {
-                "session_id": {
-                  "$ref": "#/$defs/SessionId"
-                },
-                "node_id": {
-                  "$ref": "#/$defs/SessionNodeId"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "session_id",
-                "node_id"
-              ]
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "method": {
-              "type": "string",
               "const": "goal/control"
             },
             "params": {
@@ -40006,6 +40308,38 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "job/supervised"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/AttachmentTarget"
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "default": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "job/output"
             },
             "params": {
@@ -40016,6 +40350,53 @@
                 },
                 "job_id": {
                   "$ref": "#/$defs/ToolExecutionId"
+                },
+                "wait": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "timeout_ms": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "job_id"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Await physical settlement. The control lane's job/cancel only records intent.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "job/kill"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/AttachmentTarget"
+                },
+                "job_id": {
+                  "$ref": "#/$defs/ToolExecutionId"
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -44730,125 +45111,36 @@
       ]
     },
     "ScheduleMutation": {
-      "description": "Trusted product-control commands. Model request grants are a separate seam.",
       "oneOf": [
         {
           "type": "object",
           "properties": {
-            "id": {
-              "$ref": "#/$defs/ScheduleId"
-            },
-            "expected_revision": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
             "title": {
               "type": "string"
             },
-            "timing": {
+            "rrule": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionTarget"
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workflow_id": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ScheduleTiming"
+                  "$ref": "#/$defs/WorkflowId"
                 },
                 {
                   "type": "null"
                 }
               ]
             },
-            "type": {
-              "type": "string",
-              "const": "update_metadata"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id",
-            "expected_revision",
-            "title"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "title": {
-              "type": "string"
-            },
-            "workflow_id": {
-              "$ref": "#/$defs/WorkflowId"
-            },
-            "arguments": true,
-            "timing": {
-              "$ref": "#/$defs/ScheduleTiming"
-            },
-            "type": {
-              "type": "string",
-              "const": "create_workflow"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "title",
-            "workflow_id",
-            "arguments",
-            "timing"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/ScheduleId"
-            },
-            "expected_revision": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
-            "title": {
-              "type": "string"
-            },
-            "workflow_id": {
-              "$ref": "#/$defs/WorkflowId"
-            },
-            "arguments": true,
-            "timing": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ScheduleTiming"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "type": "string",
-              "const": "update_workflow"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id",
-            "expected_revision",
-            "title",
-            "workflow_id",
-            "arguments"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "title": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
-            },
-            "timing": {
-              "$ref": "#/$defs/ScheduleTiming"
-            },
+            "workflow_arguments": true,
             "type": {
               "type": "string",
               "const": "create"
@@ -44858,8 +45150,8 @@
           "required": [
             "type",
             "title",
-            "text",
-            "timing"
+            "rrule",
+            "target"
           ]
         },
         {
@@ -44868,172 +45160,86 @@
             "id": {
               "$ref": "#/$defs/ScheduleId"
             },
-            "expected_revision": {
+            "revision": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
             },
+            "action": {
+              "$ref": "#/$defs/ScheduleAction"
+            },
             "title": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
-            "text": {
-              "type": "string"
+            "rrule": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
-            "timing": {
+            "target": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ScheduleTiming"
+                  "$ref": "#/$defs/SessionTarget"
                 },
                 {
                   "type": "null"
                 }
               ]
             },
+            "active": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workflow_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "workflow_arguments": true,
             "type": {
               "type": "string",
-              "const": "update"
+              "const": "edit"
             }
           },
           "additionalProperties": false,
           "required": [
             "type",
             "id",
-            "expected_revision",
-            "title",
-            "text"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/ScheduleId"
-            },
-            "expected_revision": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
-            "enabled": {
-              "type": "boolean"
-            },
-            "type": {
-              "type": "string",
-              "const": "set_enabled"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id",
-            "expected_revision",
-            "enabled"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/ScheduleId"
-            },
-            "expected_revision": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-            },
-            "type": {
-              "type": "string",
-              "const": "delete"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "id",
-            "expected_revision"
+            "revision",
+            "action"
           ]
         }
       ]
     },
-    "ScheduleTiming": {
-      "description": "Authored time, before the first successful command resolves relative input.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "at": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "type": {
-              "type": "string",
-              "const": "at"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "at"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "seconds": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "type": {
-              "type": "string",
-              "const": "after"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "seconds"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "every_seconds": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "maximum": 4294967295
-            },
-            "type": {
-              "type": "string",
-              "const": "interval"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "every_seconds"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "expression": {
-              "type": "string"
-            },
-            "time_zone": {
-              "type": "string"
-            },
-            "type": {
-              "type": "string",
-              "const": "cron"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "expression",
-            "time_zone"
-          ]
-        }
+    "SessionTarget": {
+      "type": "string",
+      "enum": [
+        "this_session",
+        "new_once",
+        "new"
+      ]
+    },
+    "ScheduleAction": {
+      "type": "string",
+      "enum": [
+        "update",
+        "delete"
       ]
     },
     "GoalControl": {
@@ -45100,7 +45306,7 @@
       ]
     },
     "GoalMutation": {
-      "description": "Explicit user/control mutations. Model adapters expose only Block/Complete.",
+      "description": "Shared lifecycle actions. Only a user control can adjust the budget.",
       "oneOf": [
         {
           "type": "object",
@@ -45934,16 +46140,62 @@
           "properties": {
             "authored": {
               "type": [
-                "array",
+                "object",
                 "null"
               ],
-              "items": {
-                "type": "string"
+              "additionalProperties": {
+                "$ref": "#/$defs/SourceExposure"
               }
             },
             "unit": {
               "type": "string",
               "const": "native_tools"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "authored": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CodeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "code_mode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "authored": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DerivedToolPreferences"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "derived_tools"
             }
           },
           "additionalProperties": false,
@@ -46092,7 +46344,7 @@
             "authored": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/TodoExtensionDocument"
+                  "$ref": "#/$defs/ToolExtensionDocument"
                 },
                 {
                   "type": "null"
@@ -46115,7 +46367,7 @@
             "authored": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/GoalExtensionDocument"
+                  "$ref": "#/$defs/ToolExtensionDocument"
                 },
                 {
                   "type": "null"
@@ -46125,6 +46377,29 @@
             "unit": {
               "type": "string",
               "const": "goal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "authored": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolExtensionDocument"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "const": "scheduler"
             }
           },
           "additionalProperties": false,
@@ -47289,6 +47564,12 @@
         "structure": {
           "$ref": "#/$defs/WorkflowStructure"
         },
+        "agent_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkflowAgentInspection"
+          }
+        },
         "dependencies": {
           "$ref": "#/$defs/WorkflowDependencies"
         },
@@ -47314,6 +47595,7 @@
       "additionalProperties": false,
       "required": [
         "structure",
+        "agent_nodes",
         "dependencies"
       ]
     },

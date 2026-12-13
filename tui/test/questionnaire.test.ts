@@ -57,10 +57,10 @@ function questionnaire(): QuestionnaireSpecification {
   };
 }
 
-/** The native `ask_user` requester: built-in, never labelled as MCP. */
+/** The native `ask_user_question` requester: built-in, never labelled as MCP. */
 const NATIVE_REQUESTER: InteractionRequester = {
   tool_id: "tool-ask-user",
-  tool_name: "ask_user",
+  tool_name: "ask_user_question",
   origin: "builtin",
 };
 
@@ -693,11 +693,12 @@ describe("QuestionnaireOverlay", () => {
     assert.equal(mcp.popupTitle(), "MCP elicitation · github");
 
     const native = typedOverlay(
-      { questions: [{ question: "Which channel?", header: "Channel", answer: { type: "boolean" } }] },
+      { questions: [{ id: "channel_id", question: "Which channel?", header: "Channel", answer: { type: "boolean" } }] },
     );
     const nativeRendered = plainText(native.render(80).join("\n"));
     assert.doesNotMatch(nativeRendered, /MCP/);
-    assert.match(nativeRendered, /Requested by ask_user/);
+    assert.match(nativeRendered, /Requested by ask_user_question/);
+    assert.match(nativeRendered, /Question · "channel_id"/);
     assert.equal(native.popupTitle(), "Ask user · questionnaire");
   });
 

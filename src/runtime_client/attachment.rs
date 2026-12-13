@@ -92,6 +92,33 @@ impl RuntimeAttachment {
         self.access(false)?
             .domain_page(&format!("jobs.{id}"), 0, 32)
     }
+    native_control!(supervised_jobs, false, offset: usize);
+
+    /// Observe a supervised Job without consuming its log or completion.
+    /// # Errors
+    /// Unknown Jobs, invalid timeouts and abandoned publications are explicit.
+    pub async fn job_output(
+        &self,
+        id: &crate::runtime::identity::ToolExecutionId,
+        wait: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        self.access(false)?
+            .admit_job_output(id, wait, timeout_ms)?
+            .await
+    }
+
+    /// Request a supervised stop and await the native owner's settlement.
+    /// # Errors
+    /// Read-only attachments, unknown Jobs and unproven settlement are rejected.
+    pub async fn job_kill(
+        &self,
+        id: &crate::runtime::identity::ToolExecutionId,
+        reason: Option<String>,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        self.access(true)?.admit_job_kill(id, reason)?.await
+    }
+
     /// Read the finite Job listing through the native owner.
     /// # Errors
     /// Closed attachments and invalid or mismatched cursors are explicit.
@@ -454,6 +481,7 @@ impl RuntimeAttachment {
             }
             RuntimeClientRequest::ModelGet { .. } => inner.domain_page("model", 0, 32),
             RuntimeClientRequest::ModelSet { config, .. } => inner.model_set(*config),
+            RuntimeClientRequest::SupervisedJobs { offset, .. } => inner.supervised_jobs(offset),
             RuntimeClientRequest::JobStatus { job_id, .. } => inner.job_status_page(&job_id),
             RuntimeClientRequest::JobList {
                 active_only,
@@ -491,7 +519,9 @@ impl RuntimeAttachment {
             } => inner
                 .agent_turns(&agent_id, offset, limit)
                 .map(|page| RuntimeClientResult::ConversationTurns { page }),
-            RuntimeClientRequest::JobWait { .. }
+            RuntimeClientRequest::JobOutput { .. }
+            | RuntimeClientRequest::JobKill { .. }
+            | RuntimeClientRequest::JobWait { .. }
             | RuntimeClientRequest::JobCancel { .. }
             | RuntimeClientRequest::AgentSendMessage { .. }
             | RuntimeClientRequest::AgentWait { .. }
@@ -611,6 +641,15 @@ impl RuntimeAttachment {
                     .agent_trace_locate_tool(agent_id, locator.clone())
                     .await,
             ),
+            RuntimeClientRequest::JobOutput {
+                job_id,
+                wait,
+                timeout_ms,
+                ..
+            } => Some(self.job_output(job_id, *wait, *timeout_ms).await),
+            RuntimeClientRequest::JobKill { job_id, reason, .. } => {
+                Some(self.job_kill(job_id, reason.clone()).await)
+            }
             RuntimeClientRequest::JobWait { job_id, .. } => Some(inner.job_wait(job_id).await),
             RuntimeClientRequest::JobCancel { job_id, .. } => Some(inner.job_cancel_intent(job_id)),
             RuntimeClientRequest::AgentSendMessage {

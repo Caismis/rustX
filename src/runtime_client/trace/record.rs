@@ -281,6 +281,8 @@ pub(super) fn terminal(event: &E) -> TraceState {
                 S::Succeeded => TraceState::Completed,
                 S::Failed => TraceState::Failed,
                 S::Cancelled => TraceState::Cancelled,
+                S::TimedOut => TraceState::TimedOut,
+                S::LimitExceeded => TraceState::Limited,
                 S::Interrupted => TraceState::Interrupted,
             }
         }
@@ -354,8 +356,19 @@ pub(super) fn bound_record(record: &mut TraceRecord) {
     if record
         .activation_origin
         .as_ref()
-        .and_then(crate::runtime::subagent::AgentActivationOrigin::tool_call_id)
-        .is_some_and(|id| !identity_fits(id.as_str()))
+        .and_then(crate::runtime::subagent::AgentActivationOrigin::invocation_id)
+        .is_some_and(|id| match id {
+            crate::tools::types::ToolInvocationId::Agent { call_id } => {
+                !identity_fits(call_id.as_str())
+            }
+            crate::tools::types::ToolInvocationId::Programmatic {
+                attempt_id, parent, ..
+            } => {
+                !identity_fits(attempt_id.as_str())
+                    || !identity_fits(parent.assistant_message_id.as_str())
+            }
+            crate::tools::types::ToolInvocationId::Workflow { .. } => true,
+        })
     {
         record.activation_origin = None;
         record.truncated = true;

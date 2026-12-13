@@ -627,7 +627,12 @@ fn resource_frontiers(
     if let Some(count) = node.children() {
         for position in 0..count.min(32) {
             let (name, child) = source.value().child(node, position).ok_or_else(invalid)?;
-            if let Some(count) = child.children() {
+            let children = if domain == "resources.inspection" && name == Some("main") {
+                Some(1)
+            } else {
+                child.children()
+            };
+            if let Some(count) = children {
                 collections.push(CollectionFrontier {
                     domain: format!(
                         "{domain}.{}",

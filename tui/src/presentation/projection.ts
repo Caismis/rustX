@@ -2,7 +2,7 @@ import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity.t
 import { messageDescriptors } from './message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { displayInteraction } from './interaction-display.ts';
-import type { ContentBinding } from '../../../protocol/app-server/v90.ts';
+import type { ContentBinding } from '../../../protocol/app-server/v91.ts';
 import { expandRuntimeEvent, foldRuntimeEvent, checkpointSnapshot, contentBindings, observationCheckpoint, refineToolSlots, statusIdentity, transitionFacts } from '../../../protocol/app-server/projection.ts';
 /**
  * The presentation reducer.
@@ -58,7 +58,7 @@ export interface ProjectedEvent {
   cursor: RuntimeClientCursor;
   event: RuntimeClientEvent;
 }
-import { parseSnapshot } from "./todos.ts";
+import { sanitizeTodos } from "./todos.ts";
 import type {
   PresentationState,
   StreamingBlock,
@@ -486,7 +486,7 @@ function nativeFields(snapshot: RuntimeClientSnapshot): Omit<PresentationState, 
     // The runtime derives the list from the whole Ledger, so this is the
     // one repair path for it too: an attach, a resume, and a reload after
     // compaction all open on exactly the list canonical history holds,
-    // however far back the last `todo` result now sits.
+    // however far back the last `todo_write` result now sits.
     //
     // `null` is the composition fact and is kept as `undefined`: a runtime
     // that composes no Todo extension has no current list, which is not the
@@ -494,7 +494,7 @@ function nativeFields(snapshot: RuntimeClientSnapshot): Omit<PresentationState, 
     todos:
       snapshot.todos === null || snapshot.todos === undefined
         ? undefined
-        : (parseSnapshot(snapshot.todos) ?? { tasks: [], next_id: "1" }),
+        : sanitizeTodos(snapshot.todos),
     sessionModel: snapshot.model ?? null,
     modelStatus: snapshot.model_status ?? null,
     effectivePlugins: snapshot.effective_plugins ?? null,
@@ -533,8 +533,8 @@ function mergeNativeTranscript(state: TranscriptView, fresh: TranscriptView): Tr
   };
 }
 
-function boundedDeferred(rows: import('../../../protocol/app-server/v90.ts').CheckpointPageItem[]) {
- const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v90.ts').CheckpointPageItem[]=[];let bytes=0;
+function boundedDeferred(rows: import('../../../protocol/app-server/v91.ts').CheckpointPageItem[]) {
+ const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v91.ts').CheckpointPageItem[]=[];let bytes=0;
  for(const row of [...unique.values()].reverse()){const size=new TextEncoder().encode(JSON.stringify(row)).length;if(kept.length===512||bytes+size>4*1024*1024)break;bytes+=size;kept.push(row);}
  return kept.reverse();
 }

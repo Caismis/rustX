@@ -161,7 +161,7 @@ async fn c01_c02_c03_zero_session_source_authority_is_inert_and_isolated() {
                     revision,
                     SourceMutation::Config {
                         mutation: ConfigMutation::NativeTools {
-                            authored: Some(vec![]),
+                            authored: Some(std::collections::BTreeMap::new()),
                         },
                     },
                 )
@@ -358,7 +358,17 @@ async fn c04_workspace_override_empty_and_removal_keep_distinct_source_intent() 
             directory: f.workspaces[0].clone(),
         };
         let original = f.manager.source_settings(&target).await.unwrap();
-        for authored in [Some(vec!["read".into()]), Some(vec![]), None] {
+        for authored in [
+            Some(
+                [(
+                    "read".into(),
+                    crate::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into(),
+            ),
+            Some(std::collections::BTreeMap::new()),
+            None,
+        ] {
             let before = f.manager.source_settings(&target).await.unwrap();
             let after = f
                 .manager

@@ -1,12 +1,74 @@
-import { openEmptySession } from './shell-actions';
-import { connectRemote } from './shell-actions';
-import { connectionAction } from './shell-actions';
+import { choose, connectRemote, connectionAction, createBoundSession, openEmptySession, openExistingSession } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
 import { expect, test, type Locator } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { startDogfood } from './dogfood-server';
+import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { wireProbe } from './wire-probe';
 import { statusIdentity } from '../../../protocol/app-server/projection';
+
+test('Goal and reminder edits use the exact paused revisions returned to the model', async ({ page }) => {
+  const fixture = await startDogfood('web_goal_schedule_cas');
+  const wire = await wireProbe(page);
+  let passed = false;
+  try {
+    const session = await createBoundSession(fixture);
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openExistingSession(page, session);
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Create and pause a release Goal and a weekly release reminder');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('Release Goal and reminder paused.', { exact: true })).toBeVisible({ timeout: 30_000 });
+
+    // The provider uses each creation receipt for the pause and validates the
+    // increment. The browser must continue from those same native objects.
+    const { requests } = await fixture.control('requests');
+    expect(requests).toHaveLength(5);
+    const messages: { role: string; tool_call_id?: string; content: string }[] = requests[4].body.messages;
+    const receipt = (id: string) => {
+      const result = messages.find(message => message.role === 'tool' && message.tool_call_id === id);
+      if (!result) throw new Error(`Missing receipt for ${id}`);
+      return JSON.parse(result.content);
+    };
+    const { goal } = receipt('goal-pause');
+    const schedule = receipt('schedule-pause');
+    const dock = page.getByRole('region', { name: 'Goal', exact: true });
+    await expect(dock).toContainText('Paused Goal');
+    await expect(dock).toContainText('Prepare the weekly release');
+    await dock.getByRole('button', { name: 'Edit goal objective' }).click();
+    const objective = dock.getByRole('textbox', { name: 'Goal objective' });
+    await objective.fill('Prepare the weekly release notes');
+    await objective.press('Enter');
+    await expect(dock).toContainText('Prepare the weekly release notes');
+    expect(wire.requests.filter(row => row.method === 'goal/control').at(-1)?.params.control).toEqual({
+      action: 'mutate', expected: { id: goal.id, revision: String(goal.revision) },
+      mutation: { action: 'edit', objective: 'Prepare the weekly release notes' },
+    });
+
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Scheduled Tasks' }).click();
+    await page.getByRole('group', { name: 'Task status' }).getByRole('button', { name: 'Paused' }).click();
+    const row = page.getByRole('button', { name: /Weekly release/ });
+    await expect(row).toContainText('Selected conversation');
+    await row.click();
+    const tasks = page.getByRole('complementary', { name: 'Task details' });
+    await expect(tasks.getByRole('textbox', { name: 'Task instruction' })).toHaveValue('Review the release checklist');
+    await expect(tasks.getByRole('combobox', { name: 'Destination' })).toContainText('Keep current destination · Selected conversation');
+    const targets = [['new_once', 'Create one conversation and reuse it'], ['new', 'New conversation every time']] as const;
+    for (const [index, [target, label]] of targets.entries()) {
+      await choose(tasks, 'Destination', label);
+      await tasks.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await expect(row).toContainText(label);
+      await expect(tasks.getByRole('combobox', { name: 'Destination' })).toContainText(`Keep current destination · ${label}`);
+      expect(wire.requests.filter(request => request.method === 'schedule/command').at(-1)?.params.command.mutation).toEqual({
+        type: 'edit', action: 'update', id: schedule.id, revision: String(schedule.revision + index), target,
+      });
+    }
+    passed = true;
+  } finally {
+    if (!passed) console.error(fixture.diagnostics());
+    await stopDogfoodPage(page, fixture, passed);
+  }
+});
 
 test('native Todo, Goal and Queue docks follow the real App Server through control, loss and reload', async ({ page }) => {
   const fixture = await startDogfood('web_composer_context');
@@ -97,7 +159,8 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(todo.locator('li')).toHaveCount(2);
     await expect(todo.locator('li').nth(0)).toHaveAttribute('data-status', 'in_progress');
     await expect(todo.locator('li').nth(0)).toContainText('Binding native Todo');
-    await expect(todo.locator('li').nth(1)).toContainText('after #1');
+    await expect(todo.locator('li').nth(1)).toHaveAttribute('data-status', 'pending');
+    await expect(todo.locator('li').nth(1)).toHaveText('Render the Goal dock');
 
     await message.fill('Keep working until the docks are verified'); await page.getByRole('button', { name: 'Send', exact: true }).click();
     // The model created the Goal inside this Human attempt, which started no
@@ -191,25 +254,32 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(queue).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
 
-    // Issue #351: Pause and Resume are the complete lifecycle vocabulary —
-    // one control at a time, derived from the durable phase, with no separate
-    // arm/play step and no "Inactive Goal". Resume restores Active; because
-    // the autonomous budget is already exhausted, no provider work follows.
-    let before = await revision();
-    await goal.getByRole('button', { name: 'Pause goal' }).click();
-    await expect(goal).toContainText('Paused Goal'); expect(await revision()).toBe(before + 1n);
-    await expect(goal.getByRole('button', { name: 'Pause goal' })).toHaveCount(0);
-    await goal.getByRole('button', { name: 'Resume goal' }).click();
-    await expect(goal).toContainText('Active Goal'); expect(await revision()).toBe(before + 2n);
-    // Active offers Pause and nothing else: no second activation control.
-    await expect(goal.getByRole('button', { name: 'Resume goal' })).toHaveCount(0);
-    await expect(goal.locator('[data-goal-armed]')).toHaveCount(0);
-    await goal.getByRole('button', { name: 'Pause goal' }).click();
-    await expect(goal).toContainText('Paused Goal');
-    before = await revision();
+    await expect(goal).toContainText('Disarmed Goal');
+    const exhausted = await revision();
+    const resume = goal.getByRole('button', { name: 'Resume goal' });
+    const pause = goal.getByRole('button', { name: 'Pause goal' });
+    await expect(pause).toHaveCount(0);
+    await resume.click();
+    await expect(goal.getByRole('alert')).toContainText('No autonomous rounds remain');
+    expect(await revision()).toBe(exhausted);
     await goal.getByRole('button', { name: 'Edit round budget' }).click();
     await expect(budget).toBeFocused(); await budget.fill('200'); await budget.press('Enter');
-    await expect(goal).toContainText('1/200 rounds'); expect(await revision()).toBe(before + 1n);
+    await expect(goal).toContainText('1/200 rounds');
+    await expect(goal).toContainText('Disarmed Goal');
+    expect(await revision()).toBe(exhausted + 1n);
+    await resume.click();
+    await fixture.gate('resumed-round');
+    await expect(goal).toContainText('Active Goal');
+    await expect(goal).toContainText('2/200 rounds');
+    await expect(resume).toHaveCount(0);
+    const active = await revision();
+    await pause.click();
+    await expect(goal).toContainText('Paused Goal');
+    await expect(pause).toHaveCount(0);
+    expect(await revision()).toBe(active + 1n);
+    await fixture.release('resumed-round');
+    await expect(page.getByText('Resumed work. Second round finished.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
     await goal.getByRole('button', { name: 'Edit goal objective' }).click();
     const objective = goal.getByRole('textbox', { name: 'Goal objective' });
     await objective.fill('Verify the composer docks end to end'); await objective.press('Enter');
@@ -240,7 +310,11 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     };
     await revealStatusPlacement();
     const beforeDisconnect = await placement();
-    expect(beforeDisconnect).toEqual(placed);
+    const resumed = settledStatuses.filter(status => !placed.some(([id]) => id === statusIdentity(status)));
+    expect(resumed).toHaveLength(1);
+    const inbound = resumed[0]!.opportunities.fresh_inbound?.target_message_id;
+    expect(inbound).toBeTruthy();
+    expect(beforeDisconnect).toEqual([...placed, [statusIdentity(resumed[0]!), 'message:' + inbound]]);
 
     // Current domain state never becomes configuration or browser recovery input.
     const settings = readFileSync(fixture.settings, 'utf8');
@@ -253,7 +327,7 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal.getByRole('button', { name: 'Resume goal' })).toBeDisabled();
     await connectionAction(page, 'Reconnect');
     await expect(page.getByLabel('Access token')).toBeHidden();
-    await expect(goal).toContainText('Paused Goal'); await expect(goal).toContainText('1/200 rounds');
+    await expect(goal).toContainText('Paused Goal'); await expect(goal).toContainText('2/200 rounds');
     expect(await revision()).toBe(settled);
     // The authoritative list survives reconnection; an unmounted disclosure
     // is presentation-local and may return collapsed, just as after reload.

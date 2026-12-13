@@ -526,7 +526,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id: SessionNodeId;
-        after_ordinal: string;
+        offset: string;
         limit: number;
       };
     }
@@ -547,13 +547,6 @@ export type Request1 =
       };
     }
   | {
-      method: 'schedule/recoverStorage';
-      params: {
-        session_id: SessionId;
-        node_id: SessionNodeId;
-      };
-    }
-  | {
       method: 'goal/control';
       params: {
         target: AttachmentTarget;
@@ -561,10 +554,27 @@ export type Request1 =
       };
     }
   | {
+      method: 'job/supervised';
+      params: {
+        target: AttachmentTarget;
+        offset?: number;
+      };
+    }
+  | {
       method: 'job/output';
       params: {
         target: AttachmentTarget;
         job_id: ToolExecutionId;
+        wait?: boolean;
+        timeout_ms?: string | null;
+      };
+    }
+  | {
+      method: 'job/kill';
+      params: {
+        target: AttachmentTarget;
+        job_id: ToolExecutionId;
+        reason?: string | null;
       };
     }
   | {
@@ -1828,84 +1838,44 @@ export type ModelProfileId = string;
  */
 export type ManualCompactionRequestId = string;
 /**
- * Trusted product-control commands. Model request grants are a separate seam.
+ * Opaque within the authenticated `ProductRoot`.
  *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduleId".
+ */
+export type ScheduleId = string;
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleMutation".
  */
 export type ScheduleMutation =
   | {
-      id: ScheduleId;
-      expected_revision: string;
       title: string;
-      timing?: ScheduleTiming | null;
-      type: 'update_metadata';
-    }
-  | {
-      title: string;
-      workflow_id: WorkflowId;
-      arguments: unknown;
-      timing: ScheduleTiming;
-      type: 'create_workflow';
-    }
-  | {
-      id: ScheduleId;
-      expected_revision: string;
-      title: string;
-      workflow_id: WorkflowId;
-      arguments: unknown;
-      timing?: ScheduleTiming | null;
-      type: 'update_workflow';
-    }
-  | {
-      title: string;
-      text: string;
-      timing: ScheduleTiming;
+      rrule: string;
+      target: SessionTarget;
+      prompt?: string | null;
+      workflow_id?: WorkflowId | null;
+      workflow_arguments?: unknown;
       type: 'create';
     }
   | {
       id: ScheduleId;
-      expected_revision: string;
-      title: string;
-      text: string;
-      timing?: ScheduleTiming | null;
-      type: 'update';
-    }
-  | {
-      id: ScheduleId;
-      expected_revision: string;
-      enabled: boolean;
-      type: 'set_enabled';
-    }
-  | {
-      id: ScheduleId;
-      expected_revision: string;
-      type: 'delete';
+      revision: string;
+      action: ScheduleAction;
+      title?: string | null;
+      rrule?: string | null;
+      target?: SessionTarget | null;
+      active?: boolean | null;
+      prompt?: string | null;
+      workflow_id?: WorkflowId | null;
+      workflow_arguments?: unknown;
+      type: 'edit';
     };
 /**
- * Authored time, before the first successful command resolves relative input.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleTiming".
+ * via the `definition` "SessionTarget".
  */
-export type ScheduleTiming =
-  | {
-      at: string;
-      type: 'at';
-    }
-  | {
-      seconds: number;
-      type: 'after';
-    }
-  | {
-      every_seconds: number;
-      type: 'interval';
-    }
-  | {
-      expression: string;
-      time_zone: string;
-      type: 'cron';
-    };
+export type SessionTarget = 'this_session' | 'new_once' | 'new';
 /**
  * The configured workflow identity.
  *
@@ -1916,6 +1886,11 @@ export type ScheduleTiming =
  * via the `definition` "WorkflowId".
  */
 export type WorkflowId = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduleAction".
+ */
+export type ScheduleAction = 'update' | 'delete';
 /**
  * Typed Runtime Client control; an existing-state mutation always names its observation.
  *
@@ -1937,7 +1912,7 @@ export type GoalControl =
       action: 'mutate';
     };
 /**
- * Explicit user/control mutations. Model adapters expose only Block/Complete.
+ * Shared lifecycle actions. Only a user control can adjust the budget.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "GoalMutation".
@@ -2106,7 +2081,8 @@ export type ContentSource =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "CanonicalContentComponent".
  */
-export type CanonicalContentComponent = ('payload' | 'block_metadata') | 'message_metadata';
+export type CanonicalContentComponent =
+  ('payload' | 'block_metadata') | 'message_metadata' | 'todo_effects';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PublicationContentComponent".
@@ -2516,8 +2492,18 @@ export type ConfigMutation =
       unit: 'root_model';
     }
   | {
-      authored?: string[] | null;
+      authored?: {
+        [k: string]: SourceExposure;
+      } | null;
       unit: 'native_tools';
+    }
+  | {
+      authored?: CodeMode | null;
+      unit: 'code_mode';
+    }
+  | {
+      authored?: DerivedToolPreferences | null;
+      unit: 'derived_tools';
     }
   | {
       id: ToolSourceId;
@@ -2546,12 +2532,16 @@ export type ConfigMutation =
       unit: 'skills';
     }
   | {
-      authored?: TodoExtensionDocument | null;
+      authored?: ToolExtensionDocument | null;
       unit: 'todo';
     }
   | {
-      authored?: GoalExtensionDocument | null;
+      authored?: ToolExtensionDocument | null;
       unit: 'goal';
+    }
+  | {
+      authored?: ToolExtensionDocument | null;
+      unit: 'scheduler';
     }
   | {
       authored?: AgentStatusExtensionDocument | null;
@@ -2736,6 +2726,25 @@ export type AuxiliaryProfileAuthoring =
       mode: 'explicit';
     };
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceExposure".
+ */
+export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
+/**
+ * Global projection is applied after composing the principal's dependencies.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeMode".
+ */
+export type CodeMode = 'off' | 'on' | 'only';
+/**
+ * A preference cannot enable or disable its owning group.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExposure".
+ */
+export type ToolExposure = 'direct' | 'code_mode';
+/**
  * A configured MCP source or a canonical Managed Python package.
  * Namespace parsing happens only at the authoring boundary; runtime dispatch
  * matches these variants, never display strings.
@@ -2744,11 +2753,6 @@ export type AuxiliaryProfileAuthoring =
  * via the `definition` "ToolSourceId".
  */
 export type ToolSourceId = string;
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SourceExposure".
- */
-export type SourceExposure = 'disabled' | 'direct' | 'code_mode';
 /**
  * Source-wide authority or a nonempty set of original tool names.
  *
@@ -3046,21 +3050,17 @@ export type MethodResult =
       type: 'schedule_catalog';
     }
   | {
-      schedules: ScheduleHeader1[];
-      next_ordinal?: string | null;
+      schedules: ScheduleValue[];
+      next_offset?: string | null;
       type: 'schedules';
     }
   | {
-      schedule?: ScheduleSnapshot | null;
+      schedule?: ScheduleValue | null;
       type: 'schedule';
     }
   | {
       result: ScheduleCommandResult;
       type: 'schedule_command';
-    }
-  | {
-      generation: string;
-      type: 'schedule_storage_recovered';
     }
   | {
       summary?: ChangesSummary | null;
@@ -3220,9 +3220,17 @@ export type MethodResult =
       type: 'goal_mutation';
     }
   | {
-      text: string;
-      truncated: boolean;
+      jobs: JobSnapshot[];
+      next_offset?: number | null;
+      type: 'supervised_jobs';
+    }
+  | {
+      result: JobOutput;
       type: 'job_output';
+    }
+  | {
+      result: JobKill;
+      type: 'job_kill';
     }
   | {
       page: RuntimeClientJobPage;
@@ -3295,11 +3303,11 @@ export type MethodResult =
       type: 'session_transition';
     }
   | {
-      summary: SessionSummary2;
+      summary: SessionSummary;
       type: 'session_summary';
     }
   | {
-      sessions: SessionSummary2[];
+      sessions: SessionSummary[];
       next_offset?: number | null;
       type: 'sessions';
     }
@@ -3840,111 +3848,45 @@ export type ToolInvocationId =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleTargetHeader".
+ * via the `definition` "ScheduleKind".
  */
-export type ScheduleTargetHeader =
-  | {
-      type: 'conversation_inbound';
-    }
-  | {
-      workflow_id: WorkflowId;
-      type: 'workflow';
-    };
+export type ScheduleKind = 'rrule';
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleSpec".
- */
-export type ScheduleSpec =
-  | {
-      at_utc: string;
-      type: 'at';
-    }
-  | {
-      anchor_utc: string;
-      every_seconds: number;
-      type: 'interval';
-    }
-  | {
-      expression: string;
-      time_zone: string;
-      type: 'cron';
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleState".
- */
-export type ScheduleState = 'enabled' | 'disabled' | 'completed';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduledTargetReceipt".
- */
-export type ScheduledTargetReceipt =
-  | {
-      message_id: MessageId;
-      sequence: InboundSequence;
-      type: 'conversation_inbound';
-    }
-  | {
-      start_id: ScheduledWorkflowStartId;
-      run_id: WorkflowRunId;
-      type: 'workflow';
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleCompletionReason".
- */
-export type ScheduleCompletionReason =
-  'one_shot_admitted' | 'calendar_exhausted' | 'time_range_exhausted';
-/**
- * A copied label never claims that generation ran in the destination.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionTitleProvenance".
- */
-export type SessionTitleProvenance =
-  | {
-      conversation_id: ConversationId;
-      message_id: MessageId;
-      call_id: AuxiliaryCallId;
-      type: 'local';
-    }
-  | {
-      source_session: SessionId;
-      type: 'inherited';
-    };
-/**
- * Exactly one admitted native target, never a generic callback.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleTarget".
  */
 export type ScheduleTarget =
   | {
-      text: string;
-      type: 'conversation_inbound';
+      sessionId: SessionId;
+      kind: 'session';
     }
   | {
-      pinned: unknown;
-      arguments: unknown;
-      type: 'workflow';
+      sessionId: SessionId;
+      kind: 'new_once';
+    }
+  | {
+      kind: 'new';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduleStatus".
+ */
+export type ScheduleStatus = 'active' | 'paused' | 'ended';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleCommandResult".
  */
 export type ScheduleCommandResult =
   | {
-      receipt: ScheduleCommandReceipt;
+      receipt: ScheduleValue;
       status: 'applied';
     }
   | {
       id: ScheduleId;
-      revision: string;
-      request_budget?: ScheduleRequestBudget | null;
       status: 'deleted';
     }
   | {
-      current: ScheduleSnapshot;
+      current: ScheduleValue;
       status: 'conflict';
     }
   | {
@@ -3953,9 +3895,6 @@ export type ScheduleCommandResult =
   | {
       reason: string;
       status: 'invalid';
-    }
-  | {
-      status: 'mutation_budget_exhausted';
     };
 /**
  * Terminal outcome of one auxiliary Call.
@@ -4404,11 +4343,11 @@ export type TraceToolCatalogState = 'initial' | 'changed' | 'unchanged' | 'previ
  */
 export type AgentActivationOrigin =
   | {
-      tool_call_id: ToolCallId;
+      invocation_id: ToolInvocationId;
       kind: 'creation_tool';
     }
   | {
-      tool_call_id: ToolCallId;
+      invocation_id: ToolInvocationId;
       kind: 'message_tool';
     }
   | {
@@ -4630,6 +4569,108 @@ export type RuntimeClientAttemptFailure =
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoStatus".
+ */
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+/**
+ * A content block inside a tool result.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolResultContent".
+ */
+export type ToolResultContent =
+  | {
+      /**
+       * The text content.
+       */
+      text: string;
+      type: 'text';
+    }
+  | {
+      /**
+       * The structured tool output value.
+       */
+      value: {
+        [k: string]: unknown;
+      };
+      type: 'json';
+    }
+  | {
+      /**
+       * Identifies a durable artifact produced or referenced by the runtime.
+       *
+       * An artifact is identified by an opaque runtime-owned id, never by a
+       * local filesystem path: paths are executor concerns and are not a
+       * universal durable artifact identity.
+       */
+      artifact_id: string;
+      /**
+       * Optional display name.
+       */
+      name?: string | null;
+      /**
+       * Optional MIME type.
+       */
+      mime_type?: string | null;
+      /**
+       * Optional human-readable description.
+       */
+      description?: string | null;
+      type: 'file';
+    }
+  | {
+      /**
+       * Identifies a durable artifact produced or referenced by the runtime.
+       *
+       * An artifact is identified by an opaque runtime-owned id, never by a
+       * local filesystem path: paths are executor concerns and are not a
+       * universal durable artifact identity.
+       */
+      artifact_id: string;
+      /**
+       * Optional short description or alt text.
+       */
+      alt?: string | null;
+      type: 'image';
+    };
+/**
+ * Capture-time evidence about the selected output of one operation. A path
+ * is advisory and never grants filesystem access. Partial results and storage
+ * failures do not change the business outcome of the operation.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ManagedOutputContinuation".
+ */
+export type ManagedOutputContinuation =
+  | {
+      /**
+       * The absolute locator inside the managed tool-output root.
+       */
+      locator: string;
+      type: 'complete';
+    }
+  | {
+      /**
+       * The absolute locator inside the managed tool-output root.
+       */
+      locator: string;
+      /**
+       * The output-storage failure diagnostic. Advisory only: it is
+       * bounded whenever the continuation is rendered.
+       */
+      diagnostic: string;
+      type: 'partial';
+    }
+  | {
+      /**
+       * The output-storage failure diagnostic. Advisory only: it is
+       * bounded whenever the continuation is rendered.
+       */
+      diagnostic: string;
+      type: 'unavailable';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpIconTheme".
  */
 export type McpIconTheme = 'light' | 'dark';
@@ -4716,118 +4757,6 @@ export type ToolExecutionStatus =
       type: 'outcome_unknown';
     };
 /**
- * A content block inside a tool result.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolResultContent".
- */
-export type ToolResultContent =
-  | {
-      /**
-       * The text content.
-       */
-      text: string;
-      type: 'text';
-    }
-  | {
-      /**
-       * The structured tool output value.
-       */
-      value: {
-        [k: string]: unknown;
-      };
-      type: 'json';
-    }
-  | {
-      /**
-       * Identifies a durable artifact produced or referenced by the runtime.
-       *
-       * An artifact is identified by an opaque runtime-owned id, never by a
-       * local filesystem path: paths are executor concerns and are not a
-       * universal durable artifact identity.
-       */
-      artifact_id: string;
-      /**
-       * Optional display name.
-       */
-      name?: string | null;
-      /**
-       * Optional MIME type.
-       */
-      mime_type?: string | null;
-      /**
-       * Optional human-readable description.
-       */
-      description?: string | null;
-      type: 'file';
-    }
-  | {
-      /**
-       * Identifies a durable artifact produced or referenced by the runtime.
-       *
-       * An artifact is identified by an opaque runtime-owned id, never by a
-       * local filesystem path: paths are executor concerns and are not a
-       * universal durable artifact identity.
-       */
-      artifact_id: string;
-      /**
-       * Optional short description or alt text.
-       */
-      alt?: string | null;
-      type: 'image';
-    };
-/**
- * Runtime-owned managed textual-output continuation metadata of one tool
- * result (Issue #86): where the complete — or honestly partial — textual
- * output of the execution lives in the conversation's managed tool-output
- * store.
- *
- * This is rustX runtime metadata, explicitly typed and separate from
- * arbitrary tool-owned structured content (`ToolResultContent::Json`). It
- * is not a semantic artifact, not a `FileReference`, and not a File
- * modality: textual output stays textual. The locator is an advisory
- * model-facing absolute path inside the read-only managed tool-output
- * root — it is a locator, never filesystem authority.
- *
- * The two managed-output lifecycles both use this type: a foreground
- * result references its lazy result spill (`r-<16 hex>.txt`) only
- * when the complete representation crossed the shared preview threshold,
- * while a background result references its dispatch-allocated live-output
- * file (`e-<16 hex>.output`). A size-only cutoff is never a semantic tool
- * failure; `Partial`/`Unavailable` make output-storage failure explicit.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ManagedOutputContinuation".
- */
-export type ManagedOutputContinuation =
-  | {
-      /**
-       * The absolute locator inside the managed tool-output root.
-       */
-      locator: string;
-      type: 'complete';
-    }
-  | {
-      /**
-       * The absolute locator inside the managed tool-output root.
-       */
-      locator: string;
-      /**
-       * The output-storage failure diagnostic. Advisory only: it is
-       * bounded whenever the continuation is rendered.
-       */
-      diagnostic: string;
-      type: 'partial';
-    }
-  | {
-      /**
-       * The output-storage failure diagnostic. Advisory only: it is
-       * bounded whenever the continuation is rendered.
-       */
-      diagnostic: string;
-      type: 'unavailable';
-    };
-/**
  * A content block inside a `UserMessageBlock`.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4902,9 +4831,9 @@ export type ContextKind =
       agent_status: AgentStatusGenerationMetadata;
     };
 /**
- * The single durable Goal lifecycle authority.
+ * Durable lifecycle phase. An Active Goal can be disarmed by configuration.
  *
- * - `Active`: continuation is authorized when runtime admission is eligible.
+ * - `Active`: continuation requires armed pursuit and remaining budget.
  * - `Paused` / `Blocked`: continuation is not authorized.
  * - `Complete`: terminal.
  *
@@ -4912,6 +4841,13 @@ export type ContextKind =
  * via the `definition` "GoalPhase".
  */
 export type GoalPhase = 'active' | 'paused' | 'blocked' | 'complete';
+/**
+ * Durable pursuit authorization. Enabling the extension cannot re-arm a Goal.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GoalActivation".
+ */
+export type GoalActivation = 'armed' | 'disarmed';
 /**
  * Trusted origin supplied by runtime, never by model arguments.
  *
@@ -5061,6 +4997,30 @@ export type ExactInteger1 = string;
  * via the `definition` "ToolDeadlineKind".
  */
 export type ToolDeadlineKind = 'hard' | 'idle';
+/**
+ * The stable native Job vocabulary shared by direct and programmatic tools.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobStatus".
+ */
+export type JobStatus =
+  | 'starting'
+  | 'running'
+  | 'stopping'
+  | 'settling'
+  | 'completed'
+  | 'failed'
+  | 'denied'
+  | 'cancelled'
+  | 'timed_out'
+  | 'outcome_unknown';
+/**
+ * Stop receipts are issued only after physical settlement and durable publication.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobKillOutcome".
+ */
+export type JobKillOutcome = 'stopped' | 'already_finished';
 /**
  * The public lifecycle of one background execution.
  *
@@ -5436,6 +5396,8 @@ export type SubagentState =
   | 'publishing_terminal'
   | 'succeeded'
   | 'failed'
+  | 'timed_out'
+  | 'limit_exceeded'
   | 'cancelled'
   | 'interrupted';
 /**
@@ -5471,27 +5433,19 @@ export type RuntimeClientStatusSection =
       /**
        * The first committed in-progress task, when any.
        */
-      current?: RuntimeClientTodoStatusTask | null;
+      current?: TodoTask | null;
       /**
        * Remaining committed active tasks in creation order.
        */
-      tasks?: RuntimeClientTodoStatusTask[];
+      tasks?: TodoTask[];
       /**
        * Number of committed active tasks.
        */
       active_count: number;
       /**
-       * Number of active tasks blocked by active dependencies.
-       */
-      blocked_count: number;
-      /**
        * Number of committed completed tasks.
        */
       completed_count: number;
-      /**
-       * Number of committed deleted tasks.
-       */
-      deleted_count: number;
       /**
        * Number of active tasks omitted from the bounded view.
        */
@@ -5582,36 +5536,68 @@ export type ToolOrigin =
       };
     };
 /**
- * Agent admission/projection intent, lowered from `ToolSelectionDocument`.
- * This is never a Workflow Tool leaf or a frozen child executable identity.
+ * Native ownership and route decisions are frozen together. An unavailable route
+ * remains inspectable without authorizing discovery or invocation.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentToolSelection".
+ * via the `definition` "ToolOwner".
  */
-export type AgentToolSelection =
-  | {
-      name: string;
-      origin: 'builtin';
-    }
-  | {
-      source_id: ToolSourceId;
-      name: string;
-      origin: 'source';
-    }
-  | {
-      source_id: ToolSourceId;
-      origin: 'all';
-    }
-  | {
-      source_id: ToolSourceId;
-      selection: SourceToolSelection;
-      origin: 'code_mode';
-    };
+export type ToolOwner =
+  | 'builtin'
+  | 'todo'
+  | 'goal'
+  | 'scheduler'
+  | 'jobs'
+  | 'agents'
+  | 'mcp_resources'
+  | 'source'
+  | 'hosted'
+  | 'workflow'
+  | 'code_mode';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RouteStatus".
+ */
+export type RouteStatus =
+  | 'allowed'
+  | 'disabled'
+  | 'out_of_scope'
+  | 'missing_dependency'
+  | 'jobs_unavailable'
+  | 'code_mode_off'
+  | 'hidden_by_only'
+  | 'script_only'
+  | 'unresolved'
+  | 'pending'
+  | 'unmatched_override'
+  | 'wrapper_recursion';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExposureOrigin".
+ */
+export type ExposureOrigin = 'configured' | 'inherited' | 'automatic' | 'owner';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionOrigin".
+ */
+export type PermissionOrigin =
+  | 'mode_default'
+  | 'source'
+  | 'exact_tool'
+  | 'workflow'
+  | 'workflow_node'
+  | 'profile'
+  | 'registration';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceDemand".
+ */
+export type SourceDemand = 'none' | 'lazy' | 'prepare';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "NativeExtension".
  */
-export type NativeExtension = 'agent_status' | 'todo' | 'goal';
+export type NativeExtension = 'agent_status' | 'todo' | 'goal' | 'scheduler';
 /**
  * Typed native facts retained with the generation, never emitted per model turn.
  *
@@ -5705,6 +5691,9 @@ export type ScopeCapability =
     }
   | {
       kind: 'goal';
+    }
+  | {
+      kind: 'scheduler';
     }
   | {
       kind: 'builtin_tool';
@@ -6835,6 +6824,23 @@ export type ForegroundToolState =
       type: 'settled';
     };
 /**
+ * A copied label never claims that generation ran in the destination.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionTitleProvenance".
+ */
+export type SessionTitleProvenance =
+  | {
+      conversation_id: ConversationId;
+      message_id: MessageId;
+      call_id: AuxiliaryCallId;
+      type: 'local';
+    }
+  | {
+      source_session: SessionId;
+      type: 'inherited';
+    };
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionNodeOriginObservation".
  */
@@ -7305,7 +7311,7 @@ export type ConfigRepairChange =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "NativeToolRemoval".
  */
-export type NativeToolRemoval = 'unknown' | 'duplicate' | 'agent_control' | 'plugin_owned';
+export type NativeToolRemoval = 'unknown' | 'derived' | 'agent_control' | 'plugin_owned';
 /**
  * At most 32 identities of at most 256 UTF-8 bytes in one exact source cut.
  * Continuation checks `revision`; a replaced source never silently retargets.
@@ -7402,6 +7408,14 @@ export type ErrorData =
   | {
       reason: SessionArchivePrepareError;
       kind: 'archive_preparation_failed';
+    }
+  | {
+      job_id: ToolExecutionId;
+      kind: 'unknown_job';
+    }
+  | {
+      job_id: ToolExecutionId;
+      kind: 'job_settlement_unconfirmed';
     }
   | {
       job_id: ToolExecutionId;
@@ -8041,6 +8055,9 @@ export type WorkflowNodeDefinition =
        * The native named profile to resolve at `AgentRun` admission.
        */
       profile: string;
+      tools?: ToolSelectionDocument3;
+      skills?: string[];
+      plugins?: ChildPlugins;
       /**
        * The task instruction for this `AgentRun`: fixed text and explicit
        * references, as a Model message's content.
@@ -8595,13 +8612,6 @@ export type StructuredOutputStrategy =
  */
 export type TraceToolLifecycle = 'proposed' | 'started' | 'settled';
 /**
- * The lifecycle status of one task.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoStatus".
- */
-export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'deleted';
-/**
  * The closed native inspection families. Request bodies use their existing indexed layout.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8875,6 +8885,19 @@ export type InteractionKind =
        * policy or the native Bash background argument.
        */
       mode: 'foreground' | 'background';
+      /**
+       * The runtime-wide execution-permission mode.
+       *
+       * Modes are built into Rust and are not extensible through TOML presets.
+       * Changing mode never changes Tool Registry membership, model-facing names,
+       * tool Schema, MCP discovery, or capability selection.
+       */
+      approval_mode: 'plan' | 'automatic' | 'full_access';
+      elevation_reason?: string | null;
+      /**
+       * Execution target's working directory, when applicable.
+       */
+      cwd?: string | null;
       /**
        * The already validated business arguments.  This is descriptive
        * data only; it is never accepted back as replacement input.
@@ -10651,34 +10674,11 @@ export interface CatalogModelSelection {
   profile_position?: number | null;
 }
 /**
- * A keyset position. It confers no allocation or execution authority.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleCatalogCursor".
  */
 export interface ScheduleCatalogCursor {
-  /**
-   * Original Session of the last inspected node.
-   */
-  session_id: string;
-  /**
-   * Last inspected node, ordered by its stable native identity.
-   */
-  node_id: string;
-  /**
-   * Last inspected task ordinal; the maximum value skips the exhausted node.
-   */
-  after_ordinal: string;
-}
-/**
- * A conversation-scoped identity whose ordinal is never reused.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleId".
- */
-export interface ScheduleId {
-  conversation_id: ConversationId;
-  ordinal: string;
+  offset: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11325,6 +11325,15 @@ export interface ModelLayer {
   auxiliary?: AuxiliaryModelAuthoring | null;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DerivedToolPreferences".
+ */
+export interface DerivedToolPreferences {
+  jobs?: ToolExposure | null;
+  agents?: ToolExposure | null;
+  mcp_resources?: ToolExposure | null;
+}
+/**
  * One authored Agent policy. A higher layer replaces this value as a unit.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11333,6 +11342,9 @@ export interface ModelLayer {
 export interface SourcePolicyDocument {
   exposure: SourceExposure;
   selection: SourceToolSelection;
+  tool_exposure?: {
+    [k: string]: SourceExposure;
+  };
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11373,44 +11385,14 @@ export interface PluginToolPolicy {
   permissions: ResourcePermissionSet;
 }
 /**
- * The authored Todo extension (Issue #259).
- *
- * Todo is *one* capability with several faces, and `enabled` composes all
- * of them together or none of them:
- *
- * ```text
- * enabled = true    conversation-owned ConversationTodoList authority
- *                   the model-facing `todo` Tool
- *                   the bounded read-only Todo status presentation
- *                   the Runtime Client / TUI Todo projection
- *
- * enabled = false   none of the above for this runtime; canonical history
- *                   keeps every Todo ToolCall/ToolResult it already holds
- * ```
- *
- * It carries no contributor settings today. That is a statement about the
- * extension, not a placeholder: the list's bounds, transitions, and
- * dependency rules are owned by
- * `ConversationTodoList` and are
- * not launch configuration.
+ * A native tool extension owns a whole group. Exposure alone never composes it.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoExtensionDocument".
+ * via the `definition` "ToolExtensionDocument".
  */
-export interface TodoExtensionDocument {
-  /**
-   * Whether this composition includes the Todo extension at all.
-   */
+export interface ToolExtensionDocument {
   enabled?: boolean;
-}
-/**
- * Authored opt-in Goal composition.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "GoalExtensionDocument".
- */
-export interface GoalExtensionDocument {
-  enabled?: boolean;
+  exposure?: ToolExposure | null;
 }
 /**
  * The authored Agent Status extension.
@@ -11523,7 +11505,7 @@ export interface NamedAgentProfileDocument {
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
   icon?: string | null;
-  workflows?: WorkflowId[];
+  plugins?: ChildPlugins;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -11549,17 +11531,54 @@ export interface NamedAgentProfileDocument {
    */
   skills?: AgentSkillSelection | null;
   agents_md?: AgentProjectInstructionsDocument1;
-  plugins?: NativeAgentExtensionsDocument;
   /**
    * Source-default three-mode permission object (Issue #544).
    */
   permissions?: ResourcePermissionSet | null;
 }
 /**
+ * A child may replace exactly these native extensions.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ChildPlugins".
+ */
+export interface ChildPlugins {
+  agent_status?: ChildAgentStatus;
+  todo?: ToolExtensionDocument;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ChildAgentStatus".
+ */
+export interface ChildAgentStatus {
+  enabled?: boolean;
+  time?: ChildTimeStatus;
+  background?: ChildBackgroundStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ChildTimeStatus".
+ */
+export interface ChildTimeStatus {
+  enabled?: boolean;
+  timezone?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ChildBackgroundStatus".
+ */
+export interface ChildBackgroundStatus {
+  enabled?: boolean;
+}
+/**
  * The exact source-qualified capability selection.
  */
 export interface ToolSelectionDocument {
-  builtin?: string[];
+  codemode?: CodeMode;
+  builtin?: {
+    [k: string]: SourceExposure;
+  };
+  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -11569,69 +11588,6 @@ export interface ToolSelectionDocument {
  */
 export interface AgentProjectInstructionsDocument1 {
   inherit?: boolean;
-}
-/**
- * Closed native Extension composition. Omission selects none. Root
- * product defaults are an explicit lower-priority authoring layer,
- * independent of this complete document's semantics.
- */
-export interface NativeAgentExtensionsDocument {
-  agent_status?: AgentStatusExtensionDocument1;
-  todo?: TodoExtensionDocument1;
-  goal?: GoalExtensionDocument1;
-}
-/**
- * The authored Agent Status extension.
- *
- * `enabled` composes the extension in or out of the runtime as a whole;
- * `time` and `background` remain the two bounded status contributors, with
- * exactly the semantics they had before the migration.
- */
-export interface AgentStatusExtensionDocument1 {
-  /**
-   * Whether this composition includes the Agent Status extension at all.
-   *
-   * With `false` the runtime composes no status engine: the Agent Loop
-   * emits no Agent Status and is otherwise a completely ordinary
-   * `ConversationRuntime`.
-   */
-  enabled?: boolean;
-  time?: TimeStatusConfig;
-  background?: BackgroundStatusConfig;
-}
-/**
- * The authored Todo extension (Issue #259).
- *
- * Todo is *one* capability with several faces, and `enabled` composes all
- * of them together or none of them:
- *
- * ```text
- * enabled = true    conversation-owned ConversationTodoList authority
- *                   the model-facing `todo` Tool
- *                   the bounded read-only Todo status presentation
- *                   the Runtime Client / TUI Todo projection
- *
- * enabled = false   none of the above for this runtime; canonical history
- *                   keeps every Todo ToolCall/ToolResult it already holds
- * ```
- *
- * It carries no contributor settings today. That is a statement about the
- * extension, not a placeholder: the list's bounds, transitions, and
- * dependency rules are owned by
- * `ConversationTodoList` and are
- * not launch configuration.
- */
-export interface TodoExtensionDocument1 {
-  /**
-   * Whether this composition includes the Todo extension at all.
-   */
-  enabled?: boolean;
-}
-/**
- * Authored opt-in Goal composition.
- */
-export interface GoalExtensionDocument1 {
-  enabled?: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12236,7 +12192,7 @@ export interface ScheduleTriggerId {
   occurrence_utc: string;
 }
 /**
- * Native destination; changing it requires a new schedule.
+ * Exact target of a native delivery, independent of its definition owner.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleBinding".
@@ -12282,181 +12238,55 @@ export interface ToolCallOccurrenceRef {
   block_index: number;
 }
 /**
- * A finite catalog page. Failed sources remain explicit instead of becoming empty.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ScheduleCatalogPage".
  */
 export interface ScheduleCatalogPage {
-  /**
-   * Matching native task headers in keyset order.
-   */
-  entries: ScheduleCatalogEntry[];
-  /**
-   * Continue the same query here, including pages containing no matches.
-   */
+  entries: ScheduleValue[];
   next?: ScheduleCatalogCursor | null;
-  /**
-   * Sources which could not be read; their prior display data is not absence.
-   */
-  unavailable: ScheduleBinding[];
 }
 /**
- * One task and its independently owned Session display metadata.
+ * Public value. Execution settings, claims and pin internals stay in native storage.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleCatalogEntry".
+ * via the `definition` "ScheduleValue".
  */
-export interface ScheduleCatalogEntry {
-  schedule: ScheduleHeader;
-  session: SessionSummary;
-}
-/**
- * Header only; task instructions and pinned descriptors are deferred.
- */
-export interface ScheduleHeader {
+export interface ScheduleValue {
   id: ScheduleId;
-  binding: ScheduleBinding;
   revision: string;
   title: string;
-  target: ScheduleTargetHeader;
-  spec: ScheduleSpec;
-  state: ScheduleState;
-  next_due_utc?: string | null;
-  last_trigger?: ScheduleTriggerReceipt | null;
-  completed_at?: string | null;
-  completion_reason?: ScheduleCompletionReason | null;
-  last_failure?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleTriggerReceipt".
- */
-export interface ScheduleTriggerReceipt {
-  trigger_id: ScheduleTriggerId;
-  accepted_at: string;
-  target: ScheduledTargetReceipt;
-}
-/**
- * Saved display metadata; reading it never activates the Session.
- */
-export interface SessionSummary {
-  /**
-   * Native execution ownership generation, encoded as an exact decimal integer.
-   * Changes only when active-node ownership is replaced; never a display timestamp.
-   */
-  ownership_generation: string;
-  /**
-   * Canonical durable Session cwd, projected without loading a runtime.
-   */
-  cwd: string;
-  /**
-   * Session identity.
-   */
-  id: string;
-  /**
-   * The user-defined display name, when this Session has one.
-   */
-  name?: string | null;
-  /**
-   * Automatic label; manual name takes precedence when both are present.
-   */
-  generated_title?: SessionGeneratedTitle | null;
-  /**
-   * The first ordinary user message of this Session's root lineage,
-   * bounded to one line. It labels a row without a saved name/title, and
-   * it is the client-facing projection of the persisted
-   * `display_preview`: the catalog stores the derived line so listing,
-   * pagination, and search never open a conversation store. `None` is
-   * legitimate — no ordinary user message exists yet, or the first one
-   * has no renderable text — and yields the client-side identity
-   * fallback.
-   */
-  preview?: string | null;
-  /**
-   * Latest committed human-message time, or creation time for a new Session.
-   */
-  updated_at: string;
-  /**
-   * Active node in the session.
-   */
-  active_node: string;
-  /**
-   * A Session with multiple nodes can expose message versions.
-   */
-  has_branches?: boolean;
-}
-/**
- * Saved automatic display metadata, independent of a user's chosen name.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionGeneratedTitle".
- */
-export interface SessionGeneratedTitle {
-  text: string;
-  provenance: SessionTitleProvenance;
-}
-/**
- * Bounded product list projection. Reminder text is read through exact Get.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleHeader".
- */
-export interface ScheduleHeader1 {
-  id: ScheduleId;
-  binding: ScheduleBinding;
-  revision: string;
-  title: string;
-  target: ScheduleTargetHeader;
-  spec: ScheduleSpec;
-  state: ScheduleState;
-  next_due_utc?: string | null;
-  last_trigger?: ScheduleTriggerReceipt | null;
-  completed_at?: string | null;
-  completion_reason?: ScheduleCompletionReason | null;
-  last_failure?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleSnapshot".
- */
-export interface ScheduleSnapshot {
-  id: ScheduleId;
-  binding: ScheduleBinding;
-  revision: string;
-  title: string;
+  kind: ScheduleKind;
+  rrule: string;
+  prompt?: string | null;
+  workflow_id?: WorkflowId | null;
+  workflow_arguments?: unknown;
+  pinned_workflow_version?: string | null;
   target: ScheduleTarget;
-  spec: ScheduleSpec;
-  state: ScheduleState;
-  next_due_utc?: string | null;
-  last_trigger?: ScheduleTriggerReceipt | null;
-  completed_at?: string | null;
-  completion_reason?: ScheduleCompletionReason | null;
-  last_failure?: string | null;
-}
-/**
- * Compact committed command result, retained independently of display history.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleCommandReceipt".
- */
-export interface ScheduleCommandReceipt {
-  request_budget?: ScheduleRequestBudget | null;
-  id: ScheduleId;
-  revision: string;
-  spec: ScheduleSpec;
-  state: ScheduleState;
-  next_due_utc?: string | null;
+  status: ScheduleStatus;
+  scheduledAt?: string | null;
+  scheduledAtLocal?: string | null;
+  timezone: string;
+  updatedAt: string;
+  lastDelivery?: LastDelivery | null;
+  lastError?: ScheduleFailure | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduleRequestBudget".
+ * via the `definition` "LastDelivery".
  */
-export interface ScheduleRequestBudget {
-  human_message_id: MessageId;
-  original_attempt_id: AttemptId;
-  mutations_used: number;
-  mutation_limit: number;
+export interface LastDelivery {
+  occurrenceId: string;
+  scheduledAt: string;
+  deliveredAt: string;
+  targetSessionId: SessionId;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduleFailure".
+ */
+export interface ScheduleFailure {
+  code: string;
+  message: string;
 }
 /**
  * Bounded paths and counts from one completed observation.
@@ -12546,7 +12376,7 @@ export interface AuxiliaryResult {
   value: ConsumerResult;
 }
 /**
- * An explicit delivery fact. Bytes and the leaf inode remain mutable.
+ * Native source metadata. Only a sealed snapshot authorizes delivery bytes.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionFileReference".
@@ -12554,7 +12384,11 @@ export interface AuxiliaryResult {
 export interface SessionFileReference {
   scope: SessionFileScope;
   /**
-   * Normalized relative path under that root, never an `ArtifactId`.
+   * Populated only after the complete source has been sealed.
+   */
+  snapshot?: DeliverySnapshot | null;
+  /**
+   * Normalized Client source, relative to the workspace when inside it.
    */
   path: string;
   /**
@@ -12586,6 +12420,16 @@ export interface SessionFileScope {
    * Root inode; never silently rebound after root replacement.
    */
   inode: string;
+}
+/**
+ * A sealed file and its actual originating invocation, including nested calls.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DeliverySnapshot".
+ */
+export interface DeliverySnapshot {
+  artifact_id: ArtifactId;
+  invocation: ToolInvocationId;
 }
 /**
  * Resolve path against the selected App Server's HTTP(S) origin. Only an
@@ -14103,28 +13947,15 @@ export interface CodeModeObservation {
 export interface CodeModeChild {
   sequence: number;
   name: string;
+  tool_id: ToolId;
+  /**
+   * No input was prepared if cancellation won before preparation.
+   */
+  arguments?: string | null;
+  result?: ToolExecutionResult | null;
   display?: ProgrammaticToolDisplay | null;
   state: CodeModeChildState;
   duration_ms?: number | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ProgrammaticToolDisplay".
- */
-export interface ProgrammaticToolDisplay {
-  source: string;
-  tool_icons?: McpIcon[];
-  source_icons?: McpIcon[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "McpIcon".
- */
-export interface McpIcon {
-  src: string;
-  mimeType?: string | null;
-  sizes?: string[] | null;
-  theme?: McpIconTheme | null;
 }
 /**
  * The normalized outcome of one tool execution.
@@ -14137,23 +13968,18 @@ export interface McpIcon {
  */
 export interface ToolExecutionResult {
   /**
+   * Accepted Todo replacements in native child admission order. Persisted
+   * as message metadata, outside tool-owned model content.
+   */
+  todo_effects?: TodoEffect[];
+  /**
    * Immutable native Workflow identity on the existing outer result.
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status of a tool call.
-   *
-   * The terminal vocabulary is explicit about **outcome certainty**: a
-   * terminal status may claim only facts the owning runtime/executor can
-   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
-   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
-   * crossed the external-effect frontier but rustX cannot prove its final
-   * external result. An unknown outcome is never silently collapsed into
-   * success, generic failure, confirmed timeout, or confirmed cancellation,
-   * and every non-success status produces bounded model-facing feedback
-   * through `Self::feedback_text`.
+   * Typed execution status, including unknown external outcomes.
    */
   status:
     | {
@@ -14227,8 +14053,8 @@ export interface ToolExecutionResult {
    */
   artifacts?: FileReference[];
   /**
-   * Runtime-owned explicit declarations of mutable native Session files.
-   * Only successful canonical Tool results authorize delivery cards.
+   * Sealed Present deliveries, including successful child invocations retained
+   * by their canonical outer result even when that outer call fails.
    */
   deliveries?: SessionFileReference[];
   /**
@@ -14247,6 +14073,55 @@ export interface ToolExecutionResult {
    * consumes only this typed field, never arbitrary JSON keys.
    */
   managed_output?: ManagedOutputContinuation | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoEffect".
+ */
+export interface TodoEffect {
+  child?: TodoChild | null;
+  snapshot: TodoSnapshot;
+}
+/**
+ * The enclosing Tool message supplies the parent occurrence, including after
+ * lineage remaps the Assistant id. Direct replacements have no child identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoChild".
+ */
+export interface TodoChild {
+  attempt_id: AttemptId;
+  child_sequence: number;
+}
+/**
+ * The business result and the snapshot persisted for each accepted replacement.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoSnapshot".
+ */
+export interface TodoSnapshot {
+  todos: TodoTask[];
+  counts: TodoCounts;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoTask".
+ */
+export interface TodoTask {
+  /**
+   * Nonempty and unique in the list after trimming.
+   */
+  content: string;
+  status: TodoStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoCounts".
+ */
+export interface TodoCounts {
+  pending: number;
+  inProgress: number;
+  completed: number;
 }
 /**
  * Runtime-owned identity, independent of model `ToolCall` text.
@@ -14304,6 +14179,25 @@ export interface TruncationState {
   original_bytes?: string | null;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProgrammaticToolDisplay".
+ */
+export interface ProgrammaticToolDisplay {
+  source: string;
+  tool_icons?: McpIcon[];
+  source_icons?: McpIcon[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpIcon".
+ */
+export interface McpIcon {
+  src: string;
+  mimeType?: string | null;
+  sizes?: string[] | null;
+  theme?: McpIconTheme | null;
+}
+/**
  * A bounded structured progress notification of one tool execution.
  *
  * Progress is an execution fact, never canonical message history. All
@@ -14337,23 +14231,18 @@ export interface ToolProgress {
  */
 export interface ToolExecutionResult1 {
   /**
+   * Accepted Todo replacements in native child admission order. Persisted
+   * as message metadata, outside tool-owned model content.
+   */
+  todo_effects?: TodoEffect[];
+  /**
    * Immutable native Workflow identity on the existing outer result.
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status of a tool call.
-   *
-   * The terminal vocabulary is explicit about **outcome certainty**: a
-   * terminal status may claim only facts the owning runtime/executor can
-   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
-   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
-   * crossed the external-effect frontier but rustX cannot prove its final
-   * external result. An unknown outcome is never silently collapsed into
-   * success, generic failure, confirmed timeout, or confirmed cancellation,
-   * and every non-success status produces bounded model-facing feedback
-   * through `Self::feedback_text`.
+   * Typed execution status, including unknown external outcomes.
    */
   status:
     | {
@@ -14427,8 +14316,8 @@ export interface ToolExecutionResult1 {
    */
   artifacts?: FileReference[];
   /**
-   * Runtime-owned explicit declarations of mutable native Session files.
-   * Only successful canonical Tool results authorize delivery cards.
+   * Sealed Present deliveries, including successful child invocations retained
+   * by their canonical outer result even when that outer call fails.
    */
   deliveries?: SessionFileReference[];
   /**
@@ -14536,6 +14425,7 @@ export interface GoalSnapshot {
   reference: GoalRef;
   objective: string;
   phase: GoalPhase;
+  activation: GoalActivation;
   blocked_reason?: string | null;
   autonomous_round_budget: number;
   autonomous_rounds_consumed: number;
@@ -14689,7 +14579,7 @@ export interface ToolCall {
    */
   name: string;
   /**
-   * Arbitrary JSON arguments for the tool call.
+   * Flat tool input, including any root permission metadata supplied by the model.
    */
   arguments: {
     [k: string]: unknown;
@@ -14774,23 +14664,18 @@ export interface ToolCallOccurrenceRef1 {
  */
 export interface ToolExecutionResult2 {
   /**
+   * Accepted Todo replacements in native child admission order. Persisted
+   * as message metadata, outside tool-owned model content.
+   */
+  todo_effects?: TodoEffect[];
+  /**
    * Immutable native Workflow identity on the existing outer result.
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status of a tool call.
-   *
-   * The terminal vocabulary is explicit about **outcome certainty**: a
-   * terminal status may claim only facts the owning runtime/executor can
-   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
-   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
-   * crossed the external-effect frontier but rustX cannot prove its final
-   * external result. An unknown outcome is never silently collapsed into
-   * success, generic failure, confirmed timeout, or confirmed cancellation,
-   * and every non-success status produces bounded model-facing feedback
-   * through `Self::feedback_text`.
+   * Typed execution status, including unknown external outcomes.
    */
   status:
     | {
@@ -14864,8 +14749,8 @@ export interface ToolExecutionResult2 {
    */
   artifacts?: FileReference[];
   /**
-   * Runtime-owned explicit declarations of mutable native Session files.
-   * Only successful canonical Tool results authorize delivery cards.
+   * Sealed Present deliveries, including successful child invocations retained
+   * by their canonical outer result even when that outer call fails.
    */
   deliveries?: SessionFileReference[];
   /**
@@ -14898,7 +14783,7 @@ export interface ReviewSpecification {
  */
 export interface QuestionnaireSpecification {
   /**
-   * One to four related blocking questions.
+   * Nonempty set of related blocking questions.
    */
   questions: QuestionSpecification[];
 }
@@ -14909,6 +14794,11 @@ export interface QuestionnaireSpecification {
  * via the `definition` "QuestionSpecification".
  */
 export interface QuestionSpecification {
+  /**
+   * Model-supplied correlation within one Ask request. Interaction routing
+   * always uses the coordinator's separately allocated interaction ID.
+   */
+  id?: string | null;
   /**
    * The full question shown above the answer surface.
    */
@@ -15095,7 +14985,7 @@ export interface PluginProvenance1 {
  */
 export interface QuestionnaireSpecification1 {
   /**
-   * One to four related blocking questions.
+   * Nonempty set of related blocking questions.
    */
   questions: QuestionSpecification[];
 }
@@ -15380,6 +15270,47 @@ export interface ObservedTurn {
   cursor?: TranscriptCursor | null;
   prompt: string;
   response: string;
+}
+/**
+ * A Job never includes its invocation arguments or result body in a listing.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobSnapshot".
+ */
+export interface JobSnapshot {
+  id: ToolExecutionId;
+  owner_agent_id: AgentId;
+  kind: string;
+  label: string;
+  status: JobStatus;
+  started_at?: string | null;
+  finished_at?: string | null;
+  exit_code?: number | null;
+  signal?: string | null;
+  full_output_path?: string | null;
+  detail?: string | null;
+}
+/**
+ * A repeatable observation of the current log. Only this observation can time out.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobOutput".
+ */
+export interface JobOutput {
+  job: JobSnapshot;
+  output: string;
+  truncated: boolean;
+  timed_out: boolean;
+  full_output_path?: string | null;
+  full_output_error?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobKill".
+ */
+export interface JobKill {
+  job: JobSnapshot;
+  outcome: JobKillOutcome;
 }
 /**
  * One newest-first Job page. Membership is fixed across continuations,
@@ -15703,7 +15634,7 @@ export interface EffectivePlugins {
   /**
    * Root Goal capability, frozen for this launch.
    */
-  goal?: GoalExtensionConfig | null;
+  goal?: ToolExtensionConfig | null;
 }
 /**
  * The frozen contributor configuration of a composed Agent Status extension.
@@ -15752,12 +15683,14 @@ export interface EffectiveBackgroundStatus {
  */
 export interface EffectiveTodoExtension {}
 /**
- * Frozen Goal composition; domain bounds are native, not launch settings.
+ * Presence represents domain composition. Omission retains the owning group's default.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "GoalExtensionConfig".
+ * via the `definition` "ToolExtensionConfig".
  */
-export interface GoalExtensionConfig {}
+export interface ToolExtensionConfig {
+  exposure?: ToolExposure | null;
+}
 /**
  * Bounded native Workflow state, never reconstructed from the journal.
  */
@@ -16481,11 +16414,6 @@ export interface ModelInvocationView2 {
  * via the `definition` "AdmittedSettings".
  */
 export interface AdmittedSettings {
-  /**
-   * Whether the admitted catalog publishes native image reading.
-   * Absent only when historical admission evidence is unavailable.
-   */
-  read_image_active?: boolean | null;
   resource_revision: RuntimeResourceRevision;
   approval_mode: ExecutionPermissionMode;
 }
@@ -16671,6 +16599,9 @@ export interface RuntimeClientApprovalSummary {
   tool_name: string;
   reason: string;
   mode: ToolInvocationMode;
+  approval_mode: ExecutionPermissionMode;
+  elevation_reason?: string | null;
+  cwd?: string | null;
   deferred_fields: string[][];
 }
 /**
@@ -16793,6 +16724,19 @@ export interface InteractionRequest {
          */
         mode: 'foreground' | 'background';
         /**
+         * The runtime-wide execution-permission mode.
+         *
+         * Modes are built into Rust and are not extensible through TOML presets.
+         * Changing mode never changes Tool Registry membership, model-facing names,
+         * tool Schema, MCP discovery, or capability selection.
+         */
+        approval_mode: 'plan' | 'automatic' | 'full_access';
+        elevation_reason?: string | null;
+        /**
+         * Execution target's working directory, when applicable.
+         */
+        cwd?: string | null;
+        /**
          * The already validated business arguments.  This is descriptive
          * data only; it is never accepted back as replacement input.
          */
@@ -16868,7 +16812,7 @@ export interface InteractionRequester1 {
  */
 export interface QuestionnaireSpecification2 {
   /**
-   * One to four related blocking questions.
+   * Nonempty set of related blocking questions.
    */
   questions: QuestionSpecification[];
 }
@@ -17235,34 +17179,6 @@ export interface RuntimeClientStatusBackgroundExecution {
   progress?: ToolProgress | null;
 }
 /**
- * One bounded Todo task in the Agent Status client view.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientTodoStatusTask".
- */
-export interface RuntimeClientTodoStatusTask {
-  /**
-   * The conversation-owned task id.
-   */
-  id: string;
-  /**
-   * The bounded task subject.
-   */
-  subject: string;
-  /**
-   * The bounded in-progress label, when present.
-   */
-  active_form?: string | null;
-  /**
-   * The committed lifecycle status.
-   */
-  status: 'pending' | 'in_progress' | 'completed' | 'deleted';
-  /**
-   * Whether an active dependency still blocks this task.
-   */
-  blocked: boolean;
-}
-/**
  * Runtime-owned context-compaction diagnostics. The values describe
  * committed `RuntimeEvent::CompactionCompleted` facts by identity;
  * they are never a second Conversation Surface authority and never
@@ -17399,7 +17315,7 @@ export interface SummaryGenerationRef {
  */
 export interface CapabilityView {
   /**
-   * Configured Tool intent before effective model gating.
+   * Tools selected for this capability generation, in registry order.
    */
   configured_tools: RuntimeClientTool[];
   /**
@@ -17407,8 +17323,7 @@ export interface CapabilityView {
    */
   revision: string;
   /**
-   * The deterministic active Tool catalog in registry order. Model
-   * requests and execution use exactly this set.
+   * The active Tool catalog in registry order.
    */
   tools?: RuntimeClientTool[];
   /**
@@ -17528,7 +17443,7 @@ export interface RuntimeClientSkill {
    *
    * This is a real filesystem path, not a runtime-owned virtual locator:
    * a Skill package is an ordinary host directory, and the same path
-   * serves Read, Bash, Grep, and Glob alike.
+   * serves Read, Bash, Grep, and Find alike.
    */
   location: string;
 }
@@ -17681,7 +17596,8 @@ export interface AgentInspection {
    * empty or all five controls.
    */
   agent_controls: ToolInspection[];
-  tool_selection: AgentToolSelection[];
+  tool_selection: ToolSelectionDocument1;
+  routes: EffectiveToolRoutes;
   skills: SkillProvenance[];
   agents: SubagentName[];
   workflows: WorkflowId[];
@@ -17696,6 +17612,83 @@ export interface ToolInspection {
   id: ToolId;
   name: string;
   origin: ToolOrigin;
+}
+/**
+ * Complete tool selection shared by Root, Named and Workflow Agents.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolSelectionDocument".
+ */
+export interface ToolSelectionDocument1 {
+  codemode?: CodeMode;
+  builtin?: {
+    [k: string]: SourceExposure;
+  };
+  derived?: DerivedToolPreferences;
+  sources?: {
+    [k: string]: SourcePolicyDocument;
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EffectiveToolRoutes".
+ */
+export interface EffectiveToolRoutes {
+  native: {
+    [k: string]: EffectiveToolRoute;
+  };
+  registered: {
+    [k: string]: EffectiveToolRoute;
+  };
+  sources: {
+    [k: string]: EffectiveSourceRoutes;
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EffectiveToolRoute".
+ */
+export interface EffectiveToolRoute {
+  owner: ToolOwner;
+  configured?: SourceExposure | null;
+  direct: RouteStatus;
+  script: RouteStatus;
+  origin: ExposureOrigin;
+  /**
+   * Absence means that the relevant binding is unknown or target-dependent.
+   */
+  permissions?: ResourcePermissionSet | null;
+  permission_origins?: PermissionOrigins | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PermissionOrigins".
+ */
+export interface PermissionOrigins {
+  plan: PermissionOrigin;
+  automatic: PermissionOrigin;
+  full_access: PermissionOrigin;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EffectiveSourceRoutes".
+ */
+export interface EffectiveSourceRoutes {
+  exposure: SourceExposure;
+  demand: SourceDemand;
+  status: RouteStatus;
+  script: RouteStatus;
+  tools: {
+    [k: string]: EffectiveToolRoute;
+  };
+  resources: EffectiveToolRoute;
+  /**
+   * Per-helper exceptions use the helper's native name, never a rendered alias.
+   */
+  resource_tools: {
+    [k: string]: EffectiveToolRoute;
+  };
+  binding?: PluginProvenance | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -17925,72 +17918,6 @@ export interface RuntimeClientModelStatus {
   binding_revision?: string | null;
 }
 /**
- * The complete state of one conversation's list.
- *
- * This is the persistence format: it is what a successful mutation
- * publishes, and it is what `ConversationTodoList::rebuilt` reads back.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoSnapshot".
- */
-export interface TodoSnapshot {
-  /**
-   * Every task, tombstones included, in creation order.
-   */
-  tasks?: TodoTask[];
-  /**
-   * The id the next created task will receive.
-   */
-  next_id: string;
-}
-/**
- * One task of the conversation's list.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoTask".
- */
-export interface TodoTask {
-  /**
-   * The task id, unique within the current list generation.
-   *
-   * `clear` resets the allocator, so an id names one task for as long as
-   * the list it belongs to lives — not for as long as the conversation
-   * does.
-   */
-  id: string;
-  /**
-   * The imperative one-line subject.
-   */
-  subject: string;
-  /**
-   * Optional long-form detail.
-   */
-  description?: string | null;
-  /**
-   * Optional present-continuous label, shown while the task is in
-   * progress.
-   */
-  active_form?: string | null;
-  /**
-   * The lifecycle status.
-   */
-  status: 'pending' | 'in_progress' | 'completed' | 'deleted';
-  /**
-   * The ids this task waits on, ascending and deduplicated.
-   */
-  blocked_by?: string[];
-  /**
-   * Optional free-form owner label.
-   */
-  owner?: string | null;
-  /**
-   * Optional free-form metadata. An empty record is dropped entirely.
-   */
-  metadata?: {
-    [k: string]: unknown;
-  } | null;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "RuntimeClientGoalView".
  */
@@ -18006,6 +17933,7 @@ export interface RuntimeClientGoalSnapshot {
   objective: string;
   objective_deferred: boolean;
   phase: GoalPhase;
+  activation: GoalActivation;
   blocked_reason?: string | null;
   blocked_reason_deferred: boolean;
   autonomous_round_budget: number;
@@ -19556,7 +19484,7 @@ export interface Changed36 {
  */
 export interface CapabilityView1 {
   /**
-   * Configured Tool intent before effective model gating.
+   * Tools selected for this capability generation, in registry order.
    */
   configured_tools: RuntimeClientTool[];
   /**
@@ -19564,8 +19492,7 @@ export interface CapabilityView1 {
    */
   revision: string;
   /**
-   * The deterministic active Tool catalog in registry order. Model
-   * requests and execution use exactly this set.
+   * The active Tool catalog in registry order.
    */
   tools?: RuntimeClientTool[];
   /**
@@ -20241,23 +20168,18 @@ export interface ToolProgress1 {
  */
 export interface ToolExecutionResult3 {
   /**
+   * Accepted Todo replacements in native child admission order. Persisted
+   * as message metadata, outside tool-owned model content.
+   */
+  todo_effects?: TodoEffect[];
+  /**
    * Immutable native Workflow identity on the existing outer result.
    * Historical identity only: no execution state or continuation authority.
    * Its retention is exactly that of this result, never a separate registry.
    */
   workflow?: WorkflowToolIdentity | null;
   /**
-   * Typed execution status of a tool call.
-   *
-   * The terminal vocabulary is explicit about **outcome certainty**: a
-   * terminal status may claim only facts the owning runtime/executor can
-   * prove. `Success`, `Failed`, `Denied`, `Cancelled`, and `TimedOut` are
-   * confirmed terminal outcomes; `OutcomeUnknown` means an admitted call
-   * crossed the external-effect frontier but rustX cannot prove its final
-   * external result. An unknown outcome is never silently collapsed into
-   * success, generic failure, confirmed timeout, or confirmed cancellation,
-   * and every non-success status produces bounded model-facing feedback
-   * through `Self::feedback_text`.
+   * Typed execution status, including unknown external outcomes.
    */
   status:
     | {
@@ -20331,8 +20253,8 @@ export interface ToolExecutionResult3 {
    */
   artifacts?: FileReference[];
   /**
-   * Runtime-owned explicit declarations of mutable native Session files.
-   * Only successful canonical Tool results authorize delivery cards.
+   * Sealed Present deliveries, including successful child invocations retained
+   * by their canonical outer result even when that outer call fails.
    */
   deliveries?: SessionFileReference[];
   /**
@@ -20631,7 +20553,7 @@ export interface RuntimeClientAgent1 {
  */
 export interface CapabilityView2 {
   /**
-   * Configured Tool intent before effective model gating.
+   * Tools selected for this capability generation, in registry order.
    */
   configured_tools: RuntimeClientTool[];
   /**
@@ -20639,8 +20561,7 @@ export interface CapabilityView2 {
    */
   revision: string;
   /**
-   * The deterministic active Tool catalog in registry order. Model
-   * requests and execution use exactly this set.
+   * The active Tool catalog in registry order.
    */
   tools?: RuntimeClientTool[];
   /**
@@ -20675,7 +20596,7 @@ export interface CapabilityView2 {
  */
 export interface CapabilityView3 {
   /**
-   * Configured Tool intent before effective model gating.
+   * Tools selected for this capability generation, in registry order.
    */
   configured_tools: RuntimeClientTool[];
   /**
@@ -20683,8 +20604,7 @@ export interface CapabilityView3 {
    */
   revision: string;
   /**
-   * The deterministic active Tool catalog in registry order. Model
-   * requests and execution use exactly this set.
+   * The active Tool catalog in registry order.
    */
   tools?: RuntimeClientTool[];
   /**
@@ -20863,6 +20783,16 @@ export interface SessionSnapshot {
   node_count: number;
 }
 /**
+ * Saved automatic display metadata, independent of a user's chosen name.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionGeneratedTitle".
+ */
+export interface SessionGeneratedTitle {
+  text: string;
+  provenance: SessionTitleProvenance;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "EditorPage".
  */
@@ -20891,9 +20821,9 @@ export interface ContentChunk {
  * client RPC or transcript attachment per sidebar row.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionSummary2".
+ * via the `definition` "SessionSummary".
  */
-export interface SessionSummary2 {
+export interface SessionSummary {
   /**
    * Native execution ownership generation, encoded as an exact decimal integer.
    * Changes only when active-node ownership is replaced; never a display timestamp.
@@ -21409,7 +21339,11 @@ export interface AgentProfileLayer {
  * via the `definition` "ToolsLayer".
  */
 export interface ToolsLayer {
-  builtin?: string[] | null;
+  codemode?: CodeMode | null;
+  derived?: DerivedToolPreferences | null;
+  builtin?: {
+    [k: string]: SourceExposure;
+  } | null;
   sources?: {
     [k: string]: SourcePolicyDocument;
   } | null;
@@ -21420,8 +21354,9 @@ export interface ToolsLayer {
  */
 export interface PluginsLayer {
   agent_status?: AgentStatusExtensionDocument | null;
-  todo?: TodoExtensionDocument | null;
-  goal?: GoalExtensionDocument | null;
+  todo?: ToolExtensionDocument | null;
+  goal?: ToolExtensionDocument | null;
+  scheduler?: ToolExtensionDocument | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21439,6 +21374,7 @@ export interface McpStartupPolicyLayer {
 export interface AgentProfileDocument {
   agents?: SubagentName[];
   workflows?: WorkflowId[];
+  plugins?: NativeAgentExtensionsDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -21458,23 +21394,76 @@ export interface AgentProfileDocument {
    * lifecycle, in milliseconds. The model cannot override or extend it.
    */
   timeout_ms?: string | null;
-  tools?: ToolSelectionDocument1;
+  tools?: ToolSelectionDocument2;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
    */
   skills?: AgentSkillSelection | null;
   agents_md?: AgentProjectInstructionsDocument2;
-  plugins?: NativeAgentExtensionsDocument1;
   /**
    * Source-default three-mode permission object (Issue #544).
    */
   permissions?: ResourcePermissionSet | null;
 }
 /**
- * The exact source-qualified capability selection.
+ * The closed authored composition surface of native Agent Extensions.
+ *
+ * Every member is a concrete named extension in a closed record.
+ * Unknown extension names are rejected. Runtime TOML layers use the separate
+ * `snake_case` authoring boundary; resource and wire documents retain their
+ * own serialization contract.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "NativeAgentExtensionsDocument".
  */
-export interface ToolSelectionDocument1 {
-  builtin?: string[];
+export interface NativeAgentExtensionsDocument {
+  agent_status?: AgentStatusExtensionDocument1;
+  todo?: ToolExtensionDocument1;
+  goal?: ToolExtensionDocument2;
+  scheduler?: ToolExtensionDocument;
+}
+/**
+ * The authored Agent Status extension.
+ *
+ * `enabled` composes the extension in or out of the runtime as a whole;
+ * `time` and `background` remain the two bounded status contributors, with
+ * exactly the semantics they had before the migration.
+ */
+export interface AgentStatusExtensionDocument1 {
+  /**
+   * Whether this composition includes the Agent Status extension at all.
+   *
+   * With `false` the runtime composes no status engine: the Agent Loop
+   * emits no Agent Status and is otherwise a completely ordinary
+   * `ConversationRuntime`.
+   */
+  enabled?: boolean;
+  time?: TimeStatusConfig;
+  background?: BackgroundStatusConfig;
+}
+/**
+ * A native tool extension owns a whole group. Exposure alone never composes it.
+ */
+export interface ToolExtensionDocument1 {
+  enabled?: boolean;
+  exposure?: ToolExposure | null;
+}
+/**
+ * A native tool extension owns a whole group. Exposure alone never composes it.
+ */
+export interface ToolExtensionDocument2 {
+  enabled?: boolean;
+  exposure?: ToolExposure | null;
+}
+/**
+ * Complete tool selection shared by Root, Named and Workflow Agents.
+ */
+export interface ToolSelectionDocument2 {
+  codemode?: CodeMode;
+  builtin?: {
+    [k: string]: SourceExposure;
+  };
+  derived?: DerivedToolPreferences;
   sources?: {
     [k: string]: SourcePolicyDocument;
   };
@@ -21484,16 +21473,6 @@ export interface ToolSelectionDocument1 {
  */
 export interface AgentProjectInstructionsDocument2 {
   inherit?: boolean;
-}
-/**
- * Closed native Extension composition. Omission selects none. Root
- * product defaults are an explicit lower-priority authoring layer,
- * independent of this complete document's semantics.
- */
-export interface NativeAgentExtensionsDocument1 {
-  agent_status?: AgentStatusExtensionDocument1;
-  todo?: TodoExtensionDocument1;
-  goal?: GoalExtensionDocument1;
 }
 /**
  * The resolved native model request timeout policy.
@@ -22323,8 +22302,36 @@ export interface WorkflowSource {
  * via the `definition` "WorkflowVocabulary".
  */
 export interface WorkflowVocabulary {
+  resources?: WorkflowAgentChoices | null;
+  agent_nodes: WorkflowAgentInspection[];
   profiles: SubagentName[];
   builtin_tools: WorkflowToolChoice[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowAgentChoices".
+ */
+export interface WorkflowAgentChoices {
+  main?: ToolSelectionDocument1 | null;
+  agents: {
+    [k: string]: ToolSelectionDocument1;
+  };
+  sources: ToolSourceId[];
+  skills: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowAgentInspection".
+ */
+export interface WorkflowAgentInspection {
+  address: WorkflowNodeAddress;
+  profile: SubagentName;
+  inspection?: AgentInspection | null;
+  /**
+   * Entry into this Agent is authorized separately from its own Tools.
+   */
+  permissions?: ResourcePermissionSet | null;
+  permission_origin?: PermissionOrigin | null;
 }
 /**
  * One builtin Tool an author can choose for a Tool node: its name and the
@@ -22838,6 +22845,19 @@ export interface WorkflowAssignment {
 export interface WorkflowReviewAction {
   id: string;
   title: string;
+}
+/**
+ * Complete tool selection shared by Root, Named and Workflow Agents.
+ */
+export interface ToolSelectionDocument3 {
+  codemode?: CodeMode;
+  builtin?: {
+    [k: string]: SourceExposure;
+  };
+  derived?: DerivedToolPreferences;
+  sources?: {
+    [k: string]: SourcePolicyDocument;
+  };
 }
 /**
  * One exit an Agent may choose, as Dify's Agent output route. The child
@@ -23657,6 +23677,19 @@ export interface InteractionRequest1 {
          */
         mode: 'foreground' | 'background';
         /**
+         * The runtime-wide execution-permission mode.
+         *
+         * Modes are built into Rust and are not extensible through TOML presets.
+         * Changing mode never changes Tool Registry membership, model-facing names,
+         * tool Schema, MCP discovery, or capability selection.
+         */
+        approval_mode: 'plan' | 'automatic' | 'full_access';
+        elevation_reason?: string | null;
+        /**
+         * Execution target's working directory, when applicable.
+         */
+        cwd?: string | null;
+        /**
          * The already validated business arguments.  This is descriptive
          * data only; it is never accepted back as replacement input.
          */
@@ -23684,7 +23717,7 @@ export interface InteractionRequest1 {
  */
 export interface QuestionnaireSpecification3 {
   /**
-   * One to four related blocking questions.
+   * Nonempty set of related blocking questions.
    */
   questions: QuestionSpecification[];
 }
@@ -23701,7 +23734,7 @@ export interface QuestionnaireSpecification3 {
  * ```text
  * ToolOrigin::Mcp { server_id: "github" } + tool_name "create_issue"
  *     -> "Requested by MCP server: github / Tool: create_issue"
- * ToolOrigin::Builtin + tool_name "ask_user"
+ * ToolOrigin::Builtin + tool_name "ask_user_question"
  *     -> the native wording, never labelled as MCP
  * ```
  *
@@ -23766,58 +23799,6 @@ export interface InteractionRequester2 {
 export interface HostToolResponse {
   success: boolean;
   contentItems: HostToolContent[];
-}
-/**
- * Native display metadata, shared by exact identity reads and catalog rows.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionSummary".
- */
-export interface SessionSummary1 {
-  /**
-   * Native execution ownership generation, encoded as an exact decimal integer.
-   * Changes only when active-node ownership is replaced; never a display timestamp.
-   */
-  ownership_generation: string;
-  /**
-   * Canonical durable Session cwd, projected without loading a runtime.
-   */
-  cwd: string;
-  /**
-   * Session identity.
-   */
-  id: string;
-  /**
-   * The user-defined display name, when this Session has one.
-   */
-  name?: string | null;
-  /**
-   * Automatic label; manual name takes precedence when both are present.
-   */
-  generated_title?: SessionGeneratedTitle | null;
-  /**
-   * The first ordinary user message of this Session's root lineage,
-   * bounded to one line. It labels a row without a saved name/title, and
-   * it is the client-facing projection of the persisted
-   * `display_preview`: the catalog stores the derived line so listing,
-   * pagination, and search never open a conversation store. `None` is
-   * legitimate — no ordinary user message exists yet, or the first one
-   * has no renderable text — and yields the client-side identity
-   * fallback.
-   */
-  preview?: string | null;
-  /**
-   * Latest committed human-message time, or creation time for a new Session.
-   */
-  updated_at: string;
-  /**
-   * Active node in the session.
-   */
-  active_node: string;
-  /**
-   * A Session with multiple nodes can expose message versions.
-   */
-  has_branches?: boolean;
 }
 /**
  * The original native filesystem root, independent of the viewing lineage.
@@ -24243,35 +24224,6 @@ export interface BackgroundStatusConfig1 {
   enabled?: boolean;
 }
 /**
- * Shared Agent and Workflow Agent override selection. Extensions are composed
- * by their native owner and never enter this ordinary capability vocabulary.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolSelectionDocument".
- */
-export interface ToolSelectionDocument2 {
-  builtin?: string[];
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  };
-}
-/**
- * The closed authored composition surface of native Agent Extensions.
- *
- * Every member is a concrete named extension in a closed record.
- * Unknown extension names are rejected. Runtime TOML layers use the separate
- * `snake_case` authoring boundary; resource and wire documents retain their
- * own serialization contract.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "NativeAgentExtensionsDocument".
- */
-export interface NativeAgentExtensionsDocument2 {
-  agent_status?: AgentStatusExtensionDocument1;
-  todo?: TodoExtensionDocument1;
-  goal?: GoalExtensionDocument1;
-}
-/**
  * The identity one upload candidate belongs to. The Server callback
  * incarnation, original request identifier, and tool call identity are the
  * correlation; the Host subscription incarnation and upload identifier bind
@@ -24329,6 +24281,7 @@ export interface WorkflowCheckReport {
    */
   revision?: string | null;
   structure: WorkflowStructure;
+  agent_nodes: WorkflowAgentInspection[];
   dependencies: WorkflowDependencies;
   /**
    * The redacted static explanation, when requested of a valid candidate.

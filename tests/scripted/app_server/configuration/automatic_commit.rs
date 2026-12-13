@@ -41,7 +41,10 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
             &fixture,
             0,
             ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument { enabled: true }),
+                authored: Some(crate::extensions::TodoExtensionDocument {
+                    enabled: true,
+                    exposure: None,
+                }),
             },
         )
         .await;
@@ -60,7 +63,10 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
             &fixture,
             0,
             ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument { enabled: false }),
+                authored: Some(crate::extensions::TodoExtensionDocument {
+                    enabled: false,
+                    exposure: None,
+                }),
             },
         )
         .await;
@@ -100,12 +106,12 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|tool| tool["function"]["name"] == "todo"),
+                    .any(|tool| tool["function"]["name"] == "todo_write"),
                 "every step of the admitted Attempt retains Todo"
             );
         }
         let change = configuration_changes(&runtime).pop().unwrap();
-        assert_eq!(change.tools.removed.names, ["todo"]);
+        assert_eq!(change.tools.removed.names, ["todo_write"]);
         runtime.submit_inbound(input("request-B")).await.unwrap();
         fixture.gates[1].wait_entered().await;
         let future: serde_json::Value =
@@ -115,7 +121,7 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["function"]["name"] == "todo")
+                .any(|tool| tool["function"]["name"] == "todo_write")
         );
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[1].release();
@@ -588,7 +594,10 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
             &fixture,
             0,
             ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument { enabled: true }),
+                authored: Some(crate::extensions::TodoExtensionDocument {
+                    enabled: true,
+                    exposure: None,
+                }),
             },
         )
         .await;
@@ -637,7 +646,7 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["function"]["name"] == "todo"),
+                .any(|tool| tool["function"]["name"] == "todo_write"),
             "the deferred Attempt captured the committed successor"
         );
         assert_eq!(configuration_changes(&runtime).len(), 1);
@@ -878,6 +887,7 @@ impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
                     .await
                     .expect("release channel stays open");
                 crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: crate::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -2032,7 +2042,7 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(
             agents.join("reviewer.toml"),
-            "description='Review'\ninstructions='Review'\n[tools]\nbuiltin=['bash']\n",
+            "description='Review'\ninstructions='Review'\n[tools]\nbuiltin = {bash = 'direct'}\n",
         )
         .unwrap();
         let config = |mode: &str| {

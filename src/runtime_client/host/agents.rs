@@ -156,6 +156,17 @@ impl ClientInner {
             .projection
             .snapshot_ref()
             .effective_approval_mode;
+        let resources = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| RuntimeClientError::InvalidState {
+                message: "Agent registry unavailable".into(),
+            })?
+            .runtime_resources();
+        let permissions = crate::runtime::subagent::ActivationPermissions::capture(
+            approval_mode,
+            resources.capability(),
+        );
         let accepted = self
             .agent_registry()?
             .send_message_with_attachments(
@@ -163,7 +174,7 @@ impl ClientInner {
                 &message,
                 &attachments,
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                approval_mode,
+                permissions,
                 crate::runtime::cancellation::CancellationSignal::new(),
             )
             .await

@@ -19,7 +19,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
     const tool = page.locator('[data-tool-call-id="bash"]');
     await tool.getByRole('button', { expanded: false }).click();
     await expect(tool.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
-    await expect(tool).not.toContainText('job-controls');
+    await expect(tool).toContainText('job-controls');
     await page.locator('[data-inbound-source="agent"]').getByRole('button', { expanded: false }).click();
     await expect(page.locator('[data-inbound-source="agent"] p')).toHaveText('Recorded child result');
     await expect(root.getByRole('button', { name: 'View agent', exact: true })).toHaveCount(0);

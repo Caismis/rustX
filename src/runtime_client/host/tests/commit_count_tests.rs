@@ -59,6 +59,7 @@ impl ToolExecutor for FileReadTool {
                 let text = std::fs::read_to_string(context.workspace.root().join(path))
                     .unwrap_or_else(|error| format!("read failed: {error}"));
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: vec![ToolResultContent::Text(TextBlock { text })],
@@ -93,13 +94,13 @@ fn file_read_definition() -> ToolDefinition {
         .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: crate::scripted_suites::common::fixture_origin("commit_read"),
     }
 }
 
 fn tool_call_step(definition: &ToolDefinition) -> Vec<GatedStep> {
     let id = ToolCallId::new("commit-read-call");
-    let arguments = serde_json::json!({"arguments": {"path": "commit-count.txt"}});
+    let arguments = serde_json::json!({"path": "commit-count.txt"});
     vec![
         GatedStep::Emit(ModelEvent::Started),
         GatedStep::Emit(ModelEvent::ToolCallStarted {

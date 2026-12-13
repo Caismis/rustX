@@ -337,7 +337,7 @@ function questionnaire(): QuestionnaireOverlay {
   return new QuestionnaireOverlay({
     interactionId: "interaction-1",
     questionnaire: specification,
-    requester: { tool_id: "tool-ask-user", tool_name: "ask_user", origin: "builtin" },
+    requester: { tool_id: "tool-ask-user", tool_name: "ask_user_question", origin: "builtin" },
     onSubmit: () => {},
     onDecline: () => {},
     onInterrupt: () => {},

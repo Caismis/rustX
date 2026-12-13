@@ -185,7 +185,7 @@ impl Fixture {
             }
             if tool == Some("delivery-child") && request["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "subagent"))
                 && !request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool") {
-                let arguments = serde_json::json!({"title":"Delivery child","agent":"reviewer","task":"request-B"});
+                let arguments = serde_json::json!({"description":"Delivery child","agent":"reviewer","prompt":"request-B"});
                 return tool_call_reply("child-delivery", "subagent", &arguments.to_string()).with_header_gate(server_gates[index].clone());
             }
             if tool == Some("review") {
@@ -208,8 +208,8 @@ impl Fixture {
             if let Some(name) = tool
                 && !matches!(name, "review" | "delivery-child" | "title" | "startup_echo")
                 && !request["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool") {
-                let arguments = if name == "ask_user" {
-                    serde_json::json!({"questions":[{"question":"Continue?", "header":"Decision", "options":[
+                let arguments = if name == "ask_user_question" {
+                    serde_json::json!({"questions":[{"id":"continue","question":"Continue?", "header":"Decision", "options":[
                         {"label":"Continue", "description":"Proceed with the test"},
                         {"label":"Stop", "description":"Do not proceed"}]}]})
                 } else if name == "present" { serde_json::json!({"files":[{"path":"报告 file.md", "description":"Declared report"}]}) } else { serde_json::json!({"path":"rustx.toml"}) };
@@ -314,7 +314,7 @@ impl Fixture {
             .unwrap()
             .insert("local/b".into(), alternate);
         catalog["agent"].as_table_mut().unwrap().insert("tools".into(),
-            toml::Value::try_from(serde_json::json!({"builtin":["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_status"]})).unwrap());
+            toml::Value::try_from(serde_json::json!({"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "ls": "direct", "grep": "direct", "bash": "direct", "present": "direct", "ask_user_question": "direct"}, "derived": {"jobs": "direct", "agents": "direct"}})).unwrap());
         // Tool-execution fixtures mutate via fake Builtin tools without a
         // browser Ask; Full Access keeps Plan elevation from denying the turn.
         // Configuration-transition fixtures keep the Plan product default so a
@@ -562,11 +562,6 @@ impl Fixture {
 /// One streamed OpenAI-chat completion that proposes a single tool call
 /// `<id>-call` and finishes with `tool_calls`.
 fn tool_call_reply(id: &str, name: &str, arguments: &str) -> FixtureReply {
-    let arguments = crate::scripted_suites::support::fake::scripted_call_envelope(
-        name,
-        &serde_json::from_str(arguments).expect("fixture business arguments are JSON"),
-    )
-    .to_string();
     let chunk = serde_json::json!({"id":id,"object":"chat.completion.chunk","created":1,"model":"a",
         "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":format!("{id}-call"),"type":"function",
             "function":{"name":name,"arguments":arguments}}]},"finish_reason":"tool_calls"}]});
