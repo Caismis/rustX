@@ -312,21 +312,7 @@ pub(super) fn apply_prepared_observations(
     for mut observation in observations {
         #[cfg(test)]
         publication_gate.preparation_stage("metadata");
-        let mut model_capabilities = state
-            .lock()
-            .expect("source header state")
-            .projection
-            .current_model_capabilities();
-        let mut capability_source = state
-            .lock()
-            .expect("source header state")
-            .projection
-            .current_capability_source();
-        prepare_display_sources(
-            &mut observation,
-            &mut model_capabilities,
-            &mut capability_source,
-        );
+        prepare_display_sources(&observation);
         let publication_content =
             super::super::checkpoint::publication_content_evidence(&observation);
         let references = super::super::checkpoint::observation_metadata(store, &observation);
@@ -430,21 +416,10 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
                 }
             }
         }
-        let (mut model_capabilities, mut capability_source) = {
-            let state = inner.state.lock().expect("native actor source descriptors");
-            (
-                state.projection.current_model_capabilities(),
-                state.projection.current_capability_source(),
-            )
-        };
-        let mut observation = observation.clone();
+        let observation = observation.clone();
         // Immutable source headers are prepared without a Projection lock,
         // storage reads, or waiting for the asynchronous display worker.
-        prepare_display_sources(
-            &mut observation,
-            &mut model_capabilities,
-            &mut capability_source,
-        );
+        prepare_display_sources(&observation);
         let audit_batches = observation
             .facts()
             .filter_map(|fact| match fact {

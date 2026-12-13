@@ -1044,7 +1044,7 @@ fn structurally_incomplete_turn() -> Vec<FakeStep> {
         FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
             block_index: ContentBlockIndex::new(1),
             call_id: ToolCallId::new("call-partial"),
-            arguments_delta: "{\"arguments\":{\"file_p".to_owned(),
+            arguments_delta: "{\"file_p".to_owned(),
         }),
         done(ModelFinishReason::Stop),
     ]
@@ -1382,8 +1382,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "subagent",
                 arguments: serde_json::json!({
                     "agent": "explore",
-                    "title": "Inspect workspace note",
-                    "task": "inspect the workspace note"
+                    "description": "Inspect workspace note",
+                    "prompt": "inspect the workspace note"
                 }),
             };
             let child = Child::require(
@@ -1673,10 +1673,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
             let call = ScriptedCall {
                 id: "call-todo-status",
                 tool_id: crate::tools::todo::TODO_TOOL_ID,
-                name: "todo",
+                name: "todo_write",
                 arguments: serde_json::json!({
-                    "action": "create",
-                    "subject": "Keep the Todo reminder durable"
+                    "todos": [{"content": "Keep the Todo reminder durable", "status": "pending"}]
                 }),
             };
             let child = Child::require(
@@ -1710,8 +1709,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 name: "subagent",
                 arguments: serde_json::json!({
                     "agent": "explore",
-                    "title": "Inspect workspace note",
-                    "task": "inspect the workspace note"
+                    "description": "Inspect workspace note",
+                    "prompt": "inspect the workspace note"
                 }),
             };
             let (child, supervisor) = compose_session_child(
@@ -2287,7 +2286,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         id: "call-real-subagent",
         tool_id: "tool-subagent",
         name: "subagent",
-        arguments: serde_json::json!({ "agent": "explore", "title": "Count workspace files", "task": "count the workspace files" }),
+        arguments: serde_json::json!({ "agent": "explore", "description": "Count workspace files", "prompt": "count the workspace files" }),
     };
     let final_turn = || {
         vec![
@@ -2385,7 +2384,10 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 &agent_id,
                 "follow up after physical settlement",
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 crate::runtime::cancellation::CancellationSignal::new(),
             )
             .await

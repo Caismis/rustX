@@ -66,8 +66,8 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await expect(settings.getByRole('switch', { name: 'write', exact: true })).toBeChecked();
    const authored = await f.workspaceHost.host.configureWorkspace(a.id, f.endpoint, { kind: 'read' });
    if (authored.kind !== 'read') throw new Error('expected a read outcome');
-   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).not.toContain('read');
-   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).toContain('write');
+   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).not.toHaveProperty('read');
+   expect(authored.projection.workspace?.authored?.agent?.tools?.builtin).toHaveProperty('write', 'direct');
    expect((await sessions()).sessions).toEqual([]);
    expect(wire.requests.some(row => ['thread/start', 'thread/resume', 'inbound/queue'].includes(row.method))).toBe(false);
    await expect(f.workspaceHost.host.configureWorkspace('unregistered', f.endpoint, { kind: 'read' })).rejects.toThrow('Unknown');

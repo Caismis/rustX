@@ -83,12 +83,7 @@ pub(super) fn native_source(call: &ToolCall) -> Option<TraceToolSource> {
     let contract = NATIVE_SOURCE_CONTRACTS
         .iter()
         .find(|contract| contract.tool_id == call.tool_id.as_str())?;
-    let arguments = if call.tool_id.as_str() == crate::tools::code_mode::TOOL_ID {
-        &call.arguments
-    } else {
-        call.arguments.get("arguments")?
-    };
-    let text = arguments.get(contract.field)?.as_str()?;
+    let text = call.arguments.get(contract.field)?.as_str()?;
     Some(TraceToolSource {
         field: contract.field.to_owned(),
         text: TraceText::detail(text),
@@ -222,10 +217,7 @@ mod tests {
             id: ToolCallId::new("call-1"),
             tool_id: ToolId::new(tool_id),
             name: "any".to_owned(),
-            arguments: serde_json::Value::Object(serde_json::Map::from_iter([(
-                "arguments".to_owned(),
-                arguments,
-            )])),
+            arguments,
             arguments_error: None,
         }
     }
@@ -278,17 +270,16 @@ mod tests {
     }
 
     #[test]
-    fn source_requires_the_model_envelope_and_ignores_metadata() {
+    fn source_reads_only_the_native_root_field() {
         let mut model_call = call(
             "tool-bash",
-            serde_json::json!({ "command": "printf actual" }),
+            serde_json::json!({ "command": "printf actual", "elevation_reason": "inspect" }),
         );
-        model_call.arguments["command"] = serde_json::json!("not business source");
         assert_eq!(
             native_source(&model_call).unwrap().text.text,
             "printf actual"
         );
-        model_call.arguments = serde_json::json!({ "command": "flat invocation" });
+        model_call.arguments = serde_json::json!({ "arguments": {"command": "nested"} });
         assert!(native_source(&model_call).is_none());
     }
 

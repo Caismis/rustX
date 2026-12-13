@@ -1506,6 +1506,7 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
                     duration_ms: 0,
                     exit_code: None,
                     artifacts: vec![],
+                    todo_effects: Vec::new(),
                     deliveries: vec![],
                     truncation: None,
                     workflow: None,

@@ -243,6 +243,7 @@ pub(super) fn materialize(
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(projections)?
+                .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?,
         )
     };

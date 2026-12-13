@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
 import type { AppServerClient } from '../../client/app-server';
 
 export interface LiveJobOutput {
@@ -17,40 +18,26 @@ export function useLiveJobOutput(client: AppServerClient | undefined, session: s
     client?.subscribe ?? noopSubscribe,
     client && session ? () => client.getSnapshot().views[session]?.attachmentObservation : noProof,
   );
-  const [read, setRead] = useState<{ job: string; proof: typeof proof; output: LiveJobOutput }>();
-
-  useEffect(() => {
-    if (!client || !session || !job || !proof || !polling) return;
-    let observing = true;
+  const read = useReadSnapshot<{ job: string; output: LiveJobOutput }>((signal, publish, previous) => {
+    if (!client || !session || !job || !proof) return;
+    let last = previous?.job === job ? previous.output : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const current = () => observing && client.isAttachmentObservationCurrent(session, proof);
+    const current = () => !signal.aborted && client.isAttachmentObservationCurrent(session, proof);
     const sample = async () => {
       if (!current()) return;
       try {
-        const { text, truncated } = await client.request({ method: 'job/output', params: { target: proof.target, job_id: job } }, 'job_output', undefined, current);
-        if (current()) setRead({ job, proof, output: { text, truncated } });
+        const { result } = await client.request({ method: 'job/output', params: { target: proof.target, job_id: job } }, 'job_output', undefined, current, signal);
+        if (result.job.id !== job) throw Error('Job identity changed.');
+        last = { text: result.output, truncated: result.truncated, error: result.full_output_error ?? undefined };
       } catch (cause) {
-        if (current()) {
-          const message = cause instanceof Error ? cause.message : String(cause);
-          setRead(previous => ({
-            job,
-            proof,
-            output: {
-              text: previous?.proof === proof && previous.job === job ? previous.output.text : '',
-              truncated: previous?.proof === proof && previous.job === job && previous.output.truncated,
-              error: message,
-            },
-          }));
-        }
+        last = { text: last?.text ?? '', truncated: last?.truncated ?? false, error: cause instanceof Error ? cause.message : String(cause) };
       }
+      if (!current()) return;
+      publish({ job, output: last });
       if (current()) timer = setTimeout(() => { void sample(); }, POLL_MS);
     };
     void sample();
-    return () => {
-      observing = false;
-      clearTimeout(timer);
-    };
-  }, [client, session, job, proof, polling]);
-
-  return read && read.job === job && read.proof === proof ? read.output : undefined;
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }, [client, session, proof], polling && !!job, job);
+  return read && read.job === job ? read.output : undefined;
 }

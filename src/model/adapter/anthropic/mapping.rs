@@ -1197,12 +1197,12 @@ mod questionnaire_schema_tests {
         let schema = crate::model::adapter::nested_questionnaire_schema();
         let tools = [ModelToolDefinition {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-            name: "ask_user".to_owned(),
+            name: "ask_user_question".to_owned(),
             description: "structured questionnaire".to_owned(),
             input_schema: schema.clone().into(),
         }];
         let encoded = translate_tools(&tools);
-        assert_eq!(encoded[0].name, "ask_user");
+        assert_eq!(encoded[0].name, "ask_user_question");
         assert_eq!(encoded[0].input_schema, &schema);
     }
 }
@@ -1382,6 +1382,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-1"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled {
                     reason: CancellationReason::ParentCancelled,
@@ -1436,6 +1437,7 @@ mod tests {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-1"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status,
                     content: Vec::new(),
@@ -1485,6 +1487,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-failed"),
             tool_id: ToolId::new("tool-web-search-exa"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Failed {
                     error: "input schema validation failed: query is required".to_owned(),

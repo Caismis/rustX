@@ -877,7 +877,7 @@ impl SessionCatalog {
                 detail: e.to_string(),
             })
     }
-    fn discard_private_session_id(&self, id: &SessionId) -> Result<(), SessionError> {
+    pub(super) fn discard_private_session_id(&self, id: &SessionId) -> Result<(), SessionError> {
         if self.document.sessions.contains_key(id) {
             return Err(SessionError::Catalog {
                 detail: "cannot discard a published Session".into(),

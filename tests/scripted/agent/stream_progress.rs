@@ -600,10 +600,10 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
     // approval ordering is covered by the native policy boundary suite.
     let fixture = common::native_fixture_with_execution(Vec::new());
     let content = "0123456789abcdef".repeat(4097);
-    let arguments = common::tool_call_envelope(serde_json::json!({
+    let arguments = serde_json::json!({
         "path": "large.txt",
         "content": content,
-    }));
+    });
     let arguments_json = serde_json::to_string(&arguments).expect("serialize write arguments");
     let call = ToolCall {
         id: ToolCallId::new("call-write-168"),

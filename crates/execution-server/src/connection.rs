@@ -156,18 +156,18 @@ pub struct DocumentPage {
 /// authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResult {
-    /// The selected records, at most `MAX_TEXT_BYTES` joined bytes.
+    /// Preview records, at most `MAX_TEXT_BYTES` joined bytes.
     pub body: String,
-    /// The selected primary record count.
+    /// Selected primary records, including those outside the preview.
     pub matches: u64,
-    /// At least one match was excluded past the requested bound.
+    /// At least one more match was excluded past the requested bound.
     pub hit_limit: bool,
-    /// The joined-body byte budget stopped the selection.
+    /// The joined preview could not fit another record.
     pub byte_limit: bool,
-    /// At least one record preview was shortened — grep only.
+    /// At least one grep record was shortened for display.
     pub short_lines: bool,
-    /// Opaque resume token for the same query.
-    pub next_cursor: Option<String>,
+    /// Verified Client publication outcome for a clipped preview.
+    pub full_output: Option<rustx_execution_protocol::SearchOutput>,
     /// Why an incomplete scan stopped, including an empty prefix.
     pub incomplete: Option<rustx_execution_protocol::SearchIncomplete>,
 }
@@ -1234,6 +1234,37 @@ impl LocalConnection {
         self.validate_range(offset, bound, expected_revision, &reply)
     }
 
+    /// Read one Present chunk under the same stamp and range checks as a workspace read.
+    ///
+    /// # Errors
+    /// Returns a dispatch failure, a Client refusal, or an invalid range reply.
+    pub fn read_delivery_range(
+        &mut self,
+        path: &Path,
+        offset: u64,
+        expected_revision: Option<&str>,
+        deadline: Instant,
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<RangeRead> {
+        if !self.supports(Capability::ReadRange) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ReadDeliveryRange {
+                path: path.to_owned(),
+                offset: DecimalU64::new(offset),
+                expected_revision: expected_revision.map(str::to_owned),
+            },
+            Some(deadline),
+            admit,
+            || (),
+        )?;
+        if let ClientReply::Error { kind } = reply {
+            return Err(read_error(kind));
+        }
+        self.validate_range(offset, MAX_RAW_CHUNK_BYTES, expected_revision, &reply)
+    }
+
     /// One bounded whole-file fetch assembled from `ReadRange` chunks on
     /// this connection. `admit` is the caller's acceptance gate run after each
     /// request is encoded and the binding's live check passes, before
@@ -1444,6 +1475,11 @@ impl LocalConnection {
             )));
         };
         let valid = match (request, &reply) {
+            (_, SaveReply::Published { key, locator, .. })
+                if !locator.belongs_to(key.owner.operation) =>
+            {
+                false
+            }
             (_, SaveReply::Refused { .. }) => true,
             (SaveRequest::Begin { owner, .. }, SaveReply::Begun { key }) => owner == &key.owner,
             (
@@ -2944,21 +2980,9 @@ impl LocalConnection {
         })
     }
 
-    /// One bounded Client search: the file-universe traversal is rooted at a
-    /// workspace-relative or absolute Client path. An empty path names the
-    /// workspace root; `spec` narrows it to one selected-records page.
-    ///
-    /// The peer must have advertised [`Capability::BoundedSearch`] at
-    /// admission or the call is [`io::ErrorKind::Unsupported`] and no
-    /// request is sent. The reply is trusted only after validation: the
-    /// body must fit [`MAX_TEXT_BYTES`], the match count must stay within
-    /// the requested bound, context can occupy a page by itself, a glob
-    /// page can never claim shortened lines, and `hit_limit` is a proof —
-    /// it requires `matches` to equal the request's bound exactly. A
-    /// violation retires the stream — it is never reused with a reply
-    /// accounting that cannot be trusted. Display bytes — record text
-    /// that may contain any byte a Unix name carries — are never parsed
-    /// back into accounting.
+    /// Search a workspace-relative or absolute Client path. Empty means the
+    /// workspace root. Validate coverage, selection and publication separately
+    /// before trusting the reply, without parsing any display bytes.
     ///
     /// # Errors
     ///
@@ -3024,17 +3048,14 @@ impl LocalConnection {
         self.validate_search(spec, &reply)
     }
 
-    /// Verify accounting without parsing display bytes. A context-only page
-    /// can precede the first match or finish a previous page's trailing context.
+    /// A clipped preview can omit arbitrarily many selected matches. It can
+    /// even be empty if the first record itself exceeds the byte budget.
     fn validate_search(
         &mut self,
         spec: &SearchSpec,
         reply: &ClientReply,
     ) -> io::Result<SearchResult> {
-        let (glob, context, limit) = match spec {
-            SearchSpec::Glob { limit, .. } => (true, 0, *limit),
-            SearchSpec::Grep { context, limit, .. } => (false, *context, *limit),
-        };
+        use rustx_execution_protocol::{SearchOutput, is_normalized_absolute_path};
         let violation = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
         let ClientReply::SearchPage {
             body,
@@ -3042,35 +3063,32 @@ impl LocalConnection {
             hit_limit,
             byte_limit,
             short_lines,
-            next_cursor,
+            full_output,
             incomplete,
         } = reply
         else {
             return Err(self.retire(violation("unexpected reply to search")));
         };
         let matches = matches.get();
-        let context_only = !glob
-            && context > 0
-            && (*byte_limit || spec.cursor().is_some() || incomplete.is_some());
-        let limited = *hit_limit || *byte_limit;
-        let invalid_cursor = next_cursor.as_deref().is_some_and(|cursor| {
-            !rustx_execution_protocol::valid_search_cursor(cursor) || Some(cursor) == spec.cursor()
-        });
-        let resumable_stop = incomplete.is_some_and(|stop| {
-            stop.reason == rustx_execution_protocol::SearchStop::Deadline && stop.files.get() > 0
-        });
+        let clipped = *byte_limit || *short_lines;
+        let invalid_output = match full_output {
+            Some(SearchOutput::Published { path, bytes }) => {
+                !is_normalized_absolute_path(path)
+                    || path.file_name().is_none()
+                    || path.as_os_str().len() > rustx_execution_protocol::MAX_RESOURCE_PATH_BYTES
+                    || bytes.get() < matches
+                    || (*byte_limit && !*short_lines && bytes.get() <= MAX_TEXT_BYTES as u64)
+            }
+            Some(SearchOutput::Unavailable(_)) | None => false,
+        };
         if body.len() > MAX_TEXT_BYTES
-            || matches > limit.get()
-            || matches > body.len() as u64
-            || (matches > 0 && body.is_empty())
-            || (!body.is_empty() && matches == 0 && !context_only)
-            || invalid_cursor
-            || (limited && (body.is_empty() || incomplete.is_some()))
-            || next_cursor.is_some() != (limited || resumable_stop)
-            || (*short_lines && body.is_empty())
-            || (glob && *short_lines)
-            || (*hit_limit && matches != limit.get())
-            || (*hit_limit && *byte_limit)
+            || matches > spec.limit()
+            || (!*byte_limit && matches > body.len() as u64)
+            || (matches == 0 && (!body.is_empty() || clipped))
+            || (*short_lines && !matches!(spec, SearchSpec::Grep { .. }))
+            || (*hit_limit && matches != spec.limit())
+            || full_output.is_some() != clipped
+            || invalid_output
         {
             return Err(self.retire(violation("search reply accounting is impossible")));
         }
@@ -3080,7 +3098,7 @@ impl LocalConnection {
             hit_limit: *hit_limit,
             byte_limit: *byte_limit,
             short_lines: *short_lines,
-            next_cursor: next_cursor.clone(),
+            full_output: full_output.clone(),
             incomplete: *incomplete,
         })
     }
@@ -3091,9 +3109,8 @@ impl LocalConnection {
     ///
     /// The peer must have advertised [`Capability::ConditionalWrite`] at
     /// admission or the call is [`io::ErrorKind::Unsupported`] and no
-    /// request is sent; `bytes` is bounded by [`MAX_RAW_CHUNK_BYTES`]
-    /// before anything crosses the wire. The write is two phases on this
-    /// same connection: one `PrepareWrite` retains the target and stages
+    /// request is sent. The write has two phases on the same connection.
+    /// A single or chunked preparation retains the target and stages
     /// the payload privately, then — after `authorize` has re-checked its
     /// caller's gate against the prepared original — one `CommitWrite`
     /// publishes it, or one `AbortWrite` removes the stage when the gate
@@ -3126,31 +3143,9 @@ impl LocalConnection {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] when the peer lacks the
-    /// write capability, [`io::ErrorKind::InvalidInput`] for an oversized
-    /// payload, the [`ReadError`] the Client reported mapped onto an I/O
-    /// The conditional write through the admitted Client: `path` resolves
-    /// once against the reserved workspace at dispatch, then the whole
-    /// prepare–authorize–commit sequence runs on that same connection.
-    ///
-    /// `path` names the exact file leaf — never the workspace root. The
-    /// relative path the gate produces is sent to the Client; it is never
-    /// re-parsed or re-opened by the Server after approval — the physical
-    /// target the Client retains under its own workspace is the only one
-    /// that exists. `authorize` is invoked by the connection with the
-    /// prepared original — `Some(&stamp)` for a replace, `None` for a
-    /// create-only target — as the caller's last gate before the commit
-    /// frame is written. `expected_revision` maps onto
-    /// [`WriteExpectation`]: `Some` requires that exact revision,
-    /// `None` is create-only.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::Unsupported`] without the Client's write
-    /// capability, [`io::ErrorKind::InvalidInput`] for an over-cap
-    /// payload, the `authorize` error verbatim when its gate denies, a
-    /// `rustx_execution_server::WriteOutcomeUnknown`-downcastable error
-    /// once the commit outcome cannot be known, and the typed exchange's
-    /// own errors.
+    /// write capability, the `authorize` error verbatim when its gate denies,
+    /// a [`WriteOutcomeUnknown`] error once publication cannot be proven,
+    /// or the typed exchange's own errors.
     pub fn write_file(
         &mut self,
         relative_path: &Path,
@@ -3204,8 +3199,8 @@ impl LocalConnection {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] without the Client's write
-    /// capability, [`io::ErrorKind::InvalidInput`] for an over-cap payload
-    /// or malformed expectation, the [`ReadError`] the Client reported
+    /// capability, [`io::ErrorKind::InvalidInput`] for a malformed
+    /// expectation, the [`ReadError`] the Client reported
     /// mapped onto an I/O error kind, or
     /// [`io::ErrorKind::InvalidData`] for a malformed or untruthful reply.
     pub fn prepare_write(
@@ -3221,12 +3216,6 @@ impl LocalConnection {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "peer admitted no conditional write capability",
-            ));
-        }
-        if bytes.len() > MAX_WRITE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file write exceeds the write cap",
             ));
         }
         if let WriteExpectation::Revision(revision) = expectation
@@ -3249,10 +3238,10 @@ impl LocalConnection {
                 sent,
             )?
         } else {
-            return self.prepare_write_chunked(
+            return self.prepare_chunked(
                 relative_path,
                 expectation,
-                bytes,
+                Upload::Write(bytes),
                 deadline,
                 admit,
                 sent,
@@ -3264,102 +3253,103 @@ impl LocalConnection {
         self.valid_prepared(reply, expectation, bytes.len() as u64)
     }
 
-    /// The chunked half of [`prepare_write`](Self::prepare_write) for a
-    /// payload over [`MAX_RAW_CHUNK_BYTES`]: `BeginWrite` opens the
-    /// ticketed preparation, then `WriteChunk` records transfer the
-    /// payload at deterministic absolute offsets under the same armed
-    /// deadline. A chunk-exchange failure aborts the opened ticket while
-    /// the binding still admits the frame; a malformed echo retires.
-    fn prepare_write_chunked(
+    /// One ticket and one absolute deadline for every chunk. A failed
+    /// transfer can only be aborted, never committed or retried here.
+    fn prepare_chunked(
         &mut self,
         relative_path: &Path,
         expectation: &WriteExpectation,
-        bytes: &[u8],
+        upload: Upload<'_>,
         deadline: Option<Instant>,
         admit: &impl Fn() -> io::Result<()>,
         sent: &impl Fn(),
     ) -> io::Result<PreparedMutation> {
-        let reply = self.exchange_admitted(
-            &ClientRequest::BeginWrite {
-                relative_path: relative_path.to_path_buf(),
+        let begin = match upload {
+            Upload::Write(bytes) => ClientRequest::BeginWrite {
+                relative_path: relative_path.to_owned(),
                 expectation: expectation.clone(),
                 total: DecimalU64::new(bytes.len() as u64),
             },
-            deadline,
-            admit,
-            sent,
-        )?;
+            Upload::Edit(_) => ClientRequest::BeginEdit {
+                relative_path: relative_path.to_owned(),
+                expectation: expectation.clone(),
+            },
+        };
+        let reply = self.exchange_admitted(&begin, deadline, admit, sent)?;
         if let ClientReply::Error { kind } = reply {
             return Err(read_error(kind));
         }
-        let ClientReply::WritePrepared { ticket, .. } = reply else {
+        let mut prepared = self.valid_prepared(reply, expectation, 0)?;
+        if matches!(upload, Upload::Edit(_)) && prepared.original.is_none() {
             return Err(self.retire(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "unexpected reply to write begin",
-            )));
-        };
-        if ticket.get() == 0 {
-            return Err(self.retire(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "write reply carries a zero ticket",
+                "edit upload reported no retained original",
             )));
         }
-        for (index, chunk) in bytes.chunks(MAX_RAW_CHUNK_BYTES).enumerate() {
-            let offset = (index * MAX_RAW_CHUNK_BYTES) as u64;
-            match self.exchange_admitted(
-                &ClientRequest::WriteChunk {
-                    ticket,
-                    offset: DecimalU64::new(offset),
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(chunk),
-                },
-                deadline,
-                admit,
-                sent,
-            ) {
-                Err(error) => {
-                    if self.gate().is_ok() {
-                        let _ = self.abort_prepared(
-                            &PreparedMutation {
-                                ticket,
-                                original: None,
-                                size: bytes.len() as u64,
-                                connection: self.connection.clone(),
-                                context: self.admission().map(ContextId::from),
-                            },
-                            deadline,
-                            &|| Ok(()),
-                            &|| (),
-                        );
+        let ticket = prepared.ticket;
+        let result = (|| {
+            let mut offset = 0_u64;
+            upload.send(|chunk| {
+                let reply = self.exchange_admitted(
+                    &ClientRequest::WriteChunk {
+                        ticket,
+                        offset: DecimalU64::new(offset),
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(chunk),
+                    },
+                    deadline,
+                    admit,
+                    sent,
+                )?;
+                match reply {
+                    ClientReply::WriteChunkReceived {
+                        ticket: echoed,
+                        offset: at,
+                    } if echoed == ticket && at.get() == offset => {
+                        offset += chunk.len() as u64;
+                        Ok(())
                     }
-                    return Err(error);
-                }
-                Ok(ClientReply::WriteChunkReceived {
-                    ticket: echoed_ticket,
-                    offset: echoed,
-                }) if echoed.get() == offset && echoed_ticket == ticket => {}
-                Ok(_) => {
-                    if self.gate().is_ok() {
-                        let _ = self.abort_prepared(
-                            &PreparedMutation {
-                                ticket,
-                                original: None,
-                                size: bytes.len() as u64,
-                                connection: self.connection.clone(),
-                                context: self.admission().map(ContextId::from),
-                            },
-                            deadline,
-                            &|| Ok(()),
-                            &|| (),
-                        );
-                    }
-                    return Err(self.retire(io::Error::new(
+                    ClientReply::Error { kind } => Err(read_error(kind)),
+                    _ => Err(self.retire(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "unexpected reply to write chunk",
-                    )));
+                        "unexpected reply to mutation chunk",
+                    ))),
+                }
+            })?;
+            match upload {
+                Upload::Write(_) => prepared.size = offset,
+                Upload::Edit(edits) => {
+                    let reply = self.exchange_admitted(
+                        &ClientRequest::FinishEdit {
+                            ticket,
+                            total: DecimalU64::new(offset),
+                        },
+                        deadline,
+                        admit,
+                        sent,
+                    )?;
+                    let edit = self.valid_edit_prepared(reply, expectation, edits)?;
+                    if edit.ticket != ticket || edit.original != prepared.original {
+                        return Err(self.retire(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "edit changed its retained ticket or original",
+                        )));
+                    }
+                    prepared = edit;
                 }
             }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if self.gate().is_ok()
+                && self
+                    .abort_prepared(&prepared, deadline, &|| Ok(()), &|| ())
+                    .is_err()
+            {
+                self.disconnect();
+            }
+            return Err(error);
         }
-        self.valid_prepared(reply, expectation, bytes.len() as u64)
+        Ok(prepared)
     }
 
     /// Validates one `WritePrepared`/`EditPrepared`-shaped reply into the
@@ -3496,8 +3486,8 @@ impl LocalConnection {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] when the peer lacks the
-    /// edit capability, [`io::ErrorKind::InvalidInput`] for a request
-    /// outside the bounded replacement policy, a [`RefusedEdit`]
+    /// edit capability, [`io::ErrorKind::InvalidInput`] for an invalid
+    /// request, a [`RefusedEdit`]
     /// downcastable error carrying the typed [`EditRefusal`] when the
     /// Client refused semantically, the `authorize` error verbatim on
     /// denial, a [`WriteOutcomeUnknown`]-downcastable error once the
@@ -3543,7 +3533,7 @@ impl LocalConnection {
     }
 
     /// The prepare half of a conditional edit: validates the request,
-    /// dispatches `PrepareEdit`, and returns the ticketed
+    /// sends it inline or in sequential chunks, and returns the ticketed
     /// [`PreparedMutation`] whose `size` is the promised published size.
     /// `expectation` must be `Revision` or `Current` — an edit always
     /// names an existing original, so `Absent` is malformed. A semantic
@@ -3557,8 +3547,8 @@ impl LocalConnection {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] without the Client's edit
-    /// capability, [`io::ErrorKind::InvalidInput`] for a request outside
-    /// the bounded replacement policy, a [`RefusedEdit`]-downcastable
+    /// capability, [`io::ErrorKind::InvalidInput`] for an invalid batch
+    /// or expectation, a [`RefusedEdit`]-downcastable
     /// error carrying the typed [`EditRefusal`], the [`ReadError`] the
     /// Client reported mapped onto an I/O error kind, or
     /// [`io::ErrorKind::InvalidData`] for a malformed or untruthful
@@ -3578,14 +3568,35 @@ impl LocalConnection {
                 "peer admitted no conditional edit capability",
             ));
         }
+        rustx_execution_protocol::validate_edit_request(replacements)
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, RefusedEdit(reason)))?;
         if matches!(expectation, WriteExpectation::Absent)
-            || rustx_execution_protocol::validate_edit_request(replacements).is_err()
             || matches!(expectation, WriteExpectation::Revision(revision) if !valid_revision(revision))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "edit request outside the bounded replacement policy",
+                "edit requires an existing target and a valid revision",
             ));
+        }
+        // Account for JSON escaping and per-entry overhead before cloning
+        // inline arguments. Large lists stream directly from the caller.
+        let inline = replacements
+            .iter()
+            .try_fold(MAX_RAW_CHUNK_BYTES, |remaining, edit| {
+                let bytes = edit.old_text.len().checked_add(edit.new_text.len())?;
+                remaining
+                    .checked_sub(32)?
+                    .checked_sub(bytes.checked_mul(6)?)
+            });
+        if inline.is_none() {
+            return self.prepare_chunked(
+                relative_path,
+                expectation,
+                Upload::Edit(replacements),
+                deadline,
+                admit,
+                sent,
+            );
         }
         let reply = self.exchange_admitted(
             &ClientRequest::PrepareEdit {
@@ -3735,6 +3746,64 @@ impl LocalConnection {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Upload<'a> {
+    Write(&'a [u8]),
+    Edit(&'a [TextReplacement]),
+}
+
+impl Upload<'_> {
+    fn send(self, send: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        match self {
+            Self::Write(bytes) => bytes.chunks(MAX_RAW_CHUNK_BYTES).try_for_each(send),
+            Self::Edit(edits) => {
+                // serde writes fragments as small as one byte. Buffer only one
+                // frame and never retry a failed send (including Interrupted).
+                let mut sink = EditEncoder {
+                    send,
+                    buffer: Vec::with_capacity(MAX_RAW_CHUNK_BYTES),
+                    error: None,
+                };
+                if let Err(error) = serde_json::to_writer(&mut sink, edits) {
+                    return Err(sink.error.unwrap_or_else(|| io::Error::other(error)));
+                }
+                if !sink.buffer.is_empty() {
+                    (sink.send)(&sink.buffer)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+struct EditEncoder<F> {
+    send: F,
+    buffer: Vec<u8>,
+    error: Option<io::Error>,
+}
+
+impl<F: FnMut(&[u8]) -> io::Result<()>> io::Write for EditEncoder<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(MAX_RAW_CHUNK_BYTES - self.buffer.len());
+        self.buffer.extend_from_slice(&bytes[..n]);
+        if self.buffer.len() == MAX_RAW_CHUNK_BYTES {
+            self.flush()?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            if let Err(error) = (self.send)(&self.buffer) {
+                self.error = Some(error);
+                return Err(io::Error::other("edit transfer stopped"));
+            }
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+}
+
 /// One live ticketed mutation preparation on this connection: the
 /// opaque handle [`LocalConnection::prepare_write`] and
 /// [`LocalConnection::prepare_edit`] return, consumable exactly once by
@@ -3793,7 +3862,6 @@ fn valid_edit_refusal(reason: &EditRefusal, replacements: &[TextReplacement]) ->
         EditRefusal::Overlap { first, second } => {
             first != second && in_range(first) && in_range(second)
         }
-        EditRefusal::RequestTooLarge => false,
         EditRefusal::NoChange | EditRefusal::FuzzyCapacity => true,
     }
 }
@@ -4044,7 +4112,7 @@ impl PhysicalError {
             ReadError::Unavailable => "physical operation unavailable",
             ReadError::UnknownContext => "execution context is unknown or closed",
             ReadError::SkillCollectionUnavailable => "official User Skill collection unavailable",
-            ReadError::Busy => "physical preparation budget is full",
+            ReadError::Busy => "physical target or preparation capacity is busy",
         }
     }
 }

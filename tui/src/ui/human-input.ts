@@ -1,5 +1,6 @@
+import { parseObservedValue } from "../../../protocol/app-server/domain-observation.ts";
 import { validateInteractionBody } from "../../../protocol/app-server/interaction.ts";
-import type { CheckpointPage, RuntimeClientInteractionHeader } from "../../../protocol/app-server/v90.ts";
+import type { CheckpointPage, RuntimeClientInteractionHeader } from "../../../protocol/app-server/v91.ts";
 import type { SizeValue } from "@earendil-works/pi-tui";
 import type { AppServerSession } from "../app-server/session.ts";
 import type { PreferenceChange } from "../commands/outcome.ts";
@@ -7,7 +8,7 @@ import { displayInteraction, hasInteractionBody, type DisplayInteraction } from 
 import { findPendingInteraction, reconcileInteractionFocus, sameInteractionRef } from "../presentation/interaction-focus.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { InteractionRef, InteractionResponse, RoutedInteraction } from "../protocol/app-server.ts";
-import { HumanInteractionOverlay } from "./components/hitl.ts";
+import { HumanInteractionOverlay, type ApprovalField } from "./components/hitl.ts";
 import type { PopupContent } from "./components/popup-frame.ts";
 import type { PresentationLease } from "./presentation-lease.ts";
 import { compactDiagnostic } from "../diagnostic-text.ts";
@@ -52,7 +53,7 @@ export class HumanInputController {
   #pageRead = 0;
   #body?: {session:AppServerSession;stamp:string;interaction:InteractionRef;body:RoutedInteraction};
   #bodyRead = 0;
-  #argumentRange?: {session:AppServerSession;stamp:string;interaction:InteractionRef;text:string;offset:number;next:number|null;end:number;field:"arguments"|"reason"|"tool_name";decoder:InstanceType<typeof TextDecoder>};
+  #argumentRange?: {session:AppServerSession;stamp:string;interaction:InteractionRef;text:string;offset:number;next:number|null;end:number;field:ApprovalField;decoder:InstanceType<typeof TextDecoder>};
   /**
    * The interaction the user dismissed the human-input surface on (approval
    * Esc), plus the pending queue exactly as it stood at dismissal.
@@ -113,7 +114,7 @@ export class HumanInputController {
     }
   }
 
-  async #readArguments(interaction: InteractionRef, next: boolean, selectedField: "arguments"|"reason"|"tool_name" = "arguments"): Promise<void> {
+  async #readArguments(interaction: InteractionRef, next: boolean, selectedField: ApprovalField = "arguments"): Promise<void> {
     const session=this.#port.session(), overlay=this.#overlay;
     if(!session || !overlay) return;
     const rows=this.#page?.items ?? session.state.pendingInteractions;
@@ -164,7 +165,7 @@ export class HumanInputController {
         bytes.push(value);offset+=value.length;
       } while(offset<total);
       const data=new Uint8Array(total);let at=0;for(const value of bytes){data.set(value,at);at+=value.length;}
-      const body=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data)) as RoutedInteraction;
+      const body=parseObservedValue(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data)) as RoutedInteraction;
       const header=rows[index]!;
       if(hasInteractionBody(header)) return;
       validateInteractionBody(header,body);

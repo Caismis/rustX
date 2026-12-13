@@ -836,7 +836,7 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v90.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v91.ts"),
         )
         .unwrap();
         for domain in [
@@ -1006,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_subagent_compaction_and_todo_domains_round_trip() {
+    fn nested_subagent_and_compaction_domains_round_trip() {
         const EXACT: u64 = 9_007_199_254_740_993;
         native_round_trip(&crate::runtime::subagent::SubagentObservation {
             revision: EXACT,
@@ -1023,19 +1023,31 @@ mod tests {
             },
             estimated_tokens_after: 50,
         });
-        native_round_trip(&crate::tools::todo::TodoSnapshot {
-            next_id: EXACT + 1,
-            tasks: vec![crate::tools::todo::TodoTask {
-                id: EXACT,
-                subject: "fixture".into(),
-                description: None,
-                active_form: None,
-                status: crate::tools::todo::TodoStatus::Pending,
-                blocked_by: vec![EXACT - 1],
-                owner: None,
-                metadata: None,
-            }],
-        });
+    }
+
+    #[test]
+    fn todo_round_trips_with_numeric_counts_and_no_task_ids() {
+        use crate::tools::todo::{TodoSnapshot, TodoStatus, TodoTask};
+        let snapshot = TodoSnapshot::new(vec![TodoTask {
+            content: "fixture".into(),
+            status: TodoStatus::InProgress,
+        }])
+        .unwrap();
+        let root = serde_json::to_value(schemars::schema_for!(TodoSnapshot)).unwrap();
+        let mut wire = serde_json::to_value(&snapshot).unwrap();
+        convert(&mut wire, &root, &root, true).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "todos": [{"content":"fixture", "status":"in_progress"}],
+                "counts": {"pending":0, "inProgress":1, "completed":0}
+            })
+        );
+        convert(&mut wire, &root, &root, false).unwrap();
+        assert_eq!(
+            serde_json::from_value::<TodoSnapshot>(wire).unwrap(),
+            snapshot
+        );
     }
 
     #[test]

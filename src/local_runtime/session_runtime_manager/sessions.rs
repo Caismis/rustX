@@ -2,6 +2,7 @@
 //! Session retirement fences runtime admission on the same registry.
 
 use super::super::session::SessionId;
+use super::super::session_controller::SessionCreationId;
 use super::Outcome;
 use super::RuntimeManagerError;
 use super::SessionRuntimeManager;
@@ -166,7 +167,8 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, Vec::new(), None).await
+        self.create_session_inner(settings, Vec::new(), None, None)
+            .await
     }
     pub(crate) async fn create_thread(
         &self,
@@ -176,7 +178,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, None)
+        self.create_session_inner(settings, dynamic_tools, None, None)
             .await
     }
     pub(crate) async fn create_session_submitted(
@@ -188,7 +190,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, Some(receipt))
+        self.create_session_inner(settings, dynamic_tools, Some(receipt), None)
             .await
     }
     #[cfg(test)]
@@ -201,11 +203,12 @@ impl SessionRuntimeManager {
             .expect("creation visibility test hook");
     }
 
-    async fn create_session_inner(
+    pub(super) async fn create_session_inner(
         &self,
         mut settings: super::super::session::SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         receipt: Option<super::super::composition::SubmissionIntent>,
+        scheduled: Option<(&SessionId, Option<uuid::Uuid>)>,
     ) -> Result<
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
@@ -225,7 +228,12 @@ impl SessionRuntimeManager {
             })
             .transpose()?;
         let input = settings.input();
-        let (local, capture) = self.prepare_local_session(&input).await?;
+        let (local, capture) = self.prepare_local_session(&input, scheduled).await?;
+        let identity = if scheduled.is_some() {
+            SessionCreationId::Scheduled(local.session.clone())
+        } else {
+            SessionCreationId::Client(local.session.clone())
+        };
         settings.model = capture.input.model.clone();
         let mut start = false;
         let creation = async {
@@ -240,7 +248,7 @@ impl SessionRuntimeManager {
                     settings,
                     dynamic_tools,
                     Some(capture.clone()),
-                    Some(local.session.clone()),
+                    identity,
                     Some(local.hook_scope()),
                     || local.admit(),
                     |result| {
@@ -275,6 +283,15 @@ impl SessionRuntimeManager {
         application.register_session_scope(result.session.id.to_string(), &capture);
         self.applications.notify(&application);
         Ok(result)
+    }
+
+    fn release_session_retirement(&self, session: &SessionId) {
+        self.registry
+            .0
+            .lock()
+            .expect("registry mutex")
+            .retiring_sessions
+            .remove(session);
     }
 
     /// Fence runtime admission, prove native writer retirement, then ask the
@@ -332,12 +349,7 @@ impl SessionRuntimeManager {
             && let Err(failure) = endpoint.clone().settle().await
         {
             if endpoint.workspace_registration_id().is_some() {
-                self.registry
-                    .0
-                    .lock()
-                    .expect("registry mutex")
-                    .retiring_sessions
-                    .remove(session);
+                self.release_session_retirement(session);
                 return Err(error(failure));
             }
             // Exclusive endpoints retain a durable Session fence for cleanup.
@@ -366,6 +378,9 @@ impl SessionRuntimeManager {
                     | super::super::session::deletion::SessionDeleteResult::NotFound { .. }
             )
         ) {
+            if !matches!(&result, Ok(super::super::session::deletion::SessionDeleteResult::CommittedDurabilityUncertain { .. })) {
+                self.schedule_target_deleted(session).await;
+            }
             self.applications.forget(session.as_ref());
             self.sessions
                 .configuration_bindings
@@ -381,12 +396,7 @@ impl SessionRuntimeManager {
             result,
             Ok(super::super::session::deletion::SessionDeleteResult::CommittedDurabilityUncertain { .. })
         ) {
-            self.registry
-                .0
-                .lock()
-                .expect("registry mutex")
-                .retiring_sessions
-                .remove(session);
+            self.release_session_retirement(session);
         }
         result
     }
@@ -437,14 +447,10 @@ impl SessionRuntimeManager {
                 | SessionDeleteResult::NotFound { .. }
                 | SessionDeleteResult::CommittedCleanupPending { .. }
         ) {
+            self.schedule_target_deleted(session).await;
             // Durable absence or a durable frozen record now excludes admission.
             // Idempotent, including recovery racing the original cleanup worker.
-            self.registry
-                .0
-                .lock()
-                .expect("registry mutex")
-                .retiring_sessions
-                .remove(session);
+            self.release_session_retirement(session);
             self.execution.retire(session);
         }
         Ok(result)

@@ -228,6 +228,7 @@ impl SubagentRegistry {
             };
         };
         let PreparedSubagent {
+            report_reader,
             authority,
             workspace,
             subagent_id,
@@ -420,7 +421,6 @@ impl SubagentRegistry {
                                         conversation_id: child_conversation_id.clone(),
                                         latest_activation: subagent_id.clone(),
                                         resuming: None,
-                                        code_catalogs: std::collections::BTreeMap::new(),
                                     });
                             }
                             let cancelled = committed_cancellation.or_else(|| {
@@ -692,7 +692,9 @@ impl SubagentRegistry {
                             diagnostic: "the child driver task failed".to_owned(),
                         })
                     });
-                    registry.settle_from_driver(&settlement_id, settlement);
+                    registry
+                        .settle_from_driver(&settlement_id, settlement, report_reader)
+                        .await;
                 });
                 Ok(SubagentStartOutcome::Accepted(SubagentAccepted {
                     subagent_id,

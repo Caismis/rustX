@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v90';
+import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v91';
 import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { useWorkflowContent } from '../../src/app/agent/useWorkflowContent';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -30,13 +30,14 @@ applyTheme(readTheme());
 const controls = new URLSearchParams(location.search).has('controls');
 if (controls) document.title = 'Message controls audit';
 const server = new Server();
-const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal', revision: '1' }, objective: 'Complete Goal objective', objective_deferred: false, phase: 'active', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal', revision: '1' }, objective: 'Complete Goal objective', objective_deferred: false, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
 const run = workflowRun();
 const nextRun = { ...run, instances: [...run.instances, { ...run.instances[1], node: 'new-node' }] };
 const job: RuntimeClientJob = { job_id: 'refresh-job', tool_id: 'tool-bash', tool_name: 'bash', state: 'succeeded', bash: { command: 'printf rustX', description: 'Refresh output' }, result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: 'Original job output\nPreserve this reading while refreshing.' }] } };
 const nextJob = { ...job, result: { ...job.result!, content: [{ type: 'text' as const, text: 'Updated job output\nThe complete result arrived.' }] } };
 const head = { ...projectionHead('Visible summary preview'), summary_preview: { text: 'Visible summary preview', truncated: true } };
-const approval = { ...interaction('approval'), body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, deferred_fields: [['arguments']] } };
+const original = interaction('approval');
+const approval = { ...interaction('approval'), body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, approval_mode: 'plan' as const, deferred_fields: [['arguments']] } };
 server.snapshots.set('A', { ...snapshot(), goal: { current: goal }, workflows: { revision: '1', runs: [run], omitted_runs: 0 }, jobs: [job], pending_interactions: [controls ? { ...interaction('questionnaire'), body: null, body_complete: false } : approval] });
 server.handlers.set('session/checkpoint', () => {
   const value = checkpoint(server.snapshots.get('A')!); value.read_cut.domain_revisions.pending_interactions = '1';
@@ -50,7 +51,7 @@ server.handlers.set('conversation/checkpointPage', request => {
 server.handlers.set('conversation/checkpointValueRead', request => {
   if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected content read');
   const text = request.params.domain === 'goal' ? 'New authoritative Goal objective'
-    : request.params.domain === 'jobs.refresh-job' ? JSON.stringify(nextJob) : JSON.stringify({ command: 'printf rustX' });
+    : request.params.domain === 'jobs.refresh-job' ? JSON.stringify(nextJob) : JSON.stringify({ interaction: original.interaction, source: original.source, request: original.body });
   return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: request.params.domain, item_offset: 0, path: request.params.path, offset: 0, readable_end: text.length, next_offset: null, representation: request.params.domain === 'goal' ? 'utf8_text' : 'canonical_json_v1', bytes_base64: btoa(text) } };
 });
 await server.attached('A');
@@ -80,7 +81,7 @@ function Audit() {
   const content = useComposerContent(server.client, view), workflows = useWorkflowContent(server.client, view, true);
   const [expanded, setExpanded] = useState(true);
   return <main data-refresh-audit style={{ width: 'min(740px, 100%)', margin: '24px auto', padding: '0 16px', boxSizing: 'border-box', display: 'grid', gap: 16 }}>
-    <Content messageId="streaming-proposal" streaming blocks={[{ type: 'tool_call', id: 'proposal', tool_id: 'tool-bash', name: 'bash', arguments: { arguments: {} } }]}/>
+    <Content messageId="streaming-proposal" streaming blocks={[{ type: 'tool_call', id: 'proposal', tool_id: 'tool-bash', name: 'bash', arguments: {} }]}/>
     <GoalDock state={goalDock(content.snapshot)} observation={view.snapshot?.goal ?? undefined} disabled={false} mutate={async () => ({ status: 'obsolete' })}/>
     <WorkflowRunPanel run={workflows.snapshot!.runs[0]}/>
     <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}><BackgroundJobItem job={view.snapshot!.jobs![0]} now={0} expanded={expanded} onToggle={() => setExpanded(value => !value)} armed={false} onArm={() => {}} stopping={false} onStopped={() => {}} client={server.client} sessionId="A"/></ul>
@@ -94,7 +95,7 @@ Object.assign(window, { controlsAudit: { events, reads: () => server.requests.fi
 const artifacts = controls ? new ArtifactResources(server.client, 'A') : undefined;
 function ControlsAudit() {
   const state = useSyncExternalStore(server.client.subscribe, server.client.getSnapshot), agent = incrementalAgent();
-  const launch = nativeTool('tool-bash', 'bash', { command: 'sleep 5', run_in_background: true }, [{ type: 'json', value: { job_id: 'job-controls', tool: 'bash', state: 'starting', output_path: '/workspace/output.txt' } }]);
+  const launch = nativeTool('tool-bash', 'bash', { command: 'sleep 5', run_in_background: true }, [{ type: 'json', value: { job_id: 'job-controls', background_reason: 'requested', status: 'starting', full_output_path: '/workspace/output.txt' } }]);
   return <SubagentContext.Provider value={{ client: server.client, agents: [agent], metrics: {}, metricErrors: {}, opened: [], open: () => {}, close: () => {} }}>
     <ArtifactContext.Provider value={artifacts}><PreviewContext.Provider value={intents}>
       <main data-controls-audit style={{ width: 'min(740px, 100%)', margin: '24px auto', padding: '0 16px', boxSizing: 'border-box', display: 'grid', gap: 16 }}>

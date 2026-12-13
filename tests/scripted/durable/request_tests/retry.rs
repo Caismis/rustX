@@ -152,7 +152,7 @@ fn uploaded_frozen_request_retains_the_exact_original_retry_boundary() {
     assert_eq!(
         reconstructed.messages.to_vec(),
         [rustx_types::model::input::ModelInputMessage::Derived(
-            derived.clone()
+            *derived.clone()
         )]
     );
     assert_eq!(store.load_canonical().unwrap(), [original]);

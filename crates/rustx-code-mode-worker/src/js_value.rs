@@ -53,14 +53,22 @@ impl<'js> JsCodec<'js> {
     }
 
     pub(crate) fn to_json(&self, value: &JsValue<'js>, limit: usize) -> Result<Value, ValueError> {
-        self.encode(
-            value,
-            &mut Budget {
-                remaining: limit,
-                ancestors: HashSet::new(),
-            },
-            0,
-        )
+        self.encode(value, &mut Budget::new(limit), 0)
+    }
+
+    pub(crate) fn arguments(
+        &self,
+        values: &[JsValue<'js>],
+        limit: usize,
+    ) -> Result<Vec<Value>, ValueError> {
+        // Repeated references to one large JS value still produce distinct
+        // snapshots. Account for the entire argument list as one JSON array.
+        let mut budget = Budget::new(limit);
+        budget.charge(2 + values.len().saturating_sub(1))?;
+        values
+            .iter()
+            .map(|value| self.encode(value, &mut budget, 0))
+            .collect()
     }
 
     pub(crate) fn error(&self, code: &str, message: &str) -> rquickjs::Result<JsValue<'js>> {
@@ -99,6 +107,29 @@ impl<'js> JsCodec<'js> {
             kind,
             message: message[..end].to_owned(),
         }
+    }
+
+    pub(crate) fn console_argument(
+        &self,
+        value: &JsValue<'js>,
+        limit: usize,
+    ) -> Result<String, ValueError> {
+        if value.is_undefined() {
+            return Ok("undefined".into());
+        }
+        if value.is_error() && !value.is_proxy() {
+            let message = self
+                .error_field(value, "message")
+                .map(|v| v.to_string())
+                .transpose()?;
+            return Ok(
+                message.map_or_else(|| "Error".into(), |message| format!("Error: {message}"))
+            );
+        }
+        Ok(match self.to_json(value, limit)? {
+            Value::String(text) => text,
+            other => other.to_string(),
+        })
     }
 
     /// Read an own string data property without invoking any script hooks.
@@ -149,9 +180,9 @@ impl<'js> JsCodec<'js> {
         let Some(object) = value.as_object() else {
             return Err(ValueError::Invalid("value is not JSON data"));
         };
-        if value.is_proxy() || value.is_function() {
+        if value.is_proxy() || value.is_function() || value.is_promise() {
             return Err(ValueError::Invalid(
-                "proxies and functions are not JSON data",
+                "proxies, functions and promises are not JSON data",
             ));
         }
         if !budget.ancestors.insert(object.clone()) {
@@ -222,10 +253,12 @@ fn enumerable_keys() -> Filter {
 
 #[allow(clippy::cast_possible_truncation)]
 fn number_to_json(number: f64) -> Result<Number, ValueError> {
-    if number.abs() <= MAX_SAFE_NUMBER
-        && number.fract() == 0.0
-        && !(number == 0.0 && number.is_sign_negative())
-    {
+    if number.abs() > MAX_SAFE_NUMBER && number.fract() == 0.0 {
+        return Err(ValueError::Invalid(
+            "unsafe integer, use a BigInt for exact values",
+        ));
+    }
+    if number.fract() == 0.0 && !(number == 0.0 && number.is_sign_negative()) {
         return Ok(Number::from(number as i64));
     }
     Number::from_f64(number).ok_or(ValueError::Invalid("non-finite number is not JSON data"))
@@ -237,6 +270,13 @@ struct Budget<'js> {
 }
 
 impl Budget<'_> {
+    fn new(limit: usize) -> Self {
+        Self {
+            remaining: limit,
+            ancestors: HashSet::new(),
+        }
+    }
+
     fn charge(&mut self, bytes: usize) -> Result<(), ValueError> {
         self.remaining = self
             .remaining
@@ -321,5 +361,34 @@ fn number_to_js<'js>(ctx: &Ctx<'js>, number: &Number) -> rquickjs::Result<JsValu
     let value = number
         .as_f64()
         .expect("serde_json numbers have a finite float projection");
+    if value.abs() > MAX_SAFE_NUMBER && value.fract() == 0.0 {
+        return Err(rquickjs::Error::new_into_js_message(
+            "JSON",
+            "JS",
+            "unsafe floating-point integer",
+        ));
+    }
     Ok(JsValue::new_number(ctx.clone(), value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_counts_repeated_references_against_one_json_budget() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            let codec = JsCodec::new(&ctx).unwrap();
+            let query: JsValue = ctx.eval("({query:'abc'})").unwrap();
+            let args = [query.clone(), query];
+            let size = r#"[{"query":"abc"},{"query":"abc"}]"#.len();
+            assert_eq!(codec.arguments(&args, size).unwrap().len(), 2);
+            assert!(matches!(
+                codec.arguments(&args, size - 1),
+                Err(ValueError::TooLarge)
+            ));
+        });
+    }
 }

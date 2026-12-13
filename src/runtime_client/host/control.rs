@@ -8,6 +8,33 @@ use super::{
     RuntimeClientResult, SessionModelConfig, ToolExecutionId,
 };
 
+type JobTail =
+    futures_util::future::BoxFuture<'static, Result<RuntimeClientResult, RuntimeClientError>>;
+
+fn job_control_error(
+    id: &ToolExecutionId,
+    error: crate::tools::background::JobControlError,
+) -> RuntimeClientError {
+    use crate::tools::background::JobControlError;
+    match error {
+        JobControlError::UnknownJob => RuntimeClientError::UnknownBackgroundExecution {
+            execution_id: id.clone(),
+        },
+        JobControlError::PublicationAbandoned => {
+            RuntimeClientError::JobPublicationAbandoned { job_id: id.clone() }
+        }
+        JobControlError::SettlementUnconfirmed(message) => {
+            RuntimeClientError::JobSettlementUnconfirmed {
+                job_id: id.clone(),
+                message,
+            }
+        }
+        JobControlError::Unavailable(message) => {
+            RuntimeClientError::ObservationUnavailable { message }
+        }
+    }
+}
+
 /// Shared parameter authority, checked before resolving child ownership or storage.
 pub(super) fn agent_control_error(
     id: &crate::runtime::identity::AgentId,
@@ -819,23 +846,95 @@ impl ClientInner {
         Ok(background_view(&snapshot))
     }
 
-    pub(crate) fn job_output(
+    fn job_registry(
         &self,
-        id: &ToolExecutionId,
-    ) -> Result<(String, bool), RuntimeClientError> {
-        let registry = self
-            .runtime
+    ) -> Result<&crate::tools::background::ConversationBackgroundRegistry, RuntimeClientError> {
+        self.runtime
             .as_ref()
             .map(crate::runtime::conversation_runtime::ConversationRuntime::background_registry)
-            .filter(|registry| registry.contains_execution(id))
-            .ok_or_else(|| RuntimeClientError::UnknownBackgroundExecution {
-                execution_id: id.clone(),
-            })?;
-        registry
-            .live_output_tail(id)
-            .map_err(|error| RuntimeClientError::ObservationUnavailable {
-                message: error.to_string(),
+            .ok_or(RuntimeClientError::RuntimeShutdown)
+    }
+
+    pub(crate) fn supervised_jobs(
+        &self,
+        offset: usize,
+    ) -> Result<RuntimeClientResult, RuntimeClientError> {
+        if offset as u64 > crate::observation::content::CONTENT_SAFE_INTEGER_MAX {
+            return Err(RuntimeClientError::InvalidRequest {
+                message: "Job offset exceeds the exact integer domain".into(),
+            });
+        }
+        let list = self.job_registry()?.job_list().map_err(|error| {
+            let message = match error {
+                crate::tools::background::JobControlError::Unavailable(message) => message,
+                _ => "Job supervision is unavailable".into(),
+            };
+            RuntimeClientError::ObservationUnavailable { message }
+        })?;
+        // Keep both transports within one frame. The offset addresses this read's
+        // order, and no read mutates a Job or advances an owner-side cursor.
+        let mut remaining = crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
+        let mut jobs = Vec::new();
+        let mut next_offset = None;
+        for (index, job) in list.jobs.into_iter().enumerate().skip(offset) {
+            let Some(bytes) =
+                crate::observation::bounded::bounded_len(&job, remaining.saturating_sub(1))
+            else {
+                if jobs.is_empty() {
+                    return Err(RuntimeClientError::ObservationCapacityExceeded);
+                }
+                next_offset = Some(index);
+                break;
+            };
+            remaining -= bytes + 1;
+            jobs.push(job);
+        }
+        Ok(RuntimeClientResult::SupervisedJobs { jobs, next_offset })
+    }
+
+    pub(crate) fn admit_job_output(
+        &self,
+        id: &ToolExecutionId,
+        wait: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<JobTail, RuntimeClientError> {
+        let deadline = std::num::NonZeroU64::new(timeout_ms.unwrap_or(30_000))
+            .and_then(|ms| {
+                tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(ms.get()))
             })
+            .ok_or_else(|| RuntimeClientError::InvalidRequest {
+                message: "Job timeout_ms must be positive and fit the clock range".into(),
+            })?;
+        let registry = self.job_registry()?.clone();
+        let id = id.clone();
+        Ok(Box::pin(async move {
+            let result = registry
+                .job_output(&id, wait.then_some(deadline))
+                .await
+                .map_err(|error| job_control_error(&id, error))?;
+            Ok(RuntimeClientResult::JobOutput {
+                result: Box::new(result),
+            })
+        }))
+    }
+
+    pub(crate) fn admit_job_kill(
+        &self,
+        id: &ToolExecutionId,
+        reason: Option<String>,
+    ) -> Result<JobTail, RuntimeClientError> {
+        self.ensure_writable_runtime()?;
+        let registry = self.job_registry()?.clone();
+        let id = id.clone();
+        Ok(Box::pin(async move {
+            let result = registry
+                .job_kill(&id, reason.as_deref())
+                .await
+                .map_err(|error| job_control_error(&id, error))?;
+            Ok(RuntimeClientResult::JobKill {
+                result: Box::new(result),
+            })
+        }))
     }
 
     pub(crate) fn job_status_page(

@@ -5,9 +5,6 @@ use crate::tools::types::{
     ManagedOutputContinuation, ToolExecutionStatus, ToolProgress, ToolResultContent,
 };
 
-/// Cumulative side-effect admissions for one foreground Code Mode invocation.
-pub const PROGRAMMATIC_CALL_BUDGET: u32 = 256;
-
 /// Full-value reply to a programmatic caller. This projection is invocation-local.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +19,7 @@ pub struct ProgrammaticInvocationResult {
     pub output: ProgrammaticResultContent,
 }
 
-/// A full MCP payload, or an explicit projection outcome without partial data.
+/// A full script payload, or an explicit projection outcome without partial data.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "projection", rename_all = "snake_case")]
 pub enum ProgrammaticResultContent {
@@ -35,10 +32,6 @@ pub enum ProgrammaticResultContent {
         )]
         structured_content: Option<serde_json::Value>,
         content: Vec<ToolResultContent>,
-    },
-    /// A complete, sealed MCP response outside the inline bridge window.
-    Referenced {
-        original: crate::message::content::FileReference,
     },
     Unavailable,
 }
@@ -99,6 +92,9 @@ pub enum NativeInvocationFact {
     Prepared {
         tool_name: String,
         arguments_digest: String,
+        /// Exact flat business input of an admitted programmatic call.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arguments: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<Box<ProgrammaticToolDisplay>>,
     },
@@ -111,6 +107,9 @@ pub enum NativeInvocationFact {
     },
     Completed {
         status: ToolExecutionStatus,
+        /// Native child receipt, independent of the script return channel.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<Box<crate::tools::types::ToolExecutionResult>>,
     },
 }
 

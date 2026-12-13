@@ -1,11 +1,9 @@
-//! Programmatic child identity, admission, and invocation-local MCP replies.
+//! Programmatic child identity, admission, and invocation-local script replies.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rustx_code_mode_protocol::{HostMessage, Reply, RequestId, encode_host};
 use serde_json::Value;
-use tokio::sync::Semaphore;
 
 use crate::message::types::ToolCallOccurrenceRef;
 use crate::runtime::cancellation::{ExecutionCancellation, ExecutionCancellationTrigger};
@@ -13,7 +11,7 @@ use crate::runtime::identity::{AttemptId, ToolId};
 use crate::runtime::interaction::InteractionExecution;
 use crate::tools::deadline::ToolCancellationCause;
 use crate::tools::executor::{ToolExecutionContext, ToolRegistration};
-use crate::tools::types::{ToolDefinition, ToolInvocationId, ToolOrigin};
+use crate::tools::types::{ToolDefinition, ToolInvocationId};
 
 use super::NativeInvocationFact;
 use super::leaf::{
@@ -25,37 +23,27 @@ pub(crate) use rustx_types::tools::invocation::{
     ProgrammaticInvocationResult, ProgrammaticResultContent,
 };
 
-use rustx_types::tools::invocation::PROGRAMMATIC_CALL_BUDGET;
-
-const _: () =
-    assert!(PROGRAMMATIC_CALL_BUDGET as usize == rustx_code_mode_protocol::MAX_TOOL_CALLS);
-
-pub(crate) fn programmatic_result_fits(
-    id: RequestId,
-    result: &ProgrammaticInvocationResult,
-) -> bool {
-    encode_host(&HostMessage::Reply {
-        id,
-        reply: Reply::Fulfilled { value: result },
-    })
-    .is_ok()
-}
-
 /// One caller-owned program. The input registrations are the frozen programmatic
 /// selection. Callers keep all polled leaf futures owned and drain them on stop.
 pub(crate) struct ProgrammaticInvocationScope<'a> {
     context: &'a ToolExecutionContext<'a>,
+    review: super::Review,
     attempt: &'a AttemptId,
     parent: &'a ToolCallOccurrenceRef,
     sequence: AtomicU32,
-    slots: Semaphore,
+    deliveries: std::sync::Mutex<
+        std::collections::BTreeMap<u32, Vec<crate::tools::session_files::SessionFileReference>>,
+    >,
     stop: ExecutionCancellationTrigger,
     cancellation: ExecutionCancellation,
 }
 
 impl<'a> ProgrammaticInvocationScope<'a> {
     /// Derives program authority from a real foreground composite execution.
-    pub(crate) fn new(context: &'a ToolExecutionContext<'a>) -> Option<Self> {
+    pub(crate) fn new(
+        context: &'a ToolExecutionContext<'a>,
+        review: super::Review,
+    ) -> Option<Self> {
         let services = context.native.as_ref()?;
         let InteractionExecution::Attempt { attempt_id, .. } = &services.execution else {
             return None;
@@ -64,13 +52,21 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         let (stop, cancellation) = context.cancellation.child_execution();
         Some(Self {
             context,
+            review,
             attempt: attempt_id,
             parent,
             sequence: AtomicU32::new(0),
-            slots: Semaphore::new(rustx_code_mode_protocol::MAX_PENDING_TOOL_CALLS),
+            deliveries: std::sync::Mutex::default(),
             stop,
             cancellation,
         })
+    }
+
+    pub(crate) fn take_deliveries(&self) -> Vec<crate::tools::session_files::SessionFileReference> {
+        std::mem::take(&mut *self.deliveries.lock().expect("program deliveries"))
+            .into_values()
+            .flatten()
+            .collect()
     }
 
     pub(crate) fn cancellation(&self) -> &ExecutionCancellation {
@@ -91,7 +87,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         selected: &[ToolRegistration],
         tool: &ToolDefinition,
         arguments: &Value,
-        reply_id: RequestId,
+
         emit: impl FnMut(
             &ToolInvocationId,
             &ToolId,
@@ -109,30 +105,19 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             &self.cancellation,
         );
         let registration = scope.resolve(tool)?;
-        if !matches!(
-            tool.origin,
-            ToolOrigin::Mcp { .. } | ToolOrigin::ManagedPython { .. }
-        ) {
-            return Err(LeafInvocationError::Unavailable(
-                "programmatic tools must be MCP leaves".into(),
-            ));
-        }
-        let _slot = tokio::select! {
-            biased;
-            () = self.cancellation.cancelled() => return Err(closed()),
-            permit = self.slots.acquire() => permit.expect("scope owns its capacity"),
-        };
         let sequence = self
             .cancellation
             .with_active(|| {
                 self.sequence
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                        (current < PROGRAMMATIC_CALL_BUDGET).then_some(current + 1)
+                        current.checked_add(1)
                     })
             })
             .ok_or_else(closed)?
             .map_err(|_| {
-                LeafInvocationError::Rejected("programmatic call budget exhausted".into())
+                LeafInvocationError::Rejected(
+                    "child sequence cannot represent another invocation".into(),
+                )
             })?;
         let id = ToolInvocationId::Programmatic {
             attempt_id: self.attempt.clone(),
@@ -148,7 +133,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             stop();
             on_control_failure(reason);
         };
-        let output = ProgrammaticOutput::new(reply_id);
+        let output = ProgrammaticOutput::new();
         let mut emit = emit;
         let settled = invoke(
             &scope,
@@ -156,6 +141,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             registration,
             arguments,
             LeafExecutionOptions {
+                parent: Some((self.context, self.review)),
                 programmatic_output: Some(&output),
                 on_control_failure: Some(&control_failed),
                 on_outcome_unknown: Some(&stop),
@@ -170,7 +156,14 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         if matches!(settled, Err(LeafInvocationError::Control(_))) {
             stop();
         }
-        Ok(output.finish(settled?))
+        let mut settled = settled?;
+        if !settled.result.deliveries.is_empty() {
+            self.deliveries
+                .lock()
+                .expect("program deliveries")
+                .insert(sequence, std::mem::take(&mut settled.result.deliveries));
+        }
+        Ok(output.finish(settled))
     }
 }
 
@@ -183,22 +176,16 @@ fn closed() -> LeafInvocationError {
 
 /// Rust-only return channel. Neither the model result nor a Journal fact owns it.
 pub(crate) struct ProgrammaticOutput {
-    reply_id: RequestId,
     value: OnceLock<(Option<bool>, ProgrammaticResultContent)>,
     terminality_failure: OnceLock<String>,
 }
 
 impl ProgrammaticOutput {
-    pub(crate) fn new(reply_id: RequestId) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            reply_id,
             value: OnceLock::new(),
             terminality_failure: OnceLock::new(),
         }
-    }
-
-    pub(crate) fn reply_id(&self) -> RequestId {
-        self.reply_id
     }
 
     pub(crate) fn report_terminality_failure(&self, reason: &str) {
@@ -214,11 +201,19 @@ impl ProgrammaticOutput {
     }
 
     fn finish(self, settled: SettledLeaf) -> ProgrammaticInvocationResult {
-        let (is_error, output) = self
-            .value
-            .into_inner()
-            .unwrap_or((None, ProgrammaticResultContent::Unavailable));
-        let mut result = ProgrammaticInvocationResult {
+        let (is_error, output) = self.value.into_inner().unwrap_or_else(|| {
+            let output =
+                if settled.result.status == crate::tools::types::ToolExecutionStatus::Success {
+                    ProgrammaticResultContent::Complete {
+                        structured_content: None,
+                        content: settled.result.content,
+                    }
+                } else {
+                    ProgrammaticResultContent::Unavailable
+                };
+            (None, output)
+        });
+        ProgrammaticInvocationResult {
             status: settled.result.status,
             settlement: settled.settlement,
             is_error,
@@ -229,17 +224,6 @@ impl ProgrammaticOutput {
                 )
             }),
             output,
-        };
-        if matches!(result.output, ProgrammaticResultContent::Complete { .. })
-            && !programmatic_result_fits(self.reply_id, &result)
-        {
-            // MCP preflights the exact reply before dropping its original. A
-            // changed settlement envelope must never claim complete delivery.
-            result.status = crate::tools::types::ToolExecutionStatus::Failed {
-                error: "settled programmatic reply exceeds the bridge frame limit".into(),
-            };
-            result.output = ProgrammaticResultContent::Unavailable;
         }
-        result
     }
 }

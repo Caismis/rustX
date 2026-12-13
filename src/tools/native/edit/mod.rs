@@ -34,14 +34,13 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<EditInput>(
         TOOL_ID,
         NAME,
-        "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+        "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
         policy,
     )
 }
 
 pub(super) fn registration(policy: ToolInvocationPolicy) -> NativeToolRegistration {
     NativeToolRegistration::new(definition(policy), std::sync::Arc::new(EditTool))
-        .with_normalizer(input::normalize_arguments)
 }
 
 /// The native Edit executor.
@@ -169,9 +168,6 @@ pub(crate) fn edit_failure(path: &str, total: usize, failure: EditFailure) -> St
             unsafe_fuzzy_error(path, index(at), total)
         }
         EditFailure::NoChange => no_change_error(path, total),
-        EditFailure::RequestTooLarge => format!(
-            "Could not edit {path}. The replacement count or combined oldText and newText bytes exceed the request budget."
-        ),
         EditFailure::FuzzyCapacity => format!(
             "Could not edit {path}. Fuzzy matching exceeded its normalization budget. Provide unique oldText copied exactly from the file."
         ),

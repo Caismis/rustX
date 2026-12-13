@@ -17,6 +17,16 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
         RuntimeClientError::AgentDeliveryUnknown { agent_id } => {
             ErrorData::AgentDeliveryUnknown { agent_id }
         }
+        RuntimeClientError::UnknownBackgroundExecution { execution_id } => ErrorData::UnknownJob {
+            job_id: execution_id,
+        },
+        RuntimeClientError::JobSettlementUnconfirmed { job_id, message } => {
+            return rpc_error(
+                -32000,
+                &message,
+                Some(ErrorData::JobSettlementUnconfirmed { job_id }),
+            );
+        }
         RuntimeClientError::JobPublicationAbandoned { job_id } => {
             ErrorData::JobPublicationAbandoned { job_id }
         }
@@ -57,6 +67,33 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
         _ => ErrorData::InvalidState,
     })
 }
+/// Goal conflicts include the observed state in the native diagnostic. Send
+/// only the reason here. Clients reread the current Goal through its domain.
+pub(super) fn goal_refusal(message: &str) -> RpcError {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        reason: String,
+    }
+    let refusal = serde_json::from_str::<Refusal>(message).ok();
+    let reason = refusal
+        .as_ref()
+        .map_or(message, |value| value.reason.as_str());
+    rpc_error(-32602, reason, Some(ErrorData::InvalidParams))
+}
+
+#[test]
+fn goal_refusals_keep_the_actionable_reason_even_when_current_is_large() {
+    let message = serde_json::json!({
+        "current": { "objective": "x".repeat(1024) },
+        "reason": "Goal revision conflict",
+    })
+    .to_string();
+    let error = goal_refusal(&message);
+    assert_eq!(error.message, "Goal revision conflict");
+    assert_eq!(error.data, Some(ErrorData::InvalidParams));
+    assert_eq!(goal_refusal("Enable Goal").message, "Enable Goal");
+}
+
 pub(super) fn manager_error(error: RuntimeManagerError) -> RpcError {
     match error {
         RuntimeManagerError::ResidencyCapacity => domain(ErrorData::ResidencyCapacity),
@@ -182,6 +219,8 @@ pub(super) fn domain(data: ErrorData) -> RpcError {
         ErrorData::AgentDeliveryUnknown { .. } => {
             "Agent input acceptance was not acknowledged; delivery is unknown, do not replay automatically"
         }
+        ErrorData::UnknownJob { .. } => "Unknown Job in this supervision scope",
+        ErrorData::JobSettlementUnconfirmed { .. } => "Job physical settlement is unconfirmed",
         ErrorData::JobPublicationAbandoned { .. } => {
             "Job terminal publication was abandoned; no durable terminal result is available"
         }

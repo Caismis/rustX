@@ -219,6 +219,7 @@ pub(crate) fn commit_error_result(
         >,
     ) {
         return crate::tools::types::ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {
                 detail: format!(

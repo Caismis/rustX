@@ -2124,9 +2124,13 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
     // Make one declaration exceed the page item budget independently of the
     // native catalog. Its description still fits a single selected-value read.
     let description = "x".repeat(rustx::observation::bounded::CHECKPOINT_ITEM_BYTES);
-    let mut ls = common::tool_policies("ls", "tool-ls", ToolExecutionPolicy::ForegroundOnly);
-    ls.description.clone_from(&description);
-    FakeTool::new(ls, success_result("listed")).register(&mut base);
+    let mut list_files = common::tool_policies(
+        "list_files",
+        "tool-list-files",
+        ToolExecutionPolicy::ForegroundOnly,
+    );
+    list_files.description.clone_from(&description);
+    FakeTool::new(list_files, success_result("listed")).register(&mut base);
 
     let fixture = ConformanceFixture::builder(&conversation(factory, "capability"))
         .tools(base)
@@ -2134,7 +2138,12 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
         .agent_activation(rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::capabilities::AgentActivation::default().profile;
-                profile.tools.builtin = vec!["ls".to_owned(), "read".to_owned()];
+                profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
+                profile.tools.builtin = [(
+                    "read".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into();
                 profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
                 profile
             },
@@ -2246,7 +2255,7 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
             .await,
         );
     }
-    assert_eq!(names, ["ls", "read"]);
+    assert_eq!(names, ["list_files", "read"]);
     let origin: ToolOrigin = capability_field(
         &mut *driver,
         12,
@@ -2256,7 +2265,13 @@ pub async fn capability_projection_is_deterministic(factory: &dyn DriverFactory)
         "origin",
     )
     .await;
-    assert_eq!(origin, ToolOrigin::Builtin);
+    assert_eq!(
+        origin,
+        ToolOrigin::Host {
+            namespace: None,
+            name: "list_files".into()
+        }
+    );
     let skill: String = capability_field(
         &mut *driver,
         13,

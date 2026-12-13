@@ -12,13 +12,13 @@ import { TransientFeedbackSurface } from "../src/ui/components/transient-feedbac
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
 import { CODE_MODE_PAGE_SIZE, CODE_MODE_TOOL_ID, codeModeDomain } from "../../protocol/app-server/code-mode.ts";
-import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v90.ts";
+import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v91.ts";
 import { ConversationView } from "../src/ui/conversation-view.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import type { RuntimeClientSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
 
-function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v90.ts').MethodResult,{type:'agent_observe'}> {
+function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v91.ts').MethodResult,{type:'agent_observe'}> {
  const value=snapshot({conversation_id:child.child_conversation_id,transcript:{entries:text?[{cursor:'1',item:{type:'message',message:userMessage('child-message',text)}}]:[]}});
  const bounded=checkpoint(value);bounded.read_cut.activation_id=child.activation_id;
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:bounded}};
@@ -27,7 +27,7 @@ const continuation = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test("T11 a late bounded content read cannot replace its successor view or Applied cursor", async t => {
   const h = await appHarness(t);
-  const ref: import("../../protocol/app-server/v90.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v91.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"range-source"}, block_index: 0 },
     representation: "utf8_text", content_revision: 1, readable_end: 5,
@@ -35,8 +35,8 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["range"], content_ref: ref, deferred: true }] });
   let entered!: () => void;
   const called = new Promise<void>(resolve => { entered = resolve; });
-  let release!: (value: import("../../protocol/app-server/v90.ts").ContentChunk) => void;
-  const pending = new Promise<import("../../protocol/app-server/v90.ts").ContentChunk>(resolve => { release = resolve; });
+  let release!: (value: import("../../protocol/app-server/v91.ts").ContentChunk) => void;
+  const pending = new Promise<import("../../protocol/app-server/v91.ts").ContentChunk>(resolve => { release = resolve; });
   t.mock.method(h.session, "readContent", () => { entered(); return pending; });
   const applied = h.session.state.cursor;
   h.editor.setText("/content 1"); h.input("\r");
@@ -90,21 +90,21 @@ async function appHarness(t: TestContext, initial: RuntimeClientSnapshot = snaps
   return { ...h, session, completeInitialReceipt, app, notices, get editor() { return editor; }, get focus() { return focus; }, input(data: string) { if (!listener(data)?.consume) focus?.handleInput?.(data); } };
 }
 
-const codeModeCall = foreground("code-mode-call", CODE_MODE_TOOL_ID, "code_mode", {
+const codeModeCall = foreground("code-mode-call", CODE_MODE_TOOL_ID, 'codemode', {
   type: "running", arguments: JSON.stringify({ code: "return await tools.example.lookup({});" }),
 });
 const codeModeCollection = codeModeDomain(codeModeCall.occurrence);
 
 function codeModeChildren(total: number, lastState: CodeModeChild["state"]): CodeModeChild[] {
   return Array.from({ length: total }, (_, index) => ({
-    sequence: index + 1, name: `lookup-${index + 1}`,
+    sequence: index + 1, tool_id: 'lookup', arguments: '{}', name: `lookup-${index + 1}`,
     state: index === total - 1 ? lastState : { type: 'settled', status: { type: 'success' } },
   }));
 }
 
 function codeModeSnapshot(children: CodeModeChild[]): RuntimeClientSnapshot {
   const tool = { ...codeModeCall, code_mode: { total: children.length, children: children.slice(0, CODE_MODE_PAGE_SIZE) } };
-  const message = assistantBlocks('assistant-1', [toolCallBlock('code-mode-call', CODE_MODE_TOOL_ID, 'code_mode', { code: 'return await tools.example.lookup({});' })]);
+  const message = assistantBlocks('assistant-1', [toolCallBlock('code-mode-call', CODE_MODE_TOOL_ID, 'codemode', { code: 'return await tools.example.lookup({});' })]);
   return snapshot({ transcript: { entries: [{ cursor: '1', item: { type: 'message', message }, tool_calls: [tool] }] } });
 }
 

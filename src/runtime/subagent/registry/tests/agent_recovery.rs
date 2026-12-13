@@ -120,7 +120,10 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
                 &admitted.child_agent_id,
                 "cannot overlap",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             )
             .await,
@@ -164,6 +167,9 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     assert_eq!(agent.state, AgentState::Inactive);
     assert_eq!(activation.state, SubagentState::Interrupted);
     assert!(activation.is_settled());
+    assert!(
+        matches!(recovered.wait_agent_event(Some(&admitted.child_agent_id), std::time::Duration::from_secs(30)).await.unwrap(), AgentWaitEvent::NoActivation(id) if id == admitted.child_agent_id)
+    );
     assert!(
         incarnation.is_dir(),
         "inert physical evidence is retained until Session deletion"
@@ -212,7 +218,10 @@ async fn agent411_recovery_never_reopens_unproven_physical_containment() {
                 &accepted.child_agent_id,
                 "must not restart",
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await;
@@ -251,7 +260,10 @@ async fn agent411_unreconciled_orphan_cannot_recover_resume_authority() {
             &accepted.child_agent_id,
             "must not overlap",
             crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await;
@@ -315,7 +327,10 @@ async fn agent411_crash_reconciliation_cannot_invent_physical_resume_proof() {
                 &accepted.child_agent_id,
                 "no replacement process",
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await
@@ -371,7 +386,9 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
             )
             .unwrap();
         let wrong_origin = AgentActivationOrigin::MessageTool {
-            tool_call_id: ToolCallId::new("different-origin"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("different-origin"),
+            },
         };
         assert!(
             plane
@@ -729,7 +746,10 @@ async fn persistent_child_result_belongs_to_concluding_terminal_attempt() {
                 &first.child_agent_id,
                 "later task",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             ),
             child.accept_delegate()
@@ -984,7 +1004,10 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
         &agents[1].child_agent_id,
         "cancel before Reserved",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());

@@ -42,6 +42,10 @@ pub enum SubagentState {
     Succeeded,
     /// The failure is durably published.
     Failed,
+    /// The child attempt timed out.
+    TimedOut,
+    /// The child attempt exhausted its execution limit.
+    LimitExceeded,
     /// The cancellation is durably published.
     Cancelled,
     /// The child process/control plane settled without a valid semantic
@@ -60,7 +64,12 @@ impl SubagentState {
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Succeeded | Self::Failed | Self::Cancelled | Self::Interrupted
+            Self::Succeeded
+                | Self::Failed
+                | Self::TimedOut
+                | Self::LimitExceeded
+                | Self::Cancelled
+                | Self::Interrupted
         )
     }
 

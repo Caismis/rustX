@@ -61,10 +61,7 @@ fn mcp_call_script(tool_id: &ToolId, arguments: serde_json::Value) -> Vec<FakeSt
                 id: call_id,
                 tool_id: tool_id.clone(),
                 name: TOOL_NAME.to_owned(),
-                arguments: serde_json::Value::Object(serde_json::Map::from_iter([(
-                    "arguments".to_owned(),
-                    arguments,
-                )])),
+                arguments,
                 arguments_error: None,
             },
         }),
@@ -168,9 +165,9 @@ compat = { chat_reasoning_replay = "omit" }
                 TEST_AGENT: {
                     "description": "Read the workspace",
 
-                    "tools": {"builtin": ["read"]},
+                    "tools": {"builtin": {"read": "direct"}},
                 },
-            }}, "agent": {"model": {"model": "scripted/scripted"}, "tools": {"builtin": ["read"], "sources": {SERVER_NAME: {"exposure":"direct","selection":[TOOL_NAME]}}}, "agents": [TEST_AGENT]}});
+            }}, "agent": {"model": {"model": "scripted/scripted"}, "tools": {"builtin": {"read": "direct"}, "derived": {"agents": "direct"}, "sources": {SERVER_NAME: {"exposure":"direct","selection":[TOOL_NAME]}}}, "agents": [TEST_AGENT]}});
     if let Some(endpoint) = mcp_endpoint {
         config_document["mcp_servers"][SERVER_NAME] = serde_json::json!({"url": endpoint});
     }
@@ -310,7 +307,7 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
         id: ToolCallId::new("mcp-call-163"),
         tool_id: fixture.tool_id.clone(),
         name: TOOL_NAME.to_owned(),
-        arguments: serde_json::json!({"arguments":{}}),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let ledger = fixture
@@ -403,7 +400,7 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
             id: expected_call_id.clone(),
             tool_id: fixture.tool_id.clone(),
             name: TOOL_NAME.to_owned(),
-            arguments: serde_json::json!({"arguments":{"unexpected": true}}),
+            arguments: serde_json::json!({"unexpected": true}),
             arguments_error: None,
         }
     );
@@ -631,7 +628,7 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         &root.path().join("rustx.toml"),
         &toml::to_string_pretty(&serde_json::json!({
             "agent":{"model":{"model":"scripted/scripted"},
-                "tools":{"builtin":["read"],"sources":{SERVER_NAME:{"exposure":"direct","selection":[TOOL_NAME]}}}},
+                "tools":{"builtin": {"read": "direct"},"sources":{SERVER_NAME:{"exposure":"direct","selection":[TOOL_NAME]}}}},
             "providers":{"scripted":{"protocol":"openai_chat_completions","base_url":provider.url("/v1"),"api_key":"fixture"}},
             "models":{"scripted/scripted":{"provider":"scripted","id":"scripted",
                 "context_window":1_000_000,
@@ -690,7 +687,9 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, vec![TOOL_NAME, "read"]);
+    let mut expected = [TOOL_NAME, "read", "codemode"];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
     assert_eq!(control.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(
         runtime

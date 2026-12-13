@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -66,13 +66,17 @@ test('native child live cuts, independent title, active and file-only resume upl
     }
     await expect(committed).toHaveCount(1, { timeout: 20_000 });
     const card = child.locator('[data-delivery-card]').filter({ has: page.locator('[data-presented-name]', { hasText: 'child-report.md' }) }).first();
+    // Preview and Download must both resolve the bytes sealed by the child's Present call.
+    const report = join(fixture.workspaceA, 'child-report.md');
+    const original = readFileSync(report);
+    writeFileSync(report, '# Later workspace edit\n');
     await card.getByRole('button', { name: 'Preview child-report.md in sidebar', exact: true }).click();
     const preview = page.getByRole('complementary', { name: 'Previews', exact: true });
     await expect(preview.getByRole('heading', { name: 'Child deliverable' })).toBeVisible();
     const download = page.waitForEvent('download');
     await preview.getByRole('button', { name: 'Download artifact', exact: true }).click();
     const delivered = await download, output = info.outputPath('child-report.md'); await delivered.saveAs(output);
-    expect(readFileSync(output)).toEqual(readFileSync(join(fixture.workspaceA, 'child-report.md')));
+    expect(readFileSync(output)).toEqual(original);
     // Harness sidebar chrome is two compact rows, not a separate panel heading
     // and text toolbar. Markdown must not inherit plain-text whitespace.
     const strip = preview.locator('[data-preview-strip]');

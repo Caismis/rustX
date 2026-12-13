@@ -41,7 +41,7 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
     expect((await host.workspaceBrowseInfo(scope)).home).toBe('/client');
     expect((await host.listClientDirectory(scope, '/arbitrary/client/path')).path).toBe('/arbitrary/client/path');
     const saved = host.configureWorkspace(a.id, endpoint, {
-      kind: 'write', expected_revision: 'original', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } },
+      kind: 'write', expected_revision: 'original', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } },
     });
     const request = await Promise.race([dispatched, saved.then(() => { throw new Error('write completed before dispatch'); })]);
     await host.selectWorkspace(scope, b.id, { client: '00000000-0000-4000-8000-000000000001', sequence: 1 });

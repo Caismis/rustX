@@ -372,9 +372,6 @@ impl SessionRuntimeManager {
         binding: &crate::scheduler::ScheduleBinding,
         trigger: &crate::scheduler::ScheduleTriggerId,
     ) -> Result<(), RuntimeManagerError> {
-        if trigger.schedule_id.conversation_id != binding.conversation_id {
-            return Err(error("scheduled target binding mismatch"));
-        }
         loop {
             let flight = {
                 let mut state = self.registry.0.lock().expect("registry mutex");
@@ -741,12 +738,25 @@ impl SessionRuntimeManager {
             .tool_runtime()
             .schedule()
             .bind(
-                crate::scheduler::ScheduleBinding {
-                    session_id: access.session.id.clone(),
-                    node_id: access.node.id.clone(),
-                    conversation_id: access.node.conversation_id.clone(),
+                crate::scheduler::ScheduleContext {
+                    binding: crate::scheduler::ScheduleBinding {
+                        session_id: access.session.id.clone(),
+                        node_id: access.node.id.clone(),
+                        conversation_id: access.node.conversation_id.clone(),
+                    },
+                    settings: serde_json::to_value(
+                        super::super::session::SessionPersistentState::from_input(&paths.input),
+                    )
+                    .map_err(error)?,
+                    workspace_id: self
+                        .sessions
+                        .catalog
+                        .lock()
+                        .await
+                        .workspace_id(&access.session.id)
+                        .map(|id| id.to_string()),
                 },
-                self.schedule_dirty.clone(),
+                self.scheduler.clone(),
                 self.schedule_changed.clone(),
                 self.schedule_catalog_changed.clone(),
             )

@@ -1317,8 +1317,8 @@ async fn scheduled_fixture_with(
     };
     use crate::runtime::workflow::{WorkflowCatalog, WorkflowProgram};
     use crate::scheduler::{
-        ScheduleAdmission, ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority,
-        ScheduleCommandResult, ScheduleMutation, ScheduleTiming,
+        ScheduleAdmission, ScheduleBinding, ScheduleClaim, ScheduleContext, ScheduleId,
+        SchedulePayload, ScheduleTarget, ScheduleTriggerId, SchedulerStore,
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1429,14 +1429,20 @@ async fn scheduled_fixture_with(
         ),
         conversation_id: runtime.conversation_id().clone(),
     };
+    let context = ScheduleContext {
+        binding: binding.clone(),
+        settings: serde_json::json!({}),
+        workspace_id: None,
+    };
+    let scheduler = SchedulerStore::open(&dir.path().join("scheduler.sqlite3")).unwrap();
     let (catalog_changed, _watch) = tokio::sync::watch::channel(());
     runtime
         .inner
         .tool_runtime
         .schedule()
         .bind(
-            binding.clone(),
-            Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            context.clone(),
+            Arc::new(scheduler),
             Arc::new(tokio::sync::Notify::new()),
             catalog_changed,
         )
@@ -1456,34 +1462,24 @@ async fn scheduled_fixture_with(
         .expect("prepare scheduled workflow")
         .contract()
         .clone();
-    let applied = store
-        .schedule_workflow_command(
-            &binding,
-            &ScheduleCommand {
-                command_id: "native-workflow".to_owned(),
-                mutation: ScheduleMutation::CreateWorkflow {
-                    title: "Native scheduled run".to_owned(),
-                    workflow_id: workflow_id.clone(),
-                    arguments: serde_json::json!({}),
-                    timing: ScheduleTiming::After { seconds: 60 },
-                },
-            },
-            &crate::runtime::types::SystemClock,
-            &ScheduleCommandAuthority::RuntimeControl,
-            &contract,
-        )
-        .expect("create scheduled workflow");
-    let ScheduleCommandResult::Applied { receipt } = applied else {
-        panic!("native schedule create: {applied:?}")
+    let claim = ScheduleClaim {
+        trigger: ScheduleTriggerId {
+            schedule_id: ScheduleId("native-workflow".into()),
+            admission_revision: 1,
+            occurrence_utc: chrono::Utc::now(),
+        },
+        target_session_id: binding.session_id.clone(),
+        target: ScheduleTarget::Session {
+            session_id: binding.session_id.clone(),
+        },
+        context,
+        payload: SchedulePayload::Workflow {
+            pinned: Box::new(contract.clone()),
+            arguments: serde_json::json!({}),
+        },
     };
-    struct FastForwardClock;
-    impl crate::runtime::types::RuntimeClock for FastForwardClock {
-        fn now(&self) -> chrono::DateTime<chrono::Utc> {
-            chrono::Utc::now() + chrono::Duration::seconds(61)
-        }
-    }
     let ScheduleAdmission::WorkflowAdmitted { start, .. } = store
-        .admit_scheduled_target(&receipt.id, receipt.revision, &FastForwardClock)
+        .admit_scheduled_target(&binding, &claim, &crate::runtime::types::SystemClock)
         .expect("native schedule admission")
     else {
         panic!("native workflow admission")

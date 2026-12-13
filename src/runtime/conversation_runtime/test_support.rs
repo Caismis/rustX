@@ -92,8 +92,7 @@ pub(super) use crate::scripted_suites::support::fake::{
 pub(super) use crate::scripted_suites::support::model::scripted_session_model;
 pub(super) use crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry};
 pub(super) use crate::tools::types::{
-    ToolDefinition, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolOrigin,
-    ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolReplayPolicy,
 };
 pub(super) use futures_util::future::BoxFuture;
 
@@ -186,12 +185,8 @@ pub(super) async fn started_foreground_deadline_fixture(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = fixture_activation(&tool_runtime);
-                activation.profile.tools.builtin = registry
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools =
+                    crate::scripted_suites::common::fixture_tool_selection(&registry);
                 activation
             },
             base_tool_registry: Arc::new(registry),
@@ -422,12 +417,8 @@ pub(super) async fn headless_runtime_with_options(
     )
     .expect("tool runtime");
     let base_tool_registry = base_tool_registry.unwrap_or_default();
-    let selected_builtin = base_tool_registry
-        .definitions()
-        .into_iter()
-        .filter(|tool| tool.origin.source().is_none())
-        .map(|tool| tool.name.clone())
-        .collect();
+    let selected_builtin =
+        crate::scripted_suites::common::fixture_tool_selection(&base_tool_registry).builtin;
     let source_selection: std::collections::BTreeMap<_, _> = base_tool_registry
         .definitions()
         .into_iter()
@@ -465,6 +456,7 @@ pub(super) async fn headless_runtime_with_options(
                     tools: crate::capabilities::selection::ToolSelectionDocument {
                         builtin: selected_builtin,
                         sources: source_selection,
+                        ..Default::default()
                     },
                     ..fixture_activation(&tool_runtime).profile
                 },
@@ -1086,6 +1078,7 @@ impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
                     .await
                     .expect("release channel stays open");
                 crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: crate::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1243,6 +1236,7 @@ impl crate::tools::executor::ToolExecutor for CauseProbeTool {
                 let reason = context.cancellation.reason();
                 *observed.lock().expect("observed cause lock") = Some(reason);
                 crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: crate::tools::types::ToolExecutionStatus::Cancelled {
                         reason,
@@ -1271,7 +1265,7 @@ impl crate::tools::executor::ToolExecutor for CauseProbeTool {
 pub(super) fn cause_probe_registry_and_script(
     tool: Arc<dyn ToolExecutor>,
 ) -> (crate::tools::executor::ToolRegistry, Vec<FakeStep>) {
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
     let definition = ToolDefinition {
         id: crate::runtime::identity::ToolId::new("tool-cause-probe"),
         name: "cause_probe".to_owned(),
@@ -1284,7 +1278,7 @@ pub(super) fn cause_probe_registry_and_script(
         .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: crate::scripted_suites::common::fixture_origin("cause_probe"),
     };
     let mut registry = crate::tools::executor::ToolRegistry::new();
     registry
@@ -1304,7 +1298,7 @@ pub(super) fn cause_probe_registry_and_script(
         FakeStep::Emit(crate::model::event::ModelEvent::ToolCallArgumentsDelta {
             block_index: crate::message::types::ContentBlockIndex::new(0),
             call_id: call_id.clone(),
-            arguments_delta: "{\"arguments\":{}}".to_owned(),
+            arguments_delta: "{}".to_owned(),
         }),
         FakeStep::Emit(crate::model::event::ModelEvent::ToolCallCompleted {
             block_index: crate::message::types::ContentBlockIndex::new(0),
@@ -1312,9 +1306,7 @@ pub(super) fn cause_probe_registry_and_script(
                 id: call_id,
                 tool_id: definition.id,
                 name: definition.name,
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({}),
-                ),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         }),
@@ -1388,6 +1380,7 @@ impl ToolExecutor for SettleGateProbeTool {
                     .expect("settle gate stays open");
                 let reason = context.cancellation.reason();
                 crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Cancelled {
                         reason,
@@ -1477,6 +1470,7 @@ impl ToolExecutor for DetachedConfirmGateTool {
                 let reason = context.cancellation.reason();
                 crate::tools::executor::ToolSettlement::Confirmed(
                     crate::tools::types::ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status: ToolExecutionStatus::Cancelled {
                             reason,
@@ -1876,9 +1870,7 @@ pub(super) fn assistant_tool_block(id: &str, call: &str) -> MessageBlock {
                 id: crate::runtime::identity::ToolCallId::new(call),
                 tool_id: crate::runtime::identity::ToolId::new("tool-a"),
                 name: "alpha".to_owned(),
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({}),
-                ),
+                arguments: serde_json::json!({}),
                 arguments_error: None,
             },
         )],
@@ -1895,6 +1887,7 @@ pub(super) fn tool_result_block(call: &str) -> MessageBlock {
         tool_call_id: crate::runtime::identity::ToolCallId::new(call),
         tool_id: crate::runtime::identity::ToolId::new("tool-a"),
         result: crate::tools::types::ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: crate::tools::types::ToolExecutionStatus::Success,
             content: Vec::new(),

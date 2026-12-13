@@ -1,3 +1,4 @@
+import type { TodoSnapshot } from '../../../protocol/app-server/v91';
 import type { Translate } from '../locale/translation';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import { jobDetails, jobResultItems } from './jobs';
@@ -10,53 +11,37 @@ const count = (value: unknown): value is number => typeof value === 'number' && 
 export function recordedToolDetails(toolId: string | null | undefined, content: readonly { type: string; value?: unknown; text?: string }[] | undefined, tx: Translate): ToolDetailsModel | undefined {
   const blocks = content ?? [], block = blocks.length === 1 ? blocks[0] : undefined;
   const value = block?.type === 'json' ? block.value : undefined, data = object(value);
-  if (['tool-job_list', 'tool-job_status', 'tool-job_wait', 'tool-job_cancel'].includes(toolId ?? '')) {
+  if (['tool-job_list', 'tool-job_output', 'tool-job_kill'].includes(toolId ?? '')) {
     const items = jobResultItems(value);
     if (!items) return;
     const details = jobDetails(items, tx), first = items[0];
-    return { ...details, items: toolId === 'tool-job_list' ? details.items.map((item, index) => ({ ...item, fields: [{ label: tx('tools:detail.type'), value: items[index]!.tool }] })) : details.items,
+    return { ...details,
       summary: toolId === 'tool-job_list' ? tx('common:activity.job-count', { count: items.length }) : first ? `${first.jobId} · ${jobStateLabel(tx, first.state)}` : undefined,
       expandedSummary: toolId === 'tool-job_list' ? undefined : first?.jobId,
-      caption: data?.truncated === true && count(data.returned) && count(data.matched) ? tx('tools:detail.bounded', { returned: data.returned, matched: data.matched }) : undefined };
+      caption: [data?.timed_out === true && tx('tools:wait.timed_out'), data?.truncated === true && tx('common:activity.job-output-truncated'),
+        data?.outcome === 'already_finished' && tx('tools:job.already-finished'), data?.outcome === 'stopped' && tx('tools:job.stopped')].filter(Boolean).join(' · ') || undefined };
   }
   if (['native.create_goal', 'native.get_goal', 'native.update_goal'].includes(toolId ?? '')) {
-    if (block?.type !== 'json') return;
-    if (value === null) return { items: [], empty: tx('tools:detail.goal-empty') };
-    if (!data || typeof data.objective !== 'string' || !['active', 'paused', 'blocked', 'complete'].includes(String(data.phase)) || !count(data.autonomous_rounds_consumed) || !count(data.autonomous_round_budget)) return;
-    return { summary: data.objective, items: [{ title: data.objective, fields: [
-      { label: tx('tools:detail.state'), value: tx(data.phase === 'complete' ? 'tools:detail.goal-complete' : data.phase === 'active' ? 'agent:copy.active' : data.phase === 'paused' ? 'agent:copy.paused' : 'agent:copy.blocked') },
-      { label: tx('tools:detail.rounds'), value: `${data.autonomous_rounds_consumed} / ${data.autonomous_round_budget}` },
-      ...(typeof data.blocked_reason === 'string' ? [{ label: tx('tools:detail.reason'), value: data.blocked_reason }] : []),
+    const goal = object(data?.goal);
+    if (data?.goal === null) return { items: [], empty: tx('tools:detail.goal-empty') };
+    if (!goal || typeof goal.objective !== 'string' || !['active', 'paused', 'blocked', 'complete'].includes(String(goal.phase)) || !count(goal.roundsStarted) || !count(goal.maxGoalRounds)) return;
+    return { summary: goal.objective, items: [{ title: goal.objective, fields: [
+      { label: tx('tools:detail.state'), value: tx(goal.phase === 'complete' ? 'tools:detail.goal-complete' : goal.phase === 'active' ? 'agent:copy.active' : goal.phase === 'paused' ? 'agent:copy.paused' : 'agent:copy.blocked') },
+      { label: tx('tools:detail.rounds'), value: `${goal.roundsStarted} / ${goal.maxGoalRounds}` },
+      ...(typeof goal.blockedReason === 'string' ? [{ label: tx('tools:detail.reason'), value: goal.blockedReason }] : []),
     ] }] };
   }
-  if (toolId === 'tool-todo') {
-    // Native Todo publishes a human receipt followed by the complete post-call snapshot.
-    if (blocks.length !== 2 || blocks[0]?.type !== 'text' || blocks[1]?.type !== 'json') return;
-    const snapshot = object(blocks[1].value);
-    if (!Array.isArray(snapshot?.tasks)) return;
-    const items: ToolDetailsModel['items'][number][] = [];
-    let completed = 0, total = 0, active = 0, activeLabel = '';
-    for (const entry of snapshot.tasks) {
-      const task = object(entry);
-      if (!task || !count(task.id) || typeof task.subject !== 'string' || !['pending', 'in_progress', 'completed', 'deleted'].includes(String(task.status))) return;
-      if (task.status !== 'deleted') total++;
-      if (task.status === 'completed') completed++;
-      if (task.status === 'in_progress') {
-        if (active === 0) activeLabel = (typeof task.active_form === 'string' && task.active_form.trim() ? task.active_form : task.subject).trim();
-        active++;
-      }
-      items.push({ title: task.subject, subtitle: `#${task.id}`,
-        status: { value: task.status as 'pending' | 'in_progress' | 'completed' | 'deleted', label: tx(task.status === 'pending' ? 'tools:detail.todo-pending' : task.status === 'in_progress' ? 'tools:detail.todo-progress' : task.status === 'completed' ? 'tools:detail.todo-complete' : 'tools:detail.todo-deleted') },
-        description: typeof task.description === 'string' ? task.description : undefined,
-        fields: [
-          ...(typeof task.owner === 'string' ? [{ label: tx('tools:detail.owner'), value: task.owner }] : []),
-          ...(Array.isArray(task.blocked_by) && task.blocked_by.length ? [{ label: tx('tools:detail.dependencies'), value: task.blocked_by.map(id => `#${id}`).join(', ') }] : []),
-        ],
-      });
-    }
-    const progress = tx('tools:todo.completed', { done: completed, total });
-    return { items, summary: activeLabel ? `${progress} · ${activeLabel}` : progress,
-      summarySuffix: activeLabel && active > 1 ? `+${active - 1}` : undefined,
-      caption: blocks[0].text, empty: tx('tools:detail.todo-empty') };
-  }
+}
+
+/** Only the native effect contains the full post-write list, including clears. */
+export function todoDetails(snapshot: TodoSnapshot, tx: Translate): ToolDetailsModel {
+  const active = snapshot.todos.filter(task => task.status === 'in_progress');
+  const progress = tx('tools:todo.completed', { done: snapshot.counts.completed, total: snapshot.todos.length });
+  return {
+    items: snapshot.todos.map(task => ({ title: task.content, status: { value: task.status,
+      label: tx(task.status === 'pending' ? 'tools:detail.todo-pending' : task.status === 'in_progress' ? 'tools:detail.todo-progress' : 'tools:detail.todo-complete') } })),
+    summary: active.length ? progress + ' · ' + active[0]!.content : progress,
+    summarySuffix: active.length > 1 ? '+' + (active.length - 1) : undefined,
+    empty: tx('tools:detail.todo-empty'),
+  };
 }

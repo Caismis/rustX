@@ -206,7 +206,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
     {/* As Dify: a selected connection only highlights and a note is written in
       place; neither opens a panel. */}
     {selection && selection.kind !== 'edge' && selection.kind !== 'note' && <DraftOwner.Provider value={owner$}><Inspector port={context.port} document={document} block={block} selection={selection} onSelect={setSelection} edit={edit} navigate={navigate} focus={fieldFocus}
-      vocabulary={base.source.vocabulary} rejection={context.rejection ? tx(`workflows:rejection.${context.rejection}`) : undefined} /></DraftOwner.Provider>}
+      vocabulary={dirty ? { ...base.source.vocabulary, agent_nodes: check?.generation === generation ? check.report.agent_nodes : [] } : base.source.vocabulary} rejection={context.rejection ? tx(`workflows:rejection.${context.rejection}`) : undefined} /></DraftOwner.Provider>}
   </div></ToolCatalogProvider>;
 
   return <section className={editorCss.editor} aria-labelledby="workflow-editor-title">

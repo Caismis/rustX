@@ -24,14 +24,85 @@ impl RuntimeClock for Clock {
         *self.0.lock().unwrap()
     }
 }
-fn create(key: &str) -> ScheduleCommand {
+fn create(f: &Fixture, key: &str, target: SessionTarget) -> ScheduleCommand {
+    let due = f.manager.schedule_clock.now() + Duration::seconds(60);
     ScheduleCommand {
         command_id: key.into(),
-        mutation: ScheduleMutation::Create {
+        mutation: ScheduleMutation::Create(ScheduleCreate {
             title: "Check".into(),
-            text: "check result".into(),
-            timing: ScheduleTiming::After { seconds: 60 },
+            prompt: Some("check result".into()),
+            workflow_id: None,
+            workflow_arguments: None,
+            target,
+            rrule: format!(
+                "DTSTART:{}\nRRULE:FREQ=DAILY;COUNT=1",
+                due.format("%Y%m%dT%H%M%SZ")
+            ),
+        }),
+    }
+}
+fn claim_operation(f: &Fixture, created: &ScheduleValue) -> ScheduleOperation {
+    let claim = f
+        .manager
+        .scheduler
+        .claim_due(f.manager.schedule_clock.now(), || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.trigger.schedule_id, created.id);
+    ScheduleOperation::Admit {
+        claim: Box::new(claim),
+    }
+}
+// Storage ownership tests exercise the target commit, independently of the
+// ProductRoot transaction. Use the claim that a due driver would have sent.
+fn admit(
+    f: &Fixture,
+    key: &str,
+) -> tokio::task::JoinHandle<Result<ScheduleOperationResult, RuntimeManagerError>> {
+    let manager = f.manager.clone();
+    let session = f.sessions[0].clone();
+    let binding = ScheduleBinding {
+        session_id: session.id.clone(),
+        node_id: session.active_node.clone(),
+        conversation_id: session.active_conversation_id.clone(),
+    };
+    let claim = ScheduleClaim {
+        trigger: ScheduleTriggerId {
+            schedule_id: ScheduleId(key.into()),
+            admission_revision: 1,
+            occurrence_utc: DateTime::UNIX_EPOCH,
         },
+        target_session_id: session.id.clone(),
+        target: ScheduleTarget::Session {
+            session_id: session.id.clone(),
+        },
+        context: ScheduleContext {
+            binding,
+            settings: serde_json::json!({}),
+            workspace_id: None,
+        },
+        payload: SchedulePayload::Prompt {
+            prompt: "check result".into(),
+        },
+    };
+    tokio::spawn(async move {
+        manager
+            .schedule_operation(
+                &session.id,
+                &session.active_node,
+                ScheduleOperation::Admit {
+                    claim: Box::new(claim),
+                },
+            )
+            .await
+    })
+}
+fn admission(result: ScheduleOperationResult) -> AdmissionReceipt {
+    match result {
+        ScheduleOperationResult::Admission(
+            ScheduleAdmission::Admitted { receipt, .. } | ScheduleAdmission::Confirmed { receipt },
+        ) => receipt,
+        other => panic!("{other:?}"),
     }
 }
 fn start(
@@ -41,18 +112,18 @@ fn start(
 ) -> tokio::task::JoinHandle<Result<ScheduleCommandResult, RuntimeManagerError>> {
     let manager = f.manager.clone();
     let session = f.sessions[index].clone();
-    let command = create(key);
+    let command = create(f, key, SessionTarget::ThisSession);
     tokio::spawn(async move {
         manager
             .schedule_command(&session.id, &session.active_node, command)
             .await
     })
 }
-fn receipt(result: ScheduleCommandResult) -> ScheduleCommandReceipt {
+fn receipt(result: ScheduleCommandResult) -> ScheduleValue {
     let ScheduleCommandResult::Applied { receipt } = result else {
         panic!("{result:?}")
     };
-    receipt
+    *receipt
 }
 async fn pending(f: &Fixture, session: &SessionSnapshot) -> usize {
     let access = f
@@ -81,16 +152,10 @@ async fn cold_one_shot_uses_one_durable_inbox_without_composing_an_agent() {
         assert_eq!(f.manager.probe(&id).compositions.load(Ordering::SeqCst), 0);
         clock.add(60);
         let session = &f.sessions[0];
+        let operation = claim_operation(&f, &created);
         let result = f
             .manager
-            .schedule_operation(
-                &session.id,
-                &session.active_node,
-                ScheduleOperation::Admit {
-                    id: created.id.clone(),
-                    expected_revision: 1,
-                },
-            )
+            .schedule_operation(&session.id, &session.active_node, operation.clone())
             .await
             .unwrap();
         assert!(matches!(
@@ -101,19 +166,12 @@ async fn cold_one_shot_uses_one_durable_inbox_without_composing_an_agent() {
         assert!(f.manager.is_empty());
         let retry = f
             .manager
-            .schedule_operation(
-                &session.id,
-                &session.active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: 1,
-                },
-            )
+            .schedule_operation(&session.id, &session.active_node, operation)
             .await
             .unwrap();
         assert!(matches!(
             retry,
-            ScheduleOperationResult::Admission(ScheduleAdmission::AlreadyAdvanced { .. })
+            ScheduleOperationResult::Admission(ScheduleAdmission::Confirmed { .. })
         ));
         assert_eq!(pending(&f, session).await, 1);
         f.close().await;
@@ -127,7 +185,7 @@ async fn cold_registration_wins_load_and_caller_cancellation_keeps_the_flight_ow
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);
         probe.storage_before_close.arm();
-        let command = start(&f, 0, "stable");
+        let command = admit(&f, "stable");
         probe.storage_before_close.entered().await;
         assert_eq!(f.manager.diagnostics().storage_only, 1);
         command.abort();
@@ -139,16 +197,8 @@ async fn cold_registration_wins_load_and_caller_cancellation_keeps_the_flight_ow
         probe.storage_before_close.release();
         let loaded = load.await.unwrap().unwrap();
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 1);
-        let result = receipt(start(&f, 0, "stable").await.unwrap().unwrap());
-        assert_eq!(result.id.ordinal, 1);
-        assert_eq!(
-            f.manager
-                .schedule_list(&f.sessions[0].id, &f.sessions[0].active_node, 0, 100)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        let result = admission(admit(&f, "stable").await.unwrap().unwrap());
+        assert_eq!(result.trigger.schedule_id.0, "stable");
         assert!(loaded.client().validate().is_ok());
         f.close().await;
     })
@@ -167,7 +217,7 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
             .max_resident_runtimes = Some(1);
         let probe = f.manager.probe(&f.id(0).await);
         probe.storage_before_close.arm();
-        let command = start(&f, 0, "storage-during-creation");
+        let command = admit(&f, "storage-during-creation");
         probe.storage_before_close.entered().await;
         let (parked, entered) = tokio::sync::oneshot::channel();
         let (release, waiting) = std::sync::mpsc::channel();
@@ -205,7 +255,7 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
         assert_eq!(f.manager.diagnostics().loaded, 1);
         assert_eq!(f.manager.diagnostics().storage_only, 1);
         probe.storage_before_close.release();
-        receipt(command.await.unwrap().unwrap());
+        admission(command.await.unwrap().unwrap());
         f.close().await;
     })
     .await;
@@ -216,7 +266,7 @@ async fn cold_schedule_writer_defers_submission_initialization_until_release() {
         let f = Fixture::with_session_count(None, 1).await;
         let probe = f.manager.probe(&f.id(0).await);
         probe.storage_before_close.arm();
-        let command = start(&f, 0, "before-submit");
+        let command = admit(&f, "before-submit");
         probe.storage_before_close.entered().await;
         let session = f.sessions[0].clone();
         let intent = f
@@ -235,7 +285,7 @@ async fn cold_schedule_writer_defers_submission_initialization_until_release() {
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 0);
         assert_eq!(f.manager.diagnostics().storage_only, 1);
         probe.storage_before_close.release();
-        receipt(command.await.unwrap().unwrap());
+        admission(command.await.unwrap().unwrap());
         submission.await.unwrap().unwrap();
         let loaded = f.load(0).await.unwrap().unwrap();
         assert!(loaded.client().validate().is_ok());
@@ -254,7 +304,7 @@ async fn load_registration_wins_and_storage_reselects_the_resident_owner() {
         probe.before_compose.arm();
         let load = f.load(0);
         probe.before_compose.entered().await;
-        let command = start(&f, 0, "one");
+        let command = admit(&f, "one");
         probe
             .storage_joined
             .subscribe()
@@ -264,7 +314,7 @@ async fn load_registration_wins_and_storage_reselects_the_resident_owner() {
         assert!(!command.is_finished());
         probe.before_compose.release();
         let loaded = load.await.unwrap().unwrap();
-        receipt(command.await.unwrap().unwrap());
+        admission(command.await.unwrap().unwrap());
         assert_eq!(f.manager.diagnostics().storage_only, 0);
         assert!(loaded.client().validate().is_ok());
         f.close().await;
@@ -277,9 +327,9 @@ async fn storage_commands_join_release_without_reusing_another_commands_result()
         let f = Fixture::with_session_count(None, 1).await;
         let probe = f.manager.probe(&f.id(0).await);
         probe.storage_before_close.arm();
-        let first = start(&f, 0, "first");
+        let first = admit(&f, "first");
         probe.storage_before_close.entered().await;
-        let second = start(&f, 0, "second");
+        let second = admit(&f, "second");
         probe
             .storage_joined
             .subscribe()
@@ -287,10 +337,10 @@ async fn storage_commands_join_release_without_reusing_another_commands_result()
             .await
             .unwrap();
         probe.storage_before_close.release();
-        let a = receipt(first.await.unwrap().unwrap());
-        let b = receipt(second.await.unwrap().unwrap());
-        assert_eq!(a.id.ordinal, 1);
-        assert_eq!(b.id.ordinal, 2);
+        let a = admission(first.await.unwrap().unwrap());
+        let b = admission(second.await.unwrap().unwrap());
+        assert_eq!(a.trigger.schedule_id.0, "first");
+        assert_eq!(b.trigger.schedule_id.0, "second");
         assert!(f.manager.is_empty());
         f.close().await;
     })
@@ -325,10 +375,7 @@ async fn another_nodes_residency_does_not_refuse_cold_admission_or_change_select
             .schedule_operation(
                 &original.id,
                 &original.active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: 1,
-                },
+                claim_operation(&f, &created),
             )
             .await
             .unwrap();
@@ -374,7 +421,7 @@ async fn retirement_before_final_commit_refuses_mutation_and_joins_cold_allocati
         let revision = super::deletion::deletion_revision(&f, 0).await;
         let probe = f.manager.probe(&f.id(0).await);
         probe.storage_before_commit.arm();
-        let command = start(&f, 0, "one");
+        let command = admit(&f, "one");
         probe.storage_before_commit.entered().await;
         probe.after_delete_fence.arm();
         let delete = super::deletion::delete_task(&f, 0, revision);
@@ -392,26 +439,110 @@ async fn retirement_before_final_commit_refuses_mutation_and_joins_cold_allocati
     .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn committed_enabled_schedule_blocks_deletion_without_unloading_another_owner() {
+async fn deleting_the_origin_only_pauses_its_fixed_session_target() {
     bounded(async {
         use crate::local_runtime::session::deletion::SessionDeleteResult;
-        let f = Fixture::new().await;
+        let mut f = Fixture::new().await;
+        let clock = Clock::new();
+        f.manager.schedule_clock = clock.clone();
+        let origin = &f.sessions[0];
+        let other = &f.sessions[1];
+        let mut values = Vec::new();
+        for (key, target) in [
+            ("fixed", SessionTarget::ThisSession),
+            ("once", SessionTarget::NewOnce),
+            ("new", SessionTarget::New),
+        ] {
+            let value = receipt(
+                f.manager
+                    .schedule_command(&origin.id, &origin.active_node, create(&f, key, target))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                f.manager
+                    .schedule_get(&other.id, &other.active_node, value.id.clone())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                value
+            );
+            values.push(value);
+        }
+        let reserved = values[1].target.session_id().unwrap();
+        assert!(f.manager.sessions.read_session(reserved).await.is_err());
         let revision = super::deletion::deletion_revision(&f, 0).await;
-        let b = f.load(1).await.unwrap().unwrap();
-        let probe = f.manager.probe(&f.id(0).await);
-        probe.storage_after_commit.arm();
-        let command = start(&f, 0, "one");
-        probe.storage_after_commit.entered().await;
         assert!(matches!(
             f.manager
-                .delete_session(&f.sessions[0].id, &revision)
+                .delete_session(&origin.id, &revision)
                 .await
                 .unwrap(),
-            SessionDeleteResult::Blocked { .. }
+            SessionDeleteResult::Deleted { .. }
         ));
-        assert!(b.client().validate().is_ok());
-        probe.storage_after_commit.release();
-        receipt(command.await.unwrap().unwrap());
+        let fixed = f.manager.scheduler.get(&values[0].id).unwrap().unwrap();
+        assert_eq!(fixed.status, ScheduleStatus::Paused);
+        assert_eq!(fixed.last_error.unwrap().code, "missing_target");
+        clock.add(60);
+        for value in &values[1..] {
+            assert_eq!(
+                f.manager.scheduler.get(&value.id).unwrap().as_ref(),
+                Some(value)
+            );
+            let ScheduleOperation::Admit { claim } = claim_operation(&f, value) else {
+                unreachable!()
+            };
+            let settings: SessionPersistentState =
+                serde_json::from_value(claim.context.settings.clone()).unwrap();
+            assert_eq!(settings.cwd, f.workspaces[0]);
+            let workspace = claim
+                .context
+                .workspace_id
+                .as_deref()
+                .map(uuid::Uuid::parse_str)
+                .transpose()
+                .unwrap();
+            let (a, b) = tokio::join!(
+                f.manager.create_scheduled_session(
+                    &claim.target_session_id,
+                    settings.clone(),
+                    workspace
+                ),
+                f.manager
+                    .create_scheduled_session(&claim.target_session_id, settings, workspace)
+            );
+            let binding = a.unwrap();
+            assert_eq!(b.unwrap(), binding);
+            assert_ne!(binding.session_id, origin.id);
+            if value.id == values[1].id {
+                assert_eq!(&binding.session_id, reserved);
+            }
+            let result = f
+                .manager
+                .schedule_operation(
+                    &binding.session_id,
+                    &binding.node_id,
+                    ScheduleOperation::Admit { claim },
+                )
+                .await
+                .unwrap();
+            let accepted = admission(result);
+            assert_eq!(accepted.binding, binding);
+            f.manager
+                .scheduler
+                .acknowledge(&accepted, clock.now())
+                .unwrap();
+            assert_eq!(
+                f.manager
+                    .scheduler
+                    .get(&value.id)
+                    .unwrap()
+                    .unwrap()
+                    .last_delivery
+                    .unwrap()
+                    .target_session_id,
+                binding.session_id
+            );
+        }
         f.close().await;
     })
     .await;
@@ -422,7 +553,7 @@ async fn host_drain_fences_cold_commit_and_waits_for_physical_release() {
         let f = Fixture::with_session_count(None, 1).await;
         let probe = f.manager.probe(&f.id(0).await);
         probe.storage_before_commit.arm();
-        let command = start(&f, 0, "one");
+        let command = admit(&f, "one");
         probe.storage_before_commit.entered().await;
         f.host.begin_drain();
         let host = f.host.clone();
@@ -445,8 +576,7 @@ async fn failed_close_keeps_the_writer_reserved_but_preserves_the_committed_rece
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);
         probe.fail_storage_close_once.store(true, Ordering::SeqCst);
-        let created = receipt(start(&f, 0, "one").await.unwrap().unwrap());
-        assert_eq!(created.id.ordinal, 1);
+        let created = admission(admit(&f, "one").await.unwrap().unwrap());
         assert_eq!(f.manager.diagnostics().storage_only, 1);
         assert!(f.load(0).await.unwrap().is_err());
         assert!(f.manager.unload(&id).await.is_err());
@@ -460,8 +590,8 @@ async fn failed_close_keeps_the_writer_reserved_but_preserves_the_committed_rece
             crate::durable::SqliteConversationStore::open_existing(id, &access.database_path)
                 .unwrap();
         assert_eq!(
-            store.schedule_get(&created.id).unwrap().unwrap().revision,
-            1
+            store.schedule_summary().unwrap().pending,
+            vec![created.trigger]
         );
         assert!(!f.manager.is_empty());
     })
@@ -473,13 +603,14 @@ async fn panicked_storage_operation_rolls_back_and_proves_writer_release() {
         let f = Fixture::with_session_count(None, 1).await;
         let probe = f.manager.probe(&f.id(0).await);
         probe.panic_storage_once.store(true, Ordering::SeqCst);
-        assert!(start(&f, 0, "one").await.unwrap().is_err());
+        assert!(admit(&f, "one").await.unwrap().is_err());
         assert!(f.manager.is_empty());
         assert_eq!(
-            receipt(start(&f, 0, "one").await.unwrap().unwrap())
-                .id
-                .ordinal,
-            1
+            admission(admit(&f, "one").await.unwrap().unwrap())
+                .trigger
+                .schedule_id
+                .0,
+            "one"
         );
         f.close().await;
     })
@@ -542,7 +673,7 @@ async fn driver_scans_empty_inventory_without_activating_ordinary_runtime_or_hum
             .wait_for(|deadline| *deadline == 30_000)
             .await
             .unwrap();
-        assert_eq!(f.manager.schedule_driver_diagnostics().stores_visited, 2);
+        assert_eq!(f.manager.schedule_driver_diagnostics().stores_visited, 0);
         for index in 0..2 {
             assert_eq!(
                 f.manager
@@ -569,17 +700,6 @@ async fn lost_creation_hint_is_reconciled_from_an_empty_index_with_controlled_cl
         use futures_util::FutureExt;
         let mut f = Fixture::with_session_count(None, 1).await;
         let (utc, monotonic, mut waiting) = manual_driver(&mut f);
-        let scan_done = f
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .schedule_scan_done
-            .clone();
-        scan_done.arm();
-        let task = driver(&f);
-        scan_done.entered().await;
         let created = receipt(start(&f, 0, "lost").await.unwrap().unwrap());
         assert!(
             f.manager
@@ -588,8 +708,7 @@ async fn lost_creation_hint_is_reconciled_from_an_empty_index_with_controlled_cl
                 .now_or_never()
                 .is_some()
         );
-        f.manager.schedule_dirty.lock().unwrap().clear();
-        scan_done.release();
+        let task = driver(&f);
         waiting
             .wait_for(|deadline| *deadline == 30_000)
             .await
@@ -603,9 +722,12 @@ async fn lost_creation_hint_is_reconciled_from_an_empty_index_with_controlled_cl
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(schedule.state, ScheduleState::Completed);
-        assert_eq!(schedule.revision, 2);
-        assert!(f.manager.schedule_driver_diagnostics().passes_completed >= 2);
+        assert_eq!(schedule.status, ScheduleStatus::Ended);
+        assert_eq!(schedule.revision, 3);
+        assert_eq!(
+            schedule.last_delivery.unwrap().target_session_id,
+            f.sessions[0].id
+        );
         f.host.begin_drain();
         f.gates[0].release();
         assert!(task.await.unwrap().is_ok());
@@ -624,18 +746,18 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
         let created = receipt(start(&f, 0, "one").await.unwrap().unwrap());
         clock.add(60);
         let session = &f.sessions[0];
-        let ScheduleOperationResult::Admission(ScheduleAdmission::Admitted { snapshot, inbound }) =
-            f.manager
-                .schedule_operation(
-                    &session.id,
-                    &session.active_node,
-                    ScheduleOperation::Admit {
-                        id: created.id,
-                        expected_revision: 1,
-                    },
-                )
-                .await
-                .unwrap()
+        let ScheduleOperationResult::Admission(ScheduleAdmission::Admitted {
+            receipt: snapshot,
+            inbound,
+        }) = f
+            .manager
+            .schedule_operation(
+                &session.id,
+                &session.active_node,
+                claim_operation(&f, &created),
+            )
+            .await
+            .unwrap()
         else {
             panic!()
         };
@@ -654,10 +776,7 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
         drop(store);
         drop(access);
         f.manager
-            .activate_scheduled_target(
-                &snapshot.binding,
-                &snapshot.last_trigger.unwrap().trigger_id,
-            )
+            .activate_scheduled_target(&snapshot.binding, &snapshot.trigger)
             .await
             .unwrap();
         assert!(f.manager.is_empty());
@@ -673,7 +792,7 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
     .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fork_does_not_copy_schedules_command_receipts_or_temporal_identity() {
+async fn fork_reads_the_same_product_definition_without_copying_it() {
     use crate::durable::{CanonicalStore, SqliteConversationStore};
     use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
 
@@ -712,21 +831,11 @@ async fn fork_does_not_copy_schedules_command_receipts_or_temporal_identity() {
             .await
             .unwrap()
             .session;
-        assert_eq!(
-            f.manager
-                .schedule_list(&forked.id, &forked.active_node, 0, 100)
-                .await
-                .unwrap(),
-            [] as [crate::scheduler::ScheduleSnapshot; 0]
-        );
-        let result = receipt(
-            f.manager
-                .schedule_command(&forked.id, &forked.active_node, create("stable"))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(result.id.ordinal, 1);
-        assert_ne!(result.id, original.id);
+        assert_eq!(f.manager.schedule_list(&forked.id,&forked.active_node,0,100).await.unwrap(),vec![original.clone()]);
+        let edit=ScheduleCommand {command_id:"fork-edit".into(),mutation: ScheduleMutation::Edit(serde_json::from_value(serde_json::json!({"id":original.id,"revision":1,"action":"update","title":"Managed from the fork"})).unwrap())};
+        let result=receipt(f.manager.schedule_command(&forked.id,&forked.active_node,edit).await.unwrap());
+        assert_eq!(result.target, original.target);
+        assert_eq!(f.manager.schedule_get(&source.id,&source.active_node,original.id).await.unwrap(),Some(result));
         f.close().await;
     })
     .await;
@@ -741,10 +850,7 @@ async fn required_write_failure_fences_retries_until_explicit_native_recovery() 
         let created = receipt(start(&f, 0, "one").await.unwrap().unwrap());
         clock.add(60);
         let session = &f.sessions[0];
-        let operation = ScheduleOperation::Admit {
-            id: created.id,
-            expected_revision: 1,
-        };
+        let operation = claim_operation(&f, &created);
         f.manager
             .probe(&session.active_conversation_id)
             .fail_storage_accept_once
@@ -795,7 +901,7 @@ async fn required_write_failure_fences_retries_until_explicit_native_recovery() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn utc_rollback_during_cold_acquisition_cannot_admit_an_early_occurrence() {
+async fn utc_rollback_after_claim_keeps_the_same_occurrence_eligible() {
     bounded(async {
         let mut f = Fixture::with_session_count(None, 1).await;
         let clock = Clock::new();
@@ -805,10 +911,7 @@ async fn utc_rollback_during_cold_acquisition_cannot_admit_an_early_occurrence()
         let session = f.sessions[0].clone();
         let probe = f.manager.probe(&session.active_conversation_id);
         probe.storage_before_commit.arm();
-        let operation = ScheduleOperation::Admit {
-            id: created.id.clone(),
-            expected_revision: 1,
-        };
+        let operation = claim_operation(&f, &created);
         let manager = f.manager.clone();
         let task_operation = operation.clone();
         let task_session = session.clone();
@@ -822,25 +925,16 @@ async fn utc_rollback_during_cold_acquisition_cannot_admit_an_early_occurrence()
         probe.storage_before_commit.release();
         assert!(matches!(
             task.await.unwrap().unwrap(),
-            ScheduleOperationResult::Admission(ScheduleAdmission::NotDue)
+            ScheduleOperationResult::Admission(ScheduleAdmission::Admitted { .. })
         ));
-        assert_eq!(pending(&f, &session).await, 0);
-        assert_eq!(
-            f.manager
-                .schedule_get(&session.id, &session.active_node, created.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .revision,
-            1
-        );
+        assert_eq!(pending(&f, &session).await, 1);
         clock.add(120);
         assert!(matches!(
             f.manager
                 .schedule_operation(&session.id, &session.active_node, operation)
                 .await
                 .unwrap(),
-            ScheduleOperationResult::Admission(ScheduleAdmission::Admitted { .. })
+            ScheduleOperationResult::Admission(ScheduleAdmission::Confirmed { .. })
         ));
         f.close().await;
     })
@@ -854,7 +948,7 @@ async fn hot_schedule_operation_lease_is_joined_before_runtime_writer_retirement
         let id = loaded.conversation_id().clone();
         let probe = f.manager.probe(&id);
         probe.before_operation.arm();
-        let command = start(&f, 0, "one");
+        let command = admit(&f, "one");
         probe.before_operation.entered().await;
         let unload = unload_task(&f, id.clone());
         probe
@@ -865,219 +959,59 @@ async fn hot_schedule_operation_lease_is_joined_before_runtime_writer_retirement
             .unwrap();
         assert!(!unload.is_finished());
         probe.before_operation.release();
-        let created = receipt(command.await.unwrap().unwrap());
+        let created = admission(command.await.unwrap().unwrap());
         unload.await.unwrap().unwrap();
         assert_eq!(f.manager.residency(&id), ResidencyState::Unloaded);
-        assert_eq!(
-            f.manager
-                .schedule_get(&f.sessions[0].id, &f.sessions[0].active_node, created.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .revision,
-            1
-        );
+        assert_eq!(created.binding.conversation_id, id);
         f.close().await;
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bounded_scan_skips_a_stalled_reader_and_drain_retains_its_physical_tail() {
+async fn driver_repairs_a_lost_acknowledgement_without_repeating_target_admission() {
     bounded(async {
-        struct ReleaseParked<'a> {
-            read: &'a AsyncGate,
-            response: &'a HeaderGate,
-        }
-        impl Drop for ReleaseParked<'_> {
-            fn drop(&mut self) {
-                self.read.release();
-                self.response.release();
-            }
-        }
-
-        let mut f = Fixture::new().await;
-        let (utc, monotonic, _waiting) = manual_driver(&mut f);
-        let a = f.sessions[0].active_conversation_id.clone();
-        let probe = f.manager.probe(&a);
-        probe.schedule_native_read.arm();
-        let release = ReleaseParked {
-            read: &probe.schedule_native_read,
-            response: &f.gates[0],
-        };
-        let mut phases = FixturePhase::new("stalled Scheduler reader");
-        receipt(start(&f, 1, "due-b").await.unwrap().unwrap());
+        let mut f = Fixture::with_session_count(None, 1).await;
+        let (utc, _, _) = manual_driver(&mut f);
+        let created = receipt(start(&f, 0, "lost-ack").await.unwrap().unwrap());
         utc.add(60);
-        let task = driver(&f);
-        phases.enter("park original native reader");
-        probe.schedule_native_read.entered().await;
-        monotonic.advance(super::super::schedule_driver::READ_MS);
-        phases.enter("observe independent model request");
-        f.gates[0].wait_entered().await;
-        let health = f.manager.schedule_driver_diagnostics();
-        assert!(!health.sources[&a].available);
-        assert!(
-            health.sources[&a]
-                .error
-                .as_ref()
-                .unwrap()
-                .contains("budget")
+        let session = &f.sessions[0];
+        let accepted = admission(
+            f.manager
+                .schedule_operation(
+                    &session.id,
+                    &session.active_node,
+                    claim_operation(&f, &created),
+                )
+                .await
+                .unwrap(),
         );
-        assert_eq!(health.scanned_in_pass, 2);
-        assert_eq!(health.pass_overruns, 0);
-        assert_eq!(health.discovery_bound_ms, health.pass_bound_ms * 2 + 30_000);
-        assert!(health.last_pass_ms <= health.pass_bound_ms);
-        phases.enter("join closed Scheduler admission");
-        f.host.begin_drain();
-        assert!(task.await.unwrap().is_ok());
-        let mut reads = f
+        assert!(
+            f.manager
+                .scheduler
+                .get(&created.id)
+                .unwrap()
+                .unwrap()
+                .last_delivery
+                .is_none()
+        );
+        let task = driver(&f);
+        f.gates[0].wait_entered().await;
+        let delivery = f
             .manager
-            .registry
-            .0
-            .lock()
+            .scheduler
+            .get(&created.id)
             .unwrap()
-            .schedule_reads
-            .subscribe();
-        // A losing read can outlive the driver. Wait for the sole
-        // deliberately stalled reader while its physical gate stays closed.
-        phases.enter("settle other native readers");
-        reads.wait_for(|count| *count == 1).await.unwrap();
-        probe.schedule_native_read.parked(1).await;
-        assert_eq!(f.manager.diagnostics().schedule_reads, 1);
-        assert!(!f.manager.is_empty());
-        phases.enter("release the stalled reader and drain");
-        drop(release);
-        assert_eq!(f.host.drain().await, [] as [std::string::String; 0]);
-        assert!(f.manager.is_empty());
-        f.close().await;
-        phases.finish();
-    })
-    .await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unavailable_source_keeps_last_success_and_rejoins_after_repair() {
-    bounded(async {
-        let mut f = Fixture::new().await;
-        let (utc, monotonic, mut waiting) = manual_driver(&mut f);
-        let a = f.sessions[0].active_conversation_id.clone();
-        receipt(start(&f, 0, "one").await.unwrap().unwrap());
-        let task = driver(&f);
-        waiting.wait_for(|d| *d == 30_000).await.unwrap();
-        let before = f.manager.schedule_driver_diagnostics().sources[&a].clone();
-        assert_eq!(before.last_generation, Some(1));
-        let probe = f.manager.probe(&a);
-        probe.schedule_native_read.arm();
-        monotonic.advance(30_000);
-        probe.schedule_native_read.entered().await;
-        monotonic.advance(super::super::schedule_driver::READ_MS);
-        waiting.wait_for(|d| *d == 61_000).await.unwrap();
-        let failed = f.manager.schedule_driver_diagnostics();
-        assert_eq!(failed.indexed_conversations, 2);
-        assert!(!failed.sources[&a].available);
-        assert_eq!(failed.sources[&a].last_success_utc, before.last_success_utc);
-        assert_eq!(failed.sources[&a].last_generation, Some(1));
-        probe.schedule_native_read.release();
-        let mut readers = {
-            f.manager
-                .registry
-                .0
-                .lock()
-                .unwrap()
-                .schedule_reads
-                .subscribe()
-        };
-        readers.wait_for(|n| *n == 0).await.unwrap();
-        utc.add(1);
-        monotonic.advance(30_000);
-        waiting.wait_for(|d| *d == 91_000).await.unwrap();
-        let repaired = f.manager.schedule_driver_diagnostics();
-        assert!(repaired.sources[&a].available);
-        assert!(repaired.sources[&a].error.is_none());
-        assert_eq!(repaired.sources[&a].last_success_utc, Some(utc.now()));
-        f.host.begin_drain();
-        task.await.unwrap().unwrap();
-        assert_eq!(f.host.drain().await, [] as [std::string::String; 0]);
-        f.close().await;
-    })
-    .await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn abandoned_old_scan_cannot_overwrite_a_newer_dirty_observation() {
-    bounded(async {
-        let mut f = Fixture::new().await;
-        let (_utc, monotonic, mut waiting) = manual_driver(&mut f);
-        let created = receipt(start(&f, 0, "one").await.unwrap().unwrap());
-        let a = f.sessions[0].active_conversation_id.clone();
-        let probe = f.manager.probe(&a);
-        probe.schedule_read_return.arm();
-        probe
-            .pause_schedule_read_return
-            .store(true, Ordering::SeqCst);
-        let task = driver(&f);
-        probe.schedule_read_return.entered().await;
-        monotonic.advance(super::super::schedule_driver::READ_MS);
-        waiting.wait_for(|d| *d == 31_000).await.unwrap();
-        let command = ScheduleCommand {
-            command_id: "disable".into(),
-            mutation: ScheduleMutation::SetEnabled {
-                id: created.id,
-                expected_revision: 1,
-                enabled: false,
-            },
-        };
-        f.manager
-            .schedule_command(&f.sessions[0].id, &f.sessions[0].active_node, command)
-            .await
+            .unwrap()
+            .last_delivery
             .unwrap();
-        waiting
-            .wait_for(|_| {
-                f.manager.schedule_driver_diagnostics().sources[&a].last_generation == Some(2)
-            })
-            .await
-            .unwrap();
-        probe.schedule_read_return.release();
-        let mut readers = {
-            f.manager
-                .registry
-                .0
-                .lock()
-                .unwrap()
-                .schedule_reads
-                .subscribe()
-        };
-        readers.wait_for(|n| *n == 0).await.unwrap();
-        let health = f.manager.schedule_driver_diagnostics();
-        assert_eq!(health.sources[&a].last_generation, Some(2));
-        assert!(health.sources[&a].next_due_utc.is_none());
+        assert_eq!(delivery.occurrence_id, accepted.trigger.correlation());
+        assert_eq!(delivery.delivered_at, accepted.accepted_at);
+        assert_eq!(pending(&f, session).await, 0);
         f.host.begin_drain();
+        f.gates[0].release();
         task.await.unwrap().unwrap();
-        assert_eq!(f.host.drain().await, [] as [std::string::String; 0]);
-        f.close().await;
-    })
-    .await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dirty_hint_refreshes_only_its_conversation_without_restarting_the_full_pass() {
-    bounded(async {
-        let mut f = Fixture::new().await;
-        let (_utc, _monotonic, mut waiting) = manual_driver(&mut f);
-        let task = driver(&f);
-        waiting.wait_for(|d| *d == 30_000).await.unwrap();
-        let before = f.manager.schedule_driver_diagnostics();
-        let a = f.sessions[0].active_conversation_id.clone();
-        receipt(start(&f, 0, "one").await.unwrap().unwrap());
-        waiting
-            .wait_for(|_| {
-                f.manager.schedule_driver_diagnostics().sources[&a].last_generation == Some(1)
-            })
-            .await
-            .unwrap();
-        let after = f.manager.schedule_driver_diagnostics();
-        assert_eq!(after.passes_completed, before.passes_completed);
-        assert_eq!(after.stores_visited, before.stores_visited + 1);
-        f.host.begin_drain();
-        task.await.unwrap().unwrap();
-        assert_eq!(f.host.drain().await, [] as [std::string::String; 0]);
+        assert_eq!(f.host.drain().await.len(), 0);
         f.close().await;
     })
     .await;
@@ -1176,10 +1110,15 @@ async fn scheduler85_review_stalled_activations_cannot_starve_a_healthy_due_sour
     bounded(async {
         let mut f = Fixture::with_session_count(None, 17).await;
         assert_eq!(f.manager.policy().max_resident_runtimes, None);
-        let (utc, monotonic, _waiting) = manual_driver(&mut f);
+        let (utc, _monotonic, _waiting) = manual_driver(&mut f);
         let mut created = Vec::new();
         for i in 0..17 {
-            created.push(receipt(start(&f, i, "fairness").await.unwrap().unwrap()));
+            created.push(receipt(
+                start(&f, i, &format!("fairness-{i}"))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            ));
         }
         utc.add(60);
         let mut loads = Vec::new();
@@ -1189,10 +1128,7 @@ async fn scheduler85_review_stalled_activations_cannot_starve_a_healthy_due_sour
                 .schedule_operation(
                     &f.sessions[i].id,
                     &f.sessions[i].active_node,
-                    ScheduleOperation::Admit {
-                        id: created.id.clone(),
-                        expected_revision: created.revision,
-                    },
+                    claim_operation(&f, created),
                 )
                 .await
                 .unwrap();
@@ -1202,36 +1138,22 @@ async fn scheduler85_review_stalled_activations_cannot_starve_a_healthy_due_sour
             probe.before_compose.entered().await;
             probes.push(probe);
         }
-        let mut activations = f
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .schedule_activation_started
-            .subscribe();
+        let mut changes = f.manager.schedule_catalog_changes();
         let driver = driver(&f);
         let healthy = &f.sessions[16];
-        for _ in 0..17 {
-            activations.changed().await.unwrap();
-            drop(activations.borrow_and_update());
+        loop {
+            changes.changed().await.unwrap();
             let current = f
                 .manager
                 .schedule_get(&healthy.id, &healthy.active_node, created[16].id.clone())
                 .await
                 .unwrap()
                 .unwrap();
-            if current.state == ScheduleState::Completed {
+            if current.last_delivery.is_some() {
                 break;
             }
-            monotonic.advance(2000);
         }
-        let healthy_schedule = f
-            .manager
-            .schedule_get(&healthy.id, &healthy.active_node, created[16].id.clone())
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(loads.iter().all(|load| !load.is_finished()));
         f.manager.schedule_stop.cancel();
         driver.await.unwrap().unwrap();
         for probe in probes {
@@ -1241,7 +1163,6 @@ async fn scheduler85_review_stalled_activations_cannot_starve_a_healthy_due_sour
             load.await.unwrap().unwrap();
         }
         f.close().await;
-        assert_eq!(healthy_schedule.state, ScheduleState::Completed);
     })
     .await;
 }
@@ -1262,15 +1183,15 @@ async fn scheduler85_review_busy_hot_writer_does_not_block_activation_or_other_s
         f.gates[0].wait_entered().await;
         let created = receipt(start(&f, 0, "pending-target").await.unwrap().unwrap());
         utc.add(60);
-        let ScheduleOperationResult::Admission(ScheduleAdmission::Admitted { snapshot, .. }) = f
+        let ScheduleOperationResult::Admission(ScheduleAdmission::Admitted {
+            receipt: snapshot,
+            ..
+        }) = f
             .manager
             .schedule_operation(
                 &f.sessions[0].id,
                 &f.sessions[0].active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: created.revision,
-                },
+                claim_operation(&f, &created),
             )
             .await
             .unwrap()
@@ -1288,14 +1209,14 @@ async fn scheduler85_review_busy_hot_writer_does_not_block_activation_or_other_s
         competitor.execute_batch("BEGIN IMMEDIATE").unwrap();
         let probe = f.manager.probe(resident.conversation_id());
         let mut busy = probe.schedule_writer_busy.subscribe();
-        let command = start(&f, 0, "busy-hot-command");
+        let command = admit(&f, "busy-hot-command");
         busy.wait_for(|v| *v).await.unwrap();
         let binding = ScheduleBinding {
             session_id: f.sessions[0].id.clone(),
             node_id: f.sessions[0].active_node.clone(),
             conversation_id: resident.conversation_id().clone(),
         };
-        let trigger = snapshot.last_trigger.unwrap().trigger_id;
+        let trigger = snapshot.trigger;
         let manager = f.manager.clone();
         let mut activation =
             tokio::spawn(
@@ -1311,7 +1232,7 @@ async fn scheduler85_review_busy_hot_writer_does_not_block_activation_or_other_s
         })
         .await;
         competitor.execute_batch("ROLLBACK").unwrap();
-        receipt(command.await.unwrap().unwrap());
+        admission(command.await.unwrap().unwrap());
         if !activation.is_finished() {
             activation.await.unwrap().unwrap();
         }
@@ -1342,10 +1263,7 @@ async fn archived_cold_trigger_keeps_its_receipt_without_admitting_execution() {
             .schedule_operation(
                 &session.id,
                 &session.active_node,
-                ScheduleOperation::Admit {
-                    id: created.id,
-                    expected_revision: 1,
-                },
+                claim_operation(&f, &created),
             )
             .await
             .unwrap();

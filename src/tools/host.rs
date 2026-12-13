@@ -226,6 +226,7 @@ pub(crate) fn result(
         duration_ms,
         exit_code: None,
         artifacts: Vec::new(),
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         truncation: None,
         workflow: None,

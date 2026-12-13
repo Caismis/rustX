@@ -46,18 +46,22 @@ pid, terminal = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[1], sys.argv[1:])
 try:
-    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 180, 0, 0))
+    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 220, 180, 0, 0))
     initial = wait_for(terminal, "Program calls verified.", "showing session ")
     assert "21. startup / startup_echo" not in initial, initial[-800:]
     command(terminal, "/expand all")
-    expanded = wait_for(terminal, "1 more call. /expand more ", "const target", "20. startup / startup_echo")
+    expanded = wait_for(terminal, "/expand more ", "1. startup / startup_echo", "program-error")
     transcript = initial + expanded
-    assert "program-error" in transcript, transcript[-800:]
     assert "program-finished" in transcript, transcript[-800:]
-    match = re.search(r"/expand more ([\w.:-]+)", expanded)
+    assert "const target" in transcript, transcript[-800:]
+    match = re.search(r"(\d+) more calls?\. /expand more ([\w.:-]+)", expanded)
     assert match, expanded
+    shown = 21 - int(match[1])
+    assert 1 <= shown <= 20, shown
+    entries = re.findall(r"\b(\d+)\. startup / startup_echo", expanded[:match.start()])
+    assert list(map(int, entries[-shown:])) == list(range(1, shown + 1)), entries
     assert "21. startup / startup_echo" not in expanded, expanded
-    command(terminal, "/expand more " + match[1])
+    command(terminal, "/expand more " + match[2])
     wait_for(terminal, "21. startup / startup_echo")
 finally:
     os.close(terminal)

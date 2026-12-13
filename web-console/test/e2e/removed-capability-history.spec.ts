@@ -104,14 +104,14 @@ for (const width of [1440, 390]) {
         },
         edges: [{ from: 'start', to: 'render' }, { from: 'render', to: 'done' }],
       } }));
-      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = ["history_flow"]\n[agent.tools]\nbuiltin = ["read"]\n');
+      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = ["history_flow"]\n[agent.tools]\ncodemode = "off"\nbuiltin = { read = "direct" }\n');
       await page.setViewportSize({ width, height: 1000 });
       await routeWorkspaceHost(page, fixture);
       const session = await createBoundSession(fixture);
       await page.goto('/');
       await connectRemote(page, fixture.endpoint, fixture.token);
       await openExistingSession(page, session);
-      const expectCapabilities = async (tools: string[], workflows: string[]) => {
+      const expectCapabilities = async (tools: Record<string, 'direct'>, workflows: string[]) => {
         await expect.poll(async () => {
           try {
             const target = await wire.attachedTarget(session);
@@ -126,7 +126,7 @@ for (const width of [1440, 390]) {
           }
         }).toEqual({ tools, workflows });
       };
-      await expectCapabilities(['read'], ['history_flow']);
+      await expectCapabilities({ read: 'direct' }, ['history_flow']);
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Execute capabilities before removal');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       // This crosses three provider requests plus native Tool/renderer
@@ -136,7 +136,7 @@ for (const width of [1440, 390]) {
 
       // Remove the actual enabled capabilities and physically delete the YAML.
       // Change the read source too, so an accidental re-execution cannot pass.
-      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = []\n[agent.tools]\nbuiltin = []\n');
+      writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = []\n[agent.tools]\ncodemode = "off"\nbuiltin = {}\n');
       unlinkSync(workflowFile);
       writeFileSync(join(fixture.workspaceA, 'history-evidence.txt'), 'CHANGED_AFTER_EXECUTION');
       expect(existsSync(workflowFile)).toBe(false);
@@ -147,7 +147,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('tab', { name: 'Chat', exact: true }).click();
       // Native commits the prepared configuration itself at the idle
       // Session's safe boundary; nothing in the browser adopts it.
-      await expectCapabilities([], []);
+      await expectCapabilities({}, []);
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Continue after capability removal');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect(page.getByText('Removed capabilities are absent from this request.', { exact: true })).toBeVisible();

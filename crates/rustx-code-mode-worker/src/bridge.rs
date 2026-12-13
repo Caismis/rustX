@@ -1,72 +1,73 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use rquickjs::function::Opt;
-use rquickjs::{Ctx, Function, Object, Promise, Value as JsValue};
+use rquickjs::function::{Opt, Rest};
+use rquickjs::{Ctx, Function, Promise, Value as JsValue};
 use rustx_code_mode_protocol::{
-    Diagnostic, EncodedFrame, FRAME_PREFIX_BYTES, FailureKind, HostError, ImageRef,
-    MAX_BRIDGE_BYTES, MAX_FRAME_BYTES, MAX_PENDING_REQUESTS, MAX_PENDING_TOOL_CALLS,
-    MAX_RECORD_BYTES, MAX_TOOL_CALLS, Output, Reply, Request, RequestId, ToolRef, WorkerMessage,
-    encode_worker,
+    Diagnostic, Discovery, FailureKind, HostMessage, MAX_BRIDGE_BYTES, MAX_PENDING_REQUESTS,
+    Output, Reply, Request, RequestId, StoreChanges, VM_HEAP_BYTES, WorkerMessage, encode_worker,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::ipc;
 use crate::js_value::{JsCodec, ValueError, to_js};
-
-// Allow one reply being consumed, one received by the stdin reader, and one
-// outgoing frame under construction, even with all request reservations held.
-const MAX_REQUEST_BYTES: usize = MAX_BRIDGE_BYTES - 3 * MAX_FRAME_BYTES;
+use crate::store::Store;
+use crate::{ipc, output};
 
 #[derive(Clone)]
 pub(crate) struct Bridge<'js>(Rc<RefCell<Option<State<'js>>>>);
 
 pub(crate) struct State<'js> {
     pub(crate) codec: JsCodec<'js>,
-    pub(crate) next_id: RequestId,
+    next_id: RequestId,
     pending: HashMap<RequestId, Pending<'js>>,
     pending_bytes: usize,
-    pending_tool_calls: usize,
-    tool_calls: usize,
-    remaining_output: usize,
+    // Keep snapshots waiting for transport credit on the metered QuickJS heap.
+    queued: VecDeque<(rquickjs::String<'js>, Pending<'js>)>,
+    budget: output::Budget,
+    store: Store,
     fatal: Option<Diagnostic>,
+    exited: bool,
+    interrupt: Arc<AtomicBool>,
+    input: Rc<ipc::Input>,
     output: Rc<ipc::Output>,
-    deadline: Instant,
-    cancelled: Arc<AtomicBool>,
+    deadline: Option<Instant>,
 }
 
 struct Pending<'js> {
     resolve: Function<'js>,
     reject: Function<'js>,
     bytes: usize,
-    is_tool_call: bool,
+    absent_is_undefined: bool,
 }
 
 impl<'js> Bridge<'js> {
     pub(crate) fn new(
         ctx: &Ctx<'js>,
+        input: Rc<ipc::Input>,
         output: Rc<ipc::Output>,
-        deadline: Instant,
-        cancelled: Arc<AtomicBool>,
-        output_limit: usize,
+        deadline: Option<Instant>,
+        interrupt: Arc<AtomicBool>,
+        store: Store,
     ) -> rquickjs::Result<Self> {
         Ok(Self(Rc::new(RefCell::new(Some(State {
             codec: JsCodec::new(ctx)?,
             next_id: 1,
             pending: HashMap::new(),
             pending_bytes: 0,
-            pending_tool_calls: 0,
-            tool_calls: 0,
-            remaining_output: output_limit,
+            queued: VecDeque::new(),
+            budget: output::Budget::default(),
+            store,
             fatal: None,
+            exited: false,
+            interrupt,
+            input,
             output,
             deadline,
-            cancelled,
         })))))
     }
 
@@ -74,89 +75,175 @@ impl<'js> Bridge<'js> {
         f(self.0.borrow_mut().as_mut().expect("installed bridge"))
     }
 
-    pub(crate) fn close(&self) -> RequestId {
-        // Break the handles held by the JS callbacks before the VM is freed,
-        // including unresolved promises after an early exit.
-        self.0
-            .borrow_mut()
-            .take()
-            .expect("installed bridge")
-            .next_id
+    pub(crate) fn close(
+        &self,
+        result: Result<(), Diagnostic>,
+    ) -> (RequestId, Result<StoreChanges, Diagnostic>) {
+        // Release all JS handles, including discarded promises, before VM teardown.
+        let state = self.0.borrow_mut().take().expect("installed bridge");
+        let result = match state.stop_reason() {
+            Some(reason) => Err(reason),
+            None if state.exited => Ok(()),
+            None => result,
+        };
+        (state.next_id, result.map(|()| state.store.changes()))
     }
 
     pub(crate) fn install(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         let globals = ctx.globals();
+        for (name, method) in [
+            ("api", Discovery::Api),
+            ("searchTools", Discovery::SearchTools),
+            ("describeTool", Discovery::DescribeTool),
+            ("describeNamespace", Discovery::DescribeNamespace),
+        ] {
+            let bridge = self.clone();
+            globals.prop(
+                name,
+                Function::new(ctx.clone(), move |ctx, args: Rest<JsValue<'js>>| {
+                    bridge.request(&ctx, |codec| {
+                        let arguments = codec.arguments(&args.0, VM_HEAP_BYTES)?;
+                        Ok(Request::Discover { method, arguments })
+                    })
+                })?,
+            )?;
+        }
         let bridge = self.clone();
-        globals.prop(
-            "sources",
-            Function::new(ctx.clone(), move |ctx, args: Opt<JsValue<'js>>| {
-                bridge.request(&ctx, |codec| sources(codec, args.0.as_ref()))
-            })?,
+        let call = Function::new(
+            ctx.clone(),
+            move |ctx, path: JsValue<'js>, args: Rest<JsValue<'js>>| {
+                bridge.request(&ctx, |codec| {
+                    let [argument] = args.0.as_slice() else {
+                        return Err(ApiError::Invalid(
+                            "a tool takes exactly one arguments object",
+                        ));
+                    };
+                    let Value::Object(arguments) = codec.to_json(argument, VM_HEAP_BYTES)? else {
+                        return Err(ApiError::Invalid("expected a tool arguments object"));
+                    };
+                    let path: Vec<String> =
+                        serde_json::from_value(codec.to_json(&path, VM_HEAP_BYTES)?)
+                            .map_err(|_| ApiError::Invalid("invalid tool name"))?;
+                    if path.is_empty() {
+                        return Err(ApiError::Invalid("call tools.<name>(args)"));
+                    }
+                    Ok(Request::Call { path, arguments })
+                })
+            },
         )?;
         let bridge = self.clone();
-        globals.prop(
-            "api",
-            Function::new(ctx.clone(), move |ctx, args: Opt<JsValue<'js>>| {
-                bridge.request(&ctx, |codec| api(codec, args.0.as_ref()))
-            })?,
-        )?;
-        let tools = Object::new(ctx.clone())?;
+        let all = Function::new(ctx.clone(), move |ctx| bridge.all_tools(&ctx))?;
         let bridge = self.clone();
-        tools.prop(
-            "call",
+        let console = Function::new(ctx.clone(), move |ctx, args: Rest<JsValue<'js>>| {
+            bridge.synchronous(&ctx, |state| {
+                let mut line = String::new();
+                for (index, arg) in args.0.iter().enumerate() {
+                    if index != 0 {
+                        line.push(' ');
+                    }
+                    line.push_str(&state.codec.console_argument(arg, VM_HEAP_BYTES)?);
+                    if line.len() > rustx_code_mode_protocol::MAX_OUTPUT_CHARS * 3 {
+                        return Err(state.output_limit());
+                    }
+                }
+                state.emit(Output::Console { line })
+            })
+        })?;
+        // Keep the native entry points in a closure. No catalogue is built or
+        // connected on an ordinary property read. Only an actual call crosses IPC.
+        let install: Function = ctx.eval(
+            r"(call, all, log) => {
+            const ProxyCtor = Proxy;
+            const append = Function.prototype.call.bind(Array.prototype.concat);
+            const proxy = path => new ProxyCtor((...args) => call(path, ...args), {
+                get(_, key) {
+                    if (typeof key !== 'string' || key === 'then' || key === 'toJSON') return undefined;
+                    return proxy(append(path, key));
+                }
+            });
+            Object.defineProperties(globalThis, {
+                tools: {value: proxy([])},
+                ALL_TOOLS: {get: all},
+                console: {value: Object.freeze({log, info: log, warn: log, error: log, debug: log})}
+            });
+        }",
+        )?;
+        install.call::<_, ()>((call, all, console))?;
+        self.install_helpers(ctx)
+    }
+
+    fn install_helpers(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+        let globals = ctx.globals();
+        for (name, is_image) in [("text", false), ("image", true)] {
+            let bridge = self.clone();
+            globals.prop(
+                name,
+                Function::new(ctx.clone(), move |ctx, value: JsValue<'js>| {
+                    bridge.synchronous(&ctx, |state| {
+                        let value = state.codec.to_json(&value, VM_HEAP_BYTES)?;
+                        let item = if is_image {
+                            output::image(&value).map_err(ApiError::Invalid)?
+                        } else {
+                            Output::Text { value }
+                        };
+                        state.emit(item)
+                    })
+                })?,
+            )?;
+        }
+        let bridge = self.clone();
+        globals.prop(
+            "store",
             Function::new(
                 ctx.clone(),
-                move |ctx, reference: Opt<JsValue<'js>>, args: Opt<JsValue<'js>>| {
-                    bridge.request(&ctx, |codec| {
-                        call(codec, reference.0.as_ref(), args.0.as_ref())
+                move |ctx, key: JsValue<'js>, value: Opt<JsValue<'js>>| {
+                    bridge.synchronous(&ctx, |state| {
+                        let key = store_key(&key)?;
+                        let value = value
+                            .0
+                            .filter(|v| !v.is_undefined())
+                            .map(|v| state.codec.to_json(&v, VM_HEAP_BYTES))
+                            .transpose()?;
+                        state.store.write(key, value).map_err(ApiError::Invalid)
                     })
                 },
             )?,
         )?;
         let bridge = self.clone();
-        tools.prop(
-            "readResult",
-            Function::new(ctx.clone(), move |ctx, args: Opt<JsValue<'js>>| {
-                bridge.request(&ctx, |codec| {
-                    let mut args = object(codec, args.0.as_ref())?;
-                    let artifact_id = required_string(&mut args, "artifact_id")?;
-                    let byte_offset = match args.remove("byte_offset") {
-                        None => 0,
-                        Some(value) => value
-                            .as_u64()
-                            .ok_or(ApiError::Invalid("invalid result byte_offset"))?,
-                    };
-                    no_extra(&args)?;
-                    Ok(Request::ReadResult {
-                        artifact_id,
-                        byte_offset,
-                    })
-                })
-            })?,
-        )?;
-        globals.prop("tools", tools)?;
-        let bridge = self.clone();
         globals.prop(
-            "text",
-            Function::new(ctx.clone(), move |ctx, value: Opt<JsValue<'js>>| {
-                bridge.script_output(&ctx, value.0.as_ref(), |value| Ok(Output::Text { value }))
-            })?,
-        )?;
-        let bridge = self.clone();
-        globals.prop(
-            "image",
-            Function::new(ctx.clone(), move |ctx, value: Opt<JsValue<'js>>| {
-                bridge.script_output(&ctx, value.0.as_ref(), |value| {
-                    let reference: ImageRef = serde_json::from_value(value).map_err(|_| {
-                        ApiError::Invalid("image requires a managed {artifact_id, alt?} reference")
-                    })?;
-                    if reference.artifact_id.is_empty() {
-                        return Err(ApiError::Invalid("image requires a nonempty artifact ID"));
+            "load",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: JsValue<'js>| {
+                bridge.synchronous(&ctx, |state| {
+                    let value = state.store.load(&store_key(&key)?);
+                    match value {
+                        Some(value) => to_js(&ctx, value, 0).map_err(ApiError::Vm),
+                        None => Ok(JsValue::new_undefined(ctx.clone())),
                     }
-                    Ok(Output::Image { reference })
                 })
+            })?,
+        )?;
+        let bridge = self.clone();
+        globals.prop(
+            "exit",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<()> {
+                bridge.with(|state| {
+                    state.exited = true;
+                    state.interrupt.store(true, Ordering::Relaxed);
+                });
+                Err(ctx.throw(JsValue::new_undefined(ctx.clone())))
             })?,
         )
+    }
+
+    fn synchronous<T>(
+        &self,
+        ctx: &Ctx<'js>,
+        f: impl FnOnce(&mut State<'js>) -> Result<T, ApiError>,
+    ) -> rquickjs::Result<T> {
+        self.with(|state| match state.active().and_then(|()| f(state)) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(ctx.throw(error.into_js(ctx, &state.codec)?)),
+        })
     }
 
     fn request(
@@ -166,9 +253,30 @@ impl<'js> Bridge<'js> {
     ) -> rquickjs::Result<Promise<'js>> {
         let (promise, resolve, reject) = ctx.promise()?;
         let result = self.with(|state| {
-            state.check_pending()?;
+            state.active()?;
             let request = parse(&state.codec)?;
-            state.send_request(request, resolve, &reject)
+            let pending = Pending {
+                resolve,
+                reject: reject.clone(),
+                bytes: 0,
+                absent_is_undefined: matches!(
+                    request,
+                    Request::Discover {
+                        method: Discovery::DescribeTool | Discovery::DescribeNamespace,
+                        ..
+                    }
+                ),
+            };
+            if state.queued.is_empty() && state.has_credit() {
+                state.dispatch(request, pending)
+            } else {
+                let json = serde_json::to_string(&request)
+                    .map_err(|_| ApiError::Invalid("cannot encode request"))?;
+                let snapshot =
+                    rquickjs::String::from_str(ctx.clone(), &json).map_err(ApiError::Vm)?;
+                state.queued.push_back((snapshot, pending));
+                Ok(())
+            }
         });
         if let Err(error) = result {
             let exception = self.with(|state| error.into_js(ctx, &state.codec))?;
@@ -177,160 +285,260 @@ impl<'js> Bridge<'js> {
         Ok(promise)
     }
 
-    fn script_output(
-        &self,
-        ctx: &Ctx<'js>,
-        value: Option<&JsValue<'js>>,
-        into_output: impl FnOnce(Value) -> Result<Output, ApiError>,
-    ) -> rquickjs::Result<()> {
-        self.with(|state| {
-            let result = state.write_value(value, into_output);
-            if let Err(error) = result {
-                let value = error.into_js(ctx, &state.codec)?;
-                return Err(ctx.throw(value));
-            }
-            Ok(())
-        })
-    }
-
-    pub(crate) fn reply(
-        &self,
-        ctx: &Ctx<'js>,
-        id: RequestId,
-        reply: Reply,
-    ) -> Result<(), Diagnostic> {
-        let pending = self.with(|state| state.take_pending(id)).ok_or_else(|| {
-            diagnostic(
-                FailureKind::Protocol,
-                "reply ID does not match a pending request",
-            )
+    // ALL_TOOLS is synchronous. Its metadata query must not wait for a free
+    // business-call slot. Consume any earlier replies without running JS jobs.
+    fn all_tools(&self, ctx: &Ctx<'js>) -> rquickjs::Result<JsValue<'js>> {
+        let id = self.synchronous(ctx, |state| {
+            let id = state.next_id;
+            state.send(&WorkerMessage::Request {
+                id,
+                request: Request::Discover {
+                    method: Discovery::AllTools,
+                    arguments: Vec::new(),
+                },
+            })?;
+            Ok(id)
         })?;
-        match reply {
-            Reply::Fulfilled { value } => {
-                let value = to_js(ctx, value, 0);
-                value.and_then(|value| pending.resolve.call::<_, ()>((value,)))
-            }
-            Reply::Rejected {
-                error: HostError { code, message },
-            } => {
-                let error = self.with(|state| state.codec.error(&code, &message));
-                error.and_then(|error| pending.reject.call::<_, ()>((error,)))
+        loop {
+            match self.receive(ctx, Some(id)) {
+                Ok(None) => {}
+                Ok(Some(Reply::Fulfilled { value })) => return to_js(ctx, value, 0),
+                Ok(Some(Reply::Rejected { error })) => {
+                    let exception =
+                        self.with(|state| state.codec.error(&error.code, &error.message))?;
+                    return Err(ctx.throw(exception));
+                }
+                Err(error) => return self.synchronous(ctx, |state| Err(state.stop(error))),
             }
         }
-        .map_err(|error| self.with(|state| state.codec.diagnose(ctx, FailureKind::Worker, &error)))
+    }
+
+    pub(crate) fn progress(&self, ctx: &Ctx<'js>) -> Result<(), Diagnostic> {
+        self.with(|state| {
+            state.flush().map_err(|error| error.into_diagnostic(ctx, &state.codec))?;
+            if state.pending.is_empty() {
+                return Err(diagnostic(FailureKind::StalledPromise, "script cannot progress: the JS queue is empty and no host requests are pending"));
+            }
+            Ok(())
+        })?;
+        self.receive(ctx, None).map(|_| ())
+    }
+
+    fn receive(
+        &self,
+        ctx: &Ctx<'js>,
+        synchronous: Option<RequestId>,
+    ) -> Result<Option<Reply>, Diagnostic> {
+        let (id, reply) = self.with(|state| state.read_reply())?;
+        if Some(id) == synchronous {
+            return Ok(Some(reply));
+        }
+        let pending = self
+            .with(|state| {
+                let pending = state.pending.remove(&id)?;
+                state.pending_bytes -= pending.bytes;
+                Some(pending)
+            })
+            .ok_or_else(|| {
+                diagnostic(
+                    FailureKind::Protocol,
+                    "reply ID does not match a pending request",
+                )
+            })?;
+        // Calling resolve can enter JS. Never hold the state borrow across it.
+        let result = match reply {
+            Reply::Fulfilled { value } => {
+                let path = value
+                    .get("full_output_path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if value.is_null() && pending.absent_is_undefined {
+                    pending
+                        .resolve
+                        .call::<_, ()>((JsValue::new_undefined(ctx.clone()),))
+                } else {
+                    match to_js(ctx, value, 0) {
+                        Ok(value) => pending.resolve.call::<_, ()>((value,)),
+                        Err(error) => {
+                            // Conversion errors belong to this call, just like a
+                            // host-side rejection. Do not lose sibling replies.
+                            let (code, message) = self.with(|state| {
+                                let reason =
+                                    state.codec.diagnose(ctx, FailureKind::InvalidValue, &error);
+                                if matches!(error, rquickjs::Error::Allocation)
+                                    || reason.message.contains("out of memory")
+                                {
+                                    let mut message =
+                                        String::from("program result too large for the QuickJS VM");
+                                    if let Some(path) = path {
+                                        message.push_str(" (complete output: ");
+                                        message.push_str(&path);
+                                        message.push(')');
+                                    }
+                                    ("program_result_too_large", message)
+                                } else {
+                                    ("invalid_value", reason.message)
+                                }
+                            });
+                            let exception = self
+                                .with(|state| state.codec.error(code, &message))
+                                .map_err(|_| diagnostic(FailureKind::InvalidValue, message))?;
+                            pending.reject.call::<_, ()>((exception,))
+                        }
+                    }
+                }
+            }
+            Reply::Rejected { error } => {
+                let value = self.with(|state| state.codec.error(&error.code, &error.message));
+                value.and_then(|value| pending.reject.call::<_, ()>((value,)))
+            }
+        };
+        result.map_err(|error| {
+            self.with(|state| state.codec.diagnose(ctx, FailureKind::Worker, &error))
+        })?;
+        Ok(None)
     }
 }
 
+fn store_key(key: &JsValue<'_>) -> Result<String, ApiError> {
+    key.as_string()
+        .ok_or(ApiError::Invalid("store/load key must be a string"))?
+        .to_string()
+        .map_err(ApiError::Vm)
+}
+
 impl<'js> State<'js> {
-    pub(crate) fn stop_reason(&self) -> Option<Diagnostic> {
-        if self.cancelled.load(Ordering::Relaxed) {
+    pub(crate) fn stopped(&self) -> bool {
+        self.exited || self.stop_reason().is_some()
+    }
+
+    fn stop_reason(&self) -> Option<Diagnostic> {
+        if self.input.cancelled.load(Ordering::Relaxed) {
             return Some(diagnostic(
                 FailureKind::Cancelled,
                 "script cancelled by host",
             ));
         }
         self.fatal.clone().or_else(|| {
-            (Instant::now() >= self.deadline)
-                .then(|| diagnostic(FailureKind::DeadlineExceeded, "script deadline exceeded"))
+            self.deadline
+                .filter(|at| Instant::now() >= *at)
+                .map(|_| diagnostic(FailureKind::DeadlineExceeded, "script deadline exceeded"))
         })
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    fn take_pending(&mut self, id: RequestId) -> Option<Pending<'js>> {
-        let pending = self.pending.remove(&id)?;
-        self.pending_bytes -= pending.bytes;
-        self.pending_tool_calls -= usize::from(pending.is_tool_call);
-        Some(pending)
-    }
-
-    fn check_pending(&self) -> Result<(), ApiError> {
-        if let Some(error) = self.stop_reason() {
-            return Err(ApiError::Stopped(error));
-        }
-        if self.pending.len() == MAX_PENDING_REQUESTS {
-            return Err(ApiError::Limit("too many pending bridge requests"));
+    fn active(&self) -> Result<(), ApiError> {
+        if self.stopped() {
+            return Err(ApiError::Invalid("script is closed"));
         }
         Ok(())
     }
 
-    fn send_request(
-        &mut self,
-        request: Request,
-        resolve: Function<'js>,
-        reject: &Function<'js>,
-    ) -> Result<(), ApiError> {
-        let is_call = matches!(request, Request::Call { .. });
-        if is_call {
-            if self.pending_tool_calls == MAX_PENDING_TOOL_CALLS {
-                return Err(ApiError::Limit("too many pending tool calls"));
-            }
-            if self.tool_calls == MAX_TOOL_CALLS {
-                return Err(ApiError::Limit("script tool call limit exceeded"));
-            }
+    fn stop(&mut self, reason: Diagnostic) -> ApiError {
+        self.interrupt.store(true, Ordering::Relaxed);
+        self.fatal = Some(reason.clone());
+        ApiError::Stopped(reason)
+    }
+
+    fn read_reply(&self) -> Result<(RequestId, Reply), Diagnostic> {
+        let message = self
+            .input
+            .next(self.deadline)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::TimedOut => diagnostic(
+                    FailureKind::DeadlineExceeded,
+                    "script deadline exceeded waiting for host",
+                ),
+                _ => diagnostic(
+                    FailureKind::Protocol,
+                    format!("invalid host message: {error}"),
+                ),
+            })?;
+        if let Some(reason) = self.stop_reason() {
+            return Err(reason);
         }
+        match message {
+            Some(HostMessage::Reply { id, reply }) => Ok((id, reply)),
+            Some(HostMessage::Cancel {}) => Err(diagnostic(
+                FailureKind::Cancelled,
+                "script cancelled by host",
+            )),
+            Some(HostMessage::Start { .. }) => Err(diagnostic(
+                FailureKind::Protocol,
+                "received a second start message",
+            )),
+            None => Err(diagnostic(
+                FailureKind::HostDisconnected,
+                "host closed input with pending requests",
+            )),
+        }
+    }
+
+    fn has_credit(&self) -> bool {
+        self.pending.len() < MAX_PENDING_REQUESTS && self.pending_bytes < MAX_BRIDGE_BYTES
+    }
+
+    fn dispatch(&mut self, request: Request, mut pending: Pending<'js>) -> Result<(), ApiError> {
         let id = self.next_id;
-        let frame = encode_worker(&WorkerMessage::Request { id, request })
-            .map_err(|_| ApiError::Limit("bridge request exceeds the frame limit"))?;
-        let bytes = frame_bytes(&frame);
-        if bytes > MAX_REQUEST_BYTES - self.pending_bytes {
-            return Err(ApiError::Limit("pending bridge data limit exceeded"));
-        }
-        self.send(frame)?;
-        self.tool_calls += usize::from(is_call);
-        self.pending_tool_calls += usize::from(is_call);
-        self.pending_bytes += bytes;
-        self.pending.insert(
-            id,
-            Pending {
-                resolve,
-                reject: reject.clone(),
-                bytes,
-                is_tool_call: is_call,
-            },
-        );
+        pending.bytes = self.send(&WorkerMessage::Request { id, request })?;
+        self.pending_bytes += pending.bytes;
+        self.pending.insert(id, pending);
         Ok(())
     }
 
-    pub(crate) fn write_value(
+    fn flush(&mut self) -> Result<(), ApiError> {
+        while self.has_credit() {
+            let Some((snapshot, pending)) = self.queued.pop_front() else {
+                break;
+            };
+            let request = serde_json::from_str(&snapshot.to_string().map_err(ApiError::Vm)?)
+                .map_err(|_| ApiError::Invalid("cannot restore queued request"))?;
+            self.dispatch(request, pending)?;
+        }
+        Ok(())
+    }
+
+    fn output_limit(&mut self) -> ApiError {
+        self.stop(diagnostic(
+            FailureKind::OutputLimit,
+            "script output exceeded 16777216 characters or 100000 emissions",
+        ))
+    }
+
+    pub(crate) fn return_value(
         &mut self,
-        value: Option<&JsValue<'js>>,
-        into_output: impl FnOnce(Value) -> Result<Output, ApiError>,
-    ) -> Result<(), ApiError> {
-        if let Some(error) = self.stop_reason() {
-            return Err(ApiError::Stopped(error));
+        ctx: &Ctx<'js>,
+        value: &JsValue<'js>,
+    ) -> Result<(), Diagnostic> {
+        let result = self
+            .codec
+            .to_json(value, VM_HEAP_BYTES)
+            .map_err(ApiError::from)
+            .and_then(|value| self.emit(Output::Return { value }));
+        result.map_err(|error| error.into_diagnostic(ctx, &self.codec))
+    }
+
+    fn emit(&mut self, output: Output) -> Result<(), ApiError> {
+        if !self.budget.charge(&output) {
+            return Err(self.output_limit());
         }
-        let value = value.ok_or(ApiError::Invalid("output requires a JSON value"))?;
-        let json =
-            self.codec
-                .to_json(value, self.remaining_output)
-                .map_err(|error| match error {
-                    ValueError::TooLarge => ApiError::OutputLimit,
-                    other => other.into(),
-                })?;
-        let frame = encode_worker(&WorkerMessage::Output {
+        self.send(&WorkerMessage::Output {
             id: self.next_id,
-            output: into_output(json)?,
-        })
-        .map_err(|_| ApiError::OutputLimit)?;
-        let bytes = frame_bytes(&frame);
-        if bytes > self.remaining_output {
-            return Err(ApiError::OutputLimit);
-        }
-        self.send(frame)?;
-        self.remaining_output -= bytes;
+            output,
+        })?;
         Ok(())
     }
 
-    fn send(&mut self, frame: EncodedFrame) -> Result<(), ApiError> {
-        let next_id = self
+    fn send(&mut self, message: &WorkerMessage) -> Result<usize, ApiError> {
+        self.active()?;
+        let next = self
             .next_id
             .checked_add(1)
-            .ok_or(ApiError::Limit("message sequence exhausted"))?;
+            .ok_or(ApiError::Invalid("worker message sequence exhausted"))?;
+        let frame = encode_worker(message)
+            .map_err(|_| ApiError::Invalid("message exceeds worker memory budget"))?;
+        let bytes = frame.byte_len();
         if let Err(error) = self.output.write(frame, self.deadline) {
-            let diagnostic = if error.kind() == io::ErrorKind::TimedOut {
+            let reason = if error.kind() == io::ErrorKind::TimedOut {
                 diagnostic(
                     FailureKind::DeadlineExceeded,
                     "script deadline exceeded writing to host",
@@ -338,23 +546,15 @@ impl<'js> State<'js> {
             } else {
                 diagnostic(FailureKind::HostDisconnected, "cannot write to host")
             };
-            self.fatal = Some(diagnostic.clone());
-            return Err(ApiError::Stopped(diagnostic));
+            return Err(self.stop(reason));
         }
-        self.next_id = next_id;
-        Ok(())
+        self.next_id = next;
+        Ok(bytes)
     }
 }
 
-fn frame_bytes(frame: &EncodedFrame) -> usize {
-    frame.as_bytes().len() + FRAME_PREFIX_BYTES
-}
-
-#[derive(Debug)]
-pub(crate) enum ApiError {
+enum ApiError {
     Invalid(&'static str),
-    Limit(&'static str),
-    OutputLimit,
     Vm(rquickjs::Error),
     Stopped(Diagnostic),
 }
@@ -362,7 +562,7 @@ pub(crate) enum ApiError {
 impl From<ValueError> for ApiError {
     fn from(error: ValueError) -> Self {
         match error {
-            ValueError::TooLarge => Self::Limit("bridge value exceeds the frame limit"),
+            ValueError::TooLarge => Self::Invalid("value exceeds the worker memory budget"),
             ValueError::Invalid(message) => Self::Invalid(message),
             ValueError::Vm(error) => Self::Vm(error),
         }
@@ -375,20 +575,13 @@ impl ApiError {
             Self::Vm(rquickjs::Error::Exception) => Ok(ctx.catch()),
             Self::Vm(error) => codec.error("invalid_value", &error.to_string()),
             Self::Invalid(message) => codec.error("invalid_value", message),
-            Self::Limit(message) => codec.error("bridge_limit", message),
-            Self::OutputLimit => codec.error("output_limit", "script output limit exceeded"),
             Self::Stopped(error) => codec.error("worker_stopped", &error.message),
         }
     }
 
-    pub(crate) fn into_diagnostic<'js>(self, ctx: &Ctx<'js>, codec: &JsCodec<'js>) -> Diagnostic {
+    fn into_diagnostic<'js>(self, ctx: &Ctx<'js>, codec: &JsCodec<'js>) -> Diagnostic {
         match self {
-            Self::Invalid(message) | Self::Limit(message) => {
-                diagnostic(FailureKind::InvalidValue, message)
-            }
-            Self::OutputLimit => {
-                diagnostic(FailureKind::OutputLimit, "script output limit exceeded")
-            }
+            Self::Invalid(message) => diagnostic(FailureKind::InvalidValue, message),
             Self::Vm(error) => codec.diagnose(ctx, FailureKind::InvalidValue, &error),
             Self::Stopped(error) => error,
         }
@@ -399,83 +592,5 @@ pub(crate) fn diagnostic(kind: FailureKind, message: impl Into<String>) -> Diagn
     Diagnostic {
         kind,
         message: message.into(),
-    }
-}
-
-fn object<'js>(
-    codec: &JsCodec<'js>,
-    value: Option<&JsValue<'js>>,
-) -> Result<Map<String, Value>, ApiError> {
-    let value = value.ok_or(ApiError::Invalid("expected an options or arguments object"))?;
-    match codec.to_json(value, MAX_RECORD_BYTES)? {
-        Value::Object(map) => Ok(map),
-        _ => Err(ApiError::Invalid("expected an options or arguments object")),
-    }
-}
-
-fn sources<'js>(codec: &JsCodec<'js>, args: Option<&JsValue<'js>>) -> Result<Request, ApiError> {
-    let mut args = match args {
-        Some(value) if !value.is_undefined() => object(codec, Some(value))?,
-        _ => Map::new(),
-    };
-    let cursor = string(&mut args, "cursor")?;
-    no_extra(&args)?;
-    Ok(Request::Sources { cursor })
-}
-
-fn api<'js>(codec: &JsCodec<'js>, args: Option<&JsValue<'js>>) -> Result<Request, ApiError> {
-    let mut args = object(codec, args)?;
-    let source = required_string(&mut args, "source")?;
-    let request = if args.contains_key("tool") {
-        let tool = required_string(&mut args, "tool")?;
-        Request::DescribeTool {
-            reference: ToolRef { source, tool },
-        }
-    } else {
-        Request::SearchTools {
-            source,
-            query: string(&mut args, "query")?,
-            cursor: string(&mut args, "cursor")?,
-        }
-    };
-    no_extra(&args)?;
-    Ok(request)
-}
-
-fn call<'js>(
-    codec: &JsCodec<'js>,
-    reference: Option<&JsValue<'js>>,
-    args: Option<&JsValue<'js>>,
-) -> Result<Request, ApiError> {
-    let mut reference = object(codec, reference)?;
-    let source = required_string(&mut reference, "source")?;
-    let tool = required_string(&mut reference, "tool")?;
-    no_extra(&reference)?;
-    let arguments = object(codec, args)?;
-    Ok(Request::Call {
-        reference: ToolRef { source, tool },
-        arguments,
-    })
-}
-
-fn string(map: &mut Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
-    match map.remove(key) {
-        None => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value)),
-        Some(_) => Err(ApiError::Invalid("expected string options")),
-    }
-}
-
-fn required_string(map: &mut Map<String, Value>, key: &str) -> Result<String, ApiError> {
-    string(map, key)?
-        .filter(|value| !value.is_empty())
-        .ok_or(ApiError::Invalid("expected nonempty source and tool names"))
-}
-
-fn no_extra(map: &Map<String, Value>) -> Result<(), ApiError> {
-    if map.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::Invalid("unexpected bridge options"))
     }
 }

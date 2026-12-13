@@ -142,7 +142,9 @@ async fn sub258_recovery_restores_the_committed_profile_identity_without_recompu
             "conv_5c5feea1-e5d8-7965-8253-00af9a91ea8c",
         ),
         origin: AgentActivationOrigin::CreationTool {
-            tool_call_id: ToolCallId::new("call-recovered"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-recovered"),
+            },
         },
         agent: "explore".to_owned(),
         definition_digest: committed_definition.clone(),

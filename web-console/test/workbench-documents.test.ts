@@ -87,7 +87,7 @@ describe('Harness document defaults',()=>{
  });
  it('restores task tabs using exact native identities without persisting task instructions',()=>{
    const controller=new DockController();
-   const identity=JSON.stringify(['original-session','original-node','original-conversation','9007199254740993']);
+   const identity='schedule-9007199254740993';
    controller.openContent({kind:'schedule',title:'Review repository changes',contentId:identity});
    writeSidebarLayout('task',{layout:controller.getSnapshot().state,minted:100,history:{entries:[],cursor:0}});
    const restored=Object.values(readSidebarLayout('task')!.layout.tabs);

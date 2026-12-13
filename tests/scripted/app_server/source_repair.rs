@@ -2005,7 +2005,7 @@ async fn notices_and_reads_carry_the_same_redacted_receipt() {
         std::fs::write(
             &workspace_file,
             format!(
-                "zsecretz_root = \"zsecretz-value\"\n{}[agent]\nzsecretz_agent_key = 1\n[agent.tools]\nbuiltin = [\"read\", \"zsecretz_tool\"]\n[mcp_tool_policies.\"zsecretz-mcp\"]\napproval = \"always\"\ntrust_all = \"zsecretz-value\"\n",
+                "zsecretz_root = \"zsecretz-value\"\n{}[agent]\nzsecretz_agent_key = 1\n[agent.tools]\nbuiltin = {{read = 'direct', zsecretz_tool = 'direct'}}\n[mcp_tool_policies.\"zsecretz-mcp\"]\napproval = \"always\"\ntrust_all = \"zsecretz-value\"\n",
                 std::fs::read_to_string(&workspace_file).unwrap()
             ),
         )

@@ -56,11 +56,11 @@ pub(crate) enum Roots {
 pub(crate) enum Access {
     AgentBytes(crate::runtime::identity::AgentId),
     AgentLocation(crate::runtime::identity::AgentId),
-    /// Bounded original bytes, at most 512 KiB.
+    /// Whole snapshot bytes within the inline RPC budget.
     Bytes,
     /// The verified absolute path and leaf identity; no bytes.
     Location,
-    /// Descriptor-verified reads for both native previews and public byte ranges.
+    /// Seal-verified reads for native previews and public byte ranges.
     Preview {
         agent_id: Option<crate::runtime::identity::AgentId>,
         options: crate::tools::session_files::preview::ReadOptions,
@@ -85,7 +85,7 @@ pub(crate) fn unauthorized() -> RpcError {
     })
 }
 
-/// A selected read coordinate is independent of the native present authoring limit.
+/// A selected coordinate must be representable by the browser.
 fn validate_index(index: usize) -> Result<(), RpcError> {
     let index = u64::try_from(index).map_err(|_| domain(ErrorData::InvalidParams))?;
     if index > crate::observation::content::CONTENT_SAFE_INTEGER_MAX {
@@ -326,9 +326,8 @@ async fn resolve(
         #[cfg(test)]
         let fences = std::sync::atomic::AtomicUsize::new(0);
         let authorized = || {
-            // First call: admitted, before the descriptor walk opens anything.
-            // Third: after the unchanged descriptor owner's leaf open,
-            // immediately before it reads any bytes or publishes identity.
+            // Admission, then an additional fence immediately after opening
+            // the owned snapshot and before reading bytes or publishing identity.
             #[cfg(test)]
             match fences.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => probe.before_open.enter(),
@@ -364,20 +363,48 @@ async fn resolve(
                 })
         };
         authorized()?;
-        // Current native mapping only. No textual Host-path fallback.
-        let mapped_root = std::fs::canonicalize(&mapped_cwd)
-            .map_err(|_| crate::tools::session_files::unavailable())?;
-        let root = workspace_root(&mapped_root, child_workspace.as_ref(), &roots)?;
+        let root = workspace_root(&mapped_cwd, child_workspace.as_ref(), &roots)?;
+        let snapshot = reference
+            .snapshot
+            .as_ref()
+            .ok_or_else(crate::tools::session_files::unavailable)?;
+        let artifacts = crate::tools::ArtifactStore::session_root(&access_lease.database_path);
+        authorized()?;
+        let sealed = crate::tools::ArtifactStore::open_owned_reader(
+            &crate::tools::ArtifactStore::delivery_root(&artifacts),
+            &reference.scope.conversation_id,
+            &snapshot.artifact_id,
+        )
+        .map_err(|_| crate::tools::session_files::unavailable())?;
+        authorized()?;
         let resolved = match access {
-            Access::Bytes | Access::AgentBytes(_) => Resolved::Bytes(
-                crate::tools::session_files::read_authorized(&root, &reference, authorized)?,
-            ),
+            Access::Bytes | Access::AgentBytes(_) => {
+                if sealed.len > crate::tools::session_files::SESSION_FILE_MAX_BYTES as u64 {
+                    return Err(crate::tools::session_files::inline_too_large());
+                }
+                let mut bytes = Vec::new();
+                sealed.stream_verified(|chunk| {
+                    authorized()?;
+                    bytes.extend_from_slice(chunk);
+                    Ok(())
+                })?;
+                Resolved::Bytes(bytes)
+            }
             Access::Location | Access::AgentLocation(_) => Resolved::Location(
                 crate::tools::session_files::locate_authorized(&root, &reference, authorized)?,
             ),
             Access::Preview { options, .. } => {
-                Resolved::Preview(crate::tools::session_files::preview::read_authorized(
-                    &root, &reference, &options, authorized,
+                Resolved::Preview(crate::tools::session_files::preview::read_from(
+                    sealed.len,
+                    sealed.version(),
+                    &options,
+                    |offset| {
+                        Ok(SnapshotReader {
+                            offset: offset.min(sealed.len),
+                            sealed: &sealed,
+                        })
+                    },
+                    authorized,
                 )?)
             }
         };
@@ -393,6 +420,27 @@ async fn resolve(
         file,
         content: resolved,
     })
+}
+
+/// Authenticate every preview span against the seal, including text pages.
+struct SnapshotReader<'a> {
+    offset: u64,
+    sealed: &'a rustx_durable::artifacts::ArtifactReadHandle,
+}
+
+impl io::Read for SnapshotReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let bytes = self.sealed.read_range(
+            self.offset,
+            buffer.len().min(rustx_durable::artifacts::seal::CHUNK),
+        )?;
+        buffer[..bytes.len()].copy_from_slice(&bytes);
+        self.offset += bytes.len() as u64;
+        Ok(bytes.len())
+    }
 }
 
 pub(super) enum Resolved {

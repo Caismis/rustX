@@ -326,6 +326,7 @@ impl RuntimeInner {
             // settlement, awaited by the drain task below.
             if let Some(subagents) = &self.subagents {
                 subagents.cancel_all(CancellationReason::RuntimeShutdown);
+                subagents.cancel_child_jobs();
             }
             // In-flight capability preparation owns real MCP processes. The
             // *owner* is cancelled here (never the caller's future), so each
@@ -620,6 +621,18 @@ impl RuntimeInner {
                         subagents.wait_until_settled(&subagent.subagent_id).await;
                     }
                     continue;
+                }
+                // Every Activation relay has now returned its untransferred work.
+                // A transfer racing the initial cancellation is visible here.
+                for (id, error) in subagents.drain_child_jobs().await {
+                    let detail = format!("child Job {id}: {error:?}");
+                    if !matches!(
+                        error,
+                        crate::tools::background::JobControlError::PublicationAbandoned
+                    ) {
+                        physical_failures.insert(detail.clone());
+                    }
+                    failures.insert(detail);
                 }
             }
 

@@ -450,7 +450,7 @@ impl RequestSnapshot {
                     Ok(ModelInputMessage::Canonical(message))
                 }
                 FrozenModelInput::Derived(message) => {
-                    Ok(ModelInputMessage::Derived(message.clone()))
+                    Ok(ModelInputMessage::Derived(message.as_ref().clone()))
                 }
                 FrozenModelInput::RequestOnly(message) => {
                     Ok(ModelInputMessage::RequestOnly(message.clone()))

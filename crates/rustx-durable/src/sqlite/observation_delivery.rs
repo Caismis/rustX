@@ -1,20 +1,43 @@
-//! Read file deliveries from their successful tool result.
+//! Read committed Present effects from their owning canonical Tool result.
 use super::{Connection, ConversationStoreError, content};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::observation::content::CanonicalContentLocator;
 use rustx_types::runtime::identity::ConversationId;
 use rustx_types::tools::{session_files::SessionFileReference, types::ToolExecutionStatus};
 
+/// A failed outer call can retain successful nested Present effects. A direct
+/// failure, an unsealed reference or a mismatched child cannot authorize them.
+pub(super) fn committed(tool: &rustx_types::message::types::ToolMessageBlock) -> bool {
+    use rustx_types::tools::types::ToolInvocationId;
+    let success = tool.result.status == ToolExecutionStatus::Success;
+    (success || !tool.result.deliveries.is_empty())
+        && tool.result.deliveries.iter().all(|file| {
+            let Some(snapshot) = &file.snapshot else {
+                return success;
+            };
+            match &snapshot.invocation {
+                ToolInvocationId::Programmatic { parent, .. } => parent == &tool.occurrence,
+                ToolInvocationId::Workflow { node, .. } => {
+                    node.block.run.conversation_id == file.scope.conversation_id
+                        && tool.result.workflow.as_ref().is_some_and(|workflow| {
+                            workflow.workflow_id == node.block.definition.workflow_id
+                        })
+                }
+                ToolInvocationId::Agent { call_id } => success && call_id == &tool.tool_call_id,
+            }
+        })
+}
+
 fn deliveries(
     connection: &Connection,
     position: u64,
 ) -> Result<Vec<SessionFileReference>, ConversationStoreError> {
     match content::message_at(connection, position)? {
-        MessageBlock::Tool(tool) if tool.result.status == ToolExecutionStatus::Success => {
+        MessageBlock::Tool(tool) if committed(&tool) => {
             Ok(std::sync::Arc::unwrap_or_clone(tool.result).deliveries)
         }
         _ => Err(ConversationStoreError::InvalidReference(
-            "canonical source is not a successful Tool delivery".into(),
+            "canonical source has no committed delivery".into(),
         )),
     }
 }
@@ -113,10 +136,11 @@ fn validate_native_reference(
     if file.path.is_empty()
         || file.path.len() > 4096
         || file.path.contains('\0')
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || path.components().any(|component| match component {
+            std::path::Component::Normal(_) => false,
+            std::path::Component::RootDir => file.snapshot.is_none(),
+            _ => true,
+        })
         || path.file_name().and_then(|name| name.to_str()) != Some(file.name.as_str())
         || file.name.len() > 255
         || file

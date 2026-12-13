@@ -30,7 +30,10 @@ async fn the_registry_authority_refuses_to_steer_a_workflow_owned_child() {
             &accepted.child_agent_id,
             "the workflow owns this instruction",
             crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await
@@ -103,14 +106,20 @@ async fn concurrent_active_messages_follow_owner_admission_sequence() {
         &accepted.child_agent_id,
         "one",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     let mut second = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "two",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut first).is_pending());
@@ -130,14 +139,23 @@ async fn concurrent_active_messages_follow_owner_admission_sequence() {
             &mut child.peer,
             &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
                 guidance_id: message.guidance_id,
-                outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+                outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                    crate::runtime::identity::MessageId::new(format!(
+                        "accepted-{}",
+                        message.message
+                    )),
+                ),
             }),
         )
         .await
         .unwrap();
     }
-    assert_eq!(first.await.unwrap().activation_id, accepted.subagent_id);
-    assert_eq!(second.await.unwrap().activation_id, accepted.subagent_id);
+    let first = first.await.unwrap();
+    let second = second.await.unwrap();
+    assert_eq!(first.activation_id, accepted.subagent_id);
+    assert_eq!(second.activation_id, accepted.subagent_id);
+    assert_eq!(first.message_id.as_str(), "accepted-one");
+    assert_eq!(second.message_id.as_str(), "accepted-two");
     child
         .send_result(ChildResultStatus::Succeeded, Some("ordered report"))
         .await;
@@ -185,14 +203,16 @@ async fn seal_arbitrates_with_message_admission_and_drains_the_winner() {
         &mut child.peer,
         &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
             guidance_id,
-            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                crate::runtime::identity::MessageId::new("guidance-message"),
+            ),
         }),
     )
     .await
     .unwrap();
     assert!(matches!(
         answer.await.unwrap(),
-        super::super::super::ipc::ChildGuidanceOutcome::Accepted
+        super::super::super::ipc::ChildGuidanceOutcome::Accepted(_)
     ));
 }
 
@@ -236,7 +256,10 @@ async fn a_dropped_steer_future_removes_its_ticket_without_synthesizing_cancella
         &accepted.child_agent_id,
         "steer one",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     let () = std::future::poll_fn(|cx| {
@@ -287,7 +310,10 @@ async fn a_dropped_steer_future_removes_its_ticket_without_synthesizing_cancella
                     &agent_id,
                     "steer after the abandonment",
                     crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new(),
+                    ),
                     CancellationSignal::new(),
                 )
                 .await
@@ -300,7 +326,9 @@ async fn a_dropped_steer_future_removes_its_ticket_without_synthesizing_cancella
         &mut child.peer,
         &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
             guidance_id: guidance.guidance_id,
-            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                crate::runtime::identity::MessageId::new("guidance-message"),
+            ),
         }),
     )
     .await
@@ -348,7 +376,10 @@ async fn terminal_settlement_clears_outstanding_steer_reservations() {
         &accepted.child_agent_id,
         "never answered",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     let () = std::future::poll_fn(|cx| {
@@ -456,7 +487,10 @@ async fn natural_terminal_after_child_acceptance_does_not_erase_the_acknowledgem
                     &agent_id,
                     "accepted before the natural terminal",
                     crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new(),
+                    ),
                     CancellationSignal::new(),
                 )
                 .await
@@ -488,7 +522,9 @@ async fn natural_terminal_after_child_acceptance_does_not_erase_the_acknowledgem
         &mut child.peer,
         &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
             guidance_id: guidance.guidance_id,
-            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                crate::runtime::identity::MessageId::new("guidance-message"),
+            ),
         }),
     )
     .await

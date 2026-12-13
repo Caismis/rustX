@@ -29,7 +29,10 @@ async fn assert_unproven_agent_stops_at_exact_activation(
                 agent_id,
                 "must not resume",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             )
             .await,
@@ -38,24 +41,25 @@ async fn assert_unproven_agent_stops_at_exact_activation(
     assert_eq!(registry.with_goal_idle(|| true), None);
 }
 
+#[derive(Default)]
+struct OwnerObserver(Mutex<Vec<(Option<AgentSnapshot>, SubagentSnapshot)>>);
+impl SubagentObserver for OwnerObserver {
+    fn on_snapshot(
+        &self,
+        agent: Option<&AgentSnapshot>,
+        activation: &SubagentSnapshot,
+        _cut: crate::runtime::identity::ObservationCollectionCut,
+        _ordinal: Option<u64>,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((agent.cloned(), activation.clone()));
+    }
+}
+
 #[tokio::test]
 async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() {
-    #[derive(Default)]
-    struct OwnerObserver(Mutex<Vec<(Option<AgentSnapshot>, SubagentSnapshot)>>);
-    impl SubagentObserver for OwnerObserver {
-        fn on_snapshot(
-            &self,
-            agent: Option<&AgentSnapshot>,
-            activation: &SubagentSnapshot,
-            _cut: crate::runtime::identity::ObservationCollectionCut,
-            _ordinal: Option<u64>,
-        ) {
-            self.0
-                .lock()
-                .unwrap()
-                .push((agent.cloned(), activation.clone()));
-        }
-    }
     for control_failure in [false, true] {
         let plane = plane(4);
         let observations = Arc::new(OwnerObserver::default());
@@ -65,29 +69,33 @@ async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() 
         let mut child = stage_exit0(&plane);
         let accepted = start(&plane, &start_spec("physical proof frontier")).await;
         child.accept_delegate().await;
-        plane.registry.settle_from_driver(
-            &accepted.subagent_id,
-            PhysicalSettlement {
-                outcome: if control_failure {
-                    PhysicalOutcome::ControlFailure {
-                        diagnostic: "unproven control settlement".into(),
-                    }
-                } else {
-                    PhysicalOutcome::Completed(ResultFrame {
-                        status: ChildResultStatus::Succeeded,
-                        content: Some("not a settled success".into()),
-                        report: None,
-                        diagnostic: None,
-                    })
+        plane
+            .registry
+            .settle_from_driver(
+                &accepted.subagent_id,
+                PhysicalSettlement {
+                    outcome: if control_failure {
+                        PhysicalOutcome::ControlFailure {
+                            diagnostic: "unproven control settlement".into(),
+                        }
+                    } else {
+                        PhysicalOutcome::Completed(ResultFrame {
+                            status: ChildResultStatus::Succeeded,
+                            content: Some("not a settled success".into()),
+                            report: None,
+                            diagnostic: None,
+                        })
+                    },
+                    nested: super::super::super::anchors::NestedUnitSettlement {
+                        contained: Vec::new(),
+                        unproven: Vec::new(),
+                    },
+                    runtime_root_cleanup_error: (!control_failure)
+                        .then(|| "unproven physical root removal".into()),
                 },
-                nested: super::super::super::anchors::NestedUnitSettlement {
-                    contained: Vec::new(),
-                    unproven: Vec::new(),
-                },
-                runtime_root_cleanup_error: (!control_failure)
-                    .then(|| "unproven physical root removal".into()),
-            },
-        );
+                crate::capabilities::selection::SourceExposure::Disabled,
+            )
+            .await;
         drop(child.peer);
         let terminal = plane
             .registry
@@ -292,7 +300,9 @@ async fn post_result_protocol_failure_publishes_once_after_physical_settlement()
         } else {
             super::super::super::ipc::write_child_frame(
                 &mut child.peer,
-                &ChildFrame::DelegateAccepted,
+                &ChildFrame::DelegateAccepted(crate::runtime::identity::MessageId::new(
+                    "delegated-message",
+                )),
             )
             .await
             .unwrap();

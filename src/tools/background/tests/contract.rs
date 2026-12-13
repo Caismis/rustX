@@ -1,0 +1,323 @@
+//! Real Client processes at the foreground and Job ownership boundaries.
+
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustx_execution_protocol::process::BASH_PREVIEW_BYTES;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::unix::pipe;
+use tokio::sync::Notify;
+use tokio::time::{Instant, timeout};
+
+use super::{
+    TEST_LIVENESS_GUARD, TestRegistry, background_invocation, registry, wait_for_terminal,
+};
+use crate::agent::cancellation::AgentCancellation;
+use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use crate::runtime::identity::{AgentId, AttemptId, MessageId, ToolExecutionId};
+use crate::runtime::types::{CancellationReason, DurabilityGate};
+use crate::session_execution_support::ExecutionFixture;
+use crate::tools::background::{
+    ConversationBackgroundRegistry, JobKillOutcome, JobOutput, JobStatus,
+};
+use crate::tools::environment::ToolEnvironment;
+use crate::tools::types::{
+    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
+    ToolResultContent,
+};
+
+fn shell() -> (TestRegistry, ExecutionFixture, pipe::Receiver, File) {
+    let mut fixture = registry("conv_42df87f3-313b-731b-96b3-fa06c46fc659");
+    let jobs = &mut fixture.registry;
+    jobs.bind_job_owner(AgentId::new("shell-owner"), Vec::new)
+        .unwrap();
+    let workspace = &mut jobs.resources.workspace;
+    let execution = ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    let fifo = |name: &str| {
+        let path = workspace.root().join(name);
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        path
+    };
+    let ready = pipe::OpenOptions::new()
+        .read_write(true)
+        .open_receiver(fifo("ready"))
+        .unwrap();
+    let release = File::options()
+        .read(true)
+        .write(true)
+        .open(fifo("release"))
+        .unwrap();
+    (fixture, execution, ready, release)
+}
+
+fn bash(body: &str) -> ToolInvocation {
+    let mut call = background_invocation("bash");
+    call.arguments = serde_json::json!({
+        "command": format!("echo $$ >> starts; printf x > ready; {body}"),
+    });
+    call
+}
+
+fn value(result: &ToolExecutionResult) -> &serde_json::Value {
+    let [ToolResultContent::Json { value }] = result.content.as_slice() else {
+        panic!("expected one Bash result, got {result:?}")
+    };
+    value
+}
+
+fn assert_one_reaped_shell(fixture: &TestRegistry, pid: &str) {
+    let root = fixture.registry.resources().workspace.root();
+    assert_eq!(
+        fs::read_to_string(root.join("starts")).unwrap(),
+        format!("{pid}\n")
+    );
+    let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+    assert_eq!(
+        nix::sys::signal::kill(pid, None),
+        Err(nix::errno::Errno::ESRCH)
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Winner {
+    Completion,
+    Cancellation,
+    Transfer,
+}
+
+async fn race_at_handoff(winner: Winner) {
+    let (fixture, execution, mut ready, mut release) = shell();
+    let jobs = &fixture.registry;
+    let root = jobs.resources().workspace.root();
+    let mut call = bash("read -r _ < release; echo $$ >> writes; echo done-$$; exit 7");
+    call.mode = ToolInvocationMode::Foreground;
+    call.id = ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("attempt"),
+        parent: ToolCallOccurrenceRef::new(MessageId::new("assistant"), ContentBlockIndex::new(0)),
+        child_sequence: 1,
+    };
+    let attempt = AgentCancellation::new(CancellationReason::UserRequested);
+    let gate = Arc::new(DurabilityGate::new());
+    let hold = gate.enter_ownership_commit().unwrap();
+    jobs.install_durability_gate(gate);
+    let threshold = Arc::new(Notify::new());
+    jobs.notify_on_ownership_wait(threshold.clone());
+    let environment = ToolEnvironment::new();
+    let drive = jobs.execute_child_job_tool(
+        call,
+        Some(Duration::ZERO),
+        &environment,
+        attempt.execution_cancellation(),
+    );
+    // The budget has fired, but ownership cannot commit until the chosen
+    // competitor has acted. The shell cannot exit naturally until released.
+    let controller = async {
+        threshold.notified().await;
+        assert_eq!(ready.read_u8().await.unwrap(), b'x');
+        assert_eq!(jobs.job_list().unwrap().jobs.len(), 0);
+        let pid = fs::read_to_string(root.join("starts")).unwrap();
+        let (id, settled) = {
+            let state = jobs.state();
+            assert_eq!(state.prepared.len(), 1);
+            let (id, prepared) = state.prepared.iter().next().unwrap();
+            (id.clone(), prepared.settled.clone())
+        };
+        match winner {
+            Winner::Completion => {
+                writeln!(release, "finish").unwrap();
+                settled.notified().await;
+            }
+            Winner::Cancellation => attempt.cancel(),
+            Winner::Transfer => {}
+        }
+        drop(hold);
+        (pid.trim().to_owned(), id)
+    };
+    let ((result, transferred), (pid, id)) = tokio::join!(drive, controller);
+    assert_eq!(transferred, matches!(winner, Winner::Transfer));
+    assert!(jobs.state().prepared.is_empty());
+    if transferred {
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        let receipt = value(&result);
+        assert_eq!(receipt["background_reason"], "foreground_timeout");
+        assert!(receipt.get("exit_code").is_none());
+        assert_eq!(receipt["job_id"], id.as_str());
+        assert!(!root.join("writes").exists());
+        attempt.cancel();
+        writeln!(release, "finish").unwrap();
+        wait_for_terminal(&fixture, &id).await;
+        let output = jobs.job_output(&id, None).await.unwrap();
+        assert_eq!(output.job.id, id);
+        assert_eq!(output.job.status, JobStatus::Failed);
+        assert_eq!(output.job.exit_code, Some(7));
+        assert_eq!(output.output, format!("done-{pid}\n"));
+        assert_eq!(jobs.job_list().unwrap().jobs, [output.job]);
+        let batch = fixture.mailbox.select_pending_batch().unwrap().unwrap();
+        assert_eq!(batch.items().len(), 1);
+    } else {
+        assert_eq!(jobs.job_list().unwrap().jobs.len(), 0);
+        assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
+        if matches!(winner, Winner::Completion) {
+            assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
+            assert_eq!(result.exit_code, Some(7));
+            assert_eq!(value(&result)["output"], format!("done-{pid}\n"));
+            assert!(value(&result).get("job_id").is_none());
+        } else {
+            assert!(matches!(
+                result.status,
+                ToolExecutionStatus::Cancelled { .. }
+            ));
+        }
+    }
+    assert_one_reaped_shell(&fixture, &pid);
+    if matches!(winner, Winner::Cancellation) {
+        assert!(!root.join("writes").exists());
+    } else {
+        assert_eq!(
+            fs::read_to_string(root.join("writes")).unwrap(),
+            format!("{pid}\n")
+        );
+    }
+    execution.settle().await;
+}
+
+#[tokio::test]
+async fn shell_finishing_at_the_threshold_returns_only_its_foreground_exit() {
+    timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Completion))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_before_transfer_reaps_the_private_shell_without_a_job() {
+    timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Cancellation))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_after_transfer_preserves_the_same_shell_write_and_exit() {
+    timeout(TEST_LIVENESS_GUARD, race_at_handoff(Winner::Transfer))
+        .await
+        .unwrap();
+}
+
+async fn live_output(
+    jobs: &ConversationBackgroundRegistry,
+    id: &ToolExecutionId,
+    deadline: Option<Instant>,
+) -> JobOutput {
+    loop {
+        let snapshot = jobs.job_output(id, deadline).await.unwrap();
+        assert_eq!(snapshot.timed_out, deadline.is_some());
+        assert_eq!(snapshot.job.status, JobStatus::Running);
+        // The driver's periodic Query shares the Client connection with the tail.
+        // Keep the original deadline even if that single exchange was busy.
+        match snapshot.full_output_error.as_deref() {
+            Some("execution connection is busy") => tokio::task::yield_now().await,
+            Some(error) => panic!("live Job output failed: {error}"),
+            None => return snapshot,
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads() {
+    let (fixture, execution, mut ready, mut release) = shell();
+    let jobs = &fixture.registry;
+    let attempt = AgentCancellation::new(CancellationReason::UserRequested);
+    let mut call = bash(&format!(
+        "echo first; read -r _ < release; printf '%0{}d\\n' 0; echo middle; \
+         read -r _ < release; echo last; read -r _ < release; echo unexpected",
+        BASH_PREVIEW_BYTES * 2
+    ));
+    call.arguments["timeout"] = serde_json::json!(1);
+    let (result, _) = timeout(TEST_LIVENESS_GUARD, async {
+        let launch = jobs
+            .execute_child_job_tool(
+                call,
+                None,
+                &ToolEnvironment::new(),
+                attempt.execution_cancellation(),
+            )
+            .await;
+        assert_eq!(launch.0.status, ToolExecutionStatus::Success);
+        assert_eq!(ready.read_u8().await.unwrap(), b'x');
+        launch
+    })
+    .await
+    .unwrap();
+    let receipt = value(&result);
+    assert_eq!(receipt["background_reason"], "requested");
+    let id = ToolExecutionId::new(receipt["job_id"].as_str().unwrap());
+    let path = std::path::Path::new(receipt["full_output_path"].as_str().unwrap());
+    let pid = fs::read_to_string(jobs.resources().workspace.root().join("starts")).unwrap();
+    attempt.cancel();
+    let expected = format!("first\n{}\nmiddle\n", "0".repeat(BASH_PREVIEW_BYTES * 2));
+    let wait = live_output(jobs, &id, Some(Instant::now() + TEST_LIVENESS_GUARD));
+    tokio::pin!(wait);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    writeln!(release, "append").unwrap();
+    timeout(TEST_LIVENESS_GUARD, async {
+        while tokio::fs::metadata(path).await.unwrap().len() < expected.len() as u64 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the shell appends while job_output is waiting");
+    // Jump only the Server clock. Real Client I/O runs with time resumed.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_hours(25)).await;
+    tokio::time::resume();
+    timeout(TEST_LIVENESS_GUARD, async {
+        let mut timed = wait.await;
+        assert!(timed.truncated);
+        assert_eq!(timed.job.id, id);
+        assert_eq!(timed.job.owner_agent_id, AgentId::new("shell-owner"));
+        assert_eq!(timed.full_output_path.as_deref(), Some(path));
+        assert_eq!(
+            timed.output,
+            expected[expected.len() - BASH_PREVIEW_BYTES..]
+        );
+        assert_eq!(jobs.job_list().unwrap().jobs, [timed.job.clone()]);
+        timed.timed_out = false;
+        assert_eq!(live_output(jobs, &id, None).await, timed);
+        writeln!(release, "append").unwrap();
+        let complete = format!("{expected}last\n");
+        loop {
+            let snapshot = live_output(jobs, &id, None).await;
+            // A read concurrent with the append may observe any committed prefix.
+            assert!(complete[expected.len() - BASH_PREVIEW_BYTES..].contains(&snapshot.output));
+            assert_eq!(snapshot.output.len(), BASH_PREVIEW_BYTES);
+            if snapshot.output.ends_with("last\n") {
+                break;
+            }
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), complete);
+        let killed = jobs.job_kill(&id, None).await.unwrap();
+        assert_eq!(killed.outcome, JobKillOutcome::Stopped);
+        assert_eq!(killed.job.status, JobStatus::Cancelled);
+        assert_one_reaped_shell(&fixture, pid.trim());
+        let terminal = jobs.job_output(&id, None).await.unwrap();
+        assert_eq!(terminal.job, killed.job);
+        assert_eq!(jobs.job_output(&id, None).await.unwrap(), terminal);
+        let mut saved = String::new();
+        crate::tools::capture::open(
+            &jobs.resources().artifacts,
+            path,
+            &AgentCancellation::new(CancellationReason::UserRequested).execution_cancellation(),
+        )
+        .await
+        .unwrap()
+        .expect("the complete log survives physical stop")
+        .read_to_string(&mut saved)
+        .unwrap();
+        assert_eq!(saved, complete);
+        execution.settle().await;
+    })
+    .await
+    .expect("Job controls settle without another FIFO release");
+}

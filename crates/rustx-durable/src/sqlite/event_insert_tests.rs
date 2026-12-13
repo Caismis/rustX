@@ -295,11 +295,12 @@ fn pending_interaction_pair(
                 },
                 requester: InteractionRequester {
                     tool_id: rustx_types::runtime::identity::ToolId::new("prepared-question-tool"),
-                    tool_name: "ask_user".into(),
+                    tool_name: "ask_user_question".into(),
                     origin: rustx_types::tools::types::ToolOrigin::Builtin,
                 },
                 questionnaire: QuestionnaireSpecification {
                     questions: vec![QuestionSpecification {
+                        id: None,
                         question: "Proceed with the operation?".into(),
                         header: "Confirm".into(),
                         answer: AnswerSpecification::Boolean,

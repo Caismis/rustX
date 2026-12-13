@@ -2,33 +2,21 @@
 
 ## Lifecycle authority (Issue #351)
 
-Durable `GoalPhase` is the one product-visible Goal lifecycle authority. There
-is no process-local activation state and no `armed`/`disarmed` mode:
-
-```text
-Active   = continuation is authorized when runtime admission is eligible
-Paused   = continuation is not authorized
-Blocked  = continuation is not authorized
-Complete = terminal
-```
-
-> **`GoalPhase::Active` is durable authorization to continue when runtime
-> admission becomes eligible.**
-
-Concretely: if a composed Goal is durably `Active`, rustX is authorized to
-continue pursuing it whenever the owning `ConversationRuntime` reaches an
-eligible safe idle admission boundary. Nothing else has to happen — there is no
-arm, play or start operation after Create or Resume, and no state in which an
-`Active` Goal is silently inert.
+The durable phase records progress. Automatic pursuit also requires an armed
+Goal with remaining budget and an eligible idle Conversation. Create and
+authorized resume arm pursuit. Disabling the extension disarms it. A later
+configuration change alone cannot restart it. Paused, Blocked, and Complete
+Goals admit no automatic rounds.
 
 ```text
 None / Complete
       |
       | create
       v
-    Active
+    Active, armed
       |
-      +-- eligible safe idle boundary --> Goal continuation --> Active
+      +-- eligible safe idle boundary --> Goal continuation --> Active, armed
+      +-- disable extension --> Active, disarmed --authorized resume--> Active, armed
       |
       +-- explicit pause / Goal-turn interrupt --> Paused
       |
@@ -44,7 +32,7 @@ Two consequences are stated explicitly because they were previously conflated:
 > **Runtime stopped is not Goal paused.** Drain and shutdown close runtime
 > admission and supervise runtime-owned work. They never rewrite `Active` to
 > `Paused`, and they never refund a committed round. Reopening that Session
-> later resumes the Active Goal through ordinary admission.
+> later restores ordinary eligibility for an armed Active Goal.
 
 > **Explicit interruption of an autonomous active Goal attempt durably pauses
 > the Goal and requests cancellation of that attempt.** Both actions win their
@@ -53,7 +41,7 @@ Two consequences are stated explicitly because they were previously conflated:
 Ownership stays split:
 
 ```text
-Goal phase            -> GoalDomain (durable)
+Goal phase and activation -> GoalDomain (durable)
 runtime availability  -> ConversationRuntime lifecycle
 admission provenance  -> ConversationRuntime, per attempt, never persisted
 ```
@@ -65,9 +53,8 @@ This extends the existing `accept_inbound_tx` transaction seam; neither local
 reservation nor later canonical adoption consumes an additional round.
 
 The coordinator checks eligibility at its existing idle admission boundary.
-Eligibility is: the Goal extension is composed in the current root profile, the
-durable phase is `Active`, autonomous budget remains, and the runtime
-coordination conditions below hold. There is no activation precondition.
+The Root Profile must enable Goal. The Goal must be Active and armed, with
+autonomous budget remaining. The coordination conditions below also apply.
 The driver runs synchronously there, under the coordinator lock, and enters
 the mailbox lifecycle commit guard. The Goal publication mutex covers the
 revision observation and durable commit; it is commit/publication ordering
@@ -90,8 +77,7 @@ inspect native active records while retaining their ownership locks. A concurren
 new work commit therefore either precedes the Goal check or follows the Goal's
 durable frontier; it cannot slip between a detached snapshot and admission.
 
-GoalDomain owns durable state through the conversation store and nothing else:
-no runtime lifecycle state, no wake handle, no activation. GoalRoundDriver owns
+GoalDomain stores phase and activation together. GoalRoundDriver owns
 no task or queue; the existing supervised coordinator worker owns its
 synchronous execution. Drain closes the lifecycle commit guard and settles the
 existing worker without touching durable phase. An explicit interrupt of an
@@ -114,16 +100,14 @@ Request Snapshot and attempt recovery; there is no Goal replay.
 
 `agent.plugins.goal.enabled` defaults to false and is frozen per published
 configuration generation. Native reconciliation prepares the complete Plugin
-closure; Session-relative context impact determines explicit adoption. When disabled, Goal Tools, context and driver are unavailable and
-`/goal` reports feature-disabled. Conversation-owned stored state remains
-untouched and can be projected when the Plugin is enabled again. Named child
-definitions and invocation overrides share the closed syntax, but effective
-enabled Goal fails `unsupported_child_scope` before child spawn. Workflow applies
-that same check; root Goal is never implicitly inherited.
+closure. Disabling Goal withdraws its tools and context and disarms future
+pursuit. It retains the objective, history, budget, and consumed rounds. Already
+admitted work keeps its owner. Only Root can enable Goal. Child Profiles and
+Workflow overrides cannot enable it.
 
 The current Goal is one `goal` document of the generic `documents` family inside
 the existing conversation SQLite database. Its JSON snapshot stores GoalRef, objective,
-phase, blocked reason, origin, autonomous budget/consumed count and the last
+phase, activation, blocked reason, origin, autonomous budget, consumed count and the last
 round's ordinary MessageId. The document's admission position is the Journal
 sequence of the Goal fact that wrote it, so a read cut before that fact sees no
 Goal. Identity is conversation-scoped. Complete is terminal;
@@ -197,14 +181,21 @@ contract; recovery does not infer Goal-create rights from historical messages
 or Goal journal facts, nor add a Goal replay log. Existing durable Goals still recover
 from GoalDomain alone, with their durable phase intact.
 
-The model may only declare Active -> Complete or Active -> Blocked with a reason.
-Completion is a domain declaration, not evidence verification. User controls own
-pause, resume, objective edits and bounded budget edits. Budget cannot drop
-below already consumed rounds. Resume is `Paused|Blocked -> Active` and clears
-the blocker; `Active -> Active` does not exist, so a resume against an Active
-Goal is a rejected transition rather than a silent revision bump. Waiting for
-owned work does not mark a Goal Blocked, and an Active Goal never opens a
-polling attempt merely to discover whether owned work finished.
+`update_goal` takes the exact `goal_id`, `revision`, and one action. User intent
+is required for objective or pursuit changes. The executor of the exact Goal
+can report completion or a blocker. A human can authorize either report too.
+
+| Action | Effect |
+| --- | --- |
+| `edit` | Require `objective`. Keep the phase, budget, and spent rounds |
+| `pause` | Stop future admissions. Use native cancellation to interrupt current work |
+| `resume` | Resume a paused or blocked Goal, or re-arm a disarmed active one. Clear the current blocker and preserve history. Exhausted budget requires a user adjustment |
+| `complete` | End pursuit permanently. New work needs a new Goal |
+| `blocked` | Require a concrete `blocked_reason` and stop pursuit. There is no minimum round count |
+
+Only users can adjust the budget. A repeated no-op returns current state without
+another activation. A revision conflict makes no change. A script uses the
+same Goal principal and grant as a direct call. See the [result fields](tool-reference.md#todo-and-goal).
 
 ## Context, controls and recovery
 
@@ -219,13 +210,10 @@ rendering branch. Live Goal UI reads durable Goal authority, not historical
 contribution metadata. Provider adapters translate provider-neutral messages.
 See [native contribution lifecycle](native-context-contributions.md).
 
-Runtime Client protocol 42 includes the typed `goal` operation (Show/Create/Mutate)
-and bounded `goal_changed { view: GoalView }` event. `GoalView` carries durable
-state only — `{ current: GoalSnapshot | null }` — so no snapshot and no event can
-represent `Active + disarmed`, and there is no activation-only `goal_changed`.
-Version 39 removed the obsolete `armed` member; strict negotiation rejects
-version 38 clients and no compatibility field is retained. `GoalDomain` revision
-is not `RuntimeClientCursor`: the former versions durable state; the latter
+The Runtime Client exposes Goal controls and a `goal_changed` event. The
+committed snapshot includes phase and activation. A disarmed Active Goal keeps
+its progress but cannot admit another round. `GoalDomain` revision differs from
+`RuntimeClientCursor`. The former versions durable state. The latter
 governs all externally visible snapshot state. Two successful snapshots at the
 same cursor cannot contain different Goal views.
 
@@ -242,10 +230,8 @@ Under its publication mutex, GoalDomain commits state and publishes a bounded
 authoritative view through `GoalObserver` -> ConversationRuntime's
 `RuntimeObserver` -> the existing reliable observation queue ->
 `RuntimeClientProjection::fold`. Create, pause, resume, block, complete, edit,
-budget, and round admission all carry `GoalChanged`. Every `GoalChanged` follows
-a committed durable transition; there is no activation-only observation, so
-cancellation and drain publish a Goal change only when they actually changed
-durable phase. The fold updates the read-model copy and publishes `goal_changed`
+budget, disarm, and round admission all carry `GoalChanged`. The fold updates
+the read model and publishes `goal_changed`
 at a new cursor. Duplicate/no-change observations publish nothing; stale CAS and
 reads produce no observation. Goal journal facts are INTERNAL in the existing
 event mapping, never an alternative projection input. TUI folds the same typed
@@ -261,36 +247,29 @@ durable Active + durable state read only
 durable Active + Runtime Client attach/reconnect only
   = no independent start authority
 
-durable Active + Session/ConversationRuntime explicitly opened/activated
+durable Active + armed pursuit + Session/ConversationRuntime explicitly opened
               + first eligible safe idle boundary
   = Goal continuation may resume automatically
 ```
 
-Opening/activating the runtime is the product act that makes the conversation
-live again. Recovery restores the durable phase and nothing else — there is no
-second arm operation to perform, and the obsolete "recovers Active but
-disarmed" contract from #84 is gone. rustX adds no background daemon scanning
-unopened Sessions, no Scheduler and no timers; a dormant Session is never loaded
-merely because a durable Goal is Active. A Goal-disabled runtime composition
-likewise admits no new autonomous Goal rounds and exposes no Goal model tools
-or context. Already-admitted work can still recover under the ordinary durable
-answer-obligation contract; that does not enable future Goal automation.
+An unopened Session does not start work merely because a Goal is Active.
+Reopening an armed Goal restores ordinary eligibility. A disabled extension
+admits no further rounds. An already admitted Attempt retains its recovery
+obligation.
 
 A previously accepted ordinary continuation follows the existing inbound/attempt
-recovery evidence exactly once; its round remains consumed. Disabling and
-re-enabling the extension never deletes or rewrites durable state. Event Journal
-is not required to reconstruct Goal state.
+recovery evidence exactly once. Its round remains consumed. Restoring the
+extension requires authorized resume before another automatic round.
 
 ## Execution facts and drain ownership
 
 `RuntimeEvent::Goal { fact }` has two bounded fact forms:
 
 - `Written { previous, current, phase, change }`, where `change` is Create, Pause,
-  Resume, Block, Complete, Edit, or Budget. It omits objective and reason text.
+  Resume, Block, Complete, Edit, Disarm, or Budget. It omits objective and reason text.
 - `RoundAdmitted { previous, current, round, message_id }`.
 
-Both are durable state facts. The obsolete `ActivationChanged` fact is gone
-along with the state it observed.
+Both reflect durable state. Disarming changes the stored activation.
 
 `write_goal` commits the Written fact and then the new `goal` document in one
 Immediate SQLite transaction. Failed CAS writes no fact. A journal failure rolls
@@ -400,18 +379,15 @@ the same way but earns no durability fact.
 Runtime drain means `runtime availability -> Draining/Quiescent`. It closes new
 runtime admission, supervises/cancels current runtime-owned work under the
 existing rules, and leaves `GoalPhase::Active` exactly as it is. No post-drain
-Goal round can be admitted, and reopening/activating that Session later resumes
-the Active Goal through ordinary admission. No durable Goal mutation is ever
-introduced merely to express runtime unavailability.
+Goal round can be admitted. Reopening restores eligibility for armed Goals.
+Drain alone never causes a durable Goal mutation.
 
 ### Idle residency
 
-Residency ownership follows real semantics rather than a replacement activation
-bit. A composed Goal that is durably `Active` with autonomous budget remaining
+A composed, armed Goal that is durably `Active` with autonomous budget remaining
 still owns future autonomous work, so idle eviction must not race its eligible
-continuation. `Paused`, `Blocked`, `Complete`, an absent Goal, an uncomposed
-extension, and an `Active` Goal whose autonomous budget is exhausted all own
-nothing — which is why an exhausted Goal cannot spin to pin residency forever.
+continuation. Disarmed, paused, blocked, complete, and exhausted Goals do not
+pin residency. Neither does an absent Goal or a disabled extension.
 A successful Create or Resume commits through the existing lifecycle boundary
 and advances the runtime activity token, so a stale idle probe cannot cross a
 later continuation authorization.
@@ -431,9 +407,9 @@ are liveness guards, never correctness ordering.
 
 | Contracts | Owning tests |
 | --- | --- |
-| 1, 17–19, 41–43 | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened`; `goal351_file_reopen_uses_durable_state_even_without_the_journal`; existing `ext256_an_empty_extension_composition_changes_nothing_but_agent_status` |
+| 1, 17–19, 41–43 | `goal_recovery_requires_resume_after_opening_a_disabled_profile`; `goal351_file_reopen_uses_durable_state_even_without_the_journal`; existing `ext256_an_empty_extension_composition_changes_nothing_but_agent_status` |
 | 2–4 | `natural_intent_creates_from_human_with_stable_tools_and_current_context`; `model_schema_is_stable_narrow_and_source_cannot_be_spoofed`; `commands_are_rejected_on_every_ordinary_tool_selection_surface`; `partial_or_altered_goal_tools_cannot_masquerade_as_disabled_composition` |
-| 5–7, 11–13 | `goal351_phase_is_the_only_lifecycle_authority_under_cas`; `revision_races_have_one_durable_winner`; `model_schema_is_stable_narrow_and_source_cannot_be_spoofed` |
+| 5–7, 11–13 | `goal_transitions_change_revision_only_for_real_effects`; `revision_races_have_one_durable_winner`; `model_schema_is_stable_narrow_and_source_cannot_be_spoofed` |
 | 8–10 | `natural_intent_creates_from_human_with_stable_tools_and_current_context`; `model_schema_is_stable_narrow_and_source_cannot_be_spoofed` (semantic intent instructions, strict argument vocabulary, actual Human MessageId/AttemptId binding) |
 | 14–16 | `natural_intent_creates_from_human_with_stable_tools_and_current_context` (unchanged and changed revisions, typed User-role observations) plus existing Context Assembly and provider projection contracts |
 | 20–22 | `human_before_frontier_and_single_concurrent_reservation`; `human_and_goal_acceptance_share_a_deterministic_durable_order` |
@@ -455,9 +431,8 @@ not a settlement barrier.
 ## Architecture review
 
 The only durable Goal writes use the conversation store's Goal-specific CAS and
-atomic acceptance transactions. There is exactly one Goal lifecycle source of
-truth, `GoalSnapshot.phase`, and no process-local field whose value changes
-whether `Active` actually means active. GoalRoundDriver has no task, model adapter, execution loop,
+atomic acceptance transactions. The durable snapshot owns both phase and
+activation. GoalRoundDriver has no task, model adapter, execution loop,
 history, capability-generation mutation or private queue. Its sole caller is the
 ordinary coordinator at idle. The runtime coordinator lock, existing
 owned-work locks, lifecycle guard and SQLite transaction establish exact winners.
@@ -470,13 +445,16 @@ outlive it. No generic plugin, state, scheduling or transaction framework was ad
 
 ## Issue #351 regression map
 
+These tests cover the original lifecycle cases. Automatic recovery of an
+Active Goal now also requires durable authorization to pursue it.
+
 | #351 requirement | Owning test |
 | --- | --- |
 | 1 explicit create while idle admits exactly one continuation | `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active` |
 | 2 model `create_goal` starts no nested attempt | `goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_settlement` |
-| 3 recovered Active resumes after explicit reopen | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened` |
-| 4 storage read alone starts nothing | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened` |
-| 5 client attach/reconnect is no start authority | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened` |
+| 3 a disarmed Active Goal needs Resume after reopen | `goal_recovery_requires_resume_after_opening_a_disabled_profile` |
+| 4 storage read alone starts nothing | `goal_recovery_requires_resume_after_opening_a_disabled_profile` |
+| 5 client attach/reconnect is no start authority | `goal_recovery_requires_resume_after_opening_a_disabled_profile` |
 | 6 Paused admits zero rounds | `goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budget`; `goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibility` |
 | 7 Blocked admits zero rounds | `goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibility`; `goal351_paused_blocked_complete_and_exhausted_admit_zero_rounds` |
 | 8 Complete admits zero rounds | `goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibility`; `goal351_paused_blocked_complete_and_exhausted_admit_zero_rounds` |
@@ -488,28 +466,23 @@ outlive it. No generic plugin, state, scheduling or transaction framework was ad
 | 14 no later Goal round once Paused | `goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt` |
 | 15 shutdown preserves durable Active | `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active`; `goal351_pause_or_drain_before_the_round_frontier_consumes_no_round` |
 | 16 no post-drain Goal work | `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active` |
-| 17 reopening the preserved Active Goal resumes | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened`; `a_reopened_active_goal_owns_residency_until_it_is_paused` |
+| 17 reopening preserves the distinction between armed and disarmed Goals | `goal_recovery_requires_resume_after_opening_a_disabled_profile`; `a_reopened_active_goal_owns_residency_until_it_is_paused` |
 | 18 accepted Human inbound wins | `goal351_model_mutation_and_drain_have_one_owned_commit_order`; `goal84_human_before_frontier_and_single_concurrent_reservation` |
 | 19 outstanding background work prevents polling | `goal351_owned_background_is_awaited_without_polling_or_blocking_goal` |
 | 20 outstanding Subagent work prevents polling | `goal84_owned_child_and_terminal_publication_prevent_goal_polling` |
 | 21 round durability failure fences without pausing | `goal351_a_round_durability_failure_fences_admission_without_changing_active` |
-| 22 stale CAS cannot overwrite a newer transition | `goal351_phase_is_the_only_lifecycle_authority_under_cas`; `goal84_revision_races_have_one_durable_winner` |
+| 22 stale CAS cannot overwrite a newer transition | `goal_transitions_change_revision_only_for_real_effects`; `goal84_revision_races_have_one_durable_winner` |
 | 23 at most one durable round at the frontier | `goal84_human_before_frontier_and_single_concurrent_reservation` |
-| 24 budget exhaustion does not busy-loop | `goal351_paused_blocked_complete_and_exhausted_admit_zero_rounds`; `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened`; `goal351_a_round_durability_failure_fences_admission_without_changing_active` |
-| 25 no activation in snapshots/events | `goal351_runtime_client_projection_same_cursor_controls_and_replay` |
-| 26 WebUI renders no "Inactive Goal" | web-console `status and the single lifecycle control derive from durable phase alone`; browser acceptance `composer.spec.ts` |
-| 27 TUI carries no product arm/re-arm state | TUI `creates through the typed control without an inbound turn`; `goal351 folds every durable Goal phase change at its stream cursor` |
+| 24 budget exhaustion does not busy-loop | `goal351_paused_blocked_complete_and_exhausted_admit_zero_rounds`; `disarm_preserves_admitted_work_and_resume_keeps_spent_rounds` |
 | 28 trace still identifies the native Goal tools | `goal351_trace_still_identifies_the_exact_native_goal_tools` |
-| 29 disabled composition does not execute stored state | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened` |
-| 30 re-enabling follows the new recovery contract | `goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened` |
+| 29 disabled composition does not execute stored state | `goal_recovery_requires_resume_after_opening_a_disabled_profile` |
 
 ## Review repair regressions
 
 - `goal351_runtime_client_projection_same_cursor_controls_and_replay`:
   parks the projection after real control commits; snapshot and attach retain the
   old Goal/cursor, then exact folds advance cursors, deliver events, and replay.
-  Stale CAS emits nothing, and the serialized snapshot and event are asserted to
-  contain no activation vocabulary at all.
+  Stale CAS emits nothing.
 - `goal84_runtime_client_subscriber_sees_model_create_block_and_complete`:
   subscribers present before invocation observe model create and block/complete.
 - `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active`:
@@ -537,20 +510,19 @@ outlive it. No generic plugin, state, scheduling or transaction framework was ad
 - `goal351_journal_failure_rolls_back_the_durable_write` and
   `goal351_atomic_round_frontier_survives_a_fresh_domain_owner`: failed journal or
   admission commit cannot expose half a durable transition, and a fresh
-  process-local domain owner inherits the durable phase and nothing else.
+  process-local domain owner inherits the committed snapshot.
 - `goal351_file_reopen_uses_durable_state_even_without_the_journal`: reopening
   after deleting the journal produces the same durable Goal, still Active and
   still authorized. The process-death regression checks the admission fact and
   Pending Inbound/accounting on both sides of SIGKILL.
 - TUI `goal351 folds every durable Goal phase change at its stream cursor`:
-  event and snapshot read models agree, and the folded view has no activation
-  member to disagree about.
+  event and snapshot read models agree.
 
 ## Issue #350 residual conformance
 
 Audited against `6487224c5e62a0ed0d4ecd6d2ffb824d5b2d9d0a`, after PR #352
 (`58ec906aaaca314a2ed6db2f2d2adfbed6aa37ac`). The #351 regression map above
-continues to own creation, resume, phase-only lifecycle, Human priority, drain,
+covers creation, resume, Human priority, drain,
 composition, CAS, projection, budget and no-polling guarantees. Those paths were
 not reimplemented. Two implementation gaps remained: stale-attempt pause authority
 and generic Goal Tool presentation. Recovery activation and terminal-publication
@@ -609,13 +581,10 @@ Web chat and normal TUI transcript specialize only exact native Goal Tool IDs:
 | `native.update_goal`, `action=blocked` | Goal blocked |
 | `native.get_goal` | Goal checked (compact activity) |
 
-Assembled/running/failed/cancelled/unknown executions never claim success. Pause,
-resume, objective and budget changes remain typed user controls; they are not
-model update actions. The Goal dock and `/goal` read authoritative `GoalSnapshot`,
-never these historical activities. Exhausted budget leaves the phase Active but
-permits zero additional autonomous rounds; consumed/budget values remain visible,
-and an explicit user budget edit may restore eligibility. It does not introduce
-an activation state or pin idle residency.
+A failed or unsettled execution cannot establish success. The Goal dock and
+`/goal` read the authoritative snapshot. User controls also support pause,
+resume, and objective edits. Only a user can change the budget. Exhaustion
+prevents additional rounds while preserving the phase and counters.
 
 Web activity's collapsed Execution details and TUI expanded activity retain the
 published Tool ID, model-facing name, ToolCallId, arguments, result and lifecycle.

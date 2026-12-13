@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v90';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v91';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { extensionEntries } from '../../resources/shared/inventory';
@@ -60,11 +60,12 @@ export function ExtensionsPage({
 
   const plugins = scope === 'workspace' ? sourceView(source, 'workspace')?.authored?.agent?.plugins : undefined;
   const hasWorkspaceOverrides = scope === 'workspace' && (
-    plugins?.todo != null || plugins?.goal != null || plugins?.agent_status != null
+    plugins?.todo != null || plugins?.goal != null || plugins?.scheduler != null || plugins?.agent_status != null
   );
   const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
     ...(plugins?.todo != null ? [{ kind: 'config', mutation: { unit: 'todo', authored: null } } as const] : []),
     ...(plugins?.goal != null ? [{ kind: 'config', mutation: { unit: 'goal', authored: null } } as const] : []),
+    ...(plugins?.scheduler != null ? [{ kind: 'config', mutation: { unit: 'scheduler', authored: null } } as const] : []),
     ...(plugins?.agent_status != null ? [{ kind: 'config', mutation: { unit: 'agent_status', authored: null } } as const] : []),
   ] : [];
 
@@ -98,7 +99,7 @@ export function ExtensionsPage({
       >
         {filter !== 'managed_python' && (
           revision !== undefined ? (
-            <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['todo', 'goal', 'agent_status']}>
+            <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['todo', 'goal', 'scheduler', 'agent_status']}>
               <SettingsGroup title={tx('settings:native-extensions.native-extensions')}>
                 <NativeExtensions source={source} scope={scope} revision={revision} />
               </SettingsGroup>

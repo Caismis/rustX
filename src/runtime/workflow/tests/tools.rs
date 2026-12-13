@@ -354,7 +354,8 @@ async fn tool_only_inactive_capability_has_no_provider_or_canonical_history_and_
     assert!(matches!(
         native.last(),
         Some(NativeInvocationFact::Completed {
-            status: ToolExecutionStatus::Success
+            status: ToolExecutionStatus::Success,
+            result: None
         })
     ));
 }
@@ -691,7 +692,11 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
         .iter()
         .filter_map(|event| match &event.event {
             RuntimeEvent::NativeToolInvocation {
-                fact: NativeInvocationFact::Completed { status },
+                fact:
+                    NativeInvocationFact::Completed {
+                        status,
+                        result: None,
+                    },
                 ..
             } => Some(status),
             _ => None,
@@ -753,6 +758,9 @@ async fn agent_tool_branch_return_uses_committed_typed_binding() {
         "agent".into(),
         WorkflowNodeDefinition::Agent {
             profile: "reviewer".into(),
+            tools: None,
+            skills: None,
+            plugins: None,
             task: vec![text("Return machine-compatible findings")],
             output: WorkflowAgentOutput::JsonSchema {
                 schema: schema(json!({"passed":{"type":"boolean"}}), &["passed"]),
@@ -1234,7 +1242,7 @@ fn workflow_bash_advertises_foreground_arguments() {
 #[test]
 fn tool_results_are_declared_by_the_tool() {
     let choices = crate::runtime::workflow::selectable_builtin_tools();
-    assert!(choices.iter().all(|tool| tool.name != "ask_user"));
+    assert!(choices.iter().all(|tool| tool.name != "ask_user_question"));
     let result = |name: &str| {
         choices
             .iter()

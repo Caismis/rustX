@@ -549,6 +549,7 @@ mod tests {
 
     fn tool_result() -> crate::tools::types::ToolExecutionResult {
         crate::tools::types::ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: crate::tools::types::ToolExecutionStatus::Success,
             content: Vec::new(),
@@ -1163,6 +1164,9 @@ mod tests {
                 turn: 1,
             },
             kind: InteractionKind::Approval {
+                approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                cwd: None,
+                elevation_reason: None,
                 invocation_id: crate::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
@@ -1255,11 +1259,12 @@ mod tests {
                 },
                 requester: crate::events::InteractionRequester {
                     tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-                    tool_name: "ask_user".to_owned(),
+                    tool_name: "ask_user_question".to_owned(),
                     origin: crate::tools::types::ToolOrigin::Builtin,
                 },
                 questionnaire: crate::events::interaction::QuestionnaireSpecification {
                     questions: vec![crate::events::interaction::QuestionSpecification {
+                        id: None,
                         question: "Which?".to_owned(),
                         header: "Pick".to_owned(),
                         answer: crate::events::interaction::AnswerSpecification::SingleChoice(
@@ -1581,6 +1586,9 @@ mod tests {
                             turn: 1,
                         },
                         kind: InteractionKind::Approval {
+                            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                            cwd: None,
+                            elevation_reason: None,
                             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                                 call_id: ToolCallId::new("call-a"),
                             },

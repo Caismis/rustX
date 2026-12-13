@@ -15,7 +15,7 @@ import type {
   WorkflowRunView,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v90';
+} from '../../../../../protocol/app-server/v91';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
 import { traceInspectionHead, type TraceFieldReader } from '../../../client/trace';

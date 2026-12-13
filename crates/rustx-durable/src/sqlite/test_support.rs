@@ -451,7 +451,9 @@ pub fn own_normal_subagent_with_workspace(
             child_agent_id: child_agent_id.clone(),
             child_conversation_id: child_conversation_id(subagent_id.as_str()),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-sub"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-sub"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
@@ -514,7 +516,7 @@ pub fn success_publication(
                 MessageId::new("assistant"),
                 report_text,
             ),
-            artifact_id: None,
+            archive: None,
         }),
         true,
         timestamp,
@@ -939,6 +941,7 @@ pub fn append_completed_turns(
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: vec![],
+                todo_effects: Vec::new(),
                 deliveries: vec![],
                 truncation: None,
                 workflow: None,
@@ -1005,6 +1008,7 @@ pub fn append_completed_turns(
 #[must_use]
 pub fn success_result(text: &str) -> rustx_types::tools::types::ToolExecutionResult {
     rustx_types::tools::types::ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: rustx_types::tools::types::ToolExecutionStatus::Success,
         content: vec![rustx_types::tools::types::ToolResultContent::Text(
@@ -1250,6 +1254,7 @@ pub fn original_success_tool_result() -> ToolExecutionResult {
         duration_ms: 7,
         exit_code: None,
         artifacts: vec![],
+        todo_effects: Vec::new(),
         deliveries: vec![],
         truncation: None,
         workflow: None,

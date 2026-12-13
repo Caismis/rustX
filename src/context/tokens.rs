@@ -610,6 +610,7 @@ mod tests {
                 4 => result
                     .deliveries
                     .push(crate::tools::session_files::SessionFileReference {
+                        snapshot: None,
                         scope: crate::tools::session_files::SessionFileScope {
                             conversation_id: crate::runtime::identity::ConversationId::generate(),
                             device: "1".into(),
@@ -704,18 +705,16 @@ mod tests {
             semantic_messages_fingerprint(&without_artifact)
         );
 
-        // Lineage can remap to an equally long identity. Equal token price
-        // must not imply equal visible semantic input or a reusable fingerprint.
         result.artifacts[0].artifact_id = ArtifactId::new("artifact_2");
         let projection = result.model_facing_projection().as_text();
-        assert!(projection.contains("artifact_2"));
+        assert!(!projection.contains("artifact_2"));
         assert!(!projection.contains("artifact_1"));
         let remapped = input(result);
         assert_eq!(
             DefaultTokenEstimator::serialized_bytes(&with_artifact, "", &[]),
             DefaultTokenEstimator::serialized_bytes(&remapped, "", &[])
         );
-        assert_ne!(
+        assert_eq!(
             semantic_messages_fingerprint(&with_artifact),
             semantic_messages_fingerprint(&remapped)
         );

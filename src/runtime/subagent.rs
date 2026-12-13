@@ -31,7 +31,6 @@ pub(crate) enum SubagentTranscriptError {
 
 pub mod activity;
 pub mod catalog;
-pub(crate) mod catalog_binding;
 mod input;
 pub use input::{ActivationContext, ActivationTask, ActivationText};
 pub mod invocation;
@@ -145,7 +144,7 @@ pub use registry::{
     SubagentTerminalMode,
 };
 pub(crate) use registry::{
-    AgentObservationValue, ChildPendingHeadProof, InteractionPublicationAuthority,
+    AgentObservationValue, AgentWaitEvent, ChildPendingHeadProof, InteractionPublicationAuthority,
 };
 #[cfg(test)]
 pub(crate) use registry::{CommitBoundaryHook, ResumeTestGates, TerminalAuthorityHook};
@@ -213,8 +212,67 @@ pub struct NativeExecutionContext {
     agent_registry: Option<Arc<SubagentRegistry>>,
 }
 
-/// Execution policies captured by the parent Attempt. Child preparation may
 pub use rustx_types::runtime::subagent::InheritedExecutionPolicy;
+
+/// Per-Activation policy, independent of the Agent's frozen source grants.
+pub struct ActivationPermissions {
+    approval_mode: ApprovalMode,
+    report_reader: crate::capabilities::selection::SourceExposure,
+    sources: std::collections::BTreeMap<crate::runtime::identity::McpServerId, SourcePermissions>,
+}
+
+struct SourcePermissions {
+    server: Option<crate::runtime::permission::ResourcePermissionSet>,
+    tools: std::collections::BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+}
+
+impl ActivationPermissions {
+    pub(crate) fn capture(
+        approval_mode: ApprovalMode,
+        capability: &crate::capabilities::CapabilitySnapshot,
+    ) -> Self {
+        Self {
+            report_reader: capability.native_route("read"),
+            ..Self::new(approval_mode, capability.mcp_servers())
+        }
+    }
+
+    #[must_use]
+    pub fn new(
+        approval_mode: ApprovalMode,
+        servers: &crate::tools::mcp::McpServerBindings,
+    ) -> Self {
+        let sources = servers
+            .iter()
+            .map(|(id, binding)| {
+                (
+                    id.clone(),
+                    SourcePermissions {
+                        server: binding.permissions,
+                        tools: binding.tool_permissions.clone(),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            approval_mode,
+            report_reader: crate::capabilities::selection::SourceExposure::Disabled,
+            sources,
+        }
+    }
+
+    fn apply(&self, spec: &mut ResolvedSubagentSpec) {
+        for (source, binding) in &mut spec.materialization.sources {
+            if let Some(policy) = self
+                .sources
+                .get(&crate::tools::mcp::source_server_id(source))
+            {
+                binding.permissions = policy.server;
+                binding.tool_permissions.clone_from(&policy.tools);
+            }
+        }
+    }
+}
 
 struct NativeExecutionContextInner {
     capability: crate::capabilities::CapabilityCoordinator,
@@ -432,8 +490,8 @@ impl NativeExecutionContext {
         )
     }
 
-    /// Resolves one named agent, with an optional **model-generated**
-    /// invocation override, against exactly this attempt's generation.
+    /// Resolves a named agent and any authored Workflow node override
+    /// against this attempt's generation.
     ///
     /// The authority mode is fixed here, by the launch site, and is not
     /// reachable from the model's arguments. Root authorizes the named identity;
@@ -484,8 +542,8 @@ impl NativeExecutionContext {
             .map_err(|error| SubagentResolutionError::InvalidOverride { error })?;
         let sources = intent
             .effective_tools(definition)
-            .iter()
-            .filter_map(|selector| selector.preparation_source().cloned())
+            .preparation_sources()
+            .cloned()
             .collect();
         let candidate = self
             .inner

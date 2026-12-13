@@ -48,7 +48,8 @@ RUSTX_FIXTURE = "1"
 
 [agent]
 [agent.tools]
-builtin = ["read", "write", "edit", "glob", "grep", "bash", "job_status"]
+builtin = {read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}
+derived = {jobs = 'direct'}
 [agent.model]
 model = "local/composed-model"
 "#;
@@ -191,11 +192,14 @@ async fn composition_owns_one_conversation_domain() {
     .await;
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     for expected in [
-        "job_status",
+        "job_list",
+        "job_output",
+        "job_kill",
+        "codemode",
         "read",
         "write",
         "edit",
-        "glob",
+        "find",
         "grep",
         "bash",
     ] {
@@ -218,8 +222,8 @@ async fn composition_owns_one_conversation_domain() {
     // The runtime intrinsic keeps its fixed policy regardless of configuration.
     let background = tools
         .iter()
-        .find(|tool| tool.name == "job_status")
-        .expect("Job status is registered");
+        .find(|tool| tool.name == "job_output")
+        .expect("Job output is registered");
     assert_eq!(
         background.execution_policy,
         rustx::tools::types::ToolExecutionPolicy::ForegroundOnly

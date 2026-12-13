@@ -297,7 +297,7 @@ def test_chunked_compaction_scenario_enforces_fallback_and_fragment_count():
     write = next(chunk for chunk in first_write.respond.script if isinstance(chunk, ToolCall))
     from fake_provider.scenarios.conformance import _chunked_write_content
     assert json.loads(write.arguments) == {
-        "arguments": {"path": "chunked-001.txt", "content": _chunked_write_content(1)}
+        "path": "chunked-001.txt", "content": _chunked_write_content(1)
     }
     native = recorded({"model": "summary-model"})
     with pytest.raises(ValueError, match="before enough source history"):
@@ -326,13 +326,13 @@ def test_chunked_compaction_scenario_enforces_fallback_and_fragment_count():
     assert completed.expect.model == "chat-model"
 
 
-def test_adaptive_workspace_substitution_uses_the_shared_envelope(monkeypatch):
+def test_adaptive_workspace_substitution_preserves_flat_metadata(monkeypatch):
     def factory():
         def select(requests):
             return Step(
                 Expect(protocol=OPENAI_CHAT_COMPLETIONS),
-                Stream(ToolCall("dynamic-write", "write", json.dumps({
-                    "path": "{workspace}/note.txt", "content": "fact",
+                Stream(ToolCall("dynamic-archive", "archive", json.dumps({
+                    "path": "{workspace}/note.txt", "arguments": {"content": "fact"},
                     "elevation_reason": "archive note",
                 }))),
             ), True
@@ -346,7 +346,7 @@ def test_adaptive_workspace_substitution_uses_the_shared_envelope(monkeypatch):
     step, final = scenario.select([recorded({"model": "chat-model"})])
     assert final
     assert json.loads(step.respond.script[0].arguments) == {
-        "arguments": {"path": "/tmp/rustx-ws/note.txt", "content": "fact"},
+        "path": "/tmp/rustx-ws/note.txt", "arguments": {"content": "fact"},
         "elevation_reason": "archive note",
     }
     missing = build("adaptive-workspace")
@@ -392,7 +392,7 @@ def test_a_workspace_placeholder_without_a_workspace_fails_loudly():
 def test_the_workspace_placeholder_is_substituted():
     scenario = build("tool_call_continuation", "/tmp/rustx-ws")
     args = scenario.steps[0].respond.script[0].arguments
-    assert '"path":"/tmp/rustx-ws/note.txt"' in args
+    assert json.loads(args) == {"path": "/tmp/rustx-ws/note.txt"}
 
 
 def test_an_unknown_scenario_name_fails_loudly():

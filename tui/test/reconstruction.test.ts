@@ -93,19 +93,19 @@ function representative(): RuntimeClientSnapshot {
             call_id: "call-2",
             tool_id: "tool-grep",
             name: "grep",
-            arguments: "{\"arguments\":{\"pattern\":\"AttemptSettled\",\"path\":\"src\"}}",
+            arguments: "{\"pattern\":\"AttemptSettled\",\"path\":\"src\"}",
           },
         ],
       },
       foreground: [
         foreground("call-1", "tool-bash", "bash", {
           type: "settled",
-          arguments: "{\"arguments\":{\"command\":\"cargo test\"}}",
+          arguments: "{\"command\":\"cargo test\"}",
           result: toolResult({ exit_code: 0, duration_ms: "2800" }),
         }),
         foreground("call-2", "tool-grep", "grep", {
           type: "running",
-          arguments: "{\"arguments\":{\"pattern\":\"AttemptSettled\",\"path\":\"src\"}}",
+          arguments: "{\"pattern\":\"AttemptSettled\",\"path\":\"src\"}",
           progress: { message: "scanning", completed: 40, total: 900 },
         }),
       ],

@@ -1,20 +1,17 @@
 import { parseModelToolCall } from '../../../../protocol/app-server/model-tool-call';
-import { useToolInspection } from './tool-inspection';
 import { IconAgentPresetOutline16, IconChecklistOutline14 } from '../../presentation/primitives/icons';
 import { subagentToolDetails } from '../../bindings/subagent-tool-details';
 import { useSubagents } from './subagent-context';
 import { useTranslation } from '../../locale/react';
 import type { TranslationKey } from '../../locale/translation';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v90';
 import { ToolCard } from '../../presentation/agent/ToolCard';
-import { toolCard } from '../../bindings/tools';
+import { toolCard, type CardTool } from '../../bindings/tools';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 
 const names: Record<string, { domain: 'job' | 'agent'; title: TranslationKey }> = {
   'tool-job_list': { domain: 'job', title: 'common:activity.jobs' },
-  'tool-job_status': { domain: 'job', title: 'common:activity.job-status' },
-  'tool-job_wait': { domain: 'job', title: 'common:activity.wait-job' },
-  'tool-job_cancel': { domain: 'job', title: 'common:activity.cancel-job' },
+  'tool-job_output': { domain: 'job', title: 'common:activity.job-status' },
+  'tool-job_kill': { domain: 'job', title: 'common:activity.cancel-job' },
   'tool-subagent': { domain: 'agent', title: 'common:activity.create-agent' },
   'tool-list_agents': { domain: 'agent', title: 'common:activity.agents' },
   'tool-send_message': { domain: 'agent', title: 'common:activity.message-agent' },
@@ -23,11 +20,11 @@ const names: Record<string, { domain: 'job' | 'agent'; title: TranslationKey }> 
 };
 
 /** Historical Tool results are evidence, never the current Job/Agent roster. */
-export function domainActivity(tool: ForegroundToolExecution) {
-  return tool.tool_id==null?undefined:names[tool.tool_id];
+export function domainActivity(tool: CardTool) {
+  return tool.tool_id == null ? undefined : names[tool.tool_id];
 }
-export function DomainActivity({ tool }: { tool: ForegroundToolExecution }) {
-  const inspect = useToolInspection(tool), tx = useTranslation(), scope = useSubagents();
+export function DomainActivity({ tool, inspect }: { tool: CardTool; inspect?: () => Promise<void> }) {
+  const tx = useTranslation(), scope = useSubagents();
   const domain = domainActivity(tool)!, view = toolCard(tool);
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   let details = view.state === 'success' && body?.status.type === 'success' ? recordedToolDetails(tool.tool_id, body.content, tx) : undefined;
@@ -40,11 +37,11 @@ export function DomainActivity({ tool }: { tool: ForegroundToolExecution }) {
     if (result.items.length || result.count === 0) details = {
       items: result.items.map(item => ({ title: item.name ?? item.agentId ?? item.text ?? '',
         agentId: item.agentId && scope?.agents.some(agent => agent.agent_id === item.agentId) ? item.agentId : undefined,
-        subtitle: item.name ? item.agentId : undefined, description: item.text,
+        subtitle: item.name ? item.agentId : undefined, description: item.name || item.agentId ? item.text : undefined,
         badge: item.status ? { label: tx(item.status), tone: item.tone === 'done' ? 'success' : item.tone === 'error' ? 'error' : item.tone === 'warning' ? 'warning' : item.tone === 'ongoing' ? 'info' : 'neutral' } : undefined,
       })),
       summary: result.count !== undefined ? tx('common:subagents.count', { count: result.count }) : result.task ?? result.target,
-      empty: tx('common:subagents.empty'), caption: result.truncated ? tx('common:subagents.truncated', result.truncated) : undefined,
+      empty: tx('common:subagents.empty'),
     };
   }
   return <div data-activity-domain={domain.domain}><ToolCard inspect={inspect} onOpenAgent={id => scope?.open(id)} tool={{ ...view,

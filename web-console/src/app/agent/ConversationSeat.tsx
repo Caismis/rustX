@@ -10,9 +10,9 @@ import { sameTarget } from '../../../../protocol/app-server/attachment-identity'
 import { useClientSelector, sameValue, transportSelection } from '../../client/selectors';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { UserInputBlock } from '../../../../protocol/app-server/v90';
+import type { UserInputBlock } from '../../../../protocol/app-server/v91';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
-import { goalDock, queueRows } from '../../bindings/composer-context';
+import { queueRows } from '../../bindings/composer-context';
 import { deriveSessionProductState, type SessionRecovery, type SessionTransition } from '../../bindings/session-product';
 import { SessionStatus } from '../SessionStatus';
 import { ConversationComposer } from '../new-conversation/ConversationComposer';
@@ -88,7 +88,7 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
               if (current()) setFailure(actionError(cause));
             }
           },
-          lineageSwitchSafe: lineageSwitchSafe(view), hasGoal: !!goalDock(view.snapshot), onCommand,
+          lineageSwitchSafe: lineageSwitchSafe(view), hasGoal: !!view.snapshot?.goal, onCommand,
           consumed, cancellationAvailable: !!cancellation, cancellationOnly: !attached && !!cancellation,
           cancellationScope: cancellation ? { authority: client, identity: JSON.stringify([binding, cancellation]) } : undefined,
           onCancel: () => { setFailure(''); if (!cancellation || !current()) return; void client.cancelTurn(cancellation).catch(cause => setFailure(actionError(cause))); },
@@ -126,7 +126,7 @@ function composerFacts(view: ReturnType<AppServerClient['getSnapshot']>['views']
   return { id: view.id, target: view.target, attachmentObservation: view.attachmentObservation, attachment: view.attachment, attachmentIntent: view.attachmentIntent, deleting: view.deleting,
     modelMutation: view.modelMutation, modelIntent: view.modelIntent, cancellation: view.cancellation, observationState: view.observationState, active: activeAttempt(view.snapshot), attemptId: view.snapshot?.attempt?.attempt_id,
     resources: view.snapshot?.resources?.revision, attemptModel: view.snapshot?.attempt?.model,
-    lineage: lineageSwitchSafe(view), goal: !!goalDock(view.snapshot), model: view.snapshot?.model, modelStatus: view.snapshot?.model_status, settings: view.settings,
+    lineage: lineageSwitchSafe(view), goal: !!view.snapshot?.goal, model: view.snapshot?.model, modelStatus: view.snapshot?.model_status, settings: view.settings,
     conversation: view.snapshot?.conversation_id, shuttingDown: view.snapshot?.shutting_down, durability: view.snapshot?.durability_failure,
     hasQueuedMessages: queueRows(view.snapshot).some(row => row.message.source === 'human'),
     interactions: !!view.snapshot?.pending_interactions?.length };

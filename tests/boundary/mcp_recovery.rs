@@ -111,15 +111,13 @@ async fn recovery_capability(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: rustx::capabilities::AgentActivation::default()
-                        .profile
-                        .tools
-                        .builtin,
+                    codemode: rustx::capabilities::selection::CodeMode::Off,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
+                    ..Default::default()
                 },
                 ..rustx::capabilities::AgentActivation::default().profile
             },
@@ -1902,15 +1900,13 @@ async fn http_capability(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: rustx::capabilities::AgentActivation::default()
-                        .profile
-                        .tools
-                        .builtin,
+                    codemode: rustx::capabilities::selection::CodeMode::Off,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
+                    ..Default::default()
                 },
                 ..rustx::capabilities::AgentActivation::default().profile
             },
@@ -2252,15 +2248,13 @@ fn reload_inputs(
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
                 tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: rustx::capabilities::AgentActivation::default()
-                        .profile
-                        .tools
-                        .builtin,
+                    codemode: rustx::capabilities::selection::CodeMode::Off,
                     sources: [(
                         rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
                         rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
+                    ..Default::default()
                 },
                 ..rustx::capabilities::AgentActivation::default().profile
             },

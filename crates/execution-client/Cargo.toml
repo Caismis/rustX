@@ -47,8 +47,8 @@ nix = { version = "0.31.3", default-features = false, features = ["fs", "user", 
 # the Agent Server's pre-migration search used, never a spawned `rg`.
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 globset = "0.4.19"
-grep-regex = "0.1.14"
-grep-searcher = "0.1.17"
+ignore = "0.4.33"
+rustx-search = { path = "../search" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 unicase = "2.9.0"

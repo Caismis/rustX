@@ -288,11 +288,13 @@ fn plug641_p7_documented_example_loads_and_routes() {
         SourcePolicyDocument {
             exposure: SourceExposure::Direct,
             selection: SourceToolSelection::Exact(tools),
+            tool_exposure,
         },
     )) = selectors.first_key_value()
     else {
         panic!("expected one exact MCP selection, got {selectors:?}");
     };
+    assert!(tool_exposure.is_empty());
     assert_eq!(registration.as_str(), servers[1]);
     let tools = tools.as_slice();
     assert_eq!(tools, &["search"]);

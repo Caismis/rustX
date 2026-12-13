@@ -84,7 +84,6 @@ pub(super) fn bootstrap_live_projection(
     let capability_source = crate::observation::capability_source::CapabilityReadSource::new(
         Arc::clone(&seed.capabilities),
         seed.capability_availability.clone(),
-        seed.model.capabilities().cloned(),
     );
     capability_source.prepare();
     let mut projection = RuntimeClientProjection::new(

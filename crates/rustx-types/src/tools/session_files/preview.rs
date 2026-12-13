@@ -78,6 +78,36 @@ pub fn read_authorized(
     let metadata = opened.file.metadata()?;
     let initial_version = version(&metadata);
     authorized()?;
+    let file = &mut opened.file;
+    let read = read_from(
+        metadata.len(),
+        initial_version,
+        options,
+        move |offset| {
+            file.seek(SeekFrom::Start(offset))?;
+            Ok(file)
+        },
+        &authorized,
+    )?;
+    opened.verify()?;
+    if read.version != version(&opened.file.metadata()?) {
+        return Err(invalid(
+            SessionFileReadFailure::Replaced,
+            "File changed during preview read",
+        ));
+    }
+    authorized()?;
+    Ok(read)
+}
+
+/// Apply preview budgets to one version, opening a verified stream at the requested offset.
+pub fn read_from<R: Read>(
+    bytes: u64,
+    version: String,
+    options: &ReadOptions,
+    open_at: impl FnOnce(u64) -> io::Result<R>,
+    authorized: impl Fn() -> io::Result<()>,
+) -> io::Result<PreviewRead> {
     let (data, offset, lines, eof) = match options {
         ReadOptions::Bytes { max_bytes, range } => {
             if !matches!(*max_bytes, FILE_BYTES | OFFICE_BYTES) {
@@ -96,24 +126,24 @@ pub fn read_authorized(
                 }
                 Some(_) => return Err(too_large()),
                 None => {
-                    if metadata.len() > *max_bytes as u64 {
+                    if bytes > *max_bytes as u64 {
                         return Err(too_large());
                     }
                     (0, *max_bytes)
                 }
             };
-            opened.file.seek(SeekFrom::Start(offset))?;
-            let available = metadata.len().saturating_sub(offset);
+            let mut reader = open_at(offset)?;
+            let available = bytes.saturating_sub(offset);
             let allocation =
                 usize::try_from(available.min(capacity as u64)).map_err(|_| too_large())?;
             let data = read_bytes(
-                &mut opened.file,
+                &mut reader,
                 allocation,
                 capacity,
                 range.is_none(),
                 &authorized,
             )?;
-            let eof = offset.saturating_add(data.len() as u64) >= metadata.len();
+            let eof = offset.saturating_add(data.len() as u64) >= bytes;
             (data, offset, None, eof)
         }
         ReadOptions::Text { offset, limit } => {
@@ -126,21 +156,14 @@ pub fn read_authorized(
             {
                 return Err(too_large());
             }
-            let (data, lines, eof) = page(&mut opened.file, *offset, *limit, &authorized)?;
+            let (data, lines, eof) = page(&mut open_at(0)?, *offset, *limit, &authorized)?;
             (data, *offset as u64, Some(lines), eof)
         }
     };
-    opened.verify()?;
-    if initial_version != version(&opened.file.metadata()?) {
-        return Err(invalid(
-            SessionFileReadFailure::Replaced,
-            "File changed during preview read",
-        ));
-    }
     authorized()?;
     Ok(PreviewRead {
-        version: initial_version,
-        bytes: metadata.len(),
+        version,
+        bytes,
         offset,
         eof,
         lines,
@@ -194,7 +217,7 @@ fn read_bytes(
 }
 
 fn page(
-    file: &mut std::fs::File,
+    file: &mut impl Read,
     offset: usize,
     limit: usize,
     authorized: &impl Fn() -> io::Result<()>,

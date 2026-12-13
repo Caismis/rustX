@@ -16,8 +16,8 @@ export type QuestionRowView =
   | { readonly id?: string; readonly verdict: 'answered'; readonly answered: number; readonly total?: number; readonly questions: readonly { readonly question: string; readonly answers: readonly string[] }[] }
   | { readonly id?: string; readonly verdict: 'cancelled' | 'interrupted' | 'timed-out'; readonly questions: readonly string[] };
 
-export function QuestionRow({ row, inspect, title, kind = 'ask_user', renderQuestion, panelAction, disclosure }: {
-  row: QuestionRowView; inspect?: () => Promise<void>; title?: string; kind?: 'ask_user' | 'review'; renderQuestion?: (question: string) => ReactNode;
+export function QuestionRow({ row, inspect, title, kind = 'ask_user_question', renderQuestion, panelAction, disclosure }: {
+  row: QuestionRowView; inspect?: () => Promise<void>; title?: string; kind?: 'ask_user_question' | 'review'; renderQuestion?: (question: string) => ReactNode;
   panelAction?: { label: string; open: () => void }; disclosure?: { open: boolean; toggle: () => void };
 }) {
   const tx = useTranslation();

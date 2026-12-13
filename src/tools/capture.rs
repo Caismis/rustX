@@ -163,7 +163,8 @@ pub(crate) async fn open(
     let locator = locator.to_owned();
     let cancellation = cancellation.clone();
     tokio::task::spawn_blocking(move || {
-        Ok(lookup(&store, &locator)?.map(|(_, file)| Reader {
+        Ok(lookup(&store, &locator)?.map(|(receipt, file)| Reader {
+            complete: receipt.complete,
             file,
             cancellation,
             offset: 0,
@@ -176,6 +177,7 @@ pub(crate) async fn open(
 }
 
 pub(crate) struct Reader {
+    pub(crate) complete: bool,
     // Keep the Session lifecycle protected through the last authenticated page.
     _store: ArtifactStore,
     file: ArtifactReadHandle,
@@ -185,10 +187,6 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub(crate) fn bytes(&self, offset: u64) -> io::Result<(Vec<u8>, u64)> {
-        Ok((self.file.read_range(offset, MAX_TEXT_BYTES)?, self.file.len))
-    }
-
     pub(crate) fn lines(
         self,
         offset: u64,
@@ -199,10 +197,6 @@ impl Reader {
             max_lines: MAX_TEXT_LINES,
         }
         .scan_text(self, offset, limit)
-    }
-
-    pub(crate) fn version(&self) -> String {
-        self.file.version()
     }
 }
 

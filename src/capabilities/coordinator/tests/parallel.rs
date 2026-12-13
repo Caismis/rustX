@@ -290,7 +290,7 @@ fn coordinator(
 fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
     SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
-        code_sources: std::collections::BTreeSet::new(),
+        routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: fixtures
             .iter()
             .map(|fixture| {
@@ -494,7 +494,11 @@ async fn reverse_mcp_completion_keeps_identity_order_and_isolates_optional_failu
     {
         let mut inputs = coordinator.inner.resource_inputs.lock().unwrap();
         inputs.base_tool_registry = Arc::new(base);
-        inputs.agent_activation.profile.tools.builtin = vec!["read".into()];
+        inputs.agent_activation.profile.tools.builtin = [(
+            "read".into(),
+            crate::capabilities::selection::SourceExposure::Direct,
+        )]
+        .into();
         let optional = ToolSourceId::Mcp(fixtures[1].id.clone());
         inputs
             .agent_activation
@@ -726,7 +730,7 @@ async fn all_grant_keeps_resource_helpers_across_live_capability_changes() {
         .insert(id.clone(), fixture.binding.clone());
     let helpers = |snapshot: &crate::capabilities::CapabilitySnapshot| {
         snapshot
-            .tool_registry()
+            .script_registry()
             .model_definitions()
             .into_iter()
             .filter(|tool| crate::tools::mcp::is_resource_tool(&tool.name))

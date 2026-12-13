@@ -67,22 +67,21 @@ def direct_result(message):
 
 
 def script(task):
-    ref = 'const ref = {source:"fixture",tool:"lookup"};'
     if task == "small":
-        return ref + 'return {answer:(await tools.call(ref,{key:"one"})).structuredContent.value};'
+        return 'return {answer:(await tools.mcp__fixture__lookup({key:"one"})).structuredContent.value};'
     if task == "serial":
-        return (ref + 'const a = await tools.call(ref,{key:"chain"});'
-                'const b = await tools.call(ref,{key:a.structuredContent.next});'
-                'const c = await tools.call(ref,{key:b.structuredContent.next});'
+        return ('const a = await tools.mcp__fixture__lookup({key:"chain"});'
+                'const b = await tools.mcp__fixture__lookup({key:a.structuredContent.next});'
+                'const c = await tools.mcp__fixture__lookup({key:b.structuredContent.next});'
                 'return {answer:c.structuredContent.value};')
     if task == "parallel":
-        return (ref + f'const keys = {encode(PARALLEL_KEYS).decode()};'
-                'const result = await Promise.all(keys.map(key => tools.call(ref,{key})));'
+        return (f'const keys = {encode(PARALLEL_KEYS).decode()};'
+                'const result = await Promise.all(keys.map(key => tools.mcp__fixture__lookup({key})));'
                 'return {answer:result.map(r => r.structuredContent.rows.find(row => row.keep).value)};')
     if task == "sources":
-        return 'return {discovery:await sources()};'
+        return 'return {discovery:await api()};'
     if task == "api":
-        return 'return {discovery:await api({source:"fixture",tool:"lookup"})};'
+        return 'return {discovery:await api("mcp__fixture__lookup")};'
     raise ValueError(task)
 
 
@@ -95,15 +94,13 @@ def code_result(message, task):
     require(match, f"missing Code Mode {field}: {content[:400]!r}")
     decoded, _ = json.JSONDecoder().raw_decode(content[match.start():])
     if task == "sources":
-        items = decoded[field]["items"]
-        require({item["source"] for item in items} == {"fixture", "spare"}
-                and all(item["state"] == "unbound" for item in items), f"wrong cold sources(): {items}")
-        return decoded[field]
+        overview = decoded[field]
+        require("// Pending namespaces not searched: mcp__fixture, mcp__spare." in overview,
+                f"wrong cold api() overview: {overview}")
     if task == "api":
-        api = decoded[field]
-        require(api["reference"] == {"source": "fixture", "tool": "lookup"}
-                and api["inputSchema"] == tool("lookup")["inputSchema"], f"wrong api() declaration: {api}")
-        return api
+        signature = ("tools.mcp__fixture__lookup(args: { key: string }): "
+                     "Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }>;")
+        require(signature in decoded[field], f"wrong api() declaration: {decoded[field]}")
     return decoded[field]
 
 
@@ -113,7 +110,7 @@ def model_reply(task, mode, results):
         return [], "unused"
     if mode == "code_mode":
         if not results:
-            return [("code_mode", {"code": script(task)})], None
+            return [("codemode", {"code": script(task)})], None
         require(len(results) == 1, f"expected one outer Code Mode result: {len(results)}")
         return [], code_result(results[0], task)
     observed = [direct_result(message) for message in results]
@@ -262,11 +259,10 @@ class Handler(BaseHTTPRequestHandler):
         functions = {entry["function"]["name"]: entry["function"] for entry in schema}
         names = list(functions)
         if mode == "code_mode":
-            require(names.count("code_mode") == 1 and "lookup" not in names and "spare_lookup" not in names
-                    and not any(name.startswith("unused_") for name in names), f"wrong Code Mode schema {names}")
+            require(names == ["codemode"], f"wrong Code Mode schema {names}")
         else:
             authorized = {"lookup", "spare_lookup", *(f"unused_{i:02}" for i in range(self.server.catalog_tools - 1))}
-            require("code_mode" not in names and authorized <= set(names), f"incomplete Direct schema {names}")
+            require("codemode" not in names and authorized <= set(names), f"incomplete Direct schema {names}")
         schema_bytes = encode(schema)
         journal.record("model_request", model_requests_bytes=size, schema_bytes=len(schema_bytes),
                        schema_sha256=sha256(encode(sorted(schema, key=lambda row: row["function"]["name"]))).hexdigest(),
@@ -286,9 +282,11 @@ class Handler(BaseHTTPRequestHandler):
         if calls:
             wire_calls = []
             for i, (name, args) in enumerate(calls):
-                properties = functions[name]["parameters"].get("properties", {})
-                if name == "lookup" and "key" not in properties and "arguments" in properties:
+                if self.server.historical_base:
                     args = {"arguments": args}
+                parameters = functions[name]["parameters"]
+                require(set(parameters["required"]) == set(args) <= parameters["properties"].keys(),
+                        f"wrong {name} input schema: {parameters}")
                 wire_calls.append({"index": i, "id": f"call_{label}_{prior_calls+i}", "type": "function",
                                    "function": {"name": name, "arguments": encode(args).decode()}})
             delta["tool_calls"] = wire_calls
@@ -313,11 +311,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fixture(catalog_tools, timeout, *, description_padding="", before_list=None):
+def fixture(catalog_tools, timeout, *, historical_base=False, description_padding="", before_list=None):
     # A single controlled HTTP fixture, in a sibling thread of the driver.
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.journal = Journal()
     server.catalog_tools = catalog_tools
+    server.historical_base = historical_base
     server.timeout_seconds = timeout
     server.description_padding = description_padding
     server.before_list = before_list

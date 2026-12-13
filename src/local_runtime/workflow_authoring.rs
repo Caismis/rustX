@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+mod agents;
+pub use agents::WorkflowAgentInspection;
 mod analysis;
 mod candidate;
 pub use analysis::WorkflowAnalysisReport;
@@ -181,12 +183,26 @@ pub struct WorkflowLibrary {
     pub configuration_revision: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowAgentChoices {
+    pub main: Option<crate::capabilities::selection::ToolSelectionDocument>,
+    pub agents: std::collections::BTreeMap<
+        crate::runtime::subagent::SubagentName,
+        crate::capabilities::selection::ToolSelectionDocument,
+    >,
+    pub sources: Vec<crate::capabilities::ToolSourceId>,
+    pub skills: Vec<String>,
+}
+
 /// The native names an author can choose from in this scope: discovered
 /// named Agent profiles and the builtin Tools a Tool node can select.
 /// Choices, never admission: the native check decides.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowVocabulary {
+    pub resources: Option<Box<WorkflowAgentChoices>>,
+    pub agent_nodes: Vec<WorkflowAgentInspection>,
     pub profiles: Vec<crate::runtime::subagent::SubagentName>,
     pub builtin_tools: Vec<crate::runtime::workflow::WorkflowToolChoice>,
 }
@@ -371,25 +387,31 @@ fn parse(
     id: &WorkflowId,
     path: &Path,
     bytes: &[u8],
-) -> (Option<WorkflowFileDocument>, Option<WorkflowDiagnostic>) {
+) -> (
+    Option<WorkflowFileDocument>,
+    Option<WorkflowDiagnostic>,
+    Option<crate::runtime::workflow::WorkflowProgram>,
+) {
     let definition = match super::workflow_resources::parse_source(id, path, bytes) {
         Ok(definition) => definition,
-        Err(error) => return (None, Some(WorkflowDiagnostic::from_resource(&error))),
+        Err(error) => return (None, Some(WorkflowDiagnostic::from_resource(&error)), None),
     };
     if let Some(diagnostic) = unrepresentable_number(&definition) {
-        return (None, Some(diagnostic));
+        return (None, Some(diagnostic), None);
     }
-    let diagnostic =
-        super::workflow_resources::compile_definition(id, path, definition.definition.clone())
-            .err()
-            .map(|error| WorkflowDiagnostic::from_resource(&error));
+    let program =
+        super::workflow_resources::compile_definition(id, path, definition.definition.clone());
+    let diagnostic = program
+        .as_ref()
+        .err()
+        .map(WorkflowDiagnostic::from_resource);
     let diagnostic = diagnostic.or_else(|| {
         definition
             .presentation_diagnostics(&crate::runtime::workflow::authoring::declared_output)
             .first()
             .map(presentation_diagnostic)
     });
-    (Some(definition), diagnostic)
+    (Some(definition), diagnostic, program.ok())
 }
 
 /// The bounded facts of one listed file, derived from exactly the bytes its
@@ -445,7 +467,7 @@ fn fill_summary(
     path: &Path,
     bytes: &[u8],
 ) -> WorkflowFileSummary {
-    let (definition, diagnostic) = match &summary.id {
+    let (definition, diagnostic, _) = match &summary.id {
         Some(id) => parse(id, path, bytes),
         None => (
             None,
@@ -459,6 +481,7 @@ fn fill_summary(
                     "the filename is not a valid Workflow identity",
                 )
             }),
+            None,
         ),
     };
     summary.revision = super::settings::revision(Some(bytes));
@@ -642,9 +665,9 @@ impl UserConfigManager {
             Ok(None) => None,
             Err(_) => return Err(target.validate().err().unwrap_or(SettingsError::Invalid)),
         };
-        let (document, diagnostic) = bytes
+        let (document, diagnostic, program) = bytes
             .as_deref()
-            .map_or((None, None), |bytes| parse(id, &path, bytes));
+            .map_or((None, None, None), |bytes| parse(id, &path, bytes));
         Ok(WorkflowSource {
             target: target.clone(),
             id: id.clone(),
@@ -654,7 +677,7 @@ impl UserConfigManager {
             modified_ms: bytes.as_ref().and_then(|_| modified_ms(&path)),
             document: document.map(Box::new),
             diagnostic,
-            vocabulary: self.workflow_vocabulary(target),
+            vocabulary: self.workflow_vocabulary(target, None, program.as_ref()),
             path,
         })
     }
@@ -733,7 +756,7 @@ impl UserConfigManager {
     pub(super) fn bound_workflow_source(
         &self,
         target: &SourceTarget,
-        endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
+        endpoint: &std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>,
         id: &WorkflowId,
     ) -> Result<WorkflowSource, SettingsError> {
         let scope = Scope::of(self, target);
@@ -749,8 +772,9 @@ impl UserConfigManager {
             .map_err(SettingsError::Io)?;
         let file = source.document.as_ref();
         let bytes = file.map(|(bytes, _)| bytes.as_slice());
-        let (document, diagnostic) = bytes.map_or((None, None), |bytes| parse(id, &path, bytes));
-        let mut vocabulary = self.workflow_vocabulary(&SourceTarget::User);
+        let (document, diagnostic, program) =
+            bytes.map_or((None, None, None), |bytes| parse(id, &path, bytes));
+        let mut vocabulary = self.workflow_vocabulary(target, Some(endpoint), program.as_ref());
         vocabulary.profiles.extend(
             super::configuration::settings::bound_agent_views(endpoint)?
                 .into_iter()
@@ -775,11 +799,58 @@ impl UserConfigManager {
 
     /// Valid named Agent profiles visible to a file of `target` (User files:
     /// User profiles; Workspace files: User and Workspace profiles).
-    fn workflow_vocabulary(&self, target: &SourceTarget) -> WorkflowVocabulary {
-        let user = self.resource_root(&SourceTarget::User).join("agents");
-        let profiles = super::agent_resources::load_authorized(target.workspace(), &user)
-            .map_or_default(|(catalog, _)| catalog.names().into_iter().cloned().collect());
+    fn workflow_vocabulary(
+        &self,
+        target: &SourceTarget,
+        endpoint: Option<&std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>>,
+        program: Option<&crate::runtime::workflow::WorkflowProgram>,
+    ) -> WorkflowVocabulary {
+        let metadata = match target {
+            SourceTarget::User => self.user_profile_metadata(),
+            SourceTarget::Workspace { directory } => {
+                let input = super::configuration::SessionConfigInput::new(directory.clone());
+                match endpoint {
+                    Some(endpoint) => self.capture_workspace_application(&input, endpoint),
+                    None => self.capture_application(&input, None),
+                }
+                .and_then(|capture| capture.context)
+                .ok()
+                .map(super::diagnostics::ProfileMetadata::from_capture)
+            }
+        };
+        let profiles = if let Some(metadata) = &metadata {
+            metadata.agents().names().into_iter().cloned().collect()
+        } else {
+            // Keep the editor usable even if unrelated configuration is broken.
+            // Never read a bound Workspace through Server-local paths.
+            let user = self.resource_root(&SourceTarget::User).join("agents");
+            let workspace = target.workspace().filter(|_| endpoint.is_none());
+            super::agent_resources::load_authorized(workspace, &user)
+                .map_or_default(|(catalog, _)| catalog.names().into_iter().cloned().collect())
+        };
+        let agent_nodes = metadata
+            .as_ref()
+            .zip(program)
+            .map_or_default(|(metadata, program)| metadata.workflow_agents(program));
         WorkflowVocabulary {
+            resources: metadata.map(|metadata| {
+                let inspection = metadata.into_inspection();
+                Box::new(WorkflowAgentChoices {
+                    main: inspection.main.map(|agent| agent.tool_selection),
+                    agents: inspection
+                        .agents
+                        .into_iter()
+                        .map(|(name, agent)| (name, agent.tool_selection))
+                        .collect(),
+                    sources: inspection.sources.into_keys().collect(),
+                    skills: inspection
+                        .skills
+                        .into_iter()
+                        .map(|skill| skill.name)
+                        .collect(),
+                })
+            }),
+            agent_nodes,
             profiles,
             builtin_tools: crate::runtime::workflow::selectable_builtin_tools(),
         }

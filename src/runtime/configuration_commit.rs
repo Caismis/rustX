@@ -375,10 +375,11 @@ impl AgentEntry {
     ) -> Option<Self> {
         let profile = snapshot.resolved_agent(name)?;
         let sources = profile
-            .tool_selection
+            .routes
+            .sources
             .iter()
-            .filter_map(|selection| selection.source().cloned())
-            .chain(profile.resource_sources.iter().cloned());
+            .filter(|(_, route)| route.demand != crate::capabilities::selection::SourceDemand::None)
+            .map(|(id, _)| id.clone());
         Some(Self::new(
             snapshot,
             snapshot.subagents().get(name)?,

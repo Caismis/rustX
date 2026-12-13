@@ -28,7 +28,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../../protocol/app-server/v90';
+} from '../../../protocol/app-server/v91';
 import type { TraceCache } from '../../src/client/trace';
 import { applyTheme } from '../../src/app/appearance';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -394,7 +394,7 @@ const authorPort: WorkflowScopePort = {
   modelChoices: async () => ({ type: 'models', revision: '1', models: [], next_offset: null }),
   list: async () => ({ target: { kind: 'user' }, directory: '/fixture', absent_revision: 'missing', diagnostic: null, files: [] }),
   read: async () => structuredClone(authorSource),
-  check: async () => ({ revision: authorSource.revision, structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
+  check: async () => ({ revision: authorSource.revision, agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
   write: async () => { authorWrites++; throw Error('Unexpected authoring write'); },
 };
 const authorSurface = createActor(workflowSurfaceMachine, { input: { ports: () => authorPort } }).start();

@@ -93,6 +93,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             SourcePolicyDocument {
                 exposure: SourceExposure::Disabled,
                 selection: exact,
+                tool_exposure: std::collections::BTreeMap::default(),
             },
             false,
         ),
@@ -100,6 +101,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         let source_wide =
             source_selection.is_enabled() && source_selection.selection == SourceToolSelection::All;
         let mut selection = AgentActivation::default();
+        selection.profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
         selection.profile.tools.sources.insert(
             ToolSourceId::ManagedPython("healthy".into()),
             source_selection,
@@ -407,7 +409,11 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         inputs.agent_activation = AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = vec!["failed_identity".into()];
+                profile.tools.builtin = [(
+                    "failed_identity".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into();
                 profile
             },
             ..Default::default()

@@ -2,14 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::goal::{GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot};
+use crate::goal::{
+    GoalActivation, GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot,
+};
 
 /// Default number of driver-admitted autonomous rounds.
 pub const DEFAULT_ROUND_BUDGET: u32 = 10;
 /// UTF-8 byte bound for user task data.
 pub const MAX_OBJECTIVE_BYTES: usize = 8192;
 
-/// Explicit user/control mutations. Model adapters expose only Block/Complete.
+/// Shared lifecycle actions. Only a user control can adjust the budget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
@@ -54,6 +56,8 @@ pub type GoalResult = Result<GoalSnapshot, Box<GoalRejection>>;
 
 /// Durable transition inputs; admission is deliberately a separate store seam.
 pub enum GoalWrite {
+    /// Internal extension disablement, never a model or user command.
+    Disarm,
     Create {
         objective: String,
         budget: u32,
@@ -78,9 +82,30 @@ pub fn validate_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_OBJECTIVE_BYTES
 }
 
+fn revised(mut goal: GoalSnapshot, current: Option<&GoalSnapshot>) -> GoalResult {
+    if current != Some(&goal) {
+        goal.reference.revision = goal
+            .reference
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| reject("Goal revision exhausted", current))?;
+    }
+    Ok(goal)
+}
+
 /// Pure state machine, called within the durable write transaction.
 pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResult {
     match write {
+        GoalWrite::Disarm => {
+            let mut goal = current
+                .cloned()
+                .ok_or_else(|| reject("No current Goal", current))?;
+            // Configuration revokes future pursuit without superseding an
+            // admitted round's exact interrupt authority. A later authorized
+            // resume changes the revision before any new round can start.
+            goal.activation = GoalActivation::Disarmed;
+            Ok(goal)
+        }
         GoalWrite::Create {
             objective,
             budget,
@@ -90,7 +115,10 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
                 .as_ref()
                 .is_some_and(|g| g.phase != GoalPhase::Complete)
             {
-                return Err(reject("An unfinished Goal already exists", current));
+                return Err(reject(
+                    "An unfinished Goal already exists. Edit it or complete it before creating another Goal.",
+                    current,
+                ));
             }
             if !validate_text(&objective) || budget == 0 {
                 return Err(reject(
@@ -109,6 +137,7 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
                 },
                 objective,
                 phase: GoalPhase::Active,
+                activation: GoalActivation::Armed,
                 blocked_reason: None,
                 autonomous_round_budget: budget,
                 autonomous_rounds_consumed: 0,
@@ -116,66 +145,82 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
                 last_round_message_id: None,
             })
         }
-        GoalWrite::Mutate { expected, mutation } => {
-            let Some(mut goal) = current.cloned() else {
-                return Err(reject("No current Goal", current));
-            };
-            if goal.reference != expected {
+        GoalWrite::Mutate { expected, mutation } => mutate(current, &expected, mutation),
+    }
+}
+
+fn mutate(
+    current: Option<&GoalSnapshot>,
+    expected: &GoalRef,
+    mutation: GoalMutation,
+) -> GoalResult {
+    let Some(mut goal) = current.cloned() else {
+        return Err(reject("No current Goal", current));
+    };
+    if &goal.reference != expected {
+        return Err(reject(
+            "Stale GoalRef; observe current state before trying again",
+            current,
+        ));
+    }
+    if goal.phase == GoalPhase::Complete {
+        return if mutation == GoalMutation::Complete {
+            Ok(goal)
+        } else {
+            Err(reject(
+                "Complete is terminal. Create a new Goal for new work.",
+                current,
+            ))
+        };
+    }
+    match mutation {
+        GoalMutation::Pause => {
+            goal.phase = GoalPhase::Paused;
+            goal.activation = GoalActivation::Disarmed;
+            goal.blocked_reason = None;
+        }
+        GoalMutation::Resume => {
+            if goal.autonomous_rounds_consumed >= goal.autonomous_round_budget {
                 return Err(reject(
-                    "Stale GoalRef; observe current state before trying again",
+                    "No autonomous rounds remain. Ask the user to adjust the budget through runtime controls before resuming.",
                     current,
                 ));
             }
-            if goal.phase == GoalPhase::Complete {
-                return Err(reject("Complete is terminal", current));
-            }
-            match mutation {
-                GoalMutation::Pause if goal.phase == GoalPhase::Active => {
-                    goal.phase = GoalPhase::Paused;
-                }
-                // Resume is a real state transition, never a re-arm:
-                // `Active -> Active` no longer exists, so a resume against an
-                // already-Active Goal is rejected rather than silently
-                // advancing the revision.
-                GoalMutation::Resume
-                    if matches!(goal.phase, GoalPhase::Paused | GoalPhase::Blocked) =>
-                {
-                    goal.phase = GoalPhase::Active;
-                    goal.blocked_reason = None;
-                }
-                GoalMutation::Block { reason }
-                    if goal.phase == GoalPhase::Active && validate_text(&reason) =>
-                {
-                    goal.phase = GoalPhase::Blocked;
-                    goal.blocked_reason = Some(reason);
-                }
-                GoalMutation::Complete if goal.phase == GoalPhase::Active => {
-                    goal.phase = GoalPhase::Complete;
-                }
-                GoalMutation::Edit { objective } if validate_text(&objective) => {
-                    goal.objective = objective;
-                }
-                GoalMutation::Budget { rounds }
-                    if rounds > 0 && rounds >= goal.autonomous_rounds_consumed =>
-                {
-                    goal.autonomous_round_budget = rounds;
-                }
-                _ => return Err(reject("Invalid Goal transition or value", current)),
-            }
-            goal.reference.revision = goal
-                .reference
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| reject("Goal revision exhausted", current))?;
-            Ok(goal)
+            goal.phase = GoalPhase::Active;
+            goal.activation = GoalActivation::Armed;
+            goal.blocked_reason = None;
         }
+        GoalMutation::Block { reason } if validate_text(&reason) => {
+            goal.phase = GoalPhase::Blocked;
+            goal.activation = GoalActivation::Disarmed;
+            goal.blocked_reason = Some(reason);
+        }
+        GoalMutation::Complete => {
+            goal.phase = GoalPhase::Complete;
+            goal.activation = GoalActivation::Disarmed;
+            goal.blocked_reason = None;
+        }
+        GoalMutation::Edit { objective } if validate_text(&objective) => {
+            goal.objective = objective;
+        }
+        GoalMutation::Budget { rounds }
+            if rounds > 0 && rounds >= goal.autonomous_rounds_consumed =>
+        {
+            goal.autonomous_round_budget = rounds;
+            if rounds == goal.autonomous_rounds_consumed {
+                goal.activation = GoalActivation::Disarmed;
+            }
+        }
+        _ => return Err(reject("Invalid Goal transition or value", current)),
     }
+    revised(goal, current)
 }
 
 impl GoalWrite {
     #[must_use]
     pub fn change(&self) -> GoalChange {
         match self {
+            Self::Disarm => GoalChange::Disarm,
             Self::Create { .. } => GoalChange::Create,
             Self::Mutate { mutation, .. } => match mutation {
                 GoalMutation::Pause => GoalChange::Pause,

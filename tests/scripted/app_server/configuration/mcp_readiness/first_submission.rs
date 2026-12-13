@@ -63,10 +63,9 @@ fn only_mcp(fixture: &Fixture, workspace: usize) {
     let path = fixture.workspaces[workspace].join("rustx.toml");
     let mut document: toml::Value =
         toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    document["agent"]["tools"]
-        .as_table_mut()
-        .unwrap()
-        .insert("builtin".into(), toml::Value::Array(Vec::new()));
+    let tools = document["agent"]["tools"].as_table_mut().unwrap();
+    tools.insert("builtin".into(), toml::Value::Table(toml::Table::new()));
+    tools.insert("codemode".into(), "off".into());
     std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
 }
 

@@ -121,15 +121,6 @@ impl ConversationRuntime {
     /// Installs the reliable parent route on a child conversation's own
     /// coordinator. The route receives only already-authoritative semantic
     /// request/settlement facts and no interaction ownership state.
-    pub(crate) fn install_code_catalog_parent(
-        &self,
-        parent: crate::local_runtime::dispatcher::ChildControlHandle,
-    ) {
-        if let Some(directory) = &self.inner.instance_code_directory {
-            directory.attach_parent(parent);
-        }
-    }
-
     pub(crate) fn install_interaction_route(&self, route: Arc<dyn InteractionRoute>) {
         self.inner.interaction.install_route(route.clone());
         if let Some(registry) = &self.inner.subagents {
@@ -192,6 +183,11 @@ impl ConversationRuntime {
             .tool_runtime
             .goal()
             .ok_or("Goal state is unavailable")?;
+        if !matches!(control, crate::goal::GoalControl::Show)
+            && self.inner.composed_goal(&state).is_none()
+        {
+            return Err("Enable the Goal extension before changing a Goal".into());
+        }
         let write = match control {
             crate::goal::GoalControl::Show => {
                 return domain.view().map_err(|error| error.to_string());
@@ -207,6 +203,10 @@ impl ConversationRuntime {
                 crate::goal::GoalWrite::Mutate { expected, mutation }
             }
         };
+        let previous = match &write {
+            crate::goal::GoalWrite::Mutate { expected, .. } => Some(expected.revision),
+            _ => None,
+        };
         let committed = self
             .inner
             .mailbox
@@ -217,7 +217,7 @@ impl ConversationRuntime {
                 let refusal=serde_json::json!({"reason":rejection.reason,"current":crate::observation::goal::RuntimeClientGoalView::from_native(rejection.current.as_ref()).current});
                 rustx_types::observation::bounded::bounded_bytes(&refusal,16_384).and_then(|bytes|String::from_utf8(bytes).ok()).unwrap_or_else(||"Goal control refused; read the current Goal state".into())
             })?;
-        let phase = committed.phase;
+        let wake = committed.can_continue() && Some(committed.reference.revision) != previous;
         let view = crate::goal::GoalView {
             current: Some(committed),
         };
@@ -230,7 +230,7 @@ impl ConversationRuntime {
         // eligible idle boundary. This wake is a liveness notification only:
         // every eligibility question is re-answered under the coordinator
         // lock against durable state.
-        if phase == crate::goal::GoalPhase::Active {
+        if wake {
             self.inner.wake.notify.notify_one();
         }
         Ok(view)

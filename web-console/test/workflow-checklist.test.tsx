@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { WorkflowCheckReport } from '../../protocol/app-server/v90';
+import type { WorkflowCheckReport } from '../../protocol/app-server/v91';
 import { changeNode, nodeTemplate } from '../src/app/workflows/document/commands';
 import { checklist } from '../src/app/workflows/document/checklist';
 import { toggleAggregateGroups } from '../src/app/workflows/document/aggregate';
@@ -23,7 +23,7 @@ const document: WorkflowDocument = {
   },
   editor: { nodes: [{ address: { block: [], node: 'llm' }, title: 'LLM 2' }] },
 };
-const invalid = (path: string, reason: string): WorkflowCheckReport => ({ revision: 'sha256:x', structure: { status: 'invalid', diagnostic: { path, category: 'compile', reason, correction: null, detail: null, line: null, column: null } }, dependencies: { status: 'not_checked' } });
+const invalid = (path: string, reason: string): WorkflowCheckReport => ({ revision: 'sha256:x', agent_nodes: [], structure: { status: 'invalid', diagnostic: { path, category: 'compile', reason, correction: null, detail: null, line: null, column: null } }, dependencies: { status: 'not_checked' } });
 
 it('lists each node once with its first empty required field, as Dify\'s checklist', () => {
   expect(checklist(document).map(item => [item.node, item.title, item.messages.map(message => message.text)])).toEqual([
@@ -60,7 +60,7 @@ it('requires sources only for active aggregate groups', () => {
 });
 
 it('words why the native admission blocks a node', () => {
-  const blocked: WorkflowCheckReport = { revision: 'sha256:x', structure: { status: 'valid', outputs: {} }, dependencies: { status: 'blocked', context: 'workspace', diagnostics: [
+  const blocked: WorkflowCheckReport = { revision: 'sha256:x', agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'blocked', context: 'workspace', diagnostics: [
     { path: 'block.nodes.start', reason: { kind: 'tool', detail: { kind: 'source_unavailable', selector: 'exa/web_fetch_exa', source: 'exa', reason: { kind: 'unprepared' } } } },
   ] } };
   const start = checklist(document, blocked).find(item => item.node === 'start')!;

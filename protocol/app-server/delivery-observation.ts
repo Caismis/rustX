@@ -1,4 +1,4 @@
-import type { CheckpointPage, CheckpointReadCut, CheckpointValueChunk, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, SessionFileReference } from './v90.ts';
+import type { CheckpointPage, CheckpointReadCut, CheckpointValueChunk, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, SessionFileReference } from './v91.ts';
 import { canonicalLocatorKey, checkpointReadCutKey } from './content-identity.ts';
 
 const uint64 = (value:unknown):bigint => {
@@ -27,7 +27,9 @@ export function deliveryFile(value:unknown):SessionFileReference {
  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Native delivery metadata is unavailable.');
  const file=value as SessionFileReference,scope=file.scope;
  if(!scope||typeof scope.conversation_id!=='string'||typeof scope.device!=='string'||typeof scope.inode!=='string'||Object.keys(scope).some(key=>!['conversation_id','device','inode'].includes(key))
-  ||typeof file.path!=='string'||typeof file.name!=='string'||typeof file.mime_type!=='string'||file.description!=null&&typeof file.description!=='string'||Object.keys(file).some(key=>!['scope','path','name','description','mime_type'].includes(key)))throw new Error('Native delivery metadata is unavailable.');
+  ||typeof file.path!=='string'||typeof file.name!=='string'||typeof file.mime_type!=='string'||file.description!=null&&typeof file.description!=='string'||Object.keys(file).some(key=>!['scope','path','name','description','mime_type','snapshot'].includes(key)))throw new Error('Native delivery metadata is unavailable.');
+ const snapshot=file.snapshot;
+ if(snapshot!=null&&(typeof snapshot.artifact_id!=='string'||!snapshot.artifact_id||!snapshot.invocation||!['agent','programmatic','workflow'].includes(snapshot.invocation.caller)||Object.keys(snapshot).some(key=>key!=='artifact_id'&&key!=='invocation')))throw new Error('Native delivery snapshot is unavailable.');
  return file;
 }
 export function deliveryPage(head:RuntimeClientDeliveryHead,page:CheckpointPage,cut:CheckpointReadCut,offset:number):RuntimeClientDeliveryHead {

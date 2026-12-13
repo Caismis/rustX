@@ -564,7 +564,7 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     .await;
     let (attachment, subscription) = attach(&host);
 
-    // Each inbound plus the compiled invocation envelopes fits B's window;
+    // Each inbound plus the compiled tool schemas fits B's window;
     // two inbound turns exceed it. Compaction can therefore retain the fresh
     // turn and summarize prior history, rather than reject uncompactable input.
     let long = "compaction pressure ".repeat(1_000);
@@ -666,7 +666,7 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     ))
     .await;
     let (attachment, subscription) = attach(&host);
-    // One turn plus the compiled invocation envelopes fits the 8 000-token
+    // One turn plus the compiled tool schemas fits the 8 000-token
     // window. The second pushes accumulated history past the soft input limit,
     // while leaving enough room for the fresh turn after exactly one compaction.
     let long = "compaction pressure ".repeat(1_000);

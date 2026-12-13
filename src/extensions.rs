@@ -1,15 +1,12 @@
 //! Closed Rust-owned Agent Plugins. User-facing configuration uses `plugins`.
 //!
-//! Root and named profiles each opt into Agent Status, Todo, and Goal. Omitted
-//! Plugins are off. Workspace replaces each Plugin identity as a whole object.
-//! Plugins compose through the existing Context Assembly, Tool Plane, and
-//! Conversation owners; there is no dynamic loader or third-party lifecycle API.
+//! Root and named profiles can opt into Agent Status and Todo. Only Root can
+//! enable Goal and Scheduler. Workspace configuration replaces each Plugin as
+//! a whole. Omitted Plugins are off.
 //!
-//! A configuration generation freezes composition. Native preparation stages and publishes
-//! the complete next generation at a safe boundary. Admitted work keeps its old
-//! composition. Todo lists and Goal state remain Conversation domain state.
-//! Named Agents own independent composition; Root authorizes their names, not
-//! their Tool or Plugin dimensions. Child scope constraints remain native.
+//! Admitted work keeps its frozen composition across a configuration reload.
+//! Todo and Goal belong to the conversation. The `ProductRoot` owns schedules.
+//! Root selects which named Agents it can start. Each Agent has its own tools.
 
 use std::sync::Arc;
 
@@ -104,6 +101,12 @@ use crate::context::{
     TimeStatusConfig,
 };
 
+pub use rustx_types::capabilities::selection::{
+    ChildPlugins, ToolExposure, ToolExtensionDocument as GoalExtensionDocument,
+    ToolExtensionDocument as SchedulerExtensionDocument,
+    ToolExtensionDocument as TodoExtensionDocument,
+};
+
 /// The closed authored composition surface of native Agent Extensions.
 ///
 /// Every member is a concrete named extension in a closed record.
@@ -112,7 +115,7 @@ use crate::context::{
 /// own serialization contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema)]
+#[derive(schemars::JsonSchema, Default)]
 pub struct NativeAgentExtensionsDocument {
     #[cfg(test)]
     #[serde(skip)]
@@ -122,42 +125,57 @@ pub struct NativeAgentExtensionsDocument {
     /// context for an already-established model step.
     pub agent_status: AgentStatusExtensionDocument,
     /// The Todo extension: the conversation-owned task list, its
-    /// model-facing `todo` Tool, and its bounded status presentation
+    /// model-facing `todo_write` Tool, and its bounded status presentation
     /// (Issue #259).
     pub todo: TodoExtensionDocument,
     /// Root-only persistent Goal pursuit, disabled by default.
+    #[serde(skip_serializing_if = "is_unconfigured")]
     pub goal: GoalExtensionDocument,
+    #[serde(skip_serializing_if = "is_unconfigured")]
+    pub scheduler: SchedulerExtensionDocument,
 }
 
-impl Default for NativeAgentExtensionsDocument {
-    fn default() -> Self {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls skip_serializing_if with a reference"
+)]
+fn is_unconfigured(document: &GoalExtensionDocument) -> bool {
+    *document == GoalExtensionDocument::default()
+}
+
+impl From<ChildPlugins> for NativeAgentExtensionsDocument {
+    fn from(plugins: ChildPlugins) -> Self {
+        let status = plugins.agent_status;
         Self {
-            #[cfg(test)]
-            test_contributors: Vec::new(),
             agent_status: AgentStatusExtensionDocument {
-                enabled: false,
-                ..AgentStatusExtensionDocument::default()
+                enabled: status.enabled,
+                time: TimeStatusConfig {
+                    enabled: status.time.enabled,
+                    timezone: status.time.timezone,
+                },
+                background: BackgroundStatusConfig {
+                    enabled: status.background.enabled,
+                },
             },
-            todo: TodoExtensionDocument { enabled: false },
-            goal: GoalExtensionDocument::default(),
+            todo: plugins.todo,
+            ..Self::default()
         }
     }
 }
 
-/// Authored opt-in Goal composition.
+/// Presence represents domain composition. Omission retains the owning group's default.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-pub struct GoalExtensionDocument {
-    pub enabled: bool,
+#[serde(deny_unknown_fields)]
+pub struct ToolExtensionConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<ToolExposure>,
 }
 
-/// Frozen Goal composition; domain bounds are native, not launch settings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct GoalExtensionConfig {}
+pub type TodoExtensionConfig = ToolExtensionConfig;
+pub type GoalExtensionConfig = ToolExtensionConfig;
+pub type SchedulerExtensionConfig = ToolExtensionConfig;
 
 /// The authored Agent Status extension.
 ///
@@ -180,44 +198,6 @@ pub struct AgentStatusExtensionDocument {
     pub background: BackgroundStatusConfig,
 }
 
-/// The authored Todo extension (Issue #259).
-///
-/// Todo is *one* capability with several faces, and `enabled` composes all
-/// of them together or none of them:
-///
-/// ```text
-/// enabled = true    conversation-owned ConversationTodoList authority
-///                   the model-facing `todo` Tool
-///                   the bounded read-only Todo status presentation
-///                   the Runtime Client / TUI Todo projection
-///
-/// enabled = false   none of the above for this runtime; canonical history
-///                   keeps every Todo ToolCall/ToolResult it already holds
-/// ```
-///
-/// It carries no contributor settings today. That is a statement about the
-/// extension, not a placeholder: the list's bounds, transitions, and
-/// dependency rules are owned by
-/// `ConversationTodoList` and are
-/// not launch configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-#[derive(schemars::JsonSchema, Default)]
-pub struct TodoExtensionDocument {
-    /// Whether this composition includes the Todo extension at all.
-    pub enabled: bool,
-}
-
-/// The **frozen** Todo extension configuration of one composition.
-///
-/// Present means "this Agent/Conversation composes Todo". The type carries no
-/// field because nothing about the list is launch-configurable; it exists so
-/// the closed composition holds one typed member per extension rather than a
-/// bare `bool`, exactly like [`AgentStatusConfig`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-pub struct TodoExtensionConfig {}
-
 impl NativeAgentExtensionsDocument {
     /// Re-express a frozen composition at the native authoring boundary.
     #[must_use]
@@ -234,9 +214,15 @@ impl NativeAgentExtensionsDocument {
                 }),
             todo: TodoExtensionDocument {
                 enabled: composition.todo().is_some(),
+                exposure: composition.todo().and_then(|config| config.exposure),
             },
             goal: GoalExtensionDocument {
                 enabled: composition.goal().is_some(),
+                exposure: composition.goal().and_then(|config| config.exposure),
+            },
+            scheduler: SchedulerExtensionDocument {
+                enabled: composition.scheduler().is_some(),
+                exposure: composition.scheduler().and_then(|config| config.exposure),
             },
         }
     }
@@ -257,8 +243,15 @@ impl NativeAgentExtensionsDocument {
                 time: self.agent_status.time.clone(),
                 background: self.agent_status.background.clone(),
             }),
-            todo: self.todo.enabled.then(TodoExtensionConfig::default),
-            goal: self.goal.enabled.then(GoalExtensionConfig::default),
+            todo: self.todo.enabled.then_some(ToolExtensionConfig {
+                exposure: self.todo.exposure,
+            }),
+            goal: self.goal.enabled.then_some(ToolExtensionConfig {
+                exposure: self.goal.exposure,
+            }),
+            scheduler: self.scheduler.enabled.then_some(ToolExtensionConfig {
+                exposure: self.scheduler.exposure,
+            }),
         }
     }
 }
@@ -298,7 +291,7 @@ pub struct NativeAgentExtensionSelection {
     /// (Issue #259).
     ///
     /// Absent means the child composes no Todo at all — no list authority, no
-    /// `todo` Tool, no status contribution — never "whatever the role
+    /// `todo_write` Tool, no status contribution — never "whatever the role
     /// authored". `null` is refused for the same reason `agentStatus` refuses
     /// it: one wire spelling may not carry two meanings.
     #[serde(
@@ -315,6 +308,13 @@ pub struct NativeAgentExtensionSelection {
     )]
     #[schemars(with = "GoalExtensionDocument")]
     pub goal: Option<GoalExtensionDocument>,
+    #[serde(
+        default,
+        deserialize_with = "crate::extensions::present_and_not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "SchedulerExtensionDocument")]
+    pub scheduler: Option<SchedulerExtensionDocument>,
 }
 
 /// Deserializes a field that may be **absent**, but never explicitly `null`.
@@ -345,26 +345,15 @@ impl NativeAgentExtensionSelection {
     /// [`NativeAgentExtensionsDocument::resolve`] applies.
     #[must_use]
     pub fn resolve(&self) -> NativeAgentExtensions {
-        NativeAgentExtensions {
+        NativeAgentExtensionsDocument {
+            agent_status: self.agent_status.clone().unwrap_or_default(),
+            todo: self.todo.unwrap_or_default(),
+            goal: self.goal.unwrap_or_default(),
+            scheduler: self.scheduler.unwrap_or_default(),
             #[cfg(test)]
             test_contributors: Vec::new(),
-            agent_status: self
-                .agent_status
-                .as_ref()
-                .filter(|status| status.enabled)
-                .map(|status| AgentStatusConfig {
-                    time: status.time.clone(),
-                    background: status.background.clone(),
-                }),
-            todo: self
-                .todo
-                .filter(|todo| todo.enabled)
-                .map(|_| TodoExtensionConfig::default()),
-            goal: self
-                .goal
-                .filter(|goal| goal.enabled)
-                .map(|_| GoalExtensionConfig {}),
         }
+        .resolve()
     }
 
     /// The selection that reproduces an already-frozen composition exactly.
@@ -382,12 +371,18 @@ impl NativeAgentExtensionSelection {
                     time: config.time.clone(),
                     background: config.background.clone(),
                 }),
-            todo: frozen
-                .todo()
-                .map(|_| TodoExtensionDocument { enabled: true }),
-            goal: frozen
-                .goal()
-                .map(|_| GoalExtensionDocument { enabled: true }),
+            todo: frozen.todo().map(|config| TodoExtensionDocument {
+                enabled: true,
+                exposure: config.exposure,
+            }),
+            goal: frozen.goal().map(|config| GoalExtensionDocument {
+                enabled: true,
+                exposure: config.exposure,
+            }),
+            scheduler: frozen.scheduler().map(|config| SchedulerExtensionDocument {
+                enabled: true,
+                exposure: config.exposure,
+            }),
         }
     }
 }
@@ -410,36 +405,24 @@ impl NativeAgentExtensionSelection {
 pub fn unsupported_child_scope(
     composition: &NativeAgentExtensions,
 ) -> Option<UnsupportedChildScope> {
-    // The exhaustive match is the guarantee: adding a member to the closed
-    // composition without deciding its child scope does not compile.
     match composition {
+        NativeAgentExtensions { goal: Some(_), .. } => Some(UnsupportedChildScope {
+            extension: "goal",
+            reason: "Goal requires a Root conversation",
+        }),
+        NativeAgentExtensions {
+            scheduler: Some(_), ..
+        } => Some(UnsupportedChildScope {
+            extension: "scheduler",
+            reason: "Scheduler requires a Root conversation",
+        }),
         NativeAgentExtensions {
             #[cfg(test)]
                 test_contributors: _,
-            goal: Some(GoalExtensionConfig {}),
             agent_status: _,
             todo: _,
-        } => Some(UnsupportedChildScope {
-            extension: "goal",
-            reason: "Goal requires a root conversation; one-shot children cannot continue across turns",
-        }),
-        // Agent Status contributes one bounded structured fact that Context
-        // Assembly admits at request time. A one-shot child owns Context
-        // Assembly exactly like a root Agent and needs no multi-round or
-        // resumable lifecycle for it, so it is supported in child scope.
-        //
-        // Todo is conversation-owned state published through ordinary
-        // canonical ToolResults. A one-shot child owns its own conversation,
-        // its own Ledger, and its own Tool Plane, so it composes its own list
-        // — which is exactly why a child's list can never alias its parent's.
-        // The child's bounded final report is unchanged: a list is working
-        // state of the child conversation, never part of its result.
-        NativeAgentExtensions {
-            #[cfg(test)]
-                test_contributors: _,
-            agent_status: None | Some(AgentStatusConfig { .. }),
-            todo: None | Some(TodoExtensionConfig { .. }),
             goal: None,
+            scheduler: None,
         } => None,
     }
 }
@@ -457,6 +440,7 @@ pub fn composed_extension_names(composition: &NativeAgentExtensions) -> Vec<&'st
         agent_status,
         todo,
         goal,
+        scheduler,
     } = composition;
     let mut names = Vec::new();
     if agent_status.is_some() {
@@ -467,6 +451,9 @@ pub fn composed_extension_names(composition: &NativeAgentExtensions) -> Vec<&'st
     }
     if goal.is_some() {
         names.push("goal");
+    }
+    if scheduler.is_some() {
+        names.push("scheduler");
     }
     names
 }
@@ -531,6 +518,8 @@ pub struct NativeAgentExtensions {
     todo: Option<TodoExtensionConfig>,
     #[serde(default)]
     goal: Option<GoalExtensionConfig>,
+    #[serde(default)]
+    scheduler: Option<SchedulerExtensionConfig>,
 }
 
 impl NativeAgentExtensions {
@@ -560,8 +549,9 @@ impl NativeAgentExtensions {
         Ok(())
     }
 
-    pub(crate) fn without_goal(mut self) -> Self {
+    pub(crate) fn without_root_extensions(mut self) -> Self {
         self.goal = None;
+        self.scheduler = None;
         self
     }
 
@@ -574,38 +564,25 @@ impl NativeAgentExtensions {
             agent_status: None,
             todo: None,
             goal: None,
+            scheduler: None,
         }
     }
 
-    /// The composition containing exactly the Agent Status extension with
-    /// the supplied contributor configuration.
     #[must_use]
     pub const fn with_agent_status(agent_status: AgentStatusConfig) -> Self {
-        Self {
-            #[cfg(test)]
-            test_contributors: Vec::new(),
-            agent_status: Some(agent_status),
-            todo: None,
-            goal: None,
-        }
+        let mut extensions = Self::none();
+        extensions.agent_status = Some(agent_status);
+        extensions
     }
 
-    /// The composition containing exactly the Todo extension (Issue #259).
     #[must_use]
     pub const fn with_todo() -> Self {
-        Self {
-            #[cfg(test)]
-            test_contributors: Vec::new(),
-            agent_status: None,
-            todo: Some(TodoExtensionConfig {}),
-            goal: None,
-        }
+        Self::none().and_todo()
     }
 
-    /// This composition with the Todo extension composed.
     #[must_use]
     pub const fn and_todo(mut self) -> Self {
-        self.todo = Some(TodoExtensionConfig {});
+        self.todo = Some(ToolExtensionConfig { exposure: None });
         self
     }
 
@@ -631,7 +608,7 @@ impl NativeAgentExtensions {
     ///
     /// `Some` is the *whole* Todo composition decision: the conversation
     /// composes a `ConversationTodoList`,
-    /// publishes the `todo` Tool, and offers its bounded status presentation.
+    /// publishes the `todo_write` Tool, and offers its bounded status presentation.
     #[must_use]
     pub const fn todo(&self) -> Option<&TodoExtensionConfig> {
         self.todo.as_ref()
@@ -646,14 +623,28 @@ impl NativeAgentExtensions {
     /// Compose Goal explicitly.
     #[must_use]
     pub const fn and_goal(mut self) -> Self {
-        self.goal = Some(GoalExtensionConfig {});
+        self.goal = Some(ToolExtensionConfig { exposure: None });
+        self
+    }
+
+    #[must_use]
+    pub const fn scheduler(&self) -> Option<&SchedulerExtensionConfig> {
+        self.scheduler.as_ref()
+    }
+
+    #[must_use]
+    pub const fn and_scheduler(mut self) -> Self {
+        self.scheduler = Some(ToolExtensionConfig { exposure: None });
         self
     }
 
     /// Whether this composition contains no native Agent Extension.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.agent_status.is_none() && self.todo.is_none() && self.goal.is_none()
+        self.agent_status.is_none()
+            && self.todo.is_none()
+            && self.goal.is_none()
+            && self.scheduler.is_none()
     }
 
     /// Reads this composition back out of the runtime extension owners a
@@ -685,8 +676,9 @@ impl NativeAgentExtensions {
             #[cfg(test)]
             test_contributors: Vec::new(),
             agent_status: status_engine.map(|engine| engine.config().clone()),
-            todo: todos.map(|_| TodoExtensionConfig {}),
-            goal: goal.map(|_| GoalExtensionConfig {}),
+            todo: todos.map(|_| TodoExtensionConfig::default()),
+            goal: goal.map(|_| GoalExtensionConfig::default()),
+            scheduler: None,
         }
     }
 
@@ -734,6 +726,7 @@ impl NativeAgentExtensions {
             agent_status: _,
             todo,
             goal,
+            scheduler,
         } = self;
         let mut names = Vec::new();
         if todo.is_some() {
@@ -741,6 +734,9 @@ impl NativeAgentExtensions {
         }
         if goal.is_some() {
             names.extend(crate::tools::native::GOAL_TOOL_NAMES);
+        }
+        if scheduler.is_some() {
+            names.extend(crate::tools::native::SCHEDULE_TOOL_NAMES);
         }
         names
     }
@@ -805,34 +801,15 @@ impl NativeAgentExtensions {
                 config.background.enabled,
             ),
         };
-        format!(
-            "{agent_status}|{}|goal={}",
-            self.todo_digest_framing(),
-            self.goal.is_some()
-        )
-    }
-
-    /// The framing of the Todo member, shared by both digests.
-    ///
-    /// Todo has no contributor configuration, so "composed" and "absent" are
-    /// the whole vocabulary and the authored and effective framings coincide.
-    /// It is still framed explicitly rather than omitted: a role that
-    /// composes Todo is a different definition — and a different execution
-    /// profile — from one that does not.
-    fn todo_digest_framing(&self) -> &'static str {
-        match &self.todo {
-            None => "todo=\u{0}absent",
-            Some(TodoExtensionConfig {}) => "todo=present",
-        }
+        self.frame_tool_extensions(&agent_status, false)
     }
 
     /// The deterministic canonical framing of what this composition
     /// **executes**, for the effective child execution-profile digest.
     ///
-    /// It differs from [`Self::authored_digest_framing`] in exactly one
-    /// dimension — the timezone — and in two ways, both of which follow from
-    /// the same rule: *frame what the frozen composition does, not how it was
-    /// spelled*.
+    /// Resolve omitted exposure preferences to their group defaults. For
+    /// Agent Status, normalize timezone spelling according to the active
+    /// contributors.
     ///
     /// ```text
     /// time.enabled = true    the zone executes, so the EFFECTIVE zone is
@@ -875,44 +852,31 @@ impl NativeAgentExtensions {
                 config.background.enabled,
             ),
         };
+        self.frame_tool_extensions(&agent_status, true)
+    }
+
+    fn frame_tool_extensions(&self, agent_status: &str, effective: bool) -> String {
+        let exposure = |config: Option<ToolExtensionConfig>, default| {
+            let Some(config) = config else {
+                return "absent";
+            };
+            match config.exposure.or(effective.then_some(default)) {
+                None => "default",
+                Some(ToolExposure::Direct) => "direct",
+                Some(ToolExposure::CodeMode) => "code_mode",
+            }
+        };
         format!(
-            "{agent_status}|{}|goal={}",
-            self.todo_digest_framing(),
-            self.goal.is_some()
+            "{agent_status}|todo={}|goal={}|scheduler={}",
+            exposure(self.todo, ToolExposure::Direct),
+            exposure(self.goal, ToolExposure::CodeMode),
+            exposure(self.scheduler, ToolExposure::CodeMode)
         )
     }
 }
 
-/// The **materialized** extension-provided Tool surfaces of one conversation
-/// (Issue #259).
-///
-/// This is the value the capability plane composes on top of ordinary Tool
-/// selection, and it is the whole reason the central #259 invariant is
-/// structural rather than conventional:
-///
-/// ```text
-/// NativeAgentExtensions                  one frozen composition
-///   -> ConversationToolRuntime           materializes the extension OWNERS
-///        ConversationTodoList            (Todo state authority)
-///        -> ExtensionToolPlane           derived from those owners
-///             -> CapabilityCoordinator   the model Tool surface
-/// ```
-///
-/// [`ConversationToolRuntime::extension_tool_plane`] is the only constructor
-/// in the process, and it reads the owners rather than a configuration
-/// value. So a plane that publishes `todo` exists only where a
-/// `ConversationTodoList` exists to serve it — "Tool offered, state absent"
-/// is not a state this type can hold, and the deterministic
-/// `tool_runtime.todos()` failure it would cause is unreachable. The reverse
-/// pairing, a Todo-owning conversation whose coordinator was composed from
-/// *another* conversation's plane, is refused at the `ConversationRuntime`
-/// ownership-transfer boundary through `Self::shape`.
-///
-/// It is intentionally not `Clone`-cheap, not mutable, and not extendable:
-/// there is no `push`, no merge, and no registry. A composition's Tool
-/// surface is decided once, when its owners are materialized.
-///
-/// [`ConversationToolRuntime::extension_tool_plane`]: crate::tools::runtime::ConversationToolRuntime::extension_tool_plane
+/// Candidate registrations for the conversation's Todo and Goal owners.
+/// Each profile can expose a subset through direct or script routes.
 #[derive(Clone)]
 pub struct ExtensionToolPlane {
     registrations: Vec<crate::tools::executor::ToolRegistration>,
@@ -960,14 +924,6 @@ impl ExtensionToolPlane {
         }
     }
 
-    /// Derives the plane from the extension owners a conversation tool
-    /// runtime **materialized**.
-    ///
-    /// Crate-private, and called from exactly one place. Every argument is a
-    /// live owner rather than a configuration flag, which is what makes the
-    /// state/Tool agreement hold by construction: the `todo` registration is
-    /// produced by the presence of the list, not by a value that claims a
-    /// list should exist.
     #[must_use]
     pub(crate) fn of_materialized_owners(
         todos: Option<&crate::tools::todo::ConversationTodoList>,
@@ -1070,7 +1026,7 @@ impl ExtensionToolPlane {
 /// plane while its active registry is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtensionToolPlaneShape {
-    /// Whether the surface carries the `todo` Tool.
+    /// Whether the surface carries the `todo_write` Tool.
     pub(crate) todo: bool,
     pub(crate) goal: bool,
     /// Partial or altered Goal commands are neither an absent nor a complete surface.
@@ -1078,6 +1034,36 @@ pub(crate) struct ExtensionToolPlaneShape {
 }
 
 impl ExtensionToolPlaneShape {
+    pub(crate) fn published(snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
+        let direct = Self::of_published_registry(snapshot.tool_registry());
+        let script = Self::of_published_registry(snapshot.script_registry());
+        Self {
+            todo: direct.todo || script.todo,
+            goal: direct.goal || script.goal,
+            invalid_goal: direct.invalid_goal || script.invalid_goal,
+        }
+    }
+
+    pub(crate) fn for_routes(
+        mut self,
+        routes: Option<&crate::capabilities::selection::ToolRouteProjection>,
+    ) -> Self {
+        use crate::capabilities::selection::RouteStatus;
+        let suppressed = |name: &str| {
+            routes
+                .and_then(|routes| routes.native.get(name))
+                .is_some_and(|route| {
+                    route.direct == RouteStatus::CodeModeOff
+                        && route.script == RouteStatus::CodeModeOff
+                })
+        };
+        self.todo &= !suppressed(crate::tools::native::TODO_TOOL_NAME);
+        self.goal &= !crate::tools::native::GOAL_TOOL_NAMES
+            .into_iter()
+            .all(suppressed);
+        self
+    }
+
     /// The extension Tool authority one **currently published** capability
     /// generation actually carries (Issue #259).
     ///
@@ -1088,7 +1074,7 @@ impl ExtensionToolPlaneShape {
     /// facts, and only the second one lets the model call `todo`.
     ///
     /// Identity is the **exact canonical [`ToolDefinition`]** the extension
-    /// owns, never the model-facing name: a same-named MCP Tool, or a `todo`
+    /// owns, never the model-facing name: a same-named MCP Tool, or a `todo_write`
     /// whose schema, origin, or execution policies differ, is not the Todo
     /// extension's authority and must not satisfy the invariant.
     ///
@@ -1276,6 +1262,39 @@ mod tests {
                 "accepted {value}"
             );
         }
+    }
+
+    #[test]
+    fn exposure_defaults_are_effective_only_for_enabled_extensions() {
+        let omitted = document(serde_json::json!({
+            "todo": {"enabled": true}, "goal": {"enabled": true}, "scheduler": {"enabled": true}
+        }))
+        .resolve();
+        let mut explicit = document(serde_json::json!({
+            "todo": {"enabled": true, "exposure": "direct"},
+            "goal": {"enabled": true, "exposure": "code_mode"},
+            "scheduler": {"enabled": true, "exposure": "code_mode"}
+        }));
+        assert_ne!(
+            omitted.authored_digest_framing(),
+            explicit.resolve().authored_digest_framing()
+        );
+        assert_eq!(
+            omitted.effective_digest_framing(),
+            explicit.resolve().effective_digest_framing()
+        );
+        explicit.scheduler.exposure = Some(ToolExposure::Direct);
+        assert_ne!(
+            omitted.effective_digest_framing(),
+            explicit.resolve().effective_digest_framing()
+        );
+        assert_eq!(
+            NativeAgentExtensionSelection::of(&explicit.resolve()).resolve(),
+            explicit.resolve()
+        );
+        explicit.scheduler.enabled = false;
+        assert!(explicit.resolve().scheduler().is_none());
+        assert_eq!(explicit.scheduler.exposure, Some(ToolExposure::Direct));
     }
 
     #[test]

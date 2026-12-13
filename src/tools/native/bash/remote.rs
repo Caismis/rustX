@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use rustx_execution_protocol::DecimalU64;
 use rustx_execution_protocol::process::{
-    BashCaptureResult, BashCaptureState, MAX_IMMUTABLE_STDIN_BYTES, MAX_PROCESS_DATA_BYTES,
-    OperationId, OperationState, ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
-    ProcessSpec, ProcessStdin, SettledDisposition, SettledSnapshot,
+    BashCaptureResult, BashCaptureState, BashTextSeal, MAX_IMMUTABLE_STDIN_BYTES,
+    MAX_PROCESS_DATA_BYTES, OperationId, OperationState, ProcessOperationKey, ProcessProgram,
+    ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin, SettledDisposition, SettledSnapshot,
 };
+use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
 use sha2::{Digest as _, Sha256};
 
 use super::BashInput;
@@ -24,7 +25,7 @@ use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle};
 use crate::tools::native::support::failed_result;
 use crate::tools::types::{
     ManagedOutputContinuation, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, TruncationState,
+    ToolInvocation, ToolInvocationId, ToolResultContent, TruncationState,
 };
 use crate::tools::workspace::Workspace;
 
@@ -32,25 +33,12 @@ mod stdout;
 
 const POLL: Duration = Duration::from_millis(20);
 const EXCHANGE_BUDGET: Duration = rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
-const OUTPUT_ROOT: &str = "/.rustx-output/bash";
-
-fn binding_tag(key: &ProcessOperationKey) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(key).expect("encoding process identity"))
-    )
-}
-
-fn locator(key: &ProcessOperationKey) -> PathBuf {
-    Path::new(OUTPUT_ROOT)
-        .join(binding_tag(key))
-        .join(format!("{:032x}.output", key.operation.as_u128()))
-}
+const PROGRAMMATIC_PREVIEW_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct BashOutputLocator {
     operation: OperationId,
-    tag: String,
+    directory: String,
 }
 
 impl BashOutputLocator {
@@ -59,7 +47,7 @@ impl BashOutputLocator {
         endpoint: &LocalExecutionEndpoint,
     ) -> io::Result<ProcessOperationKey> {
         let key = endpoint.process_key(self.operation)?;
-        if self.tag != binding_tag(&key) {
+        if !self.directory.starts_with(&key.bash_output_prefix()) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "Bash output belongs to an earlier binding",
@@ -70,9 +58,12 @@ impl BashOutputLocator {
 }
 
 pub(crate) fn operation_at(path: &Path) -> Option<BashOutputLocator> {
-    let relative = path.strip_prefix(OUTPUT_ROOT).ok()?.to_str()?;
-    let (tag, name) = relative.split_once('/')?;
-    let id = name.strip_suffix(".output")?;
+    if !path.is_absolute() {
+        return None;
+    }
+    let directory = path.parent()?.file_name()?.to_str()?;
+    let (tag, _) = directory.strip_prefix("rustx-bash-")?.split_once('-')?;
+    let id = path.file_name()?.to_str()?.strip_suffix(".output")?;
     let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     if tag.len() != 64
         || id.len() != 32
@@ -82,7 +73,7 @@ pub(crate) fn operation_at(path: &Path) -> Option<BashOutputLocator> {
         return None;
     }
     Some(BashOutputLocator {
-        tag: tag.to_owned(),
+        directory: directory.to_owned(),
         operation: OperationId::from_uuid(uuid::Uuid::from_u128(
             u128::from_str_radix(id, 16).ok()?,
         )),
@@ -98,6 +89,27 @@ pub(crate) struct BashCaptureOwner {
 }
 
 impl BashCaptureOwner {
+    async fn output_path(
+        &self,
+        conversation: &ConversationId,
+        seal: Option<BashTextSeal>,
+    ) -> io::Result<PathBuf> {
+        match exchange(
+            &self.endpoint,
+            ProcessRequest::BashOutputPath {
+                key: self.key.clone(),
+                conversation: conversation.as_str().to_owned(),
+                seal,
+            },
+            None,
+        )
+        .await?
+        {
+            ProcessReply::BashOutputPath { path, .. } => Ok(path),
+            _ => Err(io::Error::other("the Client could not verify the Bash log")),
+        }
+    }
+
     pub(crate) async fn live_output_tail(
         &self,
         conversation: &ConversationId,
@@ -191,7 +203,7 @@ impl PreparedBash {
         )
         .await?;
         Ok(Self {
-            output: locator(&operation.capture.key),
+            output: operation.capture.output_path(conversation, None).await?,
             capture: operation.capture.clone(),
             operation: std::sync::Mutex::new(Some(operation)),
         })
@@ -268,6 +280,7 @@ type StartGate = Arc<dyn Fn() -> bool + Send + Sync>;
 struct RemoteBash {
     capture: Arc<BashCaptureOwner>,
     live_output: bool,
+    programmatic: bool,
     cleanup: bool,
     start_gate: Option<StartGate>,
     #[cfg(test)]
@@ -310,12 +323,11 @@ impl RemoteBash {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let input = BashInput::parse(&invocation.arguments).map_err(io::Error::other)?;
-        let timeout_ms = input
-            .explicit_timeout()
-            .filter(|_| !live_output)
-            .map_or(0, |timeout| {
-                u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
-            });
+        if !live_output && input.run_in_background {
+            return Err(io::Error::other(
+                "background Bash requires an admitted Job owner",
+            ));
+        }
         let endpoint = workspace
             .execution_scope()
             .ok_or_else(|| {
@@ -345,7 +357,7 @@ impl RemoteBash {
                 .iter()
                 .map(|(key, value)| (key.clone(), Some(value.clone())))
                 .collect(),
-            timeout_ms,
+            timeout_ms: 0,
             pty: None,
             stdin,
             capture: workflow.is_some(),
@@ -362,6 +374,7 @@ impl RemoteBash {
                 discard_started: AtomicBool::default(),
             }),
             live_output,
+            programmatic: matches!(invocation.id, ToolInvocationId::Programmatic { .. }),
             cleanup: true,
             start_gate: None,
             #[cfg(test)]
@@ -509,6 +522,7 @@ impl RemoteBash {
         context: &ToolExecutionContext<'_>,
         settled: &std::sync::atomic::AtomicBool,
     ) -> io::Result<ToolExecutionResult> {
+        let start = Instant::now();
         let mut before_start = false;
         let started = self
             .exchange(
@@ -532,6 +546,7 @@ impl RemoteBash {
             Err(error) => return Err(error),
         };
         let snapshot = self.wait_for_settlement(state).await?;
+        let elapsed = start.elapsed();
         settled.store(
             snapshot.physical_settlement_proven,
             std::sync::atomic::Ordering::Release,
@@ -543,8 +558,7 @@ impl RemoteBash {
                 snapshot,
                 capture,
                 before_start,
-                false,
-                &self.capture.key,
+                Projection::Workflow,
                 &context.cancellation,
             );
             return Ok(self
@@ -552,6 +566,7 @@ impl RemoteBash {
                 .await);
         }
         let mut discard_after_release = client_unavailable;
+        let mut output_path = None;
         if let Some(projection) = capture.as_mut()
             && matches!(
                 projection.output,
@@ -561,9 +576,10 @@ impl RemoteBash {
             // Once promotion has settled, the Session receipt or the explicit
             // failure is final. Neither outcome needs a live capture slot.
             discard_after_release = true;
-            if !snapshot.physical_settlement_proven
-                || self.promote_text(context, projection).await.is_err()
-            {
+            if snapshot.physical_settlement_proven {
+                output_path = self.promote_text(context, projection).await.ok();
+            }
+            if output_path.is_none() {
                 projection.output = BashCaptureState::Unavailable;
                 projection.text_seal = None;
                 projection.total = None;
@@ -579,8 +595,11 @@ impl RemoteBash {
             snapshot,
             capture,
             before_start,
-            self.live_output,
-            &self.capture.key,
+            Projection::Command {
+                elapsed,
+                output_path,
+                live: self.live_output,
+            },
             &context.cancellation,
         );
         if released
@@ -603,23 +622,34 @@ impl RemoteBash {
     async fn promote_text(
         &self,
         context: &ToolExecutionContext<'_>,
-        projection: &BashCaptureResult,
-    ) -> io::Result<()> {
+        projection: &mut BashCaptureResult,
+    ) -> io::Result<PathBuf> {
         let seal = projection.text_seal.ok_or(io::ErrorKind::InvalidData)?;
         let complete = projection.output == BashCaptureState::Complete;
+        let expanded = complete
+            && projection.truncated
+            && self.programmatic
+            && !self.capture.published.load(Ordering::Acquire);
         let owner = self.capture.clone();
         let store = context.artifacts.clone();
         let conversation = context.conversation_id.clone();
-        tokio::task::spawn_blocking(move || {
-            let path = locator(&owner.key);
+        let path = owner.output_path(&conversation, None).await?;
+        let (path, preview) = tokio::task::spawn_blocking(move || {
             let length = seal.length.get();
             if store.conversation_id() != &conversation {
-                return Err(io::ErrorKind::PermissionDenied.into());
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
             }
-            if crate::tools::capture::settled(&store, &path, length, seal.sha256, complete)? {
-                return Ok(());
-            }
-            let mut publication = crate::tools::capture::Publication::start(store)?;
+            let mut preview = expanded.then(|| TextPreviewCapture::new(PROGRAMMATIC_PREVIEW_BYTES));
+            let mut decoder = IncrementalUtf8Decoder::default();
+            let mut publication =
+                if crate::tools::capture::settled(&store, &path, length, seal.sha256, complete)? {
+                    if !expanded {
+                        return Ok((path, None));
+                    }
+                    None
+                } else {
+                    Some(crate::tools::capture::Publication::start(store)?)
+                };
             let mut offset = 0;
             while offset < length {
                 let deadline = Instant::now() + EXCHANGE_BUDGET;
@@ -638,13 +668,40 @@ impl RemoteBash {
                 {
                     return Err(io::Error::other("discontinuous Bash capture"));
                 }
-                publication.append(&page.bytes)?;
+                if let Some(publication) = &mut publication {
+                    publication.append(&page.bytes)?;
+                }
+                if let Some(preview) = &mut preview {
+                    preview.push(&decoder.push(&page.bytes));
+                }
                 offset = end;
             }
-            publication.finish(&path, Some((length, seal.sha256)), complete)
+            if let Some(publication) = publication {
+                publication.finish(&path, Some((length, seal.sha256)), complete)?;
+            }
+            Ok((
+                path,
+                preview.map(|mut preview| {
+                    preview.push(&decoder.finish());
+                    preview.finish()
+                }),
+            ))
         })
         .await
-        .map_err(io::Error::other)?
+        .map_err(io::Error::other)??;
+        if self
+            .capture
+            .output_path(context.conversation_id, Some(seal))
+            .await?
+            != path
+        {
+            return Err(io::Error::other("the Client's Bash log path changed"));
+        }
+        if let Some((text, truncated)) = preview {
+            projection.combined = text;
+            projection.truncated = truncated;
+        }
+        Ok(path)
     }
 
     async fn collect_capture(
@@ -825,12 +882,42 @@ fn unavailable_capture() -> BashCaptureResult {
     }
 }
 
+enum Projection {
+    Workflow,
+    Command {
+        elapsed: Duration,
+        output_path: Option<PathBuf>,
+        live: bool,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CommandStatus {
+    Completed,
+    Failed,
+}
+
+#[derive(serde::Serialize)]
+struct CommandResult<'a> {
+    status: CommandStatus,
+    output: String,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_output_path: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_output_error: Option<&'a str>,
+    exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<String>,
+    wall_time_seconds: f64,
+}
+
 fn project(
     snapshot: SettledSnapshot,
     capture: Option<BashCaptureResult>,
     before_start: bool,
-    live_output: bool,
-    key: &ProcessOperationKey,
+    projection: Projection,
     cancellation: &ExecutionCancellation,
 ) -> ToolExecutionResult {
     let before_start = before_start || capture.as_ref().is_none_or(|capture| !capture.started);
@@ -880,36 +967,20 @@ fn project(
     };
     let mut result = terminal(status);
     result.exit_code = exit_code;
-    let path = locator(key);
-    let output = capture.as_ref().map_or(
-        if live_output {
-            BashCaptureState::Unavailable
-        } else {
-            BashCaptureState::None
-        },
-        |capture| capture.output,
-    );
-    let diagnostic = "Bash output could not be retained in full".to_owned();
-    result.managed_output = match output {
-        BashCaptureState::None | BashCaptureState::Stdout { .. } => None,
-        BashCaptureState::Complete => Some(ManagedOutputContinuation::Complete { locator: path }),
-        BashCaptureState::Partial => Some(ManagedOutputContinuation::Partial {
-            locator: path,
-            diagnostic,
-        }),
-        BashCaptureState::Unavailable => {
-            Some(ManagedOutputContinuation::Unavailable { diagnostic })
-        }
-    }
-    .map(Box::new);
-    if let Some(capture) = capture {
+    if let Some(capture) = &capture {
         result.truncation = capture.truncated.then_some(TruncationState {
             truncated: true,
             original_bytes: capture.total.map(DecimalU64::get),
         });
-        result
-            .content
-            .push(crate::tools::types::ToolResultContent::Json {
+    }
+    let Projection::Command {
+        elapsed,
+        output_path,
+        live,
+    } = projection
+    else {
+        if let Some(capture) = capture {
+            result.content.push(ToolResultContent::Json {
                 value: serde_json::json!({
                     "exit_code": exit_code,
                     "stdout": capture.stdout,
@@ -917,12 +988,101 @@ fn project(
                     "combined": capture.combined,
                 }),
             });
+        }
+        return result;
+    };
+    result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    result.managed_output = continuation(capture.as_ref(), output_path, live).map(Box::new);
+    if let Some(capture) = capture {
+        if snapshot.disposition == SettledDisposition::Known
+            && !before_start
+            && (exit_code.is_some() || capture.signal.is_some())
+        {
+            let value = command_result(
+                capture,
+                exit_code,
+                elapsed,
+                result.managed_output.as_deref(),
+            );
+            result.content.push(ToolResultContent::Json { value });
+        } else if !capture.combined.is_empty() {
+            result.content.push(ToolResultContent::Text(
+                crate::message::content::TextBlock {
+                    text: capture.combined,
+                },
+            ));
+        }
     }
     result
 }
 
+fn continuation(
+    capture: Option<&BashCaptureResult>,
+    path: Option<PathBuf>,
+    live: bool,
+) -> Option<ManagedOutputContinuation> {
+    let state = capture.map_or(
+        if live {
+            BashCaptureState::Unavailable
+        } else {
+            BashCaptureState::None
+        },
+        |capture| capture.output,
+    );
+    let diagnostic = "Bash output could not be retained in full".to_owned();
+    match (state, path) {
+        (BashCaptureState::None | BashCaptureState::Stdout { .. }, _) => None,
+        (BashCaptureState::Complete, Some(locator)) => {
+            Some(ManagedOutputContinuation::Complete { locator })
+        }
+        (BashCaptureState::Partial, Some(locator)) => Some(ManagedOutputContinuation::Partial {
+            locator,
+            diagnostic,
+        }),
+        _ => Some(ManagedOutputContinuation::Unavailable { diagnostic }),
+    }
+}
+
+fn command_result(
+    capture: BashCaptureResult,
+    exit_code: Option<i32>,
+    elapsed: Duration,
+    continuation: Option<&ManagedOutputContinuation>,
+) -> serde_json::Value {
+    let (full_output_path, full_output_error) = match continuation {
+        Some(ManagedOutputContinuation::Complete { locator }) if capture.truncated => {
+            (Some(locator.as_path()), None)
+        }
+        Some(
+            ManagedOutputContinuation::Unavailable { diagnostic }
+            | ManagedOutputContinuation::Partial { diagnostic, .. },
+        ) => (None, Some(diagnostic.as_str())),
+        _ => (None, None),
+    };
+    let signal = capture.signal.map(|number| {
+        nix::sys::signal::Signal::try_from(number)
+            .map_or_else(|_| number.to_string(), |signal| signal.as_str().to_owned())
+    });
+    serde_json::to_value(CommandResult {
+        status: if exit_code == Some(0) {
+            CommandStatus::Completed
+        } else {
+            CommandStatus::Failed
+        },
+        output: capture.combined,
+        truncated: capture.truncated,
+        full_output_path,
+        full_output_error,
+        exit_code,
+        signal,
+        wall_time_seconds: elapsed.as_secs_f64(),
+    })
+    .expect("Bash command result is serializable")
+}
+
 fn terminal(status: ToolExecutionStatus) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status,
         content: Vec::new(),

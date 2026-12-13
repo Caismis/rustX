@@ -136,7 +136,7 @@
 //!   time an observer sees it.
 //! - **Generic forms/workflows**, **subagent lifecycle** (Issue #60), and
 //!   **turn-stopping/forced continuation**: each remains outside this bounded
-//!   pre-tool seam. The native `ask_user` Tool owns its Questionnaire interaction
+//!   pre-tool seam. The native `ask_user_question` Tool owns its Questionnaire interaction
 //!   through the normal Tool Plane instead of adding an Agent Loop branch.
 //!
 //! [`AgentExecutionObserver`](super::AgentExecutionObserver) is a different
@@ -316,6 +316,8 @@ pub struct PreToolView<'a> {
     /// before normalization, or Workflow's exact prepared arguments.
     /// This is descriptive evidence, never a policy replacement channel.
     pub audit_arguments: &'a serde_json::Value,
+    /// Snapshot of the callable names and deferred grants for whole-script review.
+    pub script_capabilities: Option<&'a serde_json::Value>,
     /// Optional runtime-owned elevation reason extracted from invocation metadata.
     pub elevation_reason: Option<&'a str>,
     /// Workspace root for PLAN.md authorization, when known.
@@ -335,13 +337,20 @@ impl PreToolView<'_> {
     /// The copy is made by the semantic owner, not by client input. The
     /// response path has no corresponding arguments field.
     #[must_use]
-    pub(crate) fn approval_facts(&self, reason: impl Into<String>) -> ApprovalFacts {
+    pub(crate) fn approval_facts(
+        &self,
+        approval_mode: ApprovalMode,
+        reason: impl Into<String>,
+    ) -> ApprovalFacts {
         ApprovalFacts {
             invocation_id: self.invocation_id.clone(),
             tool_id: self.tool_id.clone(),
             tool_name: self.tool_name.to_owned(),
             origin: self.origin.clone(),
             mode: self.mode,
+            approval_mode,
+            elevation_reason: self.elevation_reason.map(str::to_owned),
+            cwd: self.workspace_root.map(|path| path.display().to_string()),
             arguments: self.arguments.clone(),
             audit_arguments: self.audit_arguments.clone(),
             reason: reason.into(),
@@ -498,6 +507,10 @@ impl ConfiguredApprovalPolicy {
             // held mutation target.
             mutation_target: view.mutation_target,
             bash_command,
+            goal_action: view
+                .arguments
+                .get("action")
+                .and_then(serde_json::Value::as_str),
         };
         let (kind, bash) = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
         let facts = PermissionFacts {
@@ -1040,6 +1053,7 @@ mod tests {
         arguments: &'a serde_json::Value,
     ) -> PreToolView<'a> {
         PreToolView {
+            script_capabilities: None,
             task: None,
             conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {

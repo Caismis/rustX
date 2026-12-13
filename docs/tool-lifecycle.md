@@ -2,8 +2,10 @@
 
 WF-02 separates canonical framing from native invocation. `ToolInvocation.id`
 is a caller-neutral `ToolInvocationId`: Agent correlation contains its accepted
-`ToolCallId`; Workflow correlation contains its concrete `WorkflowNodeInstance`.
-Capability `ToolOrigin` remains Builtin/MCP and is not caller identity.
+`ToolCallId`. Workflow correlation contains its concrete `WorkflowNodeInstance`.
+A Code Mode child uses `Programmatic {attempt_id,parent,child_sequence}`.
+Only the outer call owns a model slot. See [program approval](permission-modes.md#code-mode-approval)
+and [child effect commits](tool-source-selection.md#results-and-commit-order).
 
 One shared argument preparation helper performs normalization and native schema
 validation. The shared permission gate consumes those immutable prepared facts.
@@ -209,10 +211,11 @@ running. See `docs/invariants.md` for the full contract.
 
 ## Detached ownership
 
-`commit_dispatch` is the registry's ownership-transfer point: a prepared runner
-is parked behind its gate until the record is accepted. The originating
-ToolCall receives one canonical successful dispatch receipt. That result is
-final; it is never replaced by the detached operation's later result.
+For a requested background start, `commit_dispatch` accepts the record before
+releasing its parked runner. A foreground Bash command can also transfer its
+running process and log when the wait expires. In either case the originating
+call receives one final dispatch receipt. The Job publishes its outcome
+separately. See [Job handoff](jobs-and-agents.md#job-boundaries).
 
 The conversation-owned registry then owns the detached execution and its single
 durable terminal inbound publication. The registry retains its logical start
@@ -225,15 +228,17 @@ policy is intentionally absent. The same status meanings apply, including
 retained during publication failure; repeated finish/cancel cannot replace it.
 Terminal publication precedes the observable terminal state. Its deterministic
 correlation prevents duplicate inbound messages. The separate `job_list`,
-`job_status`, `job_wait` and `job_cancel` tools route to this finite Job owner.
-Status never waits; wait binds the exact Job ID and awaits physical settlement
-through a watch. Unknown IDs fail immediately. Terminal Jobs cannot resume.
+`job_output` and `job_kill` tools route to this finite Job owner. A snapshot
+can wait on one ID. Timing out ends observation only. A stop requires physical
+settlement. Terminal Jobs cannot resume.
 
 Native `subagent` creates a durable Agent and its first finite activation.
 `send_message` atomically chooses Active delivery or Inactive activation admission;
 Admitting/Stopping reject transiently while their owner can settle. Unavailable
-returns a non-retryable typed Agent settlement error. `wait_agent` captures one activation and `interrupt_agent`
-settles only that activation. The identity remains resumable. Workflow finite
+returns a non-retryable typed Agent settlement error. A targeted `wait_agent`
+captures one Activation. An untargeted wait observes inbox activity.
+`interrupt_agent` settles only its captured Activation. The Agent remains
+resumable. Workflow finite
 AgentRuns retain their Workflow-owned input/output contract. Logical terminal,
 durable terminal/value publication and physical proof are separate; valid output
 with unproven containment fails closed with a physical-settlement diagnostic.
@@ -261,9 +266,9 @@ Workflow, or Subagent canonical lifecycle was introduced.
 
 | Actual executor/origin/path | Baseline finding and disposition | Evidence |
 | --- | --- | --- |
-| Native Read, Write, Edit, Glob, Grep | Business errors already typed; shared first-poll cancellation and panic containment strengthened | Native module tests; executor settlement conformance tests |
+| Native Read, Write, Edit, Find, Ls, Grep | Business errors already typed; shared first-poll cancellation and panic containment strengthened | Native module tests; executor settlement conformance tests |
 | Native Read document task | Blocking decoder cancellation waits for join; JoinError already typed; unchanged | Read document cancellation/decoder tests |
-| Native todo and ask_user | Business errors already typed; broken interaction authority deliberately fails outside business results | Native tests; scripted interaction and Agent policy suites |
+| Native todo_write and ask_user_question | Business errors already typed; broken interaction authority deliberately fails outside business results | Native tests; scripted interaction and Agent policy suites |
 | Bash foreground/background | Process semantics conform; capture drain abandoned siblings on early error and did not join aborted tasks; fixed | Capture panic/abort regression; Bash boundary and #204 deadline suites |
 | MCP stdio/HTTP | Remote error, pre-dispatch refusal, post-dispatch uncertainty, local ownership release, progress, and reconnect already conform; a bounded multi-round-trip invocation composes them per round, and a remote SEP-2663 task composes them per task request, and both still settle once | `tests/boundary/mcp_recovery.rs`; `tests/boundary/mcp_mrtr.rs`; `tests/boundary/mcp_tasks.rs`; MCP output/remote-error tests |
 | Managed Python packages | No separate executor: package preparation precedes capability admission, invocation uses MCP; unchanged | Python package and MCP provider boundary suites |
@@ -299,10 +304,10 @@ No Workflow-specific executor or model-text evidence path exists.
 
 ### Fixed Workflow human waits
 
-Fixed Tool(ask_user) uses ordinary preparation, normalization, execution and typed
+Fixed Tool(ask_user_question) uses ordinary preparation, normalization, execution and typed
 result projection. ToolExecutionContext reborrow rebinds its existing Questionnaire
-requester to the driver's subordinate cancellation/deadline view. Explicit decline
-is the ordinary successful JSON result, not cancellation. Review is a Workflow
+requester to the driver’s cancellation and deadline scope. Skipped questions
+return empty selections. Cancellation invalidates the request. Review is a Workflow
 business node using the same InteractionCoordinator, outside Tool Approval.
 FullAccess affects only the configured permission gate. The existing durable
 Allow-before-unchanged-prepared-invocation-start ordering remains unchanged.

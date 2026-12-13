@@ -640,11 +640,7 @@ impl ConversationRuntime {
             // Manual maintenance has no attempt lease, but it still freezes
             // the exact capability definitions used for planning at the
             // same admission boundary as the model/context snapshot.
-            let tools = resources
-                .capability()
-                .tool_registry()
-                .for_model(model.primary().capabilities())
-                .model_definitions();
+            let tools = resources.capability().tool_registry().model_definitions();
             let reminder = prospective_permission_reminder(
                 &operation_id,
                 state.config.effective_approval_mode,

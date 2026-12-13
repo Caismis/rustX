@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::Instant;
 
-use rustx_code_mode_protocol::{EncodedFrame, HostMessage, read_host};
+use rustx_code_mode_protocol::{EncodedMessage, HostMessage, read_host};
 
 pub(crate) struct Input {
     receive: Receiver<io::Result<Option<HostMessage>>>,
@@ -44,7 +44,10 @@ impl Input {
         self.receive.recv().unwrap_or_else(|_| Ok(None))
     }
 
-    pub(crate) fn next(&self, deadline: Instant) -> io::Result<Option<HostMessage>> {
+    pub(crate) fn next(&self, deadline: Option<Instant>) -> io::Result<Option<HostMessage>> {
+        let Some(deadline) = deadline else {
+            return self.start();
+        };
         match self
             .receive
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -56,7 +59,7 @@ impl Input {
     }
 }
 
-struct WriteFrame(EncodedFrame, mpsc::Sender<io::Result<()>>);
+struct WriteFrame(EncodedMessage, mpsc::Sender<io::Result<()>>);
 
 pub(crate) struct Output {
     send: SyncSender<WriteFrame>,
@@ -84,22 +87,27 @@ impl Output {
         })
     }
 
-    pub(crate) fn write(&self, frame: EncodedFrame, deadline: Instant) -> io::Result<()> {
+    pub(crate) fn write(&self, frame: EncodedMessage, deadline: Option<Instant>) -> io::Result<()> {
         if self.failed.get() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|at| Instant::now() >= at) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let (done, written) = mpsc::channel();
         self.send
             .try_send(WriteFrame(frame, done))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let result = match written.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+        let result = if let Some(at) = deadline {
+            match written.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+            }
+        } else {
+            written
+                .recv()
+                .unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()))
         };
         // A failed write may have started a frame. Never reuse that stream.
         self.failed.set(result.is_err());

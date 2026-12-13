@@ -1,31 +1,68 @@
-import type { ScheduleCommandReceipt, ScheduleSnapshot } from '../../../../protocol/app-server/v90';
-import { sameTiming, timingDraft, type TimingDraft } from './timing';
-import { hasUnrepresentableProperty } from '../../../shared/json-numbers';
+import type { ScheduleMutation, ScheduleValue, SessionTarget } from '../../../../protocol/app-server/v91';
+import { hasUnrepresentableProperty, readJson } from '../../../shared/json-numbers';
+import type { TaskManagerKey } from './copy';
+import { explicitRule } from './timing';
 
-export interface TaskDraft { title: string; content: string; timing: TimingDraft }
-interface SavedDraft { revision: string; values: TaskDraft; targetType: ScheduleSnapshot['target']['type']; unsafeArguments: boolean }
+export interface TaskDraft {
+  title: string;
+  rrule: string;
+  target?: SessionTarget;
+  kind: 'prompt' | 'workflow';
+  content: string;
+  workflowId: string;
+  repin?: boolean;
+}
+function saved(value: ScheduleValue) {
+  const unsafeArguments = hasUnrepresentableProperty(value, 'workflow_arguments');
+  const values: TaskDraft = {
+    title: value.title, rrule: value.rrule, kind: value.workflow_id ? 'workflow' : 'prompt',
+    workflowId: value.workflow_id ?? '', content: unsafeArguments ? '' : value.prompt ?? JSON.stringify(value.workflow_arguments === undefined ? {} : value.workflow_arguments, null, 2),
+  };
+  return { revision: value.revision, values, unsafeArguments };
+}
+type SavedDraft = ReturnType<typeof saved>;
+const same = (a: TaskDraft, b: TaskDraft) => a.title === b.title && a.content === b.content && a.kind === b.kind
+  && a.workflowId === b.workflowId && a.rrule === b.rrule && a.target === b.target && !!a.repin === !!b.repin;
+
+/** Omitted fields retain the native target and pin. Even the same explicit
+ * new_once or Workflow ID is meaningful, so keep those choices separate. */
+export function prepare(draft: TaskDraft, original?: TaskDraft, unsafe = false):
+  { error: TaskManagerKey } | { patch: { title?: string; rrule?: string; target?: SessionTarget; prompt?: string; workflow_id?: string; workflow_arguments?: unknown } } {
+  const title = draft.title.trim();
+  if (!title) return { error: 'content.invalid-name' };
+  if (draft.rrule !== original?.rrule && !explicitRule(draft.rrule)) return { error: 'rule.invalid' };
+  const patch = {
+    ...(title !== original?.title ? { title } : {}),
+    ...(draft.rrule !== original?.rrule ? { rrule: draft.rrule } : {}),
+    ...(draft.target ? { target: draft.target } : {}),
+  };
+  if (draft.kind === 'prompt') {
+    if (!draft.content.trim()) return { error: 'content.invalid-message' };
+    return { patch: original?.kind === 'prompt' && original.content === draft.content ? patch : { ...patch, prompt: draft.content } };
+  }
+  const id = draft.workflowId.trim();
+  if (!id) return { error: 'workflow.required' };
+  const replace = draft.repin || original?.kind !== 'workflow' || id !== original.workflowId;
+  if (!replace && draft.content === original?.content) return { patch };
+  if (unsafe) return { error: 'content.unsafe-numbers' };
+  const parsed = readJson(draft.content);
+  if (!parsed.ok) return { error: parsed.reason === 'number' ? 'content.unsafe-numbers' : 'content.invalid-json' };
+  return { patch: { ...patch, ...(replace ? { workflow_id: id } : {}), workflow_arguments: parsed.value } };
+}
+
 interface EditorState {
   baseline: SavedDraft; draft: TaskDraft; incoming?: SavedDraft;
-  contentEdited: boolean;
-  saving: boolean; error?: 'conflict' | 'uncertain' | 'invalid'; savedRefreshError: boolean;
+  saving: boolean; error?: 'conflict' | 'uncertain' | 'invalid'; detail?: string;
 }
-const valuesOf = (value: ScheduleSnapshot): TaskDraft => ({
-  title: value.title,
-  content: value.target.type === 'conversation_inbound' ? value.target.text : JSON.stringify(value.target.arguments, null, 2),
-  timing: timingDraft(value.spec),
-});
-const same = (a: TaskDraft, b: TaskDraft) => a.title === b.title && a.content === b.content && sameTiming(a.timing, b.timing);
-const unsafeArguments = (value: ScheduleSnapshot) => value.target.type === 'workflow' && hasUnrepresentableProperty(value.target, 'arguments');
-
-/** UI intent outlives a generation-keyed Workbench. Native revisions still
- * control rebasing and saving; reconnect never admits a mutation. */
+/** Dirty intent survives a Workbench remount. A new revision never silently
+ * rebases a draft or admits a second mutation. */
 export class TaskEditor {
   private listeners = new Set<() => void>();
   private state: EditorState;
   private submitted?: { commandId: string; draft: TaskDraft };
-  constructor(value: ScheduleSnapshot, private release: () => void) {
-    const draft = valuesOf(value);
-    this.state = { baseline: { revision: value.revision, values: draft, targetType: value.target.type, unsafeArguments: unsafeArguments(value) }, draft, contentEdited: false, saving: false, savedRefreshError: false };
+  constructor(value: ScheduleValue, private release: () => void) {
+    const baseline = saved(value);
+    this.state = { baseline, draft: baseline.values, saving: false };
   }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -33,61 +70,55 @@ export class TaskEditor {
     return () => { this.listeners.delete(listener); this.releaseUnused(); };
   };
   private releaseUnused() {
-    queueMicrotask(() => { if (!this.listeners.size && !this.state.saving && !this.dirty) this.release(); });
+    queueMicrotask(() => { if (!this.listeners.size && !this.state.saving && !this.dirty && !this.submitted) this.release(); });
   }
   private publish(patch: Partial<EditorState>) {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
     this.releaseUnused();
   }
-  get dirty() { return this.state.contentEdited || !same(this.state.draft, this.state.baseline.values); }
-  observe(value: ScheduleSnapshot) {
-    if (BigInt(value.revision) <= BigInt(this.state.baseline.revision)) return;
-    if (this.state.incoming && BigInt(value.revision) < BigInt(this.state.incoming.revision)) return;
-    const saved = { revision: value.revision, values: valuesOf(value), targetType: value.target.type, unsafeArguments: unsafeArguments(value) };
-    if (!this.dirty && !this.state.saving || same(this.state.draft, saved.values) && !(this.state.contentEdited && saved.unsafeArguments)) this.publish({ baseline: saved, draft: saved.values, contentEdited: false, incoming: undefined, error: undefined, savedRefreshError: false });
-    else this.publish({ incoming: saved });
+  get dirty() { return !same(this.state.draft, this.state.baseline.values); }
+  observe(value: ScheduleValue) {
+    if (BigInt(value.revision) <= BigInt((this.state.incoming ?? this.state.baseline).revision)) return;
+    const baseline = saved(value);
+    if (!this.dirty && !this.state.saving || same(this.state.draft, baseline.values) && !baseline.unsafeArguments) {
+      this.publish({ baseline, draft: baseline.values, incoming: undefined, error: undefined, detail: undefined });
+    } else this.publish({ incoming: baseline });
   }
   edit(change: Partial<TaskDraft>) {
-    if (this.state.saving) return;
-    const draft = { ...this.state.draft, ...change };
-    const contentEdited = draft.content === this.state.draft.content ? this.state.contentEdited
-      : this.state.baseline.unsafeArguments || draft.content !== this.state.baseline.values.content;
-    this.publish({ draft, contentEdited });
+    if (!this.state.saving) this.publish({ draft: { ...this.state.draft, ...change }, error: undefined, detail: undefined });
   }
   discard = () => {
     const baseline = this.state.incoming ?? this.state.baseline;
-    this.publish({ baseline, draft: baseline.values, contentEdited: false, incoming: undefined, error: undefined });
+    this.publish({ baseline, draft: baseline.values, incoming: undefined, error: undefined, detail: undefined });
   };
   rebase = () => {
-    if (!this.state.incoming) return;
-    // Authored arguments survive successive native revisions, even when an
-    // unsafe intermediate value has the same rounded display text. Only
-    // untouched arguments follow the new authoritative value.
-    const untouched = this.state.incoming.targetType === 'workflow' && !this.state.contentEdited;
-    const draft = untouched ? { ...this.state.draft, content: this.state.incoming.values.content } : this.state.draft;
-    const contentEdited = this.state.contentEdited && (this.state.incoming.unsafeArguments || draft.content !== this.state.incoming.values.content);
-    this.publish({ baseline: this.state.incoming, draft, contentEdited, incoming: undefined, error: undefined });
+    const { incoming, baseline: { values: original }, draft } = this.state;
+    if (!incoming) return;
+    const next = incoming.values;
+    const untouched = draft.kind === original.kind && draft.workflowId === original.workflowId && draft.content === original.content && !draft.repin;
+    this.publish({ baseline: incoming, draft: { ...draft,
+      ...(untouched ? { kind: next.kind, workflowId: next.workflowId, content: next.content } : {}),
+      title: draft.title === original.title ? next.title : draft.title,
+      rrule: draft.rrule === original.rrule ? next.rrule : draft.rrule,
+    }, incoming: undefined, error: undefined, detail: undefined });
   };
-  beginSave() {
-    if (this.state.saving || this.state.incoming || !this.dirty) return;
-    const ticket = { baseline: this.state.baseline, draft: this.state.draft, contentEdited: this.state.contentEdited };
-    this.publish({ saving: true, error: undefined, savedRefreshError: false });
-    return ticket;
+  beginSave(id: string): Extract<ScheduleMutation, { type: 'edit' }> | undefined {
+    const { baseline, draft, saving, incoming } = this.state;
+    if (saving || incoming || !this.dirty) return;
+    const result = prepare(draft, baseline.values, baseline.unsafeArguments);
+    if ('error' in result || !Object.keys(result.patch).length) return;
+    this.publish({ saving: true, error: undefined, detail: undefined });
+    return { type: 'edit', action: 'update', id, revision: baseline.revision, ...result.patch };
   }
-  applied(receipt: ScheduleCommandReceipt, draft: TaskDraft) {
+  applied(receipt: ScheduleValue, draft: TaskDraft) {
     this.submitted = undefined;
     if (BigInt(receipt.revision) < BigInt(this.state.baseline.revision)) { this.publish({ saving: false, error: undefined }); return; }
-    const unchanged = !this.dirty || same(this.state.draft, draft);
-    const targetType = this.state.baseline.targetType;
-    const values = { ...draft, title: draft.title.trim(), content: targetType === 'workflow' ? JSON.stringify(JSON.parse(draft.content), null, 2) : draft.content, timing: timingDraft(receipt.spec, draft.timing.zone) };
-    const baseline = { revision: receipt.revision, values, targetType, unsafeArguments: this.state.baseline.unsafeArguments && draft.content === this.state.baseline.values.content };
+    const baseline = saved(receipt);
     const incoming = this.state.incoming && BigInt(this.state.incoming.revision) > BigInt(receipt.revision) ? this.state.incoming : undefined;
-    const contentEdited = !unchanged && (this.state.draft.content !== values.content || baseline.unsafeArguments && this.state.contentEdited);
-    this.publish({ baseline, draft: unchanged ? values : this.state.draft, contentEdited, incoming, saving: false, error: undefined, savedRefreshError: false });
+    this.publish({ baseline, draft: !this.dirty || same(this.state.draft, draft) ? baseline.values : this.state.draft, incoming, saving: false, error: undefined, detail: undefined });
   }
   dispatched(commandId: string) { if (this.state.saving) this.submitted = { commandId, draft: this.state.draft }; }
-  recovered(receipt: ScheduleCommandReceipt, commandId: string) { if (this.submitted?.commandId === commandId) this.applied(receipt, this.submitted.draft); }
-  failed(error: EditorState['error']) { if (error !== 'uncertain') this.submitted = undefined; this.publish({ saving: false, error }); }
-  refreshFailed() { this.publish({ savedRefreshError: true }); }
+  recovered(receipt: ScheduleValue, commandId: string) { if (this.submitted?.commandId === commandId) this.applied(receipt, this.submitted.draft); }
+  failed(error: EditorState['error'], detail?: string) { if (error !== 'uncertain') this.submitted = undefined; this.publish({ saving: false, error, detail }); }
 }

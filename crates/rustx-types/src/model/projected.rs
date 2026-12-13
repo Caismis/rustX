@@ -177,7 +177,7 @@ pub enum ModelMessageView<'a> {
 #[serde(tag = "input_kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FrozenModelInput {
     Original(CanonicalMessageRef),
-    Derived(DerivedModelMessage),
+    Derived(Box<DerivedModelMessage>),
     RequestOnly(super::input::RequestOnlyModelContext),
 }
 

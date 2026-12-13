@@ -33,9 +33,9 @@ use rustx_execution_protocol::{
     ControlPoll, ControlReply, ControlRequest, ControlTurn, DataAdmission, DataHelloReply,
     DecimalU64, EditRefusal, EntryStamp, EnvironmentId, FileStamp, Generation, Hello, LineEnd,
     MAX_DIRECTORY_PAGE_ENTRIES, MAX_DOCUMENT_LOGICAL_BYTES, MAX_DOCUMENT_SOURCE_BYTES,
-    MAX_RAW_CHUNK_BYTES, MAX_TEXT_BYTES, MAX_TEXT_LINES, MAX_WRITE_BYTES, PROTOCOL_VERSION,
-    PageEntry, PairingNonce, PeerHello, ProcessCancelDisposition, ReadError, Reject, SearchSpec,
-    TextReplacement, TreeMutation, WriteExpectation, is_normalized_absolute_path,
+    MAX_RAW_CHUNK_BYTES, MAX_TEXT_BYTES, MAX_TEXT_LINES, PROTOCOL_VERSION, PageEntry, PairingNonce,
+    PeerHello, ProcessCancelDisposition, ReadError, Reject, SearchSpec, TextReplacement,
+    TreeMutation, WriteExpectation, is_normalized_absolute_path,
     transport::{
         CONTROL_COMMAND_TIMEOUT, CONTROL_FRAME_TIMEOUT, EncodedRecord, MAX_CONTROL_COMMANDS,
         PAGE_REQUEST_TIMEOUT, encode_record,

@@ -105,12 +105,16 @@ fn human_definition(question: bool) -> WorkflowDefinition {
                 {"from":"human","to":"no","port":"no"},{"from":"human","to":"no","port":"timeout"}]}})).unwrap();
     }
     let result = schema(
-        json!({"cancelled":{"type":"boolean"},"answers":{"type":"array","items":{"type":"object"}}}),
-        &["cancelled", "answers"],
+        json!({"answers":{"type":"array","items":{"type":"object"}}}),
+        &["answers"],
     );
-    let node = json!({"type":"tool","selector":{"origin":"builtin","name":"ask_user"},"arguments":{"type":"literal","value":{"questions":[{"question":"Choose target","header":"Target","options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}]}},"result":{"type":"json","schema":result}});
+    let node = json!({"type":"tool","selector":{"origin":"builtin","name":"ask_user_question"},"arguments":{"type":"literal","value":{"questions":[{"id":"target","question":"Choose target","header":"Target","options":[{"label":"A"},{"label":"B"}]}]}},"result":{"type":"json","schema":result}});
     serde_json::from_value(json!({"description":"Human business decision","timeout_ms":100,"block":{
-        "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),"nodes": {"workflow_start":{"type":"start"},"human":node,"branch":{"type":"branch","cases": [{"id":"true", "condition":{"type":"boolean","value":{"type":"reference","path":["human","cancelled"]}}}]},"yes":returns("human", &["cancelled", "answers"]),"no":returns("human", &["cancelled", "answers"])},"edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"branch"},{"from":"branch","to":"yes","port":"true"},{"from":"branch","to":"no","port":"false"}],}})).unwrap()
+        "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),"nodes": {"workflow_start":{"type":"start"},"human":node,"branch":{"type":"branch","cases": [{"id":"true", "condition":selected_target_a()}]},"yes":returns("human", &["answers"]),"no":returns("human", &["answers"])},"edges": [{"from":"workflow_start","to":"human"},{"from":"human","to":"branch"},{"from":"branch","to":"yes","port":"true"},{"from":"branch","to":"no","port":"false"}],}})).unwrap()
+}
+fn selected_target_a() -> Value {
+    json!({"type":"contains", "left":{"type":"reference","path":["human","answers"]},
+        "right":{"type":"literal","value":{"id":"target","selected":["A"]}}})
 }
 pub(super) fn review_node(timeout_ms: u64) -> Value {
     json!({"type":"review","content":[{"type":"literal","value":"Approve the plan?"}],
@@ -138,7 +142,7 @@ fn feedback_definition(question: bool) -> WorkflowDefinition {
     // The questionnaire's answer goes through a Branch; a Human Input's
     // `yes` action is its own exit.
     let (nodes, edges) = if question {
-        let condition = json!({"type":"not","predicate":{"type":"boolean","value":{"type":"reference","path":["human","cancelled"]}}});
+        let condition = selected_target_a();
         (
             json!({"start":{"type":"start"},"human":human,
             "branch":{"type":"branch","cases":[{"id":"true","condition":condition}]},"save":save()}),
@@ -343,15 +347,18 @@ async fn fixed_native_questions_and_plan_review_branch_without_model_or_history_
             assert!(owner.respond_async(&request.id, response).await.is_err());
             let value = task.await.unwrap().unwrap();
             assert_eq!(audit.events().len(), 2);
-            let expected = if question { !affirmative } else { affirmative };
             if question {
-                assert_eq!(value["cancelled"], expected);
+                let selected = if affirmative { json!(["A"]) } else { json!([]) };
+                assert_eq!(
+                    value,
+                    json!({"answers":[{"id":"target", "selected": selected}]})
+                );
             } else {
                 assert_eq!(value["action"], if affirmative { "yes" } else { "no" });
                 assert_eq!(value["content"], "Approve the plan?");
             }
             let events = plane.store.read_events(None, 128).unwrap().events;
-            assert!(events.iter().any(|event| matches!(&event.event, RuntimeEvent::WorkflowBranchSelected { successor, .. } if successor == if expected { "yes" } else { "no" })));
+            assert!(events.iter().any(|event| matches!(&event.event, RuntimeEvent::WorkflowBranchSelected { successor, .. } if successor == if affirmative { "yes" } else { "no" })));
             assert!(!events.iter().any(|event| matches!(
                 event.event,
                 RuntimeEvent::ModelRequestStarted { .. }

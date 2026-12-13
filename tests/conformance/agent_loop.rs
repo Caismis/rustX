@@ -235,7 +235,7 @@ impl Driver {
             std::fs::create_dir_all(workspace.join(".agents/workflows")).unwrap();
             std::fs::write(
                 workspace.join(".agents/agents/image_reviewer.toml"),
-                "description = \"Text-only image history reviewer.\"\ninstructions = \"Review the delegated text.\"\n[model]\nmodel = \"emulator/chat-model\"\n[tools]\nbuiltin = []\n",
+                "description = \"Text-only image history reviewer.\"\ninstructions = \"Review the delegated text.\"\n[model]\nmodel = \"emulator/chat-model\"\n[tools]\nbuiltin = {}\n",
             ).unwrap();
             let workflow = serde_json::json!({
                 "description": "Delegate a text review to an independently frozen child.",
@@ -1046,7 +1046,7 @@ fn session_json(setup: &Setup) -> String {
     let document = serde_json::json!({
         "approval_mode": "full_access",
         "agent_id": "agent-issue47",
-        "agent": {"model": model, "skills": "all", "tools": {"builtin": if setup.images { vec!["read", "write", "edit", "glob", "grep", "bash", "read_image"] } else { vec!["read", "write", "edit", "glob", "grep", "bash"] }}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": true}}},
+        "agent": {"model": model, "skills": "all", "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}}, "plugins": {"agent_status": {"enabled": true}, "todo": {"enabled": true}}},
     });
     toml::to_string_pretty(&document).unwrap()
 }
@@ -1461,8 +1461,9 @@ async fn default_system_prompt_layers_project_instructions_on_every_protocol() {
                 .join("AGENTS.md")
                 .display()
         );
-        assert!(prompt.contains(&project_instructions));
-        assert!(prompt.ends_with(&project_instructions));
+        assert!(prompt.ends_with(&format!(
+            "{project_instructions}\n\nInspect and control background jobs. Inspect this group in codemode with api('jobs')."
+        )), "{prompt}");
         assert!(!prompt.contains("Execution permission mode:"));
         let snapshots = driver.request_history().page(None, 32).unwrap().snapshots;
         assert_eq!(snapshots.len(), 1);
@@ -3475,24 +3476,18 @@ async fn image_tool_round_trip_and_text_model_switch() {
     let driver = Driver::start_in(root, &emulator, &setup).await;
     driver.submit("read the image");
     emulator.await_gate("image-admitted").await;
-    let (snapshot, _) = driver.snapshot().unwrap();
+    let (image_snapshot, _) = driver.snapshot().unwrap();
+    let attempt = image_snapshot.attempt.as_ref().unwrap();
     assert_eq!(
-        snapshot
-            .attempt
-            .as_ref()
-            .unwrap()
-            .execution_settings
-            .as_ref()
-            .unwrap()
-            .read_image_active,
-        Some(true)
+        attempt.model.as_ref().unwrap().primary.model.to_string(),
+        setup.model,
     );
     assert!(
-        snapshot
+        image_snapshot
             .capabilities
             .tools
             .iter()
-            .any(|tool| tool.id.as_str() == "tool-read-image")
+            .any(|tool| tool.name == "read")
     );
     let text_model =
         SessionModelConfig::of(ModelRef::parse(&format!("emulator/{CHAT_MODEL}")).unwrap());
@@ -3523,23 +3518,14 @@ async fn image_tool_round_trip_and_text_model_switch() {
     driver.submit("continue as text");
     emulator.await_gate("text-admitted").await;
     let (snapshot, _) = driver.snapshot().unwrap();
+    let attempt = snapshot.attempt.as_ref().unwrap();
     assert_eq!(
-        snapshot
-            .attempt
-            .as_ref()
-            .unwrap()
-            .execution_settings
-            .as_ref()
-            .unwrap()
-            .read_image_active,
-        Some(false)
+        attempt.model.as_ref().unwrap().primary.model.to_string(),
+        format!("emulator/{CHAT_MODEL}"),
     );
-    assert!(
-        !snapshot
-            .capabilities
-            .tools
-            .iter()
-            .any(|tool| tool.id.as_str() == "tool-read-image")
+    assert_eq!(
+        snapshot.capabilities.tools,
+        image_snapshot.capabilities.tools
     );
     let image_model = SessionModelConfig::of(
         ModelRef::parse(&format!("emulator-anthropic/{ANTHROPIC_MODEL}")).unwrap(),
@@ -3557,7 +3543,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 3);
     assert!(!body_text(&requests[2]).contains(&data));
-    assert!(body_text(&requests[2]).contains("Image artifact"));
+    assert!(body_text(&requests[2]).contains("image omitted from this request"));
     let messages = requests[2]["body"]["messages"].as_array().unwrap();
     assert_eq!(
         messages
@@ -3580,11 +3566,11 @@ async fn image_tool_round_trip_and_text_model_switch() {
         "text projection preserves the exact canonical result"
     );
     assert!(
-        !requests[2]["body"]["tools"]
+        requests[2]["body"]["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["function"]["name"] == "read_image")
+            .any(|tool| tool["function"]["name"] == "read")
     );
     driver.model_set(image_model).await.unwrap();
     driver.submit("inspect the retained image");
@@ -3625,7 +3611,6 @@ async fn image_tool_round_trip_and_text_model_switch() {
         !body_text(&requests[5]).contains("call-image"),
         "child does not inherit parent history"
     );
-    assert!(!body_text(&requests[5]).contains("read_image"));
     assert!(driver.canonical_history().contains(&canonical_image));
 
     // The terminal event can precede return of the native Attempt owner.
@@ -3723,7 +3708,8 @@ async fn image_tool_round_trip_and_text_model_switch() {
     let image_summary = body_text(&requests[8]);
     assert!(image_summary.contains("retired-conversation"));
     assert!(image_summary.contains("Image ingress retained."));
-    assert!(image_summary.contains("artifact_1"));
+    assert!(image_summary.contains("image omitted from this request"));
+    assert!(!image_summary.contains("artifact_1"));
     assert!(image_summary.contains("call-image"));
     for summary in [&ingress_summary, &image_summary] {
         assert!(!summary.contains(&data));
@@ -3757,7 +3743,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
             "durable evidence contains no encoded payload"
         );
         if index == 2 || index >= 4 {
-            assert!(serialized.contains("Image artifact"));
+            assert!(serialized.contains("image omitted from this request"));
             assert!(!serialized.contains("\"type\":\"image\""));
             assert!(
                 serialized.contains("call-image"),
@@ -4166,7 +4152,9 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     let body = body_text(&requests[1]);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     assert_eq!(body.matches(&encoded).count(), cap);
-    assert!(body.contains("Image artifact") && body.contains("image count budget"));
+    assert!(
+        body.contains("image omitted from this request") && body.contains("image count budget")
+    );
     if let Some(text_model) = text_model {
         let body = &requests[1]["body"];
         let (items, tool_tag, id_key) = if text_model.contains("responses") {
@@ -4274,14 +4262,14 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
                     );
                 } else {
                     assert!(
-                        content.contains("Image artifact"),
+                        content.contains("image omitted from this request"),
                         "the budget-omitted image retains its text descriptor"
                     );
                 }
             } else {
                 assert!(
                     tool.to_string().contains(&encoded)
-                        || tool.to_string().contains("Image artifact")
+                        || tool.to_string().contains("image omitted from this request")
                 );
             }
         }
@@ -4369,7 +4357,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         reconstructed_json.matches("image count budget").count(),
         17 - cap
     );
-    assert!(reconstructed_json.contains("Image artifact"));
+    assert!(reconstructed_json.contains("image omitted from this request"));
     assert!(
         !reconstructed.images.is_empty(),
         "exact frozen request retains the selected image bytes"

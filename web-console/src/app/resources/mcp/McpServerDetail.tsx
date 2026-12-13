@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v90';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v91';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
@@ -35,16 +35,8 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
   const [query, setQuery] = useState('');
   const catalog = useMcpCatalog(listingAvailable ? mcpCatalog : undefined, scope, focus.name);
   const listing = useCatalogRead(catalog);
-  const initialListing = useRef(initialSection === 'tools');
   const request = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    if (catalog && initialListing.current) {
-      const controller = new AbortController();
-      request.current = controller;
-      catalog.load(false, controller.signal);
-    }
-    return () => request.current?.abort();
-  }, [catalog]);
+  useLayoutEffect(() => () => request.current?.abort(), [catalog]);
   const list = (refresh = false) => {
     request.current?.abort();
     const controller = new AbortController();
@@ -55,6 +47,12 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
   const tools = result?.state === 'listed' ? result.tools : undefined;
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, focus.name) ? mcp.document[focus.name] : undefined;
+  // Saved raw names remain editable even if discovery is pending or a tool disappeared.
+  const policies = source.resolved?.agent?.tools?.sources ?? (scope === 'user' ? source.user : source.workspace)?.authored?.agent?.tools?.sources;
+  const policy = policies && Object.hasOwn(policies, focus.name) ? policies[focus.name] : undefined;
+  const configured = new Set([...Object.keys(authored?.definition.tools ?? {}), ...Object.keys(policy?.tool_exposure ?? {}),
+    ...(Array.isArray(policy?.selection) ? policy.selection : [])]);
+  for (const tool of tools ?? []) configured.delete(tool.name);
   const normalized = query.trim().toLocaleLowerCase();
   const filtered = tools?.filter(tool => !normalized || [tool.name, tool.description].some(value => value?.toLocaleLowerCase().includes(normalized)));
   const loading = listing.status === 'loading';
@@ -62,9 +60,7 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
   return (
     <Tabs value={section} onValueChange={next => {
       if (next === 'connection') setOpenedConnection(true);
-      else if (next === 'tools') list();
-      else if (next !== 'permissions') return;
-      initialListing.current = false;
+      else if (next !== 'tools' && next !== 'permissions') return;
       if (next !== 'tools') request.current?.abort();
       setSection(next);
     }}>
@@ -94,6 +90,11 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
           : authored && mcp.state === 'structured' && <ul className={mcpCss.toolCards} role="list">
             {filtered?.map(tool => <McpToolCard key={tool.name} tool={tool} server={focus.name} authored={authored} revision={mcp.revision} />)}
           </ul>}
+        {!!configured.size && authored && mcp.state === 'structured' && <ul className={mcpCss.toolCards} role="list">
+          {[...configured].filter(name => name.toLocaleLowerCase().includes(normalized)).map(name => <McpToolCard key={name}
+            tool={{ name, description: tools ? tx('resources:mcp.tool-not-listed') : tx('settings:route.pending') }}
+            server={focus.name} authored={authored} revision={mcp.revision} />)}
+        </ul>}
       </TabsPanel>
       <TabsPanel value="permissions" className={mcpCss.serverPanel} keepMounted>
         <McpPermissionDetail key={listingAuthority} embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools}

@@ -8,6 +8,7 @@ description = "Bounded wire protocol for the rustX Code Mode companion."
 publish = false
 
 [dependencies]
+rustx-bounded-json = { path = "../rustx-bounded-json" }
 rustx-execution-protocol = { path = "../execution-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

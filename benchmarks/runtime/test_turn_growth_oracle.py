@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 
-from turn_growth_oracle import PERMISSION_REMINDER, tool_call, verify_request
+from turn_growth_oracle import FULL_ACCESS_REMINDER, MUTATION_COMMAND, PERMISSION_REMINDER, tool_call, verify_request
 
 
 def text(role, value):
@@ -17,7 +17,7 @@ def fixture(tool=False):
         messages.extend([
             {'role': 'assistant', 'content': [], 'tool_calls': [{
                 'id': 'read-00000000', 'type': 'function', 'function': {
-                    'name': 'read', 'arguments': '{"arguments":{"path":"fixture.txt"}}'}}]},
+                    'name': 'read', 'arguments': '{"path":"fixture.txt"}'}}]},
             {'role': 'tool', 'tool_call_id': 'read-00000000', 'content': 'fixed tool result\n'},
         ])
     messages.extend([text('assistant', 'ok'), text('user', 'turn growth')])
@@ -29,12 +29,18 @@ class TurnGrowthOracleTests(unittest.TestCase):
         self.assertEqual(verify_request(fixture(), 1, 'text')['users'], 2)
         self.assertEqual(verify_request(fixture(True), 2, 'tool')['tools'], 1)
 
-    def test_current_strict_envelopes(self):
-        self.assertEqual(tool_call(0, False), ('read-00000000', 'read', {'arguments': {'path': 'fixture.txt'}}))
-        call_id, name, envelope = tool_call(1, True)
-        self.assertEqual((call_id, name), ('change-00000001', 'bash'))
-        self.assertEqual(set(envelope), {'arguments'})
-        self.assertEqual(set(envelope['arguments']), {'description', 'command'})
+    def test_flat_tool_arguments(self):
+        self.assertEqual(tool_call(0, False), ('read-00000000', 'read', {'path': 'fixture.txt'}))
+        self.assertEqual(tool_call(1, True), ('change-00000001', 'bash', {
+            'description': 'Verify workspace changes', 'command': MUTATION_COMMAND,
+        }))
+
+    def test_mutation_history_requires_full_access(self):
+        body = fixture(True)
+        with self.assertRaises(AssertionError):
+            verify_request(body, 2, 'tool', mutations=True)
+        body['messages'][2] = text('user', FULL_ACCESS_REMINDER)
+        self.assertEqual(verify_request(body, 2, 'tool', mutations=True)['tools'], 1)
 
     def test_missing_old_assistant_is_rejected(self):
         body = fixture(True)
@@ -64,8 +70,8 @@ class TurnGrowthOracleTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             verify_request(body, 2, 'tool')
 
-    def test_flat_or_wrong_business_arguments_are_rejected(self):
-        for arguments in ({'path': 'fixture.txt'}, {'arguments': {'path': 'other.txt'}}):
+    def test_wrapped_or_wrong_business_arguments_are_rejected(self):
+        for arguments in ({'arguments': {'path': 'fixture.txt'}}, {'path': 'other.txt'}):
             body = fixture(True)
             body['messages'][3]['tool_calls'][0]['function']['arguments'] = json.dumps(arguments)
             with self.subTest(arguments=arguments), self.assertRaises(AssertionError):
@@ -73,7 +79,7 @@ class TurnGrowthOracleTests(unittest.TestCase):
 
     def test_tool_preflight_failure_is_rejected(self):
         body = fixture(True)
-        body['messages'][4]['content'] = 'Invalid invocation envelope'
+        body['messages'][4]['content'] = 'Invalid tool arguments'
         with self.assertRaises(AssertionError):
             verify_request(body, 2, 'tool')
 

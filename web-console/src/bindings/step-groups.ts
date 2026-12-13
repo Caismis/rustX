@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v90';
+import type { AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v91';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */
@@ -32,16 +32,15 @@ export type StepPiece = { readonly kind: 'reply'; readonly blocks: readonly numb
 /** Harness's tool-name classification, over rustX's native Tool names. */
 export function stepActivity(name: string): StepActivity {
   if (name === 'read') return 'read';
-  if (name === 'read_image') return 'readImage';
-  if (name === 'grep' || name === 'glob') return 'search';
+  if (name === 'grep' || name === 'find' || name === 'ls') return 'search';
   if (name === 'write') return 'write';
   if (name === 'edit') return 'edit';
   if (name === 'bash' || name.startsWith('job_')) return 'commands';
   if (name === 'web_search') return 'webSearch';
   if (name === 'web_fetch') return 'webFetch';
   if (['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'].includes(name)) return 'subagents';
-  if (['todo', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan';
-  if (name === 'ask_user') return 'questions';
+  if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan';
+  if (name === 'ask_user_question') return 'questions';
   return 'tools';
 }
 

@@ -117,7 +117,55 @@ pub fn assistant_owner(
     Ok(None)
 }
 
+// The branch Ledger includes its immutable ancestor prefix, even when the
+// active model projection has since retired the corresponding Tool results.
+const CODE_MODE_STORE_HEAD: &str = "SELECT id, record->'$.code_mode_store' FROM ledger_entries
+    WHERE message_ordinal IS NOT NULL AND json_type(record,'$.code_mode_store') IS NOT NULL
+    ORDER BY message_ordinal DESC LIMIT 1";
+
+fn validate_store_commit(
+    transaction: &Connection,
+    messages: &[MessageBlock],
+    update: &crate::CodeModeStoreCommit,
+) -> Result<(), ConversationStoreError> {
+    let current: Option<u64> = transaction
+        .query_row_cached(CODE_MODE_STORE_HEAD, [], |row| row.get(0))
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, "read Code Mode store head"))?;
+    if current != update.snapshot.position {
+        return Err(storage(
+            "Code Mode store changed during canonical settlement",
+        ));
+    }
+    if !messages
+        .iter()
+        .any(|message| crate::store::canonical::store_owner(message) == Some(&update.owner))
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "Code Mode store requires its successful canonical Tool result".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl CanonicalStore for SqliteConversationStore {
+    fn code_mode_store(&self) -> Result<crate::CodeModeStore, ConversationStoreError> {
+        let connection = self.lock()?;
+        let head: Option<(u64, String)> = connection
+            .query_row_cached(CODE_MODE_STORE_HEAD, [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
+            .map_err(|error| super::sqlite_error(&error, "load Code Mode store"))?;
+        let Some((position, json)) = head else {
+            return Ok(crate::CodeModeStore::default());
+        };
+        Ok(crate::CodeModeStore {
+            position: Some(position),
+            values: decode(&json, "Code Mode store")?,
+        })
+    }
+
     fn recovery_tool_result_owner(
         &self,
         message: &MessageId,
@@ -306,6 +354,7 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(seed.projections().to_vec())?
+                .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
         let seed = &validated;
         let messages = seed.canonical();
@@ -788,6 +837,7 @@ impl CanonicalStore for SqliteConversationStore {
                         CanonicalCommit {
                             message: entry,
                             raw_arguments: None,
+                            code_mode_store: None,
                         },
                     )
                 })?;
@@ -872,10 +922,18 @@ impl CanonicalStore for SqliteConversationStore {
                 .map(|entry| entry.event)
             };
             let mut handover = handover;
-            let mut completion = match handover.as_mut().and_then(|round| round.completion.take()) {
-                Some(completion) => store.persist_tool_completion(transaction, completion)?,
-                None => Vec::new(),
-            };
+            let mut completion = Vec::new();
+            if let Some(round) = &mut handover {
+                if let Some(update) = &round.code_mode_store {
+                    validate_store_commit(transaction, &messages, update)?;
+                }
+                for outcome in round.completions.drain(..) {
+                    completion.extend(store.persist_tool_completion(transaction, outcome)?);
+                }
+            }
+            let update = handover
+                .as_ref()
+                .and_then(|round| round.code_mode_store.as_ref());
             let mut receipts = Vec::with_capacity(messages.len());
             let mut persisted = Vec::with_capacity(events.len());
             for (message, event) in messages.iter().zip(&events) {
@@ -895,6 +953,12 @@ impl CanonicalStore for SqliteConversationStore {
                             CanonicalCommit {
                                 message: entry,
                                 raw_arguments: None,
+                                code_mode_store: update.and_then(|update| match message {
+                                    MessageBlock::Tool(tool) if tool.occurrence == update.owner => {
+                                        Some(&update.snapshot)
+                                    }
+                                    _ => None,
+                                }),
                             },
                         )
                     })?;
@@ -1387,6 +1451,7 @@ pub fn append_assistant_history_fixture(
                     CanonicalCommit {
                         message: entry,
                         raw_arguments: None,
+                        code_mode_store: None,
                     },
                 )
             },

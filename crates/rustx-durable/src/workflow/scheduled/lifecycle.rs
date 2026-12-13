@@ -119,7 +119,7 @@ pub struct ScheduledWorkflowEffect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledWorkflowRecovery {
-    pub start: ScheduledWorkflowHead,
+    pub start: Box<ScheduledWorkflowHead>,
     pub effects: Vec<ScheduledWorkflowEffect>,
     pub result: Option<serde_json::Value>,
     pub next_effect_ordinal: Option<u64>,

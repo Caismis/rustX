@@ -107,6 +107,7 @@ fn canonical_result(store: &dyn ConversationStore, attempt: &str, owner: &str, f
                     duration_ms: if failed { 1500 } else { 0 },
                     exit_code: None,
                     artifacts: vec![],
+                    todo_effects: Vec::new(),
                     deliveries: vec![],
                     truncation: None,
                     workflow: None,
@@ -1050,6 +1051,7 @@ fn process_content(store: &dyn ConversationStore, attempt: &str) {
             tool_call_id: call.id,
             tool_id: call.tool_id,
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![],

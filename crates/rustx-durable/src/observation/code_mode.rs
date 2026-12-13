@@ -19,6 +19,12 @@ pub struct CodeModeObservation {
 pub struct CodeModeChild {
     pub sequence: u32,
     pub name: String,
+    pub tool_id: rustx_types::runtime::identity::ToolId,
+    /// No input was prepared if cancellation won before preparation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Box<rustx_types::tools::types::ToolExecutionResult>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Box<ProgrammaticToolDisplay>>,
     pub state: CodeModeChildState,

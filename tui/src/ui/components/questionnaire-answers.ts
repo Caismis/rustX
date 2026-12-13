@@ -164,7 +164,7 @@ export function isAbsoluteUri(value: string): boolean {
 /**
  * The presentation label of an MCP or native requester.
  *
- * The words come from canonical facts, so a native `ask_user` prompt is never
+ * The words come from canonical facts, so a native `ask_user_question` prompt is never
  * described as MCP and an MCP prompt always names its server.
  */
 export function requesterLines(requester: InteractionRequester): string[] {

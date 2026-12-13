@@ -8,7 +8,7 @@ import { useTranslation } from '../../locale/react';
 // rustX Todo is the conversation-owned authority and is never cleared locally on
 // input, turn start, Assistant completion, navigation, reconnect or disclosure.
 import { useEffect, useId, useState } from 'react';
-import type { TodoTask } from '../../../../protocol/app-server/v90';
+import type { TodoTask } from '../../../../protocol/app-server/v91';
 import type { TodoDockState } from '../../bindings/composer-context';
 import { IconChecklistOutline14, IconChevronDownOutline14 } from '../../presentation/primitives/icons';
 import { StateDot } from '../../presentation/primitives/StateDot';
@@ -23,7 +23,7 @@ function progress(tx: Translate, tasks: readonly TodoTask[]) {
 
 export function TodoDock({ state }: { state: TodoDockState }) {
  const tx = useTranslation();
- const STATUS: Record<TodoTask['status'], string> = { pending: tx('agent:copy.pending'), in_progress: tx('agent:copy.in-progress'), completed: tx('agent:copy.completed'), deleted: tx('agent:copy.deleted') };
+ const STATUS: Record<TodoTask['status'], string> = { pending: tx('agent:copy.pending'), in_progress: tx('agent:copy.in-progress'), completed: tx('agent:copy.completed') };
  const [collapsed, setCollapsed] = useState(true);
  const listId = useId();
  // A list that disappears and returns is a new presentation, not a restored one.
@@ -45,11 +45,10 @@ export function TodoDock({ state }: { state: TodoDockState }) {
  <span className="grid flex-none place-items-center [color:var(--dsw-alias-label-tertiary)] w-[16px] h-[16px] data-[collapsed=true]:rotate-180" data-collapsed={collapsed} aria-hidden><IconChevronDownOutline14 /></span>
  </button>
  {!collapsed && <><ol id={listId} className="flex flex-col gap-[8px] max-h-[180px] m-0 p-0 overflow-y-auto list-none">{tasks.map(task => {
- const text = task.status === 'in_progress' && task.active_form ? task.active_form : task.subject;
- return <li key={task.id} className="flex items-center gap-[10px] min-w-0 text-[13px] leading-[20px] [color:var(--dsw-alias-label-secondary)]" data-status={task.status} data-task-id={task.id}>
+ const text = task.content;
+ return <li key={task.content} className="flex items-center gap-[10px] min-w-0 text-[13px] leading-[20px] [color:var(--dsw-alias-label-secondary)]" data-status={task.status}>
  <span className="grid flex-none place-items-center [color:var(--dsw-alias-label-tertiary)] w-[16px] h-[16px]" role="img" aria-label={STATUS[task.status]}><StateDot state={task.status === 'completed' ? 'done' : task.status === 'in_progress' ? 'ongoing' : 'idle'} /></span>
  <span className="flex-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={text}>{text}</span>
- {!!task.blocked_by?.length && <span className="flex-none text-[12px] [color:var(--dsw-alias-label-tertiary)] whitespace-nowrap">{tx('agent:todo-dock.after')}{' '}{task.blocked_by.map(id => `#${id}`).join(', ')}</span>}
  </li>;
  })}</ol>{state.deferred && <p role="status">{tx('common:activity.loading')}</p>}</>}
  </section>;

@@ -11,7 +11,7 @@ import { returnHome, connectRemote, openSettingsPage } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { diagnosticCut } from './wire-diagnostics';
 import { captureEvidence } from './screenshot';
-import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v90';
+import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v91';
 
 function immutable(request: TraceRequestDetail) {
   const { usage: _usage, failure: _failure, generation: _generation, ...input } = request;
@@ -39,7 +39,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const trace = async () => (await remote.client.call('session/trace', { target: attachedA.target, limit: 32 }, 'trace')).page;
     const detail = async (record_id: string) => {
       const {page}=await remote.client.call('session/traceDetail',{target:attachedA.target,record_id},'domain_page');
-      const value=await domainOriginalValue<import('../../../protocol/app-server/v90').TraceDetail>(page,{
+      const value=await domainOriginalValue<import('../../../protocol/app-server/v91').TraceDetail>(page,{
         current:()=>!remote.client.closed,
         page:async(previous,offset)=>(await remote.client.call('conversation/checkpointPage',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,offset,limit:32},'checkpoint_page')).page,
         value:async(previous,item,offset)=>(await remote.client.call('conversation/checkpointValueRead',{target:attachedA.target,agent_id:null,cut:previous.read_cut,domain:previous.domain,item_offset:Number(item.offset),path:[],offset,max_bytes:65536},'checkpoint_value_chunk')).chunk});
@@ -67,7 +67,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const source = await readSource(remote,{kind:'user'});
     expect(source.global_guidance?.authored).toBe('TRACE_NEW_INSTRUCTIONS');
     expect(readFileSync(source.global_guidance!.path, 'utf8')).toBe('TRACE_NEW_INSTRUCTIONS');
-    expect(source.user.authored?.agent?.tools?.builtin).not.toContain('read');
+    expect(source.user.authored?.agent?.tools?.builtin).not.toHaveProperty('read');
     const application = (id: string) => readApplication(remote, id);
     // A is busy: native keeps the prepared change waiting and never asks for consent.
     const waiting = async (id: string) => Object.values((await application(id)).units).some(unit => unit?.status === 'ready');

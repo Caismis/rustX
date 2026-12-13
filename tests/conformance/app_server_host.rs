@@ -58,7 +58,7 @@ impl ServerFixture {
         std::fs::write(&config,toml::to_string_pretty(&serde_json::json!({
                 // Host broadcast conformance is not a permission test.
                 "approval_mode": "full_access",
-                "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin":[]}},
+                "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin": {}}},
                 "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
                 "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
             })).unwrap()).unwrap();
@@ -428,7 +428,7 @@ async fn verify_native_continuation(
         grep_result
             .model_facing_projection()
             .as_text()
-            .contains("truncated to 500 chars")
+            .contains("truncated to 500 characters")
     );
 
     let foreign = ConversationId::new("conv_161360a8-58d1-7c90-8acb-24a22e5d6832");
@@ -568,7 +568,8 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
                 let admission = binding.admission().unwrap();
                 assert_eq!(key.owner.instance, admission.instance);
                 assert_eq!(key.owner.generation, admission.generation);
-                assert!(String::from(locator).starts_with("save:"));
+                let path = std::path::Path::new(locator.as_str());
+                assert!(path.is_absolute() && path.starts_with(&scratch));
             }
             assert!(matches!(generic.callback().await,ServerMessage::Resolved {..}));
             assert!(matches!(first.rpc(Method::InboundSubmissionLookup {target:a.clone(),input_id}).await,MethodResult::InboundSubmission {acceptance:Some(_), ..}));
@@ -588,13 +589,13 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
                     let Some(ManagedOutputContinuation::Complete { locator }) = result.managed_output.as_deref() else {
                         panic!("confirmed Client publication: {result:?}");
                     };
-                    assert!(locator.starts_with("/.rustx-output/import"));
-                    assert!(!locator.exists(), "Server-side path does not resolve to a file");
+                    assert!(locator.is_absolute() && locator.starts_with(&scratch));
                     let directories = saved_directories(&scratch);
                     assert_eq!(directories.len(), 1);
                     let physical = std::fs::read_dir(&directories[0]).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
                     assert_eq!(physical.len(), 1, "only the winner's complete output is retained");
-                    let text = std::fs::read_to_string(physical[0].path()).unwrap();
+                    assert_eq!(locator, &physical[0].path());
+                    let text = std::fs::read_to_string(locator).unwrap();
                     assert_eq!(text, format!("start-of-host-output\n\n{body}\n"));
                     verify_native_continuation(&manager, &session.id, &thread.id, &workspace, &root.path().join("readback"), locator).await;
                 } else {

@@ -4,8 +4,8 @@
  * ```text
  * ● Todos (2/5)
  * ├─ ✓ Define the canonical snapshot
- * ├─ ◐ Register the native tool (registering the native tool)
- * ├─ ○ Derive the panel from the transcript   ⛓ #2
+ * ├─ ◐ Register the native tool
+ * ├─ ○ Read the native snapshot
  * └─ ○ Document the capability
  * ```
  *
@@ -44,7 +44,6 @@ const GLYPH: Record<TodoStatus, string> = {
   pending: "○",
   in_progress: "◐",
   completed: "✓",
-  deleted: "✗",
 };
 
 export interface TodoPanelLayout {
@@ -83,20 +82,17 @@ export function renderTodoPanel(
   const budget = Math.max(layout.rows ?? TODO_PANEL_ROWS, MINIMUM_ROWS);
   const { shown, hiddenCompleted, hiddenUnfinished } = fit(tasks, budget);
   const hidden = hiddenCompleted + hiddenUnfinished;
-  // Ids are drawn only when something points at one: without a `⛓ #N`
-  // anywhere in view, a per-row id names nothing the reader can use.
-  const withIds = shown.some((task) => (task.blocked_by ?? []).length > 0);
   const width = Math.max(layout.columns - 4, 20);
 
   const rows = shown.map((task, index) => {
     const last = index === shown.length - 1 && hidden === 0;
     const prefix = role.chrome(last ? "└─" : "├─");
-    return `${prefix} ${clipText(renderRow(task, withIds), width)}`;
+    return `${prefix} ${clipText(renderRow(task), width)}`;
   });
   if (hidden > 0) {
     rows.push(`${role.chrome("└─")} ${role.meta(summarizeHidden(hiddenCompleted, hiddenUnfinished))}`);
   }
-  return [layout.deferredTasks ? `${heading} ${role.meta("(loaded prefix)")}` : heading,
+  return [heading,
     ...rows, ...(layout.deferredTasks ? [deferredTodoNotice(layout.deferredTasks)] : [])].join("\n");
 }
 
@@ -106,17 +102,17 @@ export function renderTodoInspection(
   composed = true,
   deferredTasks?: string,
 ): string {
-  // A runtime that composes no Todo Extension has no task list and no `todo`
+  // A runtime that composes no Todo Extension has no task list and no `todo_write`
   // tool, so "no tasks yet" would describe the wrong thing entirely: nothing
   // the agent could do would ever create one (Issue #259).
   if (!composed) {
-    return "The Todo Extension is off for this generation. Enable agent.plugins.todo in rustx.toml, then reload.";
+    return "The Todo Extension is off for this generation. Enable agent.plugins.todo for the next admission.";
   }
   if (deferredTasks && snapshot !== undefined && visibleTasks(snapshot).length === 0) {
     return deferredTodoNotice(deferredTasks);
   }
   if (snapshot === undefined || visibleTasks(snapshot).length === 0) {
-    return "No tasks yet. The agent creates them with the todo tool as it plans multi-step work.";
+    return "No tasks yet. The agent creates them with todo_write as it plans multi-step work.";
   }
   const tasks = visibleTasks(snapshot);
   const { done, total } = progress(snapshot);
@@ -126,8 +122,8 @@ export function renderTodoInspection(
 
   const counts = [
     `${done}/${total} completed`,
-    inProgress.length > 0 ? `${inProgress.length} in progress` : undefined,
-    pending.length > 0 ? `${pending.length} pending` : undefined,
+    snapshot.counts.inProgress > 0 ? `${snapshot.counts.inProgress} in progress` : undefined,
+    snapshot.counts.pending > 0 ? `${snapshot.counts.pending} pending` : undefined,
   ].filter((count): count is string => count !== undefined);
 
   const sections: string[] = [counts.join(" · ")];
@@ -140,41 +136,26 @@ export function renderTodoInspection(
       continue;
     }
     sections.push(
-      [role.strong(title), ...group.map((task) => `  ${renderRow(task, true)}`)].join("\n"),
+      [role.strong(title), ...group.map((task) => `  ${renderRow(task)}`)].join("\n"),
     );
   }
   return [...sections, ...(deferredTasks ? [deferredTodoNotice(deferredTasks)] : [])].join("\n\n");
 }
 
 export function deferredTodoRecords(
-  frontiers: readonly import("../../../../protocol/app-server/v90.ts").CollectionFrontier[] | undefined,
+  frontiers: readonly import("../../../../protocol/app-server/v91.ts").CollectionFrontier[] | undefined,
 ): string | undefined {
-  const field = frontiers?.find(value => value.domain === "todos.tasks");
+  const field = frontiers?.find(value => value.domain === "todos.todos");
   return field && BigInt(field.total) > BigInt(field.loaded) ? field.total : undefined;
 }
 
 function deferredTodoNotice(total: string): string {
-  return `Todo content deferred (${total} native task records). Read /observation todos.tasks.`;
+  return `Todo content deferred (${total} native task records). Read /observation todos.todos.`;
 }
 
-/** One task row: glyph, optional id, subject, activity, dependencies. */
-function renderRow(task: TodoTask, withIds: boolean): string {
+function renderRow(task: TodoTask): string {
   const glyph = statusStyle(task.status)(GLYPH[task.status]);
-  const identity = withIds ? `${role.meta(`#${task.id}`)} ` : "";
-  const subject =
-    task.status === "completed" || task.status === "deleted"
-      ? role.meta(task.subject)
-      : task.subject;
-  const activity =
-    task.status === "in_progress" && task.active_form !== undefined
-      ? ` ${role.meta(`(${task.active_form})`)}`
-      : "";
-  const blockedBy = task.blocked_by ?? [];
-  const dependencies =
-    blockedBy.length > 0
-      ? ` ${role.meta(`⛓ ${blockedBy.map((id) => `#${id}`).join(",")}`)}`
-      : "";
-  return `${glyph} ${identity}${subject}${activity}${dependencies}`;
+  return `${glyph} ${task.status === "completed" ? role.meta(task.content) : task.content}`;
 }
 
 function statusStyle(status: TodoStatus): (value: string) => string {
@@ -183,8 +164,6 @@ function statusStyle(status: TodoStatus): (value: string) => string {
       return role.pending;
     case "completed":
       return role.success;
-    case "deleted":
-      return role.meta;
     default:
       return role.chrome;
   }

@@ -154,6 +154,7 @@ fn assistant_with_calls(id: &str, calls: &[&str]) -> MessageBlock {
 
 fn success_result(body: &str) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
@@ -1944,6 +1945,7 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
             0,
             "call-1",
             ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::OutcomeUnknown {
                     detail: "execution started, then the runtime restarted before a durable outcome was committed".to_owned(),
@@ -2473,7 +2475,9 @@ fn commit_background_ownership(store: &SqliteConversationStore, execution: &Tool
             None,
             RuntimeEvent::BackgroundExecutionCommitted {
                 execution_id: execution.clone(),
-                tool_call_id: ToolCallId::new("call-bg"),
+                invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-bg"),
+                },
                 tool_id: ToolId::new("tool-bg"),
                 tool_name: "bash".to_owned(),
             },
@@ -3185,6 +3189,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         1,
         "call-b",
         ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::OutcomeUnknown {
                 detail: "execution started, then the runtime restarted before a durable outcome was committed".to_owned(),
@@ -3362,7 +3367,9 @@ fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &Subagen
                 subagent.as_str(),
             ),
             origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-sub"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-sub"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),

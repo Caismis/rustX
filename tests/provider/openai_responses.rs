@@ -541,6 +541,7 @@ async fn failed_argument_call_replays_only_the_placeholder() {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 truncation: None,
                 workflow: None,
@@ -1456,6 +1457,7 @@ async fn stateless_malformed_call_replays_after_failed_result() {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 truncation: None,
                 workflow: None,
@@ -2018,6 +2020,7 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
                     duration_ms: 0,
                     exit_code: None,
                     artifacts: Vec::new(),
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     truncation: None,
                     managed_output: None,
@@ -2150,6 +2153,7 @@ async fn continuation_tail_preserves_tool_then_users_order() {
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
             result: rustx::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: rustx::tools::types::ToolExecutionStatus::Success,
                 content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {

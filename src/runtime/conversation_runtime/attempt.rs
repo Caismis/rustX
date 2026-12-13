@@ -102,6 +102,7 @@ impl RuntimeInner {
             last_permission_reminder_mode,
             permission_task_message,
             recovered_permission_task_message,
+            goal_executor,
         ) = {
             let mut state = self.lock_state();
             (
@@ -112,6 +113,16 @@ impl RuntimeInner {
                 state.config.last_permission_reminder_mode,
                 state.config.permission_task_message.clone(),
                 state.foreground.recovered_permission_task_message.take(),
+                state
+                    .foreground
+                    .slot
+                    .as_attempt()
+                    .filter(|attempt| attempt.attempt_id == attempt_id)
+                    .and_then(|attempt| match &attempt.provenance {
+                        AttemptProvenance::GoalContinuation(goal)
+                        | AttemptProvenance::RecoveredGoalContinuation(goal) => Some(goal.clone()),
+                        _ => None,
+                    }),
             )
         };
         let execution_policy = crate::agent::execution::AgentExecutionRuntimePolicy {
@@ -222,6 +233,9 @@ impl RuntimeInner {
         // conversation authority to disagree with it), and construction
         // validated the coordinator against that same runtime.
         .expect("the conversation runtime derives its identity from this tool runtime");
+        if let Some(goal) = goal_executor {
+            execution.bind_goal_executor(goal);
+        }
         // Test-only: hand the armed M9b start-boundary pause to exactly this
         // attempt's execution.
         #[cfg(test)]

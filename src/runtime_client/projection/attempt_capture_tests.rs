@@ -46,7 +46,9 @@ fn tool_result(bytes: usize) -> ToolExecutionResult {
             mime_type: None,
             description: Some("artifact description".into()),
         }],
+        todo_effects: Vec::new(),
         deliveries: vec![SessionFileReference {
+            snapshot: None,
             scope: SessionFileScope {
                 conversation_id: ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8d2"),
                 device: "device".into(),

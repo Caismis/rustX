@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v90';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v91';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -40,7 +40,7 @@ source.user.authored!.providers![longProvider] = { protocol: 'openai_responses',
 };
 source.user.authored!.models![longModel] = { provider: longProvider, id: longModel, context_window: '1048576', max_output_tokens: 65536,
   capabilities: { input_modalities: ['text', 'image'], output_modalities: ['text'], json_schema_output: false } };
-source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', agents_md: { inherit: false }, tools: { builtin: ['read', 'glob'], sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } }, plugins: { goal: { enabled: true }, todo: { enabled: true } } }, models: effective.document.models, providers: source.user.authored!.providers };
+source.workspace!.authored = { agent_id: 'rustx', agent: { description: 'A native coding assistant', agents_md: { inherit: false }, tools: { builtin: { read: 'direct', find: 'direct' }, sources: { 'python:analysis': { exposure: 'direct', selection: 'all' } } }, plugins: { goal: { enabled: true }, todo: { enabled: true } } }, models: effective.document.models, providers: source.user.authored!.providers };
 effective.document.providers = source.user.authored!.providers;
 effective.provenance = { 'models.main': { kind: 'workspace', base: '/workspace', document: '/workspace/rustx.toml' }, 'providers.transport': { kind: 'user', base: '/bound', document: '/bound/rustx.toml' } };
 effective.resources.definitions = [
@@ -52,7 +52,7 @@ effective.resources.definitions.push({ family: 'skill', name: 'repository-wide-a
 effective.resources.resource_diagnostics = [{ subject: { kind: 'resource', family: 'skill', name: 'incomplete' }, file: '/workspace/.agents/skills/incomplete/SKILL.md', field: 'description', reason: 'Missing package description: the SKILL.md front matter must declare a non-empty description before this package can be advertised in the prompt (/workspace/.agents/skills/incomplete/SKILL.md:1:1)' }];
 effective.resources.sources = { 'python:analysis': { status: 'unprepared' } };
 source.prospective_resources = effective.resources;
-source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-1', authored: { description: 'Independent code review', instructions: 'Inspect changed boundaries and report findings.', tools: { builtin: ['read', 'grep'] }, skills: ['review'] } } }];
+source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-1', authored: { description: 'Independent code review', instructions: 'Inspect changed boundaries and report findings.', tools: { builtin: { read: 'direct', grep: 'direct' } }, skills: ['review'] } } }];
 source.resolved = { ...source.user.authored, ...source.workspace!.authored };
 server.handlers.set('configuration/sourcesRead', () => {
   if (variant.get('scenario') === 'read-error') throw new RpcFailure({ code: -32000, message: '/bound/rustx.toml is not readable by the App Server process (permission denied while opening the canonical configuration directory /bound)', data: { kind: 'operation_failed' } });

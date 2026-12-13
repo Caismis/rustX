@@ -3,7 +3,7 @@
 Run from the repository root with the locked provider emulator installed:
 
 ```sh
-cargo build --bins --all-features
+cargo build --bins --all-features -p rustx -p rustx-execution-client -p rustx-process-supervisor
 RUSTX_REQUIRE_PROVIDER_EMULATOR=1 node benchmarks/app-server/measure.mts /tmp/app-server-measurements.json
 ```
 

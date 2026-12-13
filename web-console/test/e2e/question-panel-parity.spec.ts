@@ -13,7 +13,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       };
     });
   });
-  test('ask_user has an independent read-only option panel and compact transcript', async ({ page }) => {
+  test('ask_user_question has an independent read-only option panel and compact transcript', async ({ page }) => {
     const locale = width === 390 ? 'zh' : 'en', tx = translator(locale), errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -34,7 +34,8 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     const panel = page.locator('[data-question-record]');
     await expect(panel.getByRole('radio', { name: 'Simplify', exact: true })).toBeChecked();
     await expect(panel.getByRole('radio', { name: 'Keep native', exact: true })).toBeDisabled();
-    await expect(panel.locator('strong')).toHaveText('UI only');
+    await expect(panel.getByRole('radio', { name: 'Simplify', exact: true })).toBeDisabled();
+    await expect(panel).toContainText('Simplify the interface.');
     await expect(panel.getByRole('textbox')).toHaveCount(0);
     await panel.getByRole('button', { name: tx('interactions:questionnaire.next-question'), exact: true }).click();
     await expect(panel.getByRole('checkbox', { name: 'Browser', exact: true })).toBeChecked();
@@ -78,8 +79,9 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       const panel = page.getByRole('region', { name: tx('interactions:approval-takeover.approval'), exact: true });
       await expect(panel.getByText('bash', { exact: true })).toBeVisible();
       await expect(panel.getByText('Developer approval required', { exact: true })).toBeVisible();
-      await expect(panel.locator('pre')).toHaveText('printf rustX');
-      expect(await panel.locator('pre').evaluate(element => ({ font: getComputedStyle(element).fontSize, margin: getComputedStyle(element).margin }))).toEqual({ font: '13px', margin: '0px' });
+      await expect(panel.locator('pre').first()).toHaveText('printf rustX');
+      await expect(panel.locator('pre').last()).toContainText('command');
+      expect(await panel.locator('pre').first().evaluate(element => ({ font: getComputedStyle(element).fontSize, margin: getComputedStyle(element).margin }))).toEqual({ font: '13px', margin: '0px' });
       await expect(panel.getByRole('button', { name: tx('interactions:approval-takeover.allow-once'), exact: true })).toBeEnabled();
       await expect(panel.getByRole('button', { name: tx('interactions:approval-takeover.deny'), exact: true })).toBeEnabled();
       await expect(page.getByRole('button', { name: locale === 'zh' ? '取消交互' : 'Cancel interaction', exact: true })).toHaveCount(0);

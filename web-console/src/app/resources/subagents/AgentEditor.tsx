@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v90';
+import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v91';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,9 @@ import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { extensionEntries } from '../shared/inventory';
 import type { McpCatalog } from '../../tool-catalog';
 import { subagentsCss } from './subagentsCss';
-import { AgentToolFields, ManagedToolSelections } from './AgentToolFields';
+import { InstanceTools } from '../../settings/tools/InstanceTools';
+import { ChildExtensionFields } from '../../settings/tools/ChildToolFields';
+import { AgentToolFields } from './AgentToolFields';
 import { AgentSkillFields } from './AgentSkillFields';
 import { AgentIcon } from './AgentIcon';
 
@@ -36,13 +38,14 @@ interface Props {
   client?: AppServerClient; executionSession?: string; discover?: boolean; editable?: boolean;
   mcpCatalog?: McpCatalog;
   listingAuthority?: string;
+  openPermissions?: (name: string, owner: SourceScope) => void;
   onScopeChange?: (target: SettingsTarget, draft: AgentDraft) => void;
   onClose: () => void;
 }
 
 export function AgentEditor({
   source, target, host, name, models, profiles, initialDraft, client, executionSession,
-  discover = true, editable = true, mcpCatalog, listingAuthority, onScopeChange, onClose,
+  discover = true, editable = true, mcpCatalog, listingAuthority, openPermissions, onScopeChange, onClose,
 }: Props) {
   const tx = useTranslation();
   const scope = target.kind;
@@ -286,11 +289,15 @@ export function AgentEditor({
                     source={source}
                     scope={resourceScope}
                     agent={identity || title}
+                    savedProfile={name}
+                    openPermissions={openPermissions && ((server, owner) => guard.guard(() => openPermissions(server, owner)))}
                     value={value}
                     change={update}
                     listingAuthority={listingAuthority}
                     mcpCatalog={discover && unit.writable ? mcpCatalog : undefined}
                   />
+                  {name && client && <InstanceTools client={client} profile={name}
+                    directory={source.target.kind === 'workspace' ? source.target.directory : undefined} />}
                   <div className={subagentsCss.section}>
                     <AgentSkillFields
                       client={client}
@@ -302,9 +309,6 @@ export function AgentEditor({
                       change={skills => update({ skills })}
                     />
                   </div>
-                  {Object.keys(value.tools?.sources ?? {}).some(id => id.startsWith('python:')) && <div className={subagentsCss.section}>
-                    <ManagedToolSelections agent={identity || title} tools={value.tools} change={tools => update({ tools })} />
-                  </div>}
                 </fieldset>}
               </TabsPanel>
               <TabsPanel value="advanced" className={subagentsCss.editorPanel} keepMounted>
@@ -318,19 +322,7 @@ export function AgentEditor({
                   </label>
                   <fieldset className={subagentsCss.featureGroup}>
                     <legend className={subagentsCss.featureLegend}>{tx('settings:extension-detail.extensions-default-off')}</legend>
-                    {(['todo', 'agent_status'] as const).map(id => {
-                      const label = tx(`resources:subagents.feature-${id}`);
-                      return (
-                        <div className={subagentsCss.settingRow} key={id}>
-                          <span>{label}</span>
-                          <Switch
-                            aria-label={label}
-                            checked={value.plugins?.[id]?.enabled ?? false}
-                            onCheckedChange={enabled => update({ plugins: { ...value.plugins, [id]: { ...value.plugins?.[id], enabled } } })}
-                          />
-                        </div>
-                      );
-                    })}
+                    <ChildExtensionFields value={value.plugins ?? {}} change={plugins => update({ plugins })} />
                   </fieldset>
                 </fieldset>}
               </TabsPanel>

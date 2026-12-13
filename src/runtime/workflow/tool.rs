@@ -244,7 +244,7 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
         definition.origin == crate::tools::types::ToolOrigin::Builtin
             && *policy == crate::tools::deadline::ForegroundPolicy::Leaf
             // A Workflow asks a person through its Review node.
-            && definition.name != "ask_user"
+            && definition.name != crate::tools::ASK_USER_TOOL_NAME
             && eligible(definition)
     })
     .map(|(mut definition, _)| {
@@ -327,7 +327,7 @@ impl WorkflowRuntime {
                             })?;
                     }
                     if started {
-                        waiting(if definition.name == "ask_user" {
+                        waiting(if definition.name == crate::tools::ASK_USER_TOOL_NAME {
                             WorkflowWait::Questionnaire
                         } else {
                             WorkflowWait::Tool
@@ -353,6 +353,13 @@ impl WorkflowRuntime {
                     == crate::tools::deadline::ToolSettlementCertainty::Confirmed;
                 if !confirmed && let Some(effects) = &run.effects {
                     effects.unproven(node, "native Tool outcome is unconfirmed; inspect its original owner, never replay the Workflow");
+                }
+                if !settled.result.deliveries.is_empty() {
+                    context
+                        .deliveries
+                        .lock()
+                        .expect("Workflow delivery manifest")
+                        .extend_from_slice(&settled.result.deliveries);
                 }
                 Ok((settled.result, confirmed))
             }

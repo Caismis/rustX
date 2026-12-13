@@ -48,7 +48,7 @@
 #  - The background Bash continuation test runs native Write, Read, Bash and
 #    Grep in the Client view. A FIFO holds the operation while Read/Grep
 #    inspect the committed prefix. The final output uses the same locator.
-#  - Native Read, Write, Edit, Grep and Glob target an absolute path outside
+#  - Native Read, Write, Edit, Grep and Find target an absolute path outside
 #    the workspace in the Client's private tmpfs; a Server file at the same
 #    path stays unchanged throughout.
 #  - Workspace Python resolves and runs the interpreter from a Client-only
@@ -96,6 +96,12 @@ cargo test -p rustx --all-features --locked --lib \
     -- --exact --nocapture
 cargo test -p rustx --all-features --locked --test tools \
     tool_plane::file_tools_use_the_client_only_external_mount \
+    -- --exact --ignored --nocapture
+cargo test -p rustx --all-features --locked --lib \
+    tools::native::read::image::tests::image_and_document_reads_use_the_client_mount_for_both_path_forms \
+    -- --exact --ignored --nocapture
+cargo test -p rustx --all-features --locked --lib \
+    tools::managed_import::tests::saved_path_exists_only_on_the_admitted_client_mount \
     -- --exact --ignored --nocapture
 cargo test -p rustx --all-features --locked --test subagent \
     a_real_child_executes_native_tools_in_the_frozen_nested_workspace -- --nocapture

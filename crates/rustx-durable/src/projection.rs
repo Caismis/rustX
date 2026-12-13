@@ -142,7 +142,7 @@ impl HistoricalModelInput {
                     source == reference
                 }
                 (CheckpointMessage::Derived(body), FrozenModelInput::Derived(value)) => {
-                    body.as_ref() == value
+                    body == value
                 }
                 _ => false,
             };

@@ -307,7 +307,7 @@ impl SubagentRegistry {
     ) {
         if !matches!(
             child_outcome,
-            Ok(super::super::ipc::ChildGuidanceOutcome::Accepted)
+            Ok(super::super::ipc::ChildGuidanceOutcome::Accepted(_))
         ) {
             return;
         }
@@ -415,7 +415,10 @@ impl SubagentRegistry {
                 | SubagentLifecycle::PublishingTerminal
                 | SubagentLifecycle::Succeeded
                 | SubagentLifecycle::Failed
+                | SubagentLifecycle::TimedOut
+                | SubagentLifecycle::LimitExceeded
                 | SubagentLifecycle::Cancelled
+                | SubagentLifecycle::Disconnected
                 | SubagentLifecycle::Interrupted => {
                     return Err(SubagentSteerError::Settled {
                         state: record.snapshot().state,

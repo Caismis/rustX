@@ -2,4 +2,4 @@ description = "Produce a typed text assessment from explicit inputs."
 instructions = "Use only the supplied inputs and fixed task. Return the declared structured result through workflow_output.\n"
 
 [tools]
-builtin = []
+builtin = {}

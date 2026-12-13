@@ -249,12 +249,10 @@ pub(crate) fn agent_source_view(
 pub(crate) fn capability_view(
     snapshot: &crate::capabilities::CapabilitySnapshot,
     availability: &crate::capabilities::CapabilityAvailability,
-    model: Option<&crate::model::catalog::ModelCapabilities>,
 ) -> CapabilityView {
     let source = crate::observation::capability_source::CapabilityReadSource::new(
         Arc::new(snapshot.clone()),
         availability.clone(),
-        model.cloned(),
     );
     source.prepare();
     source.header()

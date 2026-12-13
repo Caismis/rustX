@@ -674,6 +674,26 @@ impl Callbacks {
     }
 }
 
+fn host_callback_id(
+    id: crate::tools::types::ToolInvocationId,
+    attempt: &crate::runtime::identity::AttemptId,
+) -> Option<crate::runtime::identity::ToolCallId> {
+    use crate::tools::types::ToolInvocationId;
+    match id {
+        ToolInvocationId::Agent { call_id } => Some(call_id),
+        ToolInvocationId::Programmatic {
+            attempt_id,
+            parent,
+            child_sequence,
+        } if &attempt_id == attempt => Some(crate::runtime::identity::ToolCallId::new(format!(
+            "script:{}:{}:{child_sequence}",
+            parent.assistant_message_id,
+            parent.block_index.get()
+        ))),
+        ToolInvocationId::Workflow { .. } | ToolInvocationId::Programmatic { .. } => None,
+    }
+}
+
 impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
     fn call<'a>(
         &'a self,
@@ -688,10 +708,11 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
             use crate::tools::{ToolExecutionStatus as Status, host::result};
             let conversation = artifacts.conversation_id();
             let started = std::time::Instant::now();
-            let Some(call_id) = invocation.id.canonical_call_id() else {
+            let Some(call_id) = host_callback_id(invocation.id, attempt) else {
                 return result(
                     Status::Failed {
-                        error: "Host callbacks are not inherited by Workflow scopes".into(),
+                        error: "Host callbacks require an invocation in the active Agent Attempt"
+                            .into(),
                     },
                     Vec::new(),
                     0,
@@ -710,7 +731,7 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
             let request = ServerRequestMethod::ToolCall(super::protocol::HostToolCall {
                 thread_id: conversation.clone(),
                 turn_id: attempt.clone(),
-                call_id: call_id.clone(),
+                call_id,
                 namespace: definition.namespace.clone(),
                 tool: definition.name.clone(),
                 arguments: invocation.arguments,

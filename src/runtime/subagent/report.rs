@@ -4,7 +4,7 @@
 
 use std::io::Write as _;
 
-use rustx_types::runtime::subagent::{ChildReport, ChildReportSource};
+use rustx_types::runtime::subagent::ChildReportSource;
 
 use super::REPORT_INLINE_BYTES;
 use super::ipc::{ChildResultStatus, ResultFrame};
@@ -113,19 +113,15 @@ pub(crate) fn fixture_source(answer: &str) -> ChildReportSource {
 /// one-shot Artifact transfer budget and the control channel frame budget.
 pub(super) fn seal(
     store: &ArtifactStore,
-    source: ChildReportSource,
     answer: &str,
-) -> Result<ChildReport, String> {
+) -> Result<crate::runtime::identity::ArtifactId, String> {
     let id = store.create_artifact().map_err(|error| error.to_string())?;
     let mut writer = store.open_writer(&id).map_err(|error| error.to_string())?;
     writer
         .write_all(answer.as_bytes())
         .map_err(|error| error.to_string())?;
     writer.finish().map_err(|error| error.to_string())?;
-    Ok(ChildReport {
-        source,
-        artifact_id: Some(id),
-    })
+    Ok(id)
 }
 
 #[cfg(test)]

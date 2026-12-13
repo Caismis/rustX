@@ -1,64 +1,73 @@
 use std::io::{self, Cursor};
 
 use rustx_code_mode_protocol::{
-    HostMessage, MAX_FRAME_BYTES, MAX_OUTPUT_BYTES, MAX_RECORD_BYTES, Reply, WorkerMessage,
-    decode_host, decode_worker, encode_host, read_host, read_worker,
+    Decoder, HostMessage, MAX_FRAME_BYTES, MAX_RAW_CHUNK_BYTES, MAX_RECORD_BYTES, Output, Reply,
+    ScriptOptions, WorkerMessage, encode_host, encode_worker, parse_options, read_host,
+    read_worker,
 };
 use serde_json::json;
 
 #[test]
-fn encoded_reply_is_framed_json_with_exact_integers() {
+fn complete_replies_span_records_without_rounding_or_splitting_scalars() {
     let reply = HostMessage::Reply {
         id: 5,
         reply: Reply::Fulfilled {
-            value: json!({"signed": i64::MIN, "unsigned": u64::MAX, "empty": null}),
+            value: json!({"signed": i64::MIN, "unsigned": u64::MAX, "null": null,
+                "body": "🦀\n\"".repeat(MAX_FRAME_BYTES / 4)}),
         },
     };
-    let encoded = encode_host(&reply).unwrap();
     let mut wire = Vec::new();
-    encoded.write_to(&mut wire).unwrap();
-    let (prefix, body) = wire.split_at(4);
-    assert_eq!(
-        u32::from_be_bytes(prefix.try_into().unwrap()) as usize,
-        body.len()
-    );
-    assert_eq!(encoded.as_bytes(), body);
-    assert!(
-        std::str::from_utf8(body)
-            .unwrap()
-            .contains("18446744073709551615")
-    );
-    assert_eq!(decode_host(body).unwrap(), reply);
+    let mut frames = 0;
+    for frame in encode_host(&reply).unwrap() {
+        let frame = frame.unwrap();
+        assert!(frame.as_bytes().len() <= MAX_RECORD_BYTES);
+        let chunk: serde_json::Value = serde_json::from_slice(frame.as_bytes()).unwrap();
+        assert!(chunk["data"].as_str().unwrap().len() <= MAX_RAW_CHUNK_BYTES);
+        frame.write_to(&mut wire).unwrap();
+        frames += 1;
+    }
+    assert!(frames > 1);
+    let next = HostMessage::Cancel {};
+    encode_host(&next).unwrap().write_to(&mut wire).unwrap();
     let mut stream = Cursor::new(wire);
     assert_eq!(read_host(&mut stream).unwrap(), Some(reply));
+    assert_eq!(read_host(&mut stream).unwrap(), Some(next));
     assert_eq!(read_host(&mut stream).unwrap(), None);
 }
 
 #[test]
-fn entire_frame_has_an_exact_limit() {
-    let start = |code| HostMessage::Start {
-        code,
-        timeout_ms: 1000,
-        output_limit: MAX_OUTPUT_BYTES,
+fn output_reassembly_requires_a_complete_contiguous_message() {
+    let message = WorkerMessage::Output {
+        id: 7,
+        output: Output::Text {
+            value: json!("x".repeat(MAX_FRAME_BYTES + 1)),
+        },
     };
-    let overhead = encode_host(&start(String::new())).unwrap().as_bytes().len();
-    let message = start(" ".repeat(MAX_RECORD_BYTES - overhead));
-    let frame = encode_host(&message).unwrap();
-    let mut wire = Vec::new();
-    frame.write_to(&mut wire).unwrap();
-    assert_eq!(wire.len(), MAX_FRAME_BYTES);
-    assert_eq!(read_host(&mut &wire[..]).unwrap(), Some(message));
-    assert_eq!(
-        encode_host(&start(" ".repeat(MAX_RECORD_BYTES - overhead + 1)))
-            .err()
+    let mut frames = encode_worker(&message).unwrap();
+    let first = frames.next().unwrap().unwrap();
+    let mut decoder = Decoder::default();
+    assert!(
+        decoder
+            .push::<WorkerMessage>(first.as_bytes())
             .unwrap()
-            .kind(),
-        io::ErrorKind::InvalidData
+            .is_none()
     );
+    assert!(decoder.push::<WorkerMessage>(first.as_bytes()).is_err());
+    let mut wire = Vec::new();
+    first.write_to(&mut wire).unwrap();
+    assert_eq!(
+        read_worker(&mut &wire[..]).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    for frame in frames {
+        frame.unwrap().write_to(&mut wire).unwrap();
+    }
+    assert_eq!(read_worker(&mut &wire[..]).unwrap(), Some(message));
+    assert!(read_host(&mut &wire[..]).is_err());
 }
 
 #[test]
-fn malformed_prefix_body_and_direction_are_rejected() {
+fn malformed_prefix_chunk_and_payload_are_rejected() {
     for length in [0, u32::try_from(MAX_RECORD_BYTES + 1).unwrap()] {
         assert_eq!(
             read_host(&mut &length.to_be_bytes()[..])
@@ -67,21 +76,57 @@ fn malformed_prefix_body_and_direction_are_rejected() {
             io::ErrorKind::InvalidData
         );
     }
+    for bytes in [&[0, 0][..], &[0, 0, 0, 2, b'{'][..]] {
+        assert_eq!(
+            read_worker(&mut &bytes[..]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+    for chunk in [
+        json!({"offset": 1, "data":"x", "last":true}),
+        json!({"offset": 0, "data":"", "last":false}),
+        json!({"offset": 0, "data":"x".repeat(MAX_RAW_CHUNK_BYTES + 1), "last":false}),
+        json!({"offset": 0, "data":r#"{"type":"cancel","extra":true}"#, "last":true}),
+        json!({"offset": 0, "data":r#"{"type":"reply","id":1,"reply":{"type":"fulfilled"}}"#, "last":true}),
+    ] {
+        assert!(
+            Decoder::default()
+                .push::<HostMessage>(&serde_json::to_vec(&chunk).unwrap())
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn first_line_options_are_validated_before_admission() {
     assert_eq!(
-        read_host(&mut &[0, 0][..]).unwrap_err().kind(),
-        io::ErrorKind::UnexpectedEof
+        parse_options("return 1").unwrap(),
+        ScriptOptions {
+            max_output_tokens: 10_000,
+            timeout_ms: None
+        }
     );
     assert_eq!(
-        read_worker(&mut &[0, 0, 0, 2, b'{'][..])
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::UnexpectedEof
+        parse_options("\t// @options: {\"timeout_ms\":60000,\"max_output_tokens\":0}\r\nreturn 1")
+            .unwrap(),
+        ScriptOptions {
+            max_output_tokens: 0,
+            timeout_ms: Some(60_000)
+        }
     );
-    assert!(decode_host(br#"{"type":"cancel","extra":true}"#).is_err());
-    assert!(decode_host(br#"{"type":"reply","id":1,"reply":{"type":"fulfilled"}}"#).is_err());
-    assert!(decode_worker(br#"{"type":"cancel"}"#).is_err());
-    assert!(matches!(
-        decode_worker(br#"{"type":"finished","id":1,"result":{"type":"succeeded"}}"#).unwrap(),
-        WorkerMessage::Finished { id: 1, .. }
-    ));
+    for invalid in [
+        "",
+        " ",
+        "// @options: {}",
+        "// @options: []\nreturn 1",
+        "// @options: {oops}\nreturn 1",
+        "// @options: {\"timeout_ms\":0}\nreturn 1",
+        "// @options: {\"timeout_ms\":null}\nreturn 1",
+        "// @options: {\"timeout_ms\":2147483648}\nreturn 1",
+        "// @options: {\"max_output_tokens\":-1}\nreturn 1",
+        "// @options: {\"max_output_tokens\":9007199254740992}\nreturn 1",
+        "// @options: {\"other\":42}\nreturn 1",
+    ] {
+        assert!(parse_options(invalid).is_err(), "{invalid}");
+    }
 }

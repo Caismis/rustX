@@ -175,6 +175,13 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
     )
     .unwrap();
     let mut tools = ToolRegistry::new();
+    tool_runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("bash-owner"),
+            Vec::new,
+        )
+        .unwrap();
     rustx::tools::native::register_native_tools(
         &mut tools,
         rustx::tools::native::NativeToolResources {
@@ -560,7 +567,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     let execution_id: rustx::runtime::identity::ToolExecutionId =
         serde_json::from_value(accepted_json["job_id"].clone()).unwrap();
     assert!(
-        accepted_json["output_path"]
+        accepted_json["full_output_path"]
             .as_str()
             .unwrap()
             .ends_with(".output")
@@ -570,8 +577,8 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
         serde_json::json!(execution_id.as_str()),
         "the accepted background result returns the finite Job ID"
     );
-    assert_eq!(accepted_json["state"], "starting");
-    assert_eq!(accepted_json["tool"], "beta");
+    assert_eq!(accepted_json["status"], "starting");
+    assert_eq!(accepted_json["background_reason"], "requested");
     let next = next_request(&result, &model);
     let tool_message_ids: Vec<&str> = next
         .messages
@@ -699,7 +706,7 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
     let execution_id: rustx::runtime::identity::ToolExecutionId =
         serde_json::from_value(accepted["job_id"].clone()).unwrap();
     assert!(
-        accepted["output_path"]
+        accepted["full_output_path"]
             .as_str()
             .unwrap()
             .ends_with(".output")

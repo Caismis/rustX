@@ -324,9 +324,9 @@ fn tool_schema(body: &str) -> Option<String> {
         .find(|tool| tool["function"]["name"] == TOOL)
         .map(|tool| {
             let validator = jsonschema::Validator::new(&tool["function"]["parameters"]).unwrap();
-            let string = validator.is_valid(&serde_json::json!({"arguments":{"id":"fixture"}}));
-            let integer = validator.is_valid(&serde_json::json!({"arguments":{"id":7}}));
-            let fractional = validator.is_valid(&serde_json::json!({"arguments":{"id":7.5}}));
+            let string = validator.is_valid(&serde_json::json!({"id":"fixture"}));
+            let integer = validator.is_valid(&serde_json::json!({"id":7}));
+            let fractional = validator.is_valid(&serde_json::json!({"id":7.5}));
             match (string, integer, fractional) {
                 (true, false, false) => "string".to_owned(),
                 (false, true, false) => "integer".to_owned(),
@@ -2357,7 +2357,10 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
             &fixture,
             0,
             ConfigMutation::Todo {
-                authored: Some(crate::extensions::TodoExtensionDocument { enabled: true }),
+                authored: Some(crate::extensions::TodoExtensionDocument {
+                    enabled: true,
+                    exposure: None,
+                }),
             },
         )
         .await;
@@ -2374,7 +2377,7 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
             .definitions();
         assert!(definitions.iter().any(|tool| tool.name == "inspect_source"));
         assert!(definitions.iter().all(|tool| tool.name != "recovered_echo"));
-        assert!(definitions.iter().any(|tool| tool.name == "todo"));
+        assert!(definitions.iter().any(|tool| tool.name == "todo_write"));
         assert!(definitions.iter().any(|tool| tool.name == TOOL));
         assert_eq!(recovering.control.lists.load(Ordering::SeqCst), 3);
         assert_eq!(sibling.control.lists.load(Ordering::SeqCst), 3);
@@ -2392,7 +2395,7 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         let request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
         assert_eq!(tool_schema(&requests[0]).as_deref(), Some("integer"));
         let tools = request["tools"].as_array().unwrap();
-        for name in ["inspect_source", "todo", TOOL] {
+        for name in ["inspect_source", "todo_write", TOOL] {
             assert!(tools.iter().any(|tool| tool["function"]["name"] == name));
         }
         assert!(
@@ -2462,20 +2465,19 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             .unwrap()
             .capability()
             .forget_cached_declarations();
-        let mutation = if workflow {
-            ScheduleMutation::CreateWorkflow {
-                title: "Cold workflow".into(),
-                workflow_id: crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap(),
-                arguments: serde_json::json!({}),
-                timing: ScheduleTiming::After { seconds: 60 },
-            }
-        } else {
-            ScheduleMutation::Create {
-                title: "Cold message".into(),
-                text: "request-B: scheduled".into(),
-                timing: ScheduleTiming::After { seconds: 60 },
-            }
-        };
+        let due = f.manager.schedule_clock.now() + chrono::Duration::seconds(60);
+        let mutation = ScheduleMutation::Create(ScheduleCreate {
+            title: "Cold target".into(),
+            target: SessionTarget::ThisSession,
+            rrule: format!(
+                "DTSTART:{}\nRRULE:FREQ=DAILY;COUNT=1",
+                due.format("%Y%m%dT%H%M%SZ")
+            ),
+            prompt: (!workflow).then(|| "request-B: scheduled".into()),
+            workflow_id: workflow
+                .then(|| crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap()),
+            workflow_arguments: None,
+        });
         let ScheduleCommandResult::Applied { receipt } = f
             .manager
             .schedule_command(
@@ -2496,24 +2498,31 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             .await
             .unwrap();
         f.manager.schedule_clock = Arc::new(Due);
+        let claim = f
+            .manager
+            .scheduler
+            .claim_due(f.manager.schedule_clock.now(), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.trigger.schedule_id, receipt.id);
         let admission = f
             .manager
             .schedule_operation(
                 &session.id,
                 &session.active_node,
                 ScheduleOperation::Admit {
-                    id: receipt.id,
-                    expected_revision: receipt.revision,
+                    claim: Box::new(claim),
                 },
             )
             .await
             .unwrap();
         let (snapshot, start) = match admission {
             ScheduleOperationResult::Admission(ScheduleAdmission::Admitted {
-                snapshot, ..
+                receipt: snapshot,
+                ..
             }) => (snapshot, None),
             ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted {
-                snapshot,
+                receipt: snapshot,
                 start,
             }) => (snapshot, Some(start)),
             other => panic!("{other:?}"),
@@ -2572,7 +2581,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             None
         };
         let manager = f.manager.clone();
-        let trigger = snapshot.last_trigger.unwrap().trigger_id;
+        let trigger = snapshot.trigger;
         let mut activations = f
             .manager
             .registry

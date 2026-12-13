@@ -1,6 +1,6 @@
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
-import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v90.ts';
+import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v91.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
@@ -216,11 +216,11 @@ export class PluginPanel implements PopupContent {
           const selection = policy?.selection ?? 'all';
           for (const [exposure, label] of [['direct', 'Direct'], ['code_mode', 'Code Mode'], ['disabled', 'Disabled']] as const) {
             if (exposure !== policy?.exposure) choices.push({ label: `Root Agent ${label} · ${item.id}`, choose: () => this.#config({
-              unit: 'source_tools', id: item.id, authored: { exposure, selection },
+              unit: 'source_tools', id: item.id, authored: { ...policy, exposure, selection },
             }) });
           }
           if (selection !== 'all') choices.push({ label: `All tools · ${item.id}`, choose: () => this.#config({
-            unit: 'source_tools', id: item.id, authored: { exposure: policy?.exposure ?? 'disabled', selection: 'all' },
+            unit: 'source_tools', id: item.id, authored: { ...policy, exposure: policy?.exposure ?? 'disabled', selection: 'all' },
           }) });
           if (policy) choices.push({ label: `${this.#scope === 'workspace' ? 'Use Global' : 'Remove'} Root Agent policy · ${item.id}`,
             choose: () => this.#config({ unit: 'source_tools', id: item.id, authored: null }) });
@@ -239,8 +239,11 @@ export class PluginPanel implements PopupContent {
     const exact: readonly string[] = Array.isArray(selection) ? selection : [];
     const selected = exact.includes(name);
     const [first, ...rest] = selected ? exact.filter(item => item !== name) : [...exact, name];
+    const retained = new Set(first ? [first, ...rest] : [name]);
+    const overrides = Object.entries(policy?.tool_exposure ?? {}).filter(([key]) => retained.has(key));
     const authored: SourcePolicyDocument = first ? { exposure: policy?.exposure ?? 'disabled', selection: [first, ...rest] }
       : { exposure: 'disabled', selection: [name] };
+    if (overrides.length) authored.tool_exposure = Object.fromEntries(overrides);
     return { label: `${selection === 'all' ? 'Keep only' : selected ? 'Clear' : 'Select'} tool ${name} · ${server.id}`,
       choose: () => this.#config({ unit: 'source_tools', id: server.id, authored }) };
   }

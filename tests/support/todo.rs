@@ -1,14 +1,14 @@
 //! The task-list fixture of the in-crate suites.
 //!
 //! Every other native tool can be driven through [`common::run_tool`], which
-//! hands an executor the ordinary conversation resources. `todo` cannot: a
+//! hands an executor the ordinary conversation resources. `todo_write` cannot: a
 //! mutation belongs to the `ToolResult` batch that publishes it, so the
 //! executor writes through the batch-scoped authority the Agent Loop opens
 //! and nothing else. That authority is crate-private, because settling a
 //! batch asserts that canonical history already carries the list being
 //! installed and only the loop is in a position to assert it.
 //!
-//! So a suite that drives the `todo` executor directly has to stand in for
+//! So a suite that drives the `todo_write` executor directly has to stand in for
 //! the loop, and does it here, explicitly: this fixture opens one batch,
 //! hands every call that batch's writer, and lets a suite end the batch the
 //! way every non-commit exit of the loop ends one. It lives in `support`
@@ -49,6 +49,7 @@ pub(crate) struct TodoPlane {
     pub(crate) fixture: NativeFixture,
     /// The batch every call below belongs to. `None` after [`Self::abandon`].
     batch: Option<TodoBatch>,
+    next_block: std::cell::Cell<u32>,
 }
 
 impl TodoPlane {
@@ -61,10 +62,11 @@ impl TodoPlane {
         Self {
             fixture,
             batch: Some(batch),
+            next_block: std::cell::Cell::new(0),
         }
     }
 
-    /// Runs one `todo` call as a member of this batch.
+    /// Runs one `todo_write` call as a member of this batch.
     pub(crate) async fn run(&self, arguments: serde_json::Value) -> ToolExecutionResult {
         use rustx::runtime::identity::ToolCallId;
         use rustx::tools::executor::{PreflightOutcome, ToolExecutionContext};
@@ -75,13 +77,13 @@ impl TodoPlane {
             .registry
             .definitions()
             .into_iter()
-            .find(|definition| definition.name == "todo")
+            .find(|definition| definition.name == "todo_write")
             .expect("todo is registered");
         let call = ToolCall {
             id: ToolCallId::new("call-todo"),
             tool_id: definition.id,
-            name: "todo".to_owned(),
-            arguments: common::tool_call_envelope(arguments),
+            name: "todo_write".to_owned(),
+            arguments,
             arguments_error: None,
         };
         let PreflightOutcome::Ready(prepared) =
@@ -105,7 +107,16 @@ impl TodoPlane {
             self.fixture.runtime.environment(),
         );
         let context = match &self.batch {
-            Some(batch) => context.with_todos(batch.writer()),
+            Some(batch) => {
+                let index = self.next_block.get();
+                self.next_block.set(index + 1);
+                context.with_todos(
+                    batch.writer(rustx::message::types::ToolCallOccurrenceRef::new(
+                        rustx::runtime::identity::MessageId::new("assistant"),
+                        rustx::message::types::ContentBlockIndex::new(index),
+                    )),
+                )
+            }
             None => context,
         };
         executor

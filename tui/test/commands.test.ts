@@ -61,7 +61,7 @@ function deferred<T>(): {
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v90.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v91.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -85,6 +85,35 @@ it("T19 bounded binary content remains exact bytes with an explicit Base64 view"
   h.client.close();
 });
 
+it('keeps a supervised Job alive on observation timeout and waits for a native kill receipt', async () => {
+  const h = await harness();
+  const job = { id: 'exec_05cd92d5-1932-7bdc-beaf-0d97db6118c5', owner_agent_id: 'agent_01900000-0000-7000-8000-000000000001',
+    kind: 'bash', label: 'Watch revisions', status: 'running', started_at: '2026-10-24T10:00:00Z' } as const;
+  const listing = h.dispatcher.submit('/jobs supervised 20');
+  const list = await nextRequest(h, 'job/supervised');
+  assert.deepEqual(paramsOf(list, 'job/supervised'), { target: h.target, offset: 20 });
+  h.transport.respond(list.id, { type: 'supervised_jobs', jobs: [job], next_offset: 21 });
+  const page = await listing;
+  assert.equal(page.kind, 'inspect');
+  assert.ok(page.body.includes(job.owner_agent_id) && page.body.includes('/jobs supervised 21'));
+  const reading = h.dispatcher.submit(`/job-output ${job.id} wait 9007199254740993`);
+  const read = await nextRequest(h, 'job/output');
+  assert.deepEqual(paramsOf(read, 'job/output'), { target: h.target, job_id: job.id, wait: true, timeout_ms: '9007199254740993' });
+  h.transport.respond(read.id, { type: 'job_output', result: { job, timed_out: true, truncated: true, output: 'so far', full_output_path: '/workspace/log' } });
+  const output = await reading;
+  assert.equal(output.kind, 'inspect');
+  assert.match(output.body, /running[\s\S]*Observation timed out[\s\S]*Output truncated[\s\S]*\/workspace\/log[\s\S]*so far/);
+  assert.equal(h.transport.log.count('job/kill'), 0);
+  const stopping = h.dispatcher.submit(`/job-kill ${job.id} review done`);
+  const stop = await nextRequest(h, 'job/kill');
+  assert.deepEqual(paramsOf(stop, 'job/kill'), { target: h.target, job_id: job.id, reason: 'review done' });
+  h.transport.respond(stop.id, { type: 'job_kill', result: { job: { ...job, status: 'completed' }, outcome: 'already_finished' } });
+  const outcome = await stopping;
+  assert.equal(outcome.kind, 'inspect');
+  assert.match(outcome.body, /already_finished · completed/);
+  assert.equal(h.transport.log.count('job/cancel'), 0);
+});
+
 describe("Goal commands", () => {
   for (const budget of [undefined, 200, 4294967295]) {
     it(`creates with ${budget ?? "the native default"} rounds without an inbound turn`, async () => {
@@ -101,7 +130,7 @@ describe("Goal commands", () => {
         current: {
           reference: { id: "goal-1", revision: "1" },
           objective: "finish delivery",
-          phase: "active" as const,
+          phase: "active" as const, activation: "armed" as const,
           autonomous_round_budget: budget ?? 10,
           autonomous_rounds_consumed: 0,
           blocked_reason: null,
@@ -115,12 +144,8 @@ describe("Goal commands", () => {
       h.transport.respond(show.id, domainReceipt("goal", [view]));
       const created = await creating;
       if (created.kind !== "inspect") throw new Error(`expected an inspect outcome, got ${created.kind}`);
-      // Issue #351: the surface is derived from durable GoalPhase alone. An
-      // Active Goal continues on its own; there is no arm/play/start step to
-      // report and no second control to send.
-      assert.match(created.body, /Status: Active/);
+      assert.match(created.body, /Status: Active · armed/);
       assert.ok(created.body.includes(`Progress: 0/${budget ?? 10} autonomous rounds`));
-      assert.doesNotMatch(created.body, /\barm|disarm|Inactive/i);
       // Creating a Goal is a typed control, never a conversation message.
       assert.equal(h.transport.log.count("inbound/queue"), 0);
       assert.equal(h.transport.log.count("goal/control"), 2);
@@ -137,14 +162,18 @@ describe("Goal commands", () => {
     assert.equal(h.transport.log.count("goal/control"), 0);
   });
 
-  it("uses the observed revision for pause and never retries stale state", async () => {
+  for (const [command, mutation] of [
+    ['pause', { action: 'pause' }], ['resume', { action: 'resume' }], ['complete', { action: 'complete' }],
+    ['edit ship the report', { action: 'edit', objective: 'ship the report' }],
+    ['blocked waiting for input', { action: 'block', reason: 'waiting for input' }],
+  ] as const) it(`uses the observed revision for ${command} and never retries stale state`, async () => {
     const h = await harness();
-    const pausing = h.dispatcher.submit("/goal pause");
+    const pending = h.dispatcher.submit(`/goal ${command}`);
     const read = await nextRequest(h, "goal/control");
     const current = {
       reference: { id: "goal-1", revision: "7" },
       objective: "deliver",
-      phase: "active" as const,
+      phase: "active" as const, activation: "armed" as const,
       autonomous_round_budget: 10,
       autonomous_rounds_consumed: 2,
       blocked_reason: null,
@@ -157,14 +186,14 @@ describe("Goal commands", () => {
     assert.deepEqual(paramsOf(mutate, "goal/control").control, {
       action: "mutate",
       expected: current.reference,
-      mutation: { action: "pause" },
+      mutation,
     });
     h.transport.respondError(mutate.id, {
       code: -32000,
       message: "Stale GoalRef; current revision is 8",
       data: { kind: "invalid_state" },
     });
-    const outcome = await pausing;
+    const outcome = await pending;
     assert.equal(outcome.kind, "transient");
     // A stale expectation is reported, not retried with a guessed revision.
     assert.equal(h.transport.log.count("goal/control"), 2);
@@ -203,7 +232,7 @@ describe("command registry", () => {
         "/expand",
         "/cancel",
         "/observation", "/observation-value", "/agents", "/agent-read", "/send-message", "/wait-agent", "/interrupt-agent",
-        "/jobs", "/job-status", "/job-wait", "/job-cancel",
+        "/jobs", "/job-output", "/job-kill", "/job-status", "/job-wait", "/job-cancel",
         "/files",
         "/quit",
       ],
@@ -1360,7 +1389,7 @@ describe("CommandDispatcher", () => {
             opportunities: { fresh_inbound: { target_message_id: "m1" } },
             sections: [
               temporalSection("2026-08-14T15:42:00Z"),
-              todoSection({ active_count: 3, blocked_count: 1 }),
+              todoSection({ active_count: 3 }),
             ],
             rendered,
           }),
@@ -1375,7 +1404,7 @@ describe("CommandDispatcher", () => {
     }
     assert.match(outcome.body, /### Agent Status/);
     assert.match(outcome.body, /\*\*time\*\* — 15:42 UTC/);
-    assert.match(outcome.body, /\*\*todo\*\* — 3 active · 1 blocked/);
+    assert.match(outcome.body, /\*\*todo\*\* — 3 active/);
     assert.ok(
       !outcome.body.includes("sentinel-from-rendered"),
       "/status renders typed sections; the model-facing body is not a source",

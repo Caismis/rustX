@@ -213,6 +213,62 @@ fn t14_t15_t20_pending_native_receipt_refills_head_without_a_body_mirror() {
     );
 }
 
+#[test]
+fn goal_resume_retains_the_blocker_and_no_ops_publish_nothing() {
+    use rustx_types::goal::{GoalActivation, GoalOrigin};
+    use rustx_types::goal_lifecycle::{GoalMutation, GoalWrite};
+    let store = store();
+    let created = store
+        .write_goal(GoalWrite::Create {
+            objective: "Deliver".into(),
+            budget: 3,
+            origin: GoalOrigin::RuntimeControl,
+        })
+        .unwrap()
+        .0
+        .unwrap();
+    let mutate = |expected, mutation| {
+        store
+            .write_goal(GoalWrite::Mutate { expected, mutation })
+            .unwrap()
+    };
+    let blocked = mutate(
+        created.reference.clone(),
+        GoalMutation::Block {
+            reason: "Missing access".into(),
+        },
+    )
+    .0
+    .unwrap();
+    assert_eq!(blocked.activation, GoalActivation::Disarmed);
+    let resumed = mutate(blocked.reference.clone(), GoalMutation::Resume)
+        .0
+        .unwrap();
+    assert_eq!(resumed.activation, GoalActivation::Armed);
+    assert!(resumed.blocked_reason.is_none());
+    let before = store.read_events(None, 32).unwrap().events;
+    let (same, receipt) = mutate(resumed.reference.clone(), GoalMutation::Resume);
+    assert_eq!(same.unwrap(), resumed);
+    assert!(receipt.is_none());
+    let (stale, receipt) = mutate(created.reference, GoalMutation::Complete);
+    assert!(stale.is_err());
+    assert!(receipt.is_none());
+    assert_eq!(store.load_goal().unwrap(), Some(resumed));
+    assert_eq!(store.read_events(None, 32).unwrap().events, before);
+    let saved = crate::records::documents::read_document(
+        &store.lock().unwrap(),
+        store.conversation_id.as_str(),
+        "goal_blocker",
+        &format!("{}:{}", blocked.reference.id, blocked.reference.revision),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<String>(&saved.content).unwrap(),
+        "Missing access"
+    );
+}
+
 /// T14/T20: `GoalRound` accounting, pending head and J frontier are one source receipt.
 #[test]
 fn t14_t20_goal_receipt_owns_pending_and_journal_atomically() {

@@ -4,7 +4,7 @@
 //! different commit points.
 //!
 //! The Client runs the shared process-supervisor kernel, with Client-side
-//! cwd verification and cancellation/timeout settlement. Linux uses its
+//! cwd verification and cancellation settlement. Linux uses its
 //! immutable process group and child-subreaper proof. macOS uses its own
 //! process-group wait and does not claim Linux's containment guarantees.
 //!
@@ -92,18 +92,21 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<BashInput>(
         "tool-bash",
         NAME,
-        "Run one non-interactive Bash command in the workspace. Set arguments.command and optionally \
-         arguments.description for a short UI label. Put optional elevation_reason beside arguments. \
-         Foreground is the default. Set arguments.run_in_background to true for servers, watchers, or \
-         long builds whose results you do not need yet. A still-running foreground command can move to \
-         the background after 120 seconds or the configured hard deadline, whichever is shorter. An \
-         explicit arguments.timeout sets the budget in seconds, capped at 600. Background jobs ignore it. \
-         Background completion arrives in the conversation automatically. Do not sleep or poll. \
-         For example, {\"arguments\":{\"command\":\"cargo build\",\"run_in_background\":true}}",
+        "Run one non-interactive Bash command in the workspace. Use description for a short UI label. \
+         Foreground waiting defaults to 120 seconds. Set timeout to a positive integer in seconds to \
+         change the wait. A command still running then continues as the same background Job. \
+         Set run_in_background to true for immediate background execution. Background Jobs ignore \
+         timeout and have no execution deadline. Completion arrives in the conversation automatically. \
+         Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
         policy,
     )
 }
 
 pub(super) fn registration(policy: ToolInvocationPolicy) -> NativeToolRegistration {
-    NativeToolRegistration::new(definition(policy), std::sync::Arc::new(BashTool))
+    NativeToolRegistration::new(definition(policy), std::sync::Arc::new(BashTool)).with_normalizer(
+        |arguments| {
+            BashInput::parse(arguments)?;
+            Ok(arguments.clone())
+        },
+    )
 }

@@ -1201,6 +1201,7 @@ pub trait InboxStore: Send + Sync + 'static {
     /// Current Goal state, independent of history and Event Journal.
     fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError>;
     /// One authoritative Goal mutation, validated and revisioned atomically.
+    /// Rejections and successful no-ops have no observation receipt.
     fn write_goal(
         &self,
         write: rustx_types::goal_lifecycle::GoalWrite,

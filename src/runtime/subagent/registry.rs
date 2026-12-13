@@ -66,6 +66,7 @@ mod agents;
 mod control;
 mod drain;
 mod interactions;
+mod jobs;
 mod observation;
 mod ownership_commit;
 mod preparation;
@@ -73,6 +74,7 @@ mod recovery_settlement;
 mod settlement;
 #[cfg(test)]
 mod test_hooks;
+pub(crate) use agents::AgentWaitEvent;
 pub use agents::{
     AgentControlError, AgentMessageAccepted, AgentSnapshot, AgentState, AgentWaitResult,
     DurableAgentAuthority, MAX_AGENT_LIST_LIMIT,
@@ -115,18 +117,41 @@ enum SubagentLifecycle {
     Succeeded,
     /// The terminal failure is durably published.
     Failed,
+    TimedOut,
+    LimitExceeded,
     /// The terminal cancellation is durably published.
     Cancelled,
-    /// The child process/control plane settled without a valid semantic
-    /// terminal result, so the child outcome is unknown.
+    /// A live driver lost its control channel without a semantic result.
+    Disconnected,
+    /// Recovery interrupted this activation pending independent physical proof.
     Interrupted,
 }
 
 impl SubagentLifecycle {
+    // A live driver publishes its containment proof with the interruption.
+    // Crash recovery can only supply that proof in a later journal event.
+    fn from_terminal(state: SubagentTerminalState, physical_settlement_proven: bool) -> Self {
+        match state {
+            SubagentTerminalState::Succeeded => Self::Succeeded,
+            SubagentTerminalState::Failed => Self::Failed,
+            SubagentTerminalState::TimedOut => Self::TimedOut,
+            SubagentTerminalState::LimitExceeded => Self::LimitExceeded,
+            SubagentTerminalState::Cancelled => Self::Cancelled,
+            SubagentTerminalState::Interrupted if physical_settlement_proven => Self::Disconnected,
+            SubagentTerminalState::Interrupted => Self::Interrupted,
+        }
+    }
+
     const fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Succeeded | Self::Failed | Self::Cancelled | Self::Interrupted
+            Self::Succeeded
+                | Self::Failed
+                | Self::TimedOut
+                | Self::LimitExceeded
+                | Self::Cancelled
+                | Self::Disconnected
+                | Self::Interrupted
         )
     }
 
@@ -152,7 +177,7 @@ enum Decision {
 #[derive(Debug, Clone)]
 struct TerminalCandidate {
     physical_settlement_proven: bool,
-    state: TerminalState,
+    state: SubagentTerminalState,
     /// Complete inline content or an exact UTF-8 prefix of a sealed report.
     content: Option<String>,
     report: Option<rustx_types::runtime::subagent::ChildReport>,
@@ -168,14 +193,6 @@ struct TerminalCandidate {
     /// retry rebuilds the byte-identical draft and an ambiguous commit
     /// resolves as the idempotent correlation retry, never a conflict.
     timestamp: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TerminalState {
-    Succeeded,
-    Failed,
-    Cancelled,
-    Interrupted,
 }
 
 /// The parent-side terminal protocol selected for a child.
@@ -262,13 +279,13 @@ struct SteerTicket {
     phase: SteerTicketPhase,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum DelegateDelivery {
     NotSent,
     /// Write attempted, or replay cannot prove prior non-delivery.
     Started,
     /// Child acknowledged its canonical inbound commit.
-    Accepted,
+    Accepted(crate::runtime::identity::MessageId),
 }
 
 struct SubagentRecord {
@@ -449,8 +466,12 @@ impl SubagentRecord {
             SubagentLifecycle::PublishingTerminal => SubagentState::PublishingTerminal,
             SubagentLifecycle::Succeeded => SubagentState::Succeeded,
             SubagentLifecycle::Failed => SubagentState::Failed,
+            SubagentLifecycle::TimedOut => SubagentState::TimedOut,
+            SubagentLifecycle::LimitExceeded => SubagentState::LimitExceeded,
             SubagentLifecycle::Cancelled => SubagentState::Cancelled,
-            SubagentLifecycle::Interrupted => SubagentState::Interrupted,
+            SubagentLifecycle::Disconnected | SubagentLifecycle::Interrupted => {
+                SubagentState::Interrupted
+            }
         }
     }
 
@@ -499,6 +520,9 @@ impl SubagentRecord {
 }
 
 struct RegistryState {
+    // Unlike activation records, a Job owner lives for the durable Conversation.
+    job_owners: BTreeMap<ConversationId, crate::tools::background::ConversationBackgroundRegistry>,
+    job_supervision: Option<jobs::JobSupervision>,
     activity_records: std::collections::BTreeSet<usize>,
     activity_fault_records: std::collections::BTreeSet<usize>,
     failed_admissions: std::collections::BTreeSet<AgentId>,
@@ -523,11 +547,12 @@ struct RegistryState {
     /// steer request and is never a conversation identity, an inbound
     /// sequence, or a lifecycle fact.
     next_guidance_id: u64,
+    /// Independent lanes keep a targeted user wake from skipping older Agent messages.
+    reported_user_input: u64,
+    reported_message: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
-    /// Initial durable creation order for keyset reads. The append-only
-    /// observation ordinals below independently define visible membership.
+    /// Newest-created first, with Agent identity as the stable tie breaker.
     agent_creation_order: std::collections::BTreeSet<(std::cmp::Reverse<u64>, AgentId)>,
-    agent_cursor_key: std::hash::RandomState,
     agent_observation_order: Vec<AgentId>,
     agent_observation_index: HashMap<AgentId, usize>,
     observation_generation: u64,
@@ -664,7 +689,8 @@ pub struct SubagentRegistry {
     resume_activity: Arc<std::sync::atomic::AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
-    execution_scope: Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
+    pub(super) execution_scope:
+        Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     identities: Arc<dyn crate::runtime::identity::UuidV7Generator>,
     state: Arc<Mutex<RegistryState>>,
     state_version: tokio::sync::watch::Sender<u64>,
@@ -701,6 +727,8 @@ impl SubagentRegistry {
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
             state: Arc::new(Mutex::new(RegistryState {
                 max_active,
+                job_owners: BTreeMap::new(),
+                job_supervision: None,
                 goal_idle_committing: false,
                 capacity_waiters: BTreeMap::new(),
                 ownership_committing: BTreeMap::new(),
@@ -713,12 +741,13 @@ impl SubagentRegistry {
                 next_ordinal: 1,
                 next_response_id: 1,
                 next_guidance_id: 1,
+                reported_user_input: 0,
+                reported_message: 0,
                 activity_records: std::collections::BTreeSet::new(),
                 activity_fault_records: std::collections::BTreeSet::new(),
                 failed_admissions: std::collections::BTreeSet::new(),
                 agents: BTreeMap::new(),
                 agent_creation_order: std::collections::BTreeSet::new(),
-                agent_cursor_key: std::hash::RandomState::new(),
                 agent_observation_order: Vec::new(),
                 agent_observation_index: HashMap::new(),
                 observation_generation: 0,
@@ -862,7 +891,9 @@ impl SubagentRegistry {
     #[must_use]
     pub(crate) fn is_pristine(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.records.is_empty() && state.ownership_committing.is_empty()
+        state.records.is_empty()
+            && state.ownership_committing.is_empty()
+            && state.job_owners.is_empty()
     }
 
     /// Reseeds the ordinal sequence from the durable authority during

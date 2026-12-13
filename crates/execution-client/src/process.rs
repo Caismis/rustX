@@ -758,6 +758,11 @@ impl Operations {
                 fingerprint,
             } => self.register(key, spec, fingerprint, true),
             ProcessRequest::BashCapture { key } => self.bash_capture(key),
+            ProcessRequest::BashOutputPath {
+                key,
+                conversation,
+                seal,
+            } => self.bash_output_path(key, &conversation, seal),
             ProcessRequest::BashOutputTail { key, conversation } => {
                 match self
                     .with_bash_file(&key, &conversation, |file| file.tail().ok())
@@ -1038,7 +1043,7 @@ impl Operations {
         let key = operation.key.clone();
         let allocated = self
             .captures
-            .allocate(key.operation, operation.spec.captures_bash_stdout());
+            .allocate_bash(&key, operation.spec.captures_bash_stdout());
         let mut inner = self.inner.lock().expect("operation registry");
         let Some(Record::PreparingBash(pending)) = inner.records.get(&key.operation) else {
             unreachable!("capture allocation owns its registration slot");
@@ -1701,6 +1706,37 @@ impl Operations {
         self.capture_holds.lock().unwrap().remove(&id)
     }
 
+    fn bash_output_path(
+        &self,
+        key: ProcessOperationKey,
+        conversation: &str,
+        seal: Option<rustx_execution_protocol::process::BashTextSeal>,
+    ) -> ProcessReply {
+        let path = self.with_bash_file(&key, conversation, |file| {
+            if let Some(expected) = seal {
+                // Use the same proof for pre-START cancellation as BashCapture,
+                // including an already retired operation with an empty file.
+                let proven = {
+                    let inner = self.inner.lock().expect("operation registry");
+                    match inner.records.get(&key.operation)? {
+                        Record::Full(op) => matches!(op.state, OperationState::Settled(snapshot) if snapshot.physical_settlement_proven),
+                        Record::Minimal(retired) => retired.snapshot.physical_settlement_proven,
+                        Record::PreparingBash(_) => false,
+                    }
+                };
+                if !proven || !matches!(self.bash_capture(key.clone()),
+                    ProcessReply::BashCapture { capture: Some(result), .. } if result.text_seal == Some(expected)) {
+                    return None;
+                }
+            }
+            file.output_path(seal.map(|seal| seal.length.get())).ok()
+        }).flatten();
+        match path {
+            Some(path) => ProcessReply::BashOutputPath { key, path },
+            None => ProcessReply::Unknown { key },
+        }
+    }
+
     fn bash_capture(&self, key: ProcessOperationKey) -> ProcessReply {
         if !self.own_key(&key) {
             return ProcessReply::Unknown { key };
@@ -2266,16 +2302,17 @@ async fn run_operation(
     let allocate_capture = || {
         let inner = inner.clone();
         let captures = captures.clone();
-        let id = key.operation;
+        let capture_key = key.clone();
         let owner = workers.retain_work();
         tokio::task::spawn_blocking(move || {
             // The blocking task retains physical ownership even if its
             // async waiter is dropped. Register the file before returning
             // it to the writer or handing it to binding teardown.
             let _owner = owner;
-            let file = captures.create(id)?;
+            let file = captures.allocate_bash(&capture_key, false)?;
             let mut guard = inner.lock().expect("operation registry");
-            let Some(Record::Full(operation)) = guard.records.get_mut(&id) else {
+            let Some(Record::Full(operation)) = guard.records.get_mut(&capture_key.operation)
+            else {
                 unreachable!(
                     "an operation cannot be retired while its output worker is allocating"
                 );
@@ -2539,12 +2576,11 @@ async fn run_operation(
     if let Some(capture) = active.capture.take() {
         use std::os::unix::process::ExitStatusExt as _;
         let signal = termination.exit_status.and_then(|status| status.signal());
-        let (result, complete) = capture
+        // Log storage failure does not change the process verdict. A physical
+        // pipe failure is still accounted for separately by output_failed.
+        let (result, _) = capture
             .finish(!output_failed, witness.start_crossed(), signal)
             .await;
-        // A failed Workflow spool is a delivery failure. Preserve the known
-        // command outcome and expose no readable cursor for a partial file.
-        output_failed |= !complete && !spec.captures_bash_stdout();
         let mut guard = inner.lock().expect("operation registry");
         if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation) {
             op.bash_result = Some(result);
@@ -4358,10 +4394,7 @@ mod tests {
     }
 
     fn capture_path(ops: &Operations, key: &ProcessOperationKey) -> std::path::PathBuf {
-        ops.captures
-            .path()
-            .unwrap()
-            .join(format!("{:032x}.output", key.operation.as_u128()))
+        ops.captures.path().unwrap().join(key.bash_output_name())
     }
 
     fn fail_capture_unlink(ops: &Arc<Operations>, key: &ProcessOperationKey) {
@@ -4370,6 +4403,72 @@ mod tests {
                 .store(true, std::sync::atomic::Ordering::Release);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn only_the_owner_can_retain_the_verified_bash_log_until_teardown() {
+        assert!(supervisor_staged());
+        let directory = tempfile::tempdir().unwrap();
+        let admission = admission(directory.path());
+        let ops = Arc::new(Operations::new(admission.clone()).unwrap());
+        let key = register_bash_capture(&ops, &admission, "printf retained", true);
+        let resolve = |owner: &str, seal| {
+            ops.dispatch(ProcessRequest::BashOutputPath {
+                key: key.clone(),
+                conversation: owner.to_owned(),
+                seal,
+            })
+        };
+        let owner = "capture-fixture";
+        let ProcessReply::BashOutputPath { path, .. } = resolve(owner, None) else {
+            panic!("missing live log")
+        };
+        assert!(path.is_absolute() && path.is_file());
+        assert!(matches!(
+            resolve("other", None),
+            ProcessReply::Unknown { .. }
+        ));
+        let seal = rustx_execution_protocol::process::BashTextSeal {
+            length: 8.into(),
+            sha256: Sha256::digest(b"retained").into(),
+        };
+        assert!(matches!(
+            resolve(owner, Some(seal)),
+            ProcessReply::Unknown { .. }
+        ));
+        ops.dispatch(ProcessRequest::Start { key: key.clone() });
+        let snapshot = await_settled(&ops, &key);
+        let mut wrong = seal;
+        wrong.sha256[0] ^= 1;
+        assert!(matches!(
+            resolve(owner, Some(wrong)),
+            ProcessReply::Unknown { .. }
+        ));
+        assert!(matches!(
+            resolve("other", Some(seal)),
+            ProcessReply::Unknown { .. }
+        ));
+        for _ in 0..2 {
+            assert_eq!(
+                resolve(owner, Some(seal)),
+                ProcessReply::BashOutputPath {
+                    key: key.clone(),
+                    path: path.clone()
+                }
+            );
+        }
+        ops.dispatch(ProcessRequest::ReleaseOutput {
+            key: key.clone(),
+            final_sequence: snapshot.final_sequence,
+        });
+        assert!(matches!(
+            ops.dispatch(ProcessRequest::DiscardBashOutput { key }),
+            ProcessReply::OutputReleased { .. }
+        ));
+        assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
+        assert_eq!(std::fs::read(&path).unwrap(), b"retained");
+        ops.shutdown().unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
@@ -4410,7 +4509,8 @@ mod tests {
         ops.dispatch(ProcessRequest::Start { key: key.clone() });
         let snapshot = await_settled(&ops, &key);
         assert!(snapshot.physical_settlement_proven);
-        assert_eq!(snapshot.disposition, SettledDisposition::Failed);
+        assert_eq!(snapshot.disposition, SettledDisposition::Known);
+        assert_eq!(snapshot.exit_code, Some(0));
         assert!(matches!(
             ops.dispatch(ProcessRequest::BashCapture { key: key.clone() }),
             ProcessReply::BashCapture {
@@ -4633,11 +4733,7 @@ mod tests {
             }),
             ProcessReply::Registered { key: key.clone() }
         );
-        let path = ops
-            .captures
-            .path()
-            .unwrap()
-            .join(format!("{:032x}.output", key.operation.as_u128()));
+        let path = capture_path(&ops, &key);
         assert_eq!(
             ops.cancel(&key),
             ProcessCancelDisposition::CancelledBeforeStart

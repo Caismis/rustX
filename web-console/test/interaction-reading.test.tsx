@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointReadCut, InteractionKind, Request, RoutedInteraction, RuntimeClientInteractionHeader } from '../../protocol/app-server/v90';
+import type { CheckpointReadCut, InteractionKind, Request, RoutedInteraction, RuntimeClientInteractionHeader } from '../../protocol/app-server/v91';
+import { interactionBody } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction } from './fixture';
 
@@ -40,14 +41,14 @@ it.each(['reordered', 'revision', 'through', 'activation', 'domain', 'collection
 
 it.each([false, true])('approval exposes Deny and Allow once without an extra cancellation action (bounded: %s)', async bounded => {
   const current = server = new Server(), original = interaction('approval');
-  const header = bounded ? { ...original, body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, deferred_fields: [['arguments']] } } : original;
+  const header = bounded ? { ...original, body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, approval_mode: 'plan' as const, deferred_fields: [['arguments']] } } : original;
   current.snapshots.get('A')!.pending_interactions = [header];
   if (bounded) current.held.add('conversation/checkpointValueRead');
   await current.attached('A');
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   expect(screen.queryByRole('button', { name: 'Cancel interaction' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Allow once' }).hasAttribute('disabled')).toBe(bounded);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Deny' })));
   const request = await current.waitForReply();
   expect('result' in request ? request.result : undefined).toMatchObject( { type: 'approval', decision: { type: 'deny' } });
@@ -55,6 +56,7 @@ it.each([false, true])('approval exposes Deny and Allow once without an extra ca
 });
 
 const approvalTools: Pick<Extract<InteractionKind, { type: 'approval' }>, 'tool_id' | 'tool_name' | 'origin'>[] = [
+  { tool_id: 'tool-codemode', tool_name: 'codemode', origin: 'builtin' },
   { tool_id: 'tool-bash', tool_name: 'shell', origin: 'builtin' },
   { tool_id: 'mcp-cleanup', tool_name: 'bash', origin: { mcp: { server_id: 'cleanup-server' } } },
   { tool_id: 'managed-cleanup', tool_name: 'cleanup', origin: { managed_python: { package: 'cleanup' } } },
@@ -62,18 +64,18 @@ const approvalTools: Pick<Extract<InteractionKind, { type: 'approval' }>, 'tool_
 for (const bounded of [false, true]) it.each(approvalTools)('approval renders the exact $tool_id arguments before consent (bounded: '+bounded+')', async tool => {
   const current = server = new Server(), original = interaction('approval');
   if (!original.body || original.body.kind.type !== 'approval') throw new Error('Expected approval fixture.');
-  const args = { command: 'delete', target: '/workspace/待删除', recursive: true };
-  const kind = { ...original.body.kind, ...tool, arguments: args };
+  const args = { code: 'await tools.ls({})', command: 'delete', target: '/workspace/待删除', recursive: true };
+  const kind = { ...original.body.kind, ...tool, arguments: args, cwd: '/work', elevation_reason: 'Review all selected files' };
   const header: RuntimeClientInteractionHeader = bounded
-    ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, deferred_fields: [['arguments']] } }
+    ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, approval_mode: kind.approval_mode, deferred_fields: [['arguments']] } }
     : { ...original, body: { ...original.body, kind } };
   current.snapshots.get('A')!.pending_interactions = [header];
-  const bytes = new TextEncoder().encode(JSON.stringify(args));
+  const bytes = new TextEncoder().encode(JSON.stringify(interactionBody({ ...original, body: { ...original.body, kind } })));
   // Split within a multibyte target character to exercise the deferred decoder.
   const split = bytes.findIndex(byte => byte > 127) + 1;
   current.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw new Error('Expected arguments read.');
-    expect(request.params.path).toEqual(['request', 'kind', 'arguments']);
+    expect(request.params.path).toEqual([]);
     const offset = request.params.offset, end = offset === 0 ? split : bytes.length;
     return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path,
       offset, readable_end: bytes.length, bytes_base64: btoa(String.fromCharCode(...bytes.slice(offset, end))), next_offset: end < bytes.length ? end : null, representation: 'canonical_json_v1' } };
@@ -85,7 +87,11 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
   await waitFor(() => expect(details.querySelector('pre')).toBeTruthy());
   const text = details.querySelector('pre')!.textContent;
   if (tool.tool_id === 'tool-bash') expect(text).toBe(args.command);
-  else expect(JSON.parse(text!)).toEqual(args);
+  if (tool.tool_id === 'tool-codemode') expect(text).toBe(args.code);
+  expect(JSON.parse(details.querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
+  expect(details.textContent).toContain('Review all selected files');
+  expect(details.textContent).toContain('/work');
+  expect(details.textContent).toContain('Plan');
   expect(current.replies.length > 0).toBe(false);
   if (bounded) expect(current.requests.filter(row => row.request.method === 'conversation/checkpointValueRead')).toHaveLength(2);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })));
@@ -96,8 +102,12 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
 it('a deferred approval with no canonical tool identity preserves all arguments', async () => {
   const current = server = new Server(), original = interaction('approval');
   current.snapshots.get('A')!.pending_interactions = [{ ...original, body: null, body_complete: false,
-    approval: { tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', deferred_fields: [['arguments']] } }];
-  const args = { command: 'delete', target: '/workspace/data', recursive: true }, text = JSON.stringify(args);
+    approval: { tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'plan', deferred_fields: [['arguments']] } }];
+  const args = { command: 'delete', target: '/workspace/data', recursive: true };
+  const routed = interactionBody(original)!;
+  if (routed.request.kind.type !== 'approval') throw Error('Expected approval');
+  routed.request.kind.arguments = args;
+  const text = JSON.stringify(routed);
   current.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw new Error('Expected arguments read.');
     return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path, offset: 0,
@@ -107,18 +117,18 @@ it('a deferred approval with no canonical tool identity preserves all arguments'
   function Pending() { const state = useSyncExternalStore(current.client.subscribe, current.client.getSnapshot); return <Interactions client={current.client} state={state} view={state.views.A}/>; }
   render(<Pending/>);
   await waitFor(() => expect(screen.getByRole('group', { name: 'Approval details' }).querySelector('pre')).toBeTruthy());
-  expect(JSON.parse(screen.getByRole('group', { name: 'Approval details' }).querySelector('pre')!.textContent!)).toEqual(args);
+  expect(JSON.parse(screen.getByRole('group', { name: 'Approval details' }).querySelector('pre:last-of-type')!.textContent!)).toEqual(args);
 });
 
 it('keeps the current approval command visible when the pending collection refreshes', async () => {
   const current = server = new Server();
   const header: RuntimeClientInteractionHeader = { ...interaction('approval'), body: null, body_complete: false,
-    approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', deferred_fields: [['arguments']] } };
+    approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'plan', deferred_fields: [['arguments']] } };
   current.snapshots.get('A')!.pending_interactions = [header];
   current.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: { ...checkpoint(current.snapshots.get('A')!), read_cut: { ...checkpoint(current.snapshots.get('A')!).read_cut, domain_revisions: { pending_interactions: '1' } } } }));
   current.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected arguments read');
-    const text = JSON.stringify({ command: 'printf rustX' });
+    const text = JSON.stringify(interactionBody(interaction('approval')));
     return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path, offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null, representation: 'canonical_json_v1' } };
   });
   await current.attached('A');
@@ -131,8 +141,29 @@ it('keeps the current approval command visible when the pending collection refre
   const request = await current.waitFor('conversation/checkpointValueRead', 2);
   expect(screen.getByText('printf rustX')).toBe(command);
   expect(screen.queryByText(/Loading/)).toBeNull();
+  const allow = screen.getByRole('button', { name: 'Allow once' });
+  expect(allow.hasAttribute('disabled')).toBe(true);
   await act(async () => current.reply(request));
   expect(screen.getByText('printf rustX')).toBe(command);
+  expect(allow.hasAttribute('disabled')).toBe(false);
+});
+
+it('keeps Allow disabled if the routed approval has a different permission mode', async () => {
+  const current = server = new Server(), original = interaction('approval');
+  current.snapshots.get('A')!.pending_interactions = [{ ...original, body: null, body_complete: false,
+    approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'automatic', deferred_fields: [['arguments']] } }];
+  const text = JSON.stringify(interactionBody(original));
+  current.handlers.set('conversation/checkpointValueRead', request => {
+    if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected approval read');
+    return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: 'pending_interactions', item_offset: 0, path: request.params.path,
+      offset: 0, readable_end: text.length, bytes_base64: btoa(text), next_offset: null, representation: 'canonical_json_v1' } };
+  });
+  await current.attached('A');
+  const state = current.client.getSnapshot();
+  render(<Interactions client={current.client} state={state} view={state.views.A}/>);
+  expect((await screen.findByRole('alert')).textContent).toContain('Approval request changed');
+  expect(screen.getByRole('button', { name: 'Allow once' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Deny' }).hasAttribute('disabled')).toBe(false);
 });
 
 async function pendingFixture(){

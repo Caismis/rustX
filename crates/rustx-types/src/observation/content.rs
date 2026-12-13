@@ -44,6 +44,9 @@ pub enum CanonicalContentComponent {
     BlockMetadata,
     /// Anchored at block index zero even when the message has no content blocks.
     MessageMetadata,
+    /// The ordered, nonempty Todo effect array of a Tool result, encoded as
+    /// `CanonicalJsonV1` at index zero independently of model content blocks.
+    TodoEffects,
 }
 impl CanonicalContentComponent {
     #[must_use]
@@ -52,6 +55,7 @@ impl CanonicalContentComponent {
             Self::Payload => "canonical",
             Self::BlockMetadata => "cb",
             Self::MessageMetadata => "cm",
+            Self::TodoEffects => "todo_effects",
         }
     }
 }
@@ -118,6 +122,15 @@ pub enum ContentSource {
     },
 }
 impl ContentSource {
+    #[must_use]
+    pub const fn todo_effects(locator: CanonicalContentLocator) -> Self {
+        Self::CanonicalMessageBlock {
+            component: CanonicalContentComponent::TodoEffects,
+            locator,
+            block_index: ContentBlockIndex::new(0),
+        }
+    }
+
     /// The store key of the instructions a configuration change fact retains.
     pub const CONFIGURATION_INSTRUCTIONS: &'static str = "configuration_instructions";
     /// The store key of the catalog a configuration change fact retains.

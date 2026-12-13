@@ -6,7 +6,7 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, createBoundSession, openExistingSession, expectSettled, choose } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
-test('explicit native delivery, safe shared viewers, actual original-byte downloads, mutable reopen and both layouts/locales', async ({ page }, testInfo) => {
+test('explicit native delivery, safe shared viewers, actual original-byte downloads, sealed reopen and both layouts/locales', async ({ page }, testInfo) => {
   const fixture = await startDogfood('web_file_delivery');
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -56,6 +56,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await expect(canonical.getByText('I created report.md and 报告 file.md.', { exact: true })).toBeVisible();
     await expect(canonical.locator('[data-delivery-card]')).toHaveCount(0);
     await expect(canonical.locator('a[download]')).toHaveCount(0);
+    writeFileSync(join(fixture.workspaceA, 'large.txt'), Array.from({ length: 12000 }, (_, index) => `Preview line ${index} ${'x'.repeat(80)}`).join('\n'));
     await fixture.release('delivery-before-declaration');
     // Releasing the gate still leaves three native Tool/Request settlements;
     // allow their bounded completion before checking the rendered final reply.
@@ -83,18 +84,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).focus();
     await page.keyboard.press('Enter');
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible();
-    const contentReads: string[] = [];
     await expect(panel.locator('[data-document-markdown]')).toContainText('Delivered report');
     await expect(panel.getByRole('button', { name: 'View as' })).toHaveText('Markdown');
-    const reading = (request: import('@playwright/test').Request) => { if (request.url().endsWith('/file-read') && request.postDataJSON()?.read?.read?.kind === 'text') contentReads.push(request.postData()!); };
-    page.on('request', reading);
-    writeFileSync(join(fixture.workspaceA, 'unrelated.txt'), 'Unrelated change');
-    writeFileSync(join(fixture.workspaceA, '报告 file.md'), '# Automatically refreshed report\n');
-    await expect(panel.getByRole('heading', { name: 'Automatically refreshed report', exact: true })).toBeVisible();
-    expect(contentReads).toHaveLength(1);
-    writeFileSync(join(fixture.workspaceA, '报告 file.md'), original);
-    await expect(panel.getByRole('heading', { name: 'Delivered report', exact: true })).toBeVisible();
-    expect(contentReads).toHaveLength(2); page.off('request', reading);
+    writeFileSync(join(fixture.workspaceA, '报告 file.md'), '# Later revision\n');
     await expect(panel.locator('strong', { hasText: 'Original' })).toBeVisible();
     expect(await page.evaluate(() => (window as any).PWNED)).toBeUndefined();
     await expect(panel.locator('script,iframe,object')).toHaveCount(0);
@@ -108,9 +100,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     expect(deliveryRead).toBeDefined();
     const admission = await page.evaluate(({ endpoint, token, read, cwd }) => new Promise<{ deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any }>((resolve, reject) => {
       const observed: { deliveryAccess?: boolean; removedMethod?: number; copiedTarget?: string; ownDelivery?: any } = {};
-      const socket = new WebSocket(endpoint, ['rustx.app-server.v90', `rustx-token.${btoa(token!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(endpoint, ['rustx.app-server.v91', `rustx-token.${btoa(token!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onerror = () => reject(new Error('Browser ordinary connection failed'));
-      socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 4191, method: 'initialize', params: { protocol_version: 90, client: { name: 'rustx-product-host-file-read', version: '1' }, presentation: { images: true, questionnaires: true, reviews: true } } }));
+      socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 4191, method: 'initialize', params: { protocol_version: 91, client: { name: 'rustx-product-host-file-read', version: '1' }, presentation: { images: true, questionnaires: true, reviews: true } } }));
       socket.onmessage = event => {
         const reply = JSON.parse(event.data);
         if (reply.id === 4191) {
@@ -136,7 +128,6 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     expect(admission.ownDelivery?.type).toBe('session_file_bytes');
     expect(Buffer.from(admission.ownDelivery.data, 'base64')).toEqual(original);
     await close();
-    writeFileSync(join(fixture.workspaceA,'large.txt'),Array.from({length:12000},(_,index)=>`Preview line ${index} ${'x'.repeat(80)}`).join('\n'));
     for (const name of ['plain 空格.txt', 'source.rs', 'pixel.png', 'data.bin', 'large.txt']) {
       await card(name).getByRole('button', { name: `Preview ${name} in sidebar`, exact: true }).click();
       if (name === 'pixel.png') { const image = panel.getByRole('img', { name: 'pixel.png', exact: true }); await expect(image).toBeVisible(); expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1); }
@@ -165,19 +156,14 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
       }
       await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), name, readFileSync(join(fixture.workspaceA, name))); await close();
     }
-    // A card's direct Download uses the same owner and the native current bytes.
     await download(card('plain 空格.txt').getByRole('button', { name: 'Download plain 空格.txt', exact: true }), 'plain 空格.txt', readFileSync(join(fixture.workspaceA, 'plain 空格.txt')));
     await expect(panel).not.toBeVisible();
     await expect.poll(countUrls).toBe(0);
-    writeFileSync(join(fixture.workspaceA, '报告 file.md'), '# Current mutable report\n');
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).click();
-    await expect(panel.getByRole('heading', { name: 'Current mutable report' })).toBeVisible(); await close();
+    await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible(); await close();
     unlinkSync(join(fixture.workspaceA, '报告 file.md'));
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).click();
-    await expect(panel.getByRole('alert')).toContainText('file is missing'); await expect(panel.getByRole('button', { name: 'Download artifact', exact: true })).toBeVisible();
-    writeFileSync(join(fixture.workspaceA, '报告 file.md'), original);
-    await expect(panel.getByRole('button', { name: 'Retry preview' })).toHaveCount(0);
-    await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), '报告 file.md', original);
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible(); await close();
     // The existing measured conversation and turn navigator remain the scroll owners.
     const viewport = page.locator('[data-conversation-scroll]').first();

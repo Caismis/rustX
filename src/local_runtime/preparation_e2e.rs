@@ -230,7 +230,9 @@ impl Lab {
                 task: "inspect the repository".into(),
                 context: None,
                 origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                    tool_call_id: crate::runtime::identity::ToolCallId::new("call-1"),
+                    invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                        call_id: crate::runtime::identity::ToolCallId::new("call-1"),
+                    },
                 },
                 terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                 approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -586,7 +588,9 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
             task: "connect workspace HTTP MCP".into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: crate::runtime::identity::ToolCallId::new("call-http-1"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: crate::runtime::identity::ToolCallId::new("call-http-1"),
+                },
             },
             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,

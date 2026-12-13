@@ -20,7 +20,10 @@ async fn admitting_generation_is_interruptible_and_waitable_before_owner_task_ru
         &first.child_agent_id,
         "next",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
@@ -78,13 +81,18 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
             .unwrap();
         let mut child = stage_exit0(&plane);
         let message_origin = AgentActivationOrigin::MessageTool {
-            tool_call_id: ToolCallId::new("send-call"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("send-call"),
+            },
         };
         let mut send = Box::pin(plane.registry.send_message(
             &first.child_agent_id,
             "resume input",
             message_origin.clone(),
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         ));
         assert!(futures_util::poll!(&mut send).is_pending());
@@ -111,7 +119,9 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
         if acknowledge {
             super::super::super::ipc::write_child_frame(
                 &mut child.peer,
-                &ChildFrame::DelegateAccepted,
+                &ChildFrame::DelegateAccepted(crate::runtime::identity::MessageId::new(
+                    "delegated-message",
+                )),
             )
             .await
             .unwrap();
@@ -128,11 +138,12 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
                 Err(AgentControlError::DeliveryUnknown)
             ));
         }
-        plane
-            .registry
-            .wait_agent(&first.child_agent_id)
-            .await
-            .unwrap();
+        let settled = plane.registry.wait_agent(&first.child_agent_id).await;
+        if acknowledge {
+            assert!(settled.unwrap().outcome.unwrap().is_settled());
+        } else {
+            assert!(matches!(settled, Err(AgentControlError::Settlement)));
+        }
     }
 }
 
@@ -186,14 +197,16 @@ async fn seal_open_restores_same_activation_before_admitting_another_message() {
         &mut child.peer,
         &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
             guidance_id: guidance.guidance_id,
-            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                crate::runtime::identity::MessageId::new("guidance-message"),
+            ),
         }),
     )
     .await
     .unwrap();
     assert!(matches!(
         answer.await.unwrap(),
-        super::super::super::ipc::ChildGuidanceOutcome::Accepted
+        super::super::super::ipc::ChildGuidanceOutcome::Accepted(_)
     ));
     super::super::super::ipc::write_child_frame(&mut child.peer, &ChildFrame::SealRequested)
         .await
@@ -210,9 +223,9 @@ async fn seal_open_restores_same_activation_before_admitting_another_message() {
     assert_eq!(settled.activation_id, Some(first.subagent_id));
 }
 
-async fn create_listed_agent(plane: &TestPlane) -> AgentId {
+async fn create_inactive_agent(plane: &TestPlane, task: &str) -> SubagentAccepted {
     let child = stage_exit0(plane);
-    let accepted = start(plane, &start_spec("listed Agent")).await;
+    let accepted = start(plane, &start_spec(task)).await;
     child
         .complete(ChildResultStatus::Succeeded, Some("done"))
         .await;
@@ -221,166 +234,85 @@ async fn create_listed_agent(plane: &TestPlane) -> AgentId {
         .wait_until_settled(&accepted.subagent_id)
         .await
         .unwrap();
-    accepted.child_agent_id
+    accepted
 }
 
-fn list_page(registry: &SubagentRegistry, input: &serde_json::Value) -> serde_json::Value {
-    use crate::tools::types::{ToolExecutionStatus, ToolResultContent};
-    let mut result = crate::tools::native::agents::list_agents(registry, input);
-    assert!(
-        matches!(result.status, ToolExecutionStatus::Success),
-        "{:?}",
-        result.status
-    );
-    let Some(ToolResultContent::Json { value }) = result.content.pop() else {
-        panic!("expected a JSON Agent page");
-    };
-    assert_eq!(value["returned"], value["agents"].as_array().unwrap().len());
-    assert_eq!(value["truncated"], value["next_cursor"].is_string());
-    value
-}
-
-fn assert_listed_ids(pages: &[&serde_json::Value], ids: &[AgentId]) {
-    let actual: Vec<_> = pages
-        .iter()
-        .flat_map(|page| {
-            assert_eq!(page["matched"], ids.len());
-            assert_eq!(page["limit"], MAX_AGENT_LIST_LIMIT);
-            page["agents"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["agent_id"].as_str().unwrap())
-        })
-        .collect();
-    assert_eq!(
-        actual,
-        ids.iter().rev().map(AgentId::as_str).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        pages.last().unwrap().get("next_cursor"),
-        Some(&serde_json::Value::Null)
-    );
+async fn create_listed_agent(plane: &TestPlane) -> AgentId {
+    create_inactive_agent(plane, "listed Agent")
+        .await
+        .child_agent_id
 }
 
 #[tokio::test]
-async fn list_agents_pages_freeze_membership_and_observe_current_activations() {
-    use serde_json::json;
+async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
+    use crate::durable::CanonicalStore;
+    use crate::runtime::subagent::{child_conversation_allocation_path, session_store_path};
     let plane = plane(4);
     let registry = &plane.registry;
-    let mut ids = Vec::new();
-    assert_listed_ids(&[&list_page(registry, &json!({}))], &ids);
-    for count in 1..=129 {
-        ids.push(create_listed_agent(&plane).await);
-        match count {
-            64 => assert_listed_ids(&[&list_page(registry, &json!({}))], &ids),
-            65 | 128 => {
-                let first = list_page(registry, &json!({}));
-                assert_eq!(first["returned"], 64);
-                let last = list_page(registry, &json!({"cursor": first["next_cursor"]}));
-                assert_listed_ids(&[&first, &last], &ids);
-            }
-            _ => {}
-        }
-    }
-    let first = plane.registry.list_agents(usize::MAX);
-    assert_eq!(first.matched, 129);
-    assert_eq!(first.agents.len(), MAX_AGENT_LIST_LIMIT);
-    let first = list_page(registry, &json!({}));
-    let newest = create_listed_agent(&plane).await;
-    let second = list_page(registry, &json!({"cursor": first["next_cursor"]}));
-    assert_eq!(second["returned"], 64);
-    let last_input = json!({"cursor": second["next_cursor"]});
-    let before = list_page(registry, &last_input);
-    assert_eq!(before["agents"][0]["state"], "inactive");
-
+    let oldest = create_listed_agent(&plane).await;
     let mut child = stage_exit0(&plane);
-    let (resumed, _) = tokio::join!(
-        registry.send_message(
-            &ids[0],
-            "resume during pagination",
-            AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
-            CancellationSignal::new(),
-        ),
-        child.accept_delegate(),
+    let current = start(&plane, &start_spec("running")).await;
+    child.accept_delegate().await;
+    // Only the second scripted child has opened its authenticated Conversation.
+    let session = &registry.config.spawn.session_id;
+    std::fs::create_dir_all(child_conversation_allocation_path(
+        &plane.runtime_root,
+        session,
+        &current.child_conversation_id,
+    ))
+    .unwrap();
+    crate::durable::SqliteConversationStore::open(
+        current.child_conversation_id.clone(),
+        &session_store_path(&plane.runtime_root, session),
+    )
+    .unwrap()
+    .initialize(&[])
+    .unwrap();
+    let list = || {
+        let value =
+            crate::tools::native::agents::list_agents(registry, &serde_json::json!({})).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 2);
+        assert_eq!(value["agents"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            value["agents"][0]["agent_id"],
+            current.child_agent_id.as_str()
+        );
+        assert_eq!(value["agents"][1]["agent_id"], oldest.as_str());
+        assert_eq!(value["agents"][1]["status"], "unavailable");
+        assert_eq!(value["agents"][1]["error"]["code"], "agent_unavailable");
+        value
+    };
+    let running = list();
+    assert_eq!(running["running"], 1);
+    assert_eq!(running["agents"][0]["status"], "running");
+    assert_eq!(
+        running["agents"][0]["activation_id"],
+        current.subagent_id.as_str()
     );
-    let resumed = resumed.unwrap();
-    assert!(resumed.resumed);
-    let last = list_page(registry, &last_input);
-    assert_listed_ids(&[&first, &second, &last], &ids);
-    let row = &last["agents"][0];
-    assert_eq!(row["state"], "active");
-    assert_eq!(row["latest_activation"], resumed.activation_id.as_str());
-    assert_ne!(
-        row["latest_activation"],
-        before["agents"][0]["latest_activation"]
-    );
-    assert!(row["observation"]["revision"].is_u64());
-    let refreshed = list_page(registry, &json!({"limit": 1}));
-    assert_eq!(refreshed["matched"], 130);
-    assert_eq!(refreshed["returned"], 1);
-    assert_eq!(refreshed["limit"], 1);
-    assert_eq!(refreshed["agents"][0]["agent_id"], newest.as_str());
+    assert!(running["agents"][0].get("last_result").is_none());
     child
         .send_result(ChildResultStatus::Succeeded, Some("done"))
         .await;
     drop(child);
     registry
-        .wait_until_settled(&resumed.activation_id)
+        .wait_until_settled(&current.subagent_id)
         .await
         .unwrap();
+    let done = list();
+    assert_eq!(done["running"], 0);
+    assert_eq!(done["agents"][0]["status"], "inactive");
+    assert_eq!(done["agents"][0]["last_result"]["status"], "completed");
+    assert_eq!(
+        done["agents"][0]["last_result"]["activation_id"],
+        current.subagent_id.as_str()
+    );
+    let restored = recovered_registry(&plane).list_agents(usize::MAX);
+    assert_eq!(restored.agents[0].0.agent_id, current.child_agent_id);
+    assert_eq!(restored.agents[1].0.agent_id, oldest);
 }
 
 #[tokio::test]
-async fn list_agents_rejects_invalid_foreign_and_expired_cursors() {
-    use crate::tools::types::ToolExecutionStatus;
-    use serde_json::json;
-    let plane = plane(4);
-    let oldest = create_listed_agent(&plane).await;
-    let newest = create_listed_agent(&plane).await;
-    let first = plane.registry.list_agents(1);
-    let cursor = first.next_cursor.unwrap();
-    assert_eq!(first.agents[0].0.agent_id, newest);
-    let mut foreign = plane.registry.clone();
-    foreign.config.conversation_id =
-        ConversationId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe1");
-    let restored = recovered_registry(&plane);
-    for (registry, input) in [
-        (&foreign, json!({"cursor": cursor})),
-        (&restored, json!({"cursor": cursor})),
-        (&plane.registry, json!({"cursor": "invalid"})),
-        (&plane.registry, json!({"cursor": "x".repeat(1024)})),
-        (&plane.registry, json!({"limit": 0})),
-        (&plane.registry, json!({"limit": 65})),
-    ] {
-        let result = crate::tools::native::agents::list_agents(registry, &input);
-        assert!(
-            matches!(result.status, ToolExecutionStatus::Failed { .. }),
-            "{input}"
-        );
-    }
-    let second = list_page(&plane.registry, &json!({"cursor": cursor, "limit": 2}));
-    assert_eq!(second["agents"][0]["agent_id"], oldest.as_str());
-    assert_eq!(second["limit"], 2);
-    assert_eq!(second["truncated"], false);
-    let recovered_first = restored.list_agents(1);
-    assert_eq!(recovered_first.agents[0].0.agent_id, newest);
-    let recovered_last = restored
-        .list_agents_page(64, recovered_first.next_cursor.as_deref())
-        .unwrap();
-    assert_eq!(recovered_last.matched, 2);
-    assert!(recovered_last.next_cursor.is_none());
-    let [(agent, activation)] = &recovered_last.agents[..] else {
-        panic!("one remaining Agent")
-    };
-    assert_eq!(agent.agent_id, oldest);
-    assert_eq!(agent.agent_id, activation.child_agent_id);
-    assert_eq!(agent.latest_activation, activation.subagent_id);
-}
-
-#[tokio::test]
-async fn list_agents_breaks_sequence_ties_and_excludes_late_older_commits() {
+async fn list_agents_breaks_sequence_ties_by_identity() {
     use std::cmp::Reverse;
     let plane = plane(4);
     let mut ids = [
@@ -388,29 +320,12 @@ async fn list_agents_breaks_sequence_ties_and_excludes_late_older_commits() {
         create_listed_agent(&plane).await,
     ];
     ids.sort();
-    // Force a tie at the page boundary, then model an older commit acquiring
-    // the registry lock after the cut. Membership follows registration order.
-    {
-        let mut state = plane.registry.state.lock().unwrap();
-        state.agent_creation_order = ids.iter().map(|id| (Reverse(10), id.clone())).collect();
-    }
-    let first = plane.registry.list_agents(1);
-    assert_eq!(first.agents[0].0.agent_id, ids[0]);
-    let late = create_listed_agent(&plane).await;
-    {
-        let mut state = plane.registry.state.lock().unwrap();
-        state.agent_creation_order.retain(|(_, id)| id != &late);
-        state.agent_creation_order.insert((Reverse(1), late));
-    }
-    let last = plane
-        .registry
-        .list_agents_page(64, first.next_cursor.as_deref())
-        .unwrap();
-    assert_eq!(last.matched, 2);
-    assert_eq!(last.agents.len(), 1);
-    assert_eq!(last.agents[0].0.agent_id, ids[1]);
-    assert!(last.next_cursor.is_none());
-    assert_eq!(plane.registry.list_agents(usize::MAX).matched, 3);
+    plane.registry.state.lock().unwrap().agent_creation_order =
+        ids.iter().map(|id| (Reverse(10), id.clone())).collect();
+    let listed = plane.registry.list_agents(usize::MAX);
+    assert_eq!(listed.agents[0].0.agent_id, ids[0]);
+    assert_eq!(listed.agents[1].0.agent_id, ids[1]);
+    assert_eq!(plane.registry.list_agents(0).matched, 2);
     assert_eq!(plane.registry.list_agents(0).agents.len(), 0);
 }
 
@@ -442,7 +357,10 @@ async fn fixed_resume_identity_conflict_attempts_exactly_once() {
             &first.child_agent_id,
             "resume",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await;
@@ -476,7 +394,10 @@ async fn caller_cancellation_before_resume_commit_rolls_back_owned_reservation()
         &first.child_agent_id,
         "cancelled input",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         signal.child(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
@@ -529,7 +450,10 @@ async fn resume_control_loss_before_delegate_never_reports_input_accepted() {
             &first.child_agent_id,
             "never delivered",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await;
@@ -540,7 +464,7 @@ async fn resume_control_loss_before_delegate_never_reports_input_accepted() {
             .agent_snapshot(&first.child_agent_id)
             .unwrap()
             .state,
-        AgentState::Inactive
+        AgentState::Unavailable
     );
 }
 
@@ -571,7 +495,10 @@ async fn failed_resume_rollback_retains_stopping_generation_and_fails_controls_c
                     &id,
                     "unproven",
                     AgentActivationOrigin::ClientControl,
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new(),
+                    ),
                     signal,
                 )
                 .await
@@ -618,7 +545,10 @@ async fn failed_resume_rollback_retains_stopping_generation_and_fails_controls_c
                 &first.child_agent_id,
                 "must reject",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             )
             .await,
@@ -630,16 +560,7 @@ async fn failed_resume_rollback_retains_stopping_generation_and_fails_controls_c
 async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_id() {
     for fail_allocation in [false, true] {
         let plane = plane(4);
-        let child = stage_exit0(&plane);
-        let first = start(&plane, &start_spec("initial")).await;
-        child
-            .complete(ChildResultStatus::Succeeded, Some("done"))
-            .await;
-        plane
-            .registry
-            .wait_until_settled(&first.subagent_id)
-            .await
-            .unwrap();
+        let first = create_inactive_agent(&plane, "initial").await;
         let hook = Arc::new(CommitBoundaryHook::default());
         plane.registry.state.lock().unwrap().authority_install_hook = Some(hook.clone());
         let registry = plane.registry.clone();
@@ -650,7 +571,10 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
                     &id,
                     "unpublished allocation",
                     AgentActivationOrigin::ClientControl,
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new(),
+                    ),
                     CancellationSignal::new(),
                 )
                 .await
@@ -814,7 +738,10 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             &admitted.child_agent_id,
             "exactly once guidance",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         ));
         if let Some((original, mut commands)) = held_control {
@@ -833,14 +760,16 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             state.records[index].control = original;
         }
         let result = send.await;
+        let pending = child_store.load_pending().unwrap();
         if delivery == "not_delivered" {
             assert!(matches!(result, Err(AgentControlError::NotDelivered)));
         } else if lose_ack {
             assert!(matches!(result, Err(AgentControlError::DeliveryUnknown)));
         } else {
-            assert!(!result.unwrap().resumed);
+            let accepted = result.unwrap();
+            assert!(!accepted.resumed);
+            assert_eq!(accepted.message_id, pending[0].message.id);
         }
-        let pending = child_store.load_pending().unwrap();
         assert_eq!(
             pending.len(),
             usize::from(delivery != "not_delivered"),
@@ -872,7 +801,10 @@ async fn explicit_guidance_refusal_remains_refusal() {
         &admitted.child_agent_id,
         "refused",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
@@ -923,7 +855,10 @@ async fn guidance_control_queue_loss_before_write_is_not_delivered() {
         &admitted.child_agent_id,
         "never written",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());

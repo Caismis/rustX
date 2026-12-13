@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
-import { startupToolSchema, startupWait } from '../../../tui/test/support/mcp-startup-gate';
-import { mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
+import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { startupToolSchema, mcpHttpStartupGate, startHttpMcpPeer } from './http-mcp-startup-gate';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { chooseWorkspace, connectRemote, connectionAction, newSubagent, openResourceModule } from './shell-actions';
@@ -98,6 +98,7 @@ test('MCP and Agent catalogs open without a Session or discovery until a source 
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
 
     await load.click();
+    await form.getByRole('button', { name: 'Load tool catalog' }).click();
     await selectCossOption(form.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
     await startupWait(() => gate.reached, cancellation.signal);
     gate.release();
@@ -325,7 +326,7 @@ test('same-authority reconnect accepts first Send while its idle-evicted Session
     const userAgents = join(fixture.fixtureHome, 'rustx/.agents');
     mkdirSync(userAgents, { recursive: true });
     writeFileSync(join(userAgents, 'mcp.toml'), `[mcp_servers.startup]\nurl = "${gate.url}"\n`);
-    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(fixture.workspaceA, 'rustx.toml'), '[agent.tools]\ncodemode = "off"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
     // The User hook requires a live catalog on both incarnations. This test's
     // turn makes no Tool calls, so the hook only contributes preparation demand.
     appendFileSync(fixture.settings, '\n[app_server]\nidle_grace_ms = 1\n\n[[hooks]]\nid = "observe-echo"\nphase = "post_tool_use"\ndeadline_ms = 1000\nhandler = { type = "mcp_tool", server = "startup", tool = "startup_echo", arguments = {} }\n');

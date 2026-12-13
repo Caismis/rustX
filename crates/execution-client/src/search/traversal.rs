@@ -1,7 +1,7 @@
-//! Deterministic, no-follow depth-first traversal. Only a bounded name window
-//! is retained per active directory. Refill by selecting the smallest names
-//! strictly after the previous window, with revision checks around each scan.
+//! Deterministic no-follow traversal with one bounded name window per active
+//! directory. Refill after the previous window, checking revisions on both sides.
 
+use std::borrow::Cow;
 use std::collections::BinaryHeap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -9,63 +9,138 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
-use rustx_execution_protocol::ReadError;
+use rustx_execution_protocol::{ReadError, SearchSpec};
 
+use super::ignores::Rules;
 use super::{check_deadline, read_error};
 
 const NAME_WINDOW: usize = 512;
 
-pub(super) struct Filter<'a> {
-    matcher: Option<globset::GlobSet>,
-    // Only literal leading components are mandatory. Never interpret a
-    // wildcard, escape, class or alternation as a path to open.
-    prefix: Vec<&'a str>,
-    // Without recursive or compound syntax each slash fixes one level.
-    last_depth: Option<usize>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Find,
+    List,
+    Grep,
 }
 
-impl<'a> Filter<'a> {
-    pub(super) fn new(pattern: Option<&'a str>) -> Result<Self, ReadError> {
+pub(super) struct Filter {
+    matcher: Option<globset::GlobSet>,
+    basename: bool,
+    negated: bool,
+    insensitive: bool,
+    // Literal leading components and known depth let us skip unrelated subtrees.
+    prefix: Vec<String>,
+    last_depth: Option<usize>,
+    operation: Operation,
+}
+
+impl Filter {
+    pub(super) fn new(spec: &SearchSpec) -> Result<Self, ReadError> {
+        Self::for_platform(spec, cfg!(windows))
+    }
+
+    fn for_platform(spec: &SearchSpec, windows: bool) -> Result<Self, ReadError> {
+        let operation = match spec {
+            SearchSpec::Find { .. } => Operation::Find,
+            SearchSpec::Ls { .. } => Operation::List,
+            SearchSpec::Grep { .. } => Operation::Grep,
+        };
+        let find = operation == Operation::Find;
+        let pattern = match spec {
+            SearchSpec::Find { pattern, .. } => Some(pattern.as_str()),
+            SearchSpec::Grep { glob, .. } => glob.as_deref().filter(|glob| !glob.is_empty()),
+            SearchSpec::Ls { .. } => None,
+        };
         let Some(pattern) = pattern else {
             return Ok(Self {
                 matcher: None,
-                prefix: vec![],
-                last_depth: None,
+                basename: false,
+                negated: false,
+                insensitive: false,
+                prefix: Vec::new(),
+                last_depth: (operation == Operation::List).then_some(0),
+                operation,
             });
         };
-        let glob = globset::GlobBuilder::new(pattern)
+        let negated = !find && pattern.starts_with('!');
+        let pattern = if negated { &pattern[1..] } else { pattern };
+        let normalized = if find && windows {
+            Cow::Owned(pattern.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(pattern)
+        };
+        let pattern = normalized.trim_start_matches("./");
+        let basename = !pattern.contains('/');
+        let insensitive = find && !pattern.chars().any(char::is_uppercase);
+        let pattern = if pattern.ends_with("/**") {
+            Cow::Owned(format!("{pattern}/*"))
+        } else {
+            Cow::Borrowed(pattern)
+        };
+        let glob = globset::GlobBuilder::new(&pattern)
             .literal_separator(true)
+            .case_insensitive(insensitive)
             .build()
             .map_err(|_| ReadError::Invalid)?;
         let matcher = globset::GlobSetBuilder::new()
             .add(glob)
             .build()
             .map_err(|_| ReadError::Invalid)?;
-        let prefix = pattern
-            .split('/')
-            .take_while(|part| !part.contains(['*', '?', '[', '{', '\\']))
-            .collect();
-        let last_depth = (!pattern.contains(['[', '{', '\\']) && !pattern.contains("**"))
-            .then(|| pattern.matches('/').count());
+        let mut prefix = Vec::new();
+        let mut last_depth = None;
+        if !basename && !negated {
+            prefix = pattern
+                .split('/')
+                .take_while(|part| !part.contains(['*', '?', '[', '{', '\\']))
+                .map(str::to_owned)
+                .collect();
+            if !pattern.contains(['[', '{', '\\']) && !pattern.contains("**") {
+                last_depth = Some(pattern.matches('/').count());
+            }
+        }
         Ok(Self {
             matcher: Some(matcher),
+            basename,
+            negated,
+            insensitive,
             prefix,
             last_depth,
+            operation,
         })
     }
 
     pub(super) fn matches(&self, display: &str) -> bool {
+        let candidate = if self.basename {
+            display.rsplit('/').next().unwrap_or(display)
+        } else {
+            display
+        };
         self.matcher
             .as_ref()
-            .is_none_or(|matcher| matcher.is_match(display))
+            .is_none_or(|matcher| matcher.is_match(candidate) != self.negated)
+    }
+
+    fn accepts_component(&self, depth: usize, name: &OsStr) -> bool {
+        self.prefix.get(depth).is_none_or(|part| {
+            let name = name.to_string_lossy();
+            if self.insensitive {
+                name.eq_ignore_ascii_case(part)
+            } else {
+                *part == name
+            }
+        })
     }
 }
+
+// Listing sorts by the folded name. Raw bytes break ties, including lossy
+// Unicode collisions, so that advancing the window never skips an entry.
+type Name = (String, OsString);
 
 struct Directory {
     handle: PackageDirectory,
     revision: String,
-    names: std::vec::IntoIter<OsString>,
-    after: Option<OsString>,
+    names: std::vec::IntoIter<Name>,
+    after: Option<Name>,
     more: bool,
 }
 
@@ -93,10 +168,11 @@ impl Directory {
 
     fn next(
         &mut self,
-        required: Option<&str>,
+        filter: &Filter,
+        depth: usize,
         deadline: Instant,
     ) -> Result<Option<OsString>, ReadError> {
-        if let Some(name) = self.names.next() {
+        if let Some((_, name)) = self.names.next() {
             return Ok(Some(name));
         }
         self.verify()?;
@@ -111,49 +187,78 @@ impl Directory {
             check_deadline(deadline)?;
             let entry = entry.map_err(|error| read_error(&error.into()))?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
-            if name == "."
-                || name == ".."
-                || self.after.as_deref().is_some_and(|after| name <= after)
-                || required.is_some_and(|part| part != name.to_string_lossy())
-            {
+            if name == "." || name == ".." || !filter.accepts_component(depth, name) {
+                continue;
+            }
+            let folded = if filter.operation == Operation::List {
+                name.to_string_lossy().to_lowercase()
+            } else {
+                String::new()
+            };
+            let key = (folded, name.to_owned());
+            if self.after.as_ref().is_some_and(|after| &key <= after) {
                 continue;
             }
             if names.len() == NAME_WINDOW {
                 self.more = true;
-                if names
-                    .peek()
-                    .is_some_and(|largest: &OsString| name >= largest.as_os_str())
-                {
+                if names.peek().is_some_and(|largest| &key >= largest) {
                     continue;
                 }
                 names.pop();
             }
-            names.push(name.to_owned());
+            names.push(key);
         }
         self.verify()?;
         self.after = names.peek().cloned();
         self.names = names.into_sorted_vec().into_iter();
-        Ok(self.names.next())
+        Ok(self.names.next().map(|(_, name)| name))
     }
 }
 
-/// The visitor sees directory stamps and selected files in traversal order.
-/// Returning false stops before any more directories or files are opened.
+/// Only selected entries reach the visitor. Directory and symlink names are
+/// results for find and ls, but never inputs to the grep reader.
 pub(super) fn walk(
-    root: PackageDirectory,
+    root: &PackageDirectory,
+    relative: &Path,
     revision: String,
-    filter: &Filter<'_>,
+    filter: &Filter,
     deadline: Instant,
     mut visit: impl FnMut(&Path, &str, &FileMetadata) -> Result<bool, ReadError>,
 ) -> Result<(), ReadError> {
-    let mut stack = vec![Directory::new(root, revision)];
+    let mut rules = Vec::new();
+    let mut dir = root
+        .descend(Path::new(""))
+        .map_err(|error| read_error(&error))?;
+    let mut base = PathBuf::new();
+    for component in relative {
+        if filter.operation != Operation::List {
+            rules.push(Rules::load(
+                &dir,
+                &base,
+                filter.operation == Operation::Find,
+                deadline,
+            )?);
+        }
+        dir = dir.child(component).map_err(|error| read_error(&error))?;
+        base.push(component);
+    }
+    if filter.operation != Operation::List {
+        rules.push(Rules::load(
+            &dir,
+            relative,
+            filter.operation == Operation::Find,
+            deadline,
+        )?);
+    }
+    let mut stack = vec![Directory::new(dir, revision)];
     let mut prefix = PathBuf::new();
     while !stack.is_empty() {
         check_deadline(deadline)?;
         let depth = stack.len() - 1;
         let directory = &mut stack[depth];
-        let Some(name) = directory.next(filter.prefix.get(depth).copied(), deadline)? else {
+        let Some(name) = directory.next(filter, depth, deadline)? else {
             stack.pop();
+            rules.pop();
             prefix.pop();
             continue;
         };
@@ -168,21 +273,57 @@ pub(super) fn walk(
             .handle
             .entry_metadata(Path::new(&name))
             .map_err(|error| read_error(&error))?;
+        let path = relative.join(&suffix);
+        if Rules::ignored(&rules, &path, metadata.is_directory) {
+            continue;
+        }
+        if selected
+            && (metadata.is_file
+                || filter.operation == Operation::Find
+                || filter.operation == Operation::List)
+            && !visit(&suffix, &display, &metadata)?
+        {
+            break;
+        }
         if metadata.is_directory && descend {
             let child = directory
                 .handle
                 .child(&name)
                 .map_err(|error| read_error(&error))?;
-            visit(&suffix, &display, &metadata)?;
+            rules.push(Rules::load(
+                &child,
+                &path,
+                filter.operation == Operation::Find,
+                deadline,
+            )?);
             stack.push(Directory::new(child, metadata.revision));
             prefix.push(name);
-        } else if metadata.is_file && selected && !visit(&suffix, &display, &metadata)? {
-            break;
         }
     }
-    // Even an early limit must verify every active chain before publication.
     for directory in stack.iter().rev() {
         directory.verify()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_separator_and_posix_escape_rules_are_distinct() {
+        let spec = SearchSpec::Find {
+            conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1").unwrap(),
+            pattern: r"src\**\*.ts".into(),
+            limit: 10.into(),
+        };
+        let windows = Filter::for_platform(&spec, true).unwrap();
+        assert!(windows.matches("SRC/nested/.hidden.TS"));
+        assert!(!windows.matches("pkg/src/nested/foo.ts"));
+        assert!(
+            !Filter::for_platform(&spec, false)
+                .unwrap()
+                .matches("src/nested/foo.ts")
+        );
+    }
 }

@@ -833,6 +833,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: vec![],
+                todo_effects: Vec::new(),
                 deliveries: vec![],
                 truncation: None,
                 workflow: None,

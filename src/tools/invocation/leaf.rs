@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::runtime::cancellation::ExecutionCancellation;
-use crate::tools::deadline::{ForegroundPolicy, ToolSettlementCertainty};
+use crate::tools::deadline::ToolSettlementCertainty;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::{
     PreflightOutcome, ProgressReporter, ToolExecutionContext, ToolRegistration,
@@ -17,8 +17,8 @@ use crate::tools::types::{
 };
 
 use super::{
-    ForegroundInvocation, NativeInvocationFact, NativeInvocationServices, ProgrammaticOutput,
-    authorize, terminal,
+    Authorization, BashHandoff, ForegroundInvocation, NativeInvocationFact,
+    NativeInvocationServices, ProgrammaticOutput, authorize, terminal,
 };
 
 /// The exact leaf registrations and execution authority granted to one caller.
@@ -97,6 +97,7 @@ pub(crate) struct WorkflowBashIo<'a> {
 
 #[derive(Default)]
 pub(super) struct LeafExecutionOptions<'a> {
+    pub(super) parent: Option<(&'a ToolExecutionContext<'a>, super::Review)>,
     pub(super) code_review: Option<&'a Value>,
     pub(super) stdout: Option<BoundedStdoutCapture>,
     pub(super) programmatic_output: Option<&'a ProgrammaticOutput>,
@@ -172,6 +173,7 @@ pub(super) async fn invoke(
         let result = cancelled();
         observe(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
             status: result.status.clone(),
+            result: options.parent.map(|_| Box::new(result.clone())),
         }))
         .map_err(LeafInvocationError::Control)?;
         return Ok(confirmed(result));
@@ -199,6 +201,7 @@ pub(super) async fn invoke(
     emit(LeafInvocationEvent::Fact(NativeInvocationFact::Prepared {
         tool_name: definition.name.clone(),
         display: None,
+        arguments: options.parent.map(|_| reviewed.to_string()),
         arguments_digest: crate::events::interaction::interaction_arguments_digest(reviewed),
     }))?;
     let runtime = &services.runtime;
@@ -213,15 +216,22 @@ pub(super) async fn invoke(
     .await
     {
         Ok(bound) => bound,
-        Err(error) => return Ok(confirmed(terminal(ToolExecutionStatus::Failed { error }))),
+        Err(error) => {
+            let result = terminal(ToolExecutionStatus::Failed { error });
+            emit(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
+                status: bounded_status(&result.status),
+                result: options.parent.map(|_| Box::new(result.clone())),
+            }))?;
+            return Ok(confirmed(result));
+        }
     };
-    let resource_permission = crate::runtime::permission::effective_invocation_resource_permission(
-        prepared.resource_permissions,
-        &prepared.resource_permission_targets,
-        reviewed,
+    let resource_permission = super::resource_permission(
+        &prepared,
+        options.parent.and_then(|(p, _)| p.subagent.as_ref()),
         services.lifecycle.approval_mode(),
     );
     let view = crate::agent::PreToolView {
+        script_capabilities: None,
         task: services.task.as_deref(),
         conversation_id: runtime.conversation_id(),
         execution: services.execution.clone(),
@@ -241,6 +251,9 @@ pub(super) async fn invoke(
         resource_permission,
     };
     let authorization = match emit(LeafInvocationEvent::Authorizing) {
+        Ok(()) if let Some((_, review)) = options.parent => {
+            Ok(review.authorize_child(resource_permission))
+        }
         Ok(()) => authorize(&services.lifecycle, &view, cancellation)
             .await
             .map_err(|error| {
@@ -249,31 +262,73 @@ pub(super) async fn invoke(
         Err(error) => Err(error),
     };
     let ready = match authorization {
-        Ok(None) => match cancellation
+        Ok(Authorization::Granted(_)) => match cancellation
             .with_active(|| emit(LeafInvocationEvent::Fact(NativeInvocationFact::Started)))
         {
             Some(commit) => commit.map(|()| None),
             None => Ok(Some(cancelled())),
         },
-        other => other,
+        Ok(Authorization::Stopped(result)) => Ok(Some(result)),
+        Err(error) => Err(error),
     };
+    let code = options.parent.and_then(|(parent, _)| parent.code_mode);
     let settled = match ready {
+        Ok(None)
+            if prepared.invocation.mode == crate::tools::types::ToolInvocationMode::Background =>
+        {
+            let Some(code) = code.filter(|_| super::is_native_bash(&prepared)) else {
+                return Err(LeafInvocationError::Unavailable(
+                    "Only admitted Bash can transfer to a Job".into(),
+                ));
+            };
+            confirmed(
+                super::dispatch_bash(
+                    &prepared.invocation,
+                    scope.environment.clone(),
+                    runtime.background(),
+                    code.capability,
+                    cancellation,
+                )
+                .await,
+            )
+        }
         Ok(None) => {
             let progress = NativeProgress::default();
-            let mut context = ToolExecutionContext::new(
-                runtime.conversation_id(),
-                None,
-                cancellation.clone(),
-                runtime.workspace(),
-                &progress,
-                runtime.artifacts(),
-                runtime.tool_output(),
-                scope.environment,
-            );
+            let mut context = if let Some((parent, _)) = options.parent {
+                let mut child = parent.reborrow(cancellation.clone(), &progress);
+                child.code_mode = None;
+                child.native = registration.foreground().is_composite().then(|| {
+                    std::sync::Arc::new(NativeInvocationServices {
+                        descendants: super::NativeChildScope::default(),
+                        ..services.clone()
+                    })
+                });
+                child
+            } else {
+                ToolExecutionContext::new(
+                    runtime.conversation_id(),
+                    None,
+                    cancellation.clone(),
+                    runtime.workspace(),
+                    &progress,
+                    runtime.artifacts(),
+                    runtime.tool_output(),
+                    scope.environment,
+                )
+            };
             context.stdout_capture = options.stdout.map(|stdout| WorkflowBashIo {
                 stdout,
                 stdin: options.code_review.map(|review| &review["stdin"]),
             });
+            let bash = code
+                .filter(|_| super::is_native_bash(&prepared))
+                .map(|code| {
+                    BashHandoff::prepare(
+                        &mut prepared.invocation,
+                        runtime.background(),
+                        code.capability,
+                    )
+                });
             context.bound_mutation = prepared.mutation_target;
             context.registered_origin = Some(&prepared.origin);
             context.programmatic_output = options.programmatic_output;
@@ -289,8 +344,8 @@ pub(super) async fn invoke(
             let driver = ForegroundInvocation {
                 clock: &*services.clock,
                 policy: services.leaf_policy,
-                registration: ForegroundPolicy::Leaf,
-                handoff: None,
+                registration: registration.foreground(),
+                handoff: bash.as_ref().map(|executor| &executor.handoff),
                 on_control_failure: options.on_control_failure,
                 #[cfg(test)]
                 deadline_armed: None,
@@ -301,7 +356,9 @@ pub(super) async fn invoke(
             };
             let outcome = driver
                 .execute(
-                    &*registration.executor,
+                    bash.as_ref().map_or(&*registration.executor, |executor| {
+                        executor as &dyn crate::tools::executor::ToolExecutor
+                    }),
                     prepared.invocation,
                     prepared.progress_capability,
                     context,
@@ -331,7 +388,9 @@ pub(super) async fn invoke(
             }
             SettledLeaf {
                 result: outcome.result,
-                settlement: outcome.physical_settlement.expect("leaf has no handoff"),
+                settlement: outcome
+                    .physical_settlement
+                    .unwrap_or(ToolSettlementCertainty::Confirmed),
             }
         }
         stopped => {
@@ -343,6 +402,7 @@ pub(super) async fn invoke(
     };
     emit(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
         status: bounded_status(&settled.result.status),
+        result: options.parent.map(|_| Box::new(settled.result.clone())),
     }))?;
     Ok(settled)
 }

@@ -161,7 +161,7 @@ class ServerFixture {
   workspace(name: string): string {
     const workspace = this.fixture.path(name);
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = ["read", "write", "edit", "glob", "grep", "bash", "job_list", "job_status", "job_wait", "job_cancel"]\n[agent.plugins.todo]\nenabled = true\n[agent.plugins.agent_status]\nenabled = true\n');
+    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = { read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct" }\n[agent.plugins.todo]\nenabled = true\n[agent.plugins.agent_status]\nenabled = true\n');
     return workspace;
   }
 
@@ -629,11 +629,50 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       const read = await dispatcher.submit("/settings");
       assert.equal(read.kind, "inspect");
       const workspace = isolated.workspace("explicit-workspace");
+      mkdirSync(join(workspace, '.agents/agents'), { recursive: true });
+      writeFileSync(join(workspace, '.agents/agents/reviewer.toml'), [
+        'description = "Code reviewer"', 'instructions = "Inspect changes"', 'skills = []',
+        '[tools]', 'codemode = "off"', '[tools.builtin]', 'read = "direct"', 'bash = "disabled"',
+        '[plugins.todo]', 'enabled = true',
+      ].join('\n'));
+      mkdirSync(join(workspace, '.agents/workflows'), { recursive: true });
+      writeFileSync(join(workspace, '.agents/workflows/review.yaml'), JSON.stringify({ description: 'Review', block: {
+        input: { type: 'object', properties: {}, additionalProperties: false },
+        nodes: { start: { type: 'start' }, agent: { type: 'agent', profile: 'reviewer', task: [{ type: 'literal', value: 'Review' }], output: { type: 'text' } }, done: { type: 'return', outputs: [] } },
+        edges: [{ from: 'start', to: 'agent' }, { from: 'agent', to: 'done' }],
+      } }));
       const saved = await dispatcher.submit('/settings workspace "' + workspace + '" approval full_access');
       assert.equal(saved.kind, "inspect");
+      const root = '/settings workspace "' + workspace + '" tools root';
+      for (const edit of ['codemode only', 'extension scheduler on code_mode', 'derived jobs direct']) {
+        const result = await dispatcher.submit(root + ' ' + edit);
+        assert.equal(result.kind, 'inspect');
+        assert.match(result.body, /Saved revision/);
+      }
+      const tools = await dispatcher.submit(root);
+      assert.equal(tools.kind, 'inspect');
+      assert.match(tools.body, /Saved · next admission[\s\S]*Code Mode · only[\s\S]*direct hidden_by_only · script allowed/);
       const source = await host.client.call("configuration/sourcesRead", { target: { kind: "workspace", directory: workspace } }, "source_settings");
       const nativeSource = await materializeSource(source.projection, async(reference,offset)=>(await host.client.call('configuration/sourceValueRead',{target:{kind:'workspace',directory:workspace},reference,offset,max_bytes:65536},'source_value_chunk')).chunk,()=>true);
       assert.equal(nativeSource.workspace?.authored?.approval_mode, "full_access");
+      assert.equal(nativeSource.workspace?.authored?.agent?.tools?.codemode, 'only');
+      assert.equal(nativeSource.workspace?.authored?.agent?.tools?.derived?.jobs, 'direct');
+      assert.equal(nativeSource.workspace?.authored?.agent?.plugins?.scheduler?.enabled, true);
+      assert.equal(nativeSource.prospective_resources?.main?.routes.native.read?.direct, 'hidden_by_only');
+      const settings = async (action: string) => {
+        const result = await dispatcher.submit(`/settings workspace "${workspace}" tools ${action}`);
+        assert.equal(result.kind, 'inspect', JSON.stringify(result));
+        return result.body;
+      };
+      assert.match(await settings('agent reviewer'), /Code Mode · off/);
+      assert.match(await settings('agent reviewer copy root'), /Code Mode · only · Todo · enabled/);
+      assert.match(await settings('agent reviewer save'), /Saved revision/);
+      assert.match(await settings('agent reviewer'), /Code Mode · only[\s\S]*Inspect changes/);
+      assert.match(await settings('workflow review 1 clear'), /Candidate[\s\S]*Builtin Tools · \{\}/);
+      assert.match(await settings('workflow review 1 save'), /Saved revision/);
+      assert.match(await settings('workflow review 1'), /Saved · reviewer[\s\S]*Builtin Tools · \{\}/);
+      assert.match(await settings('workflow review 1 inherit tools'), /Candidate[\s\S]*direct hidden_by_only · script allowed/);
+      assert.match(await settings('workflow review 1 discard'), /Draft discarded/);
       assert.equal((await host.client.call("session/list", { offset: 0, limit: 32 }, "sessions")).sessions.length, 0);
       assert.equal(host.attached.length, 0);
       for (const command of ["/permissions", "/configuration"]) assert.equal((await dispatcher.submit(command)).kind, "transient");
@@ -1377,9 +1416,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
   const provider = await ProviderEmulator.start("tui_subagent_inspection");
   const server = ServerFixture.create("rustx-child-transcript-", provider.url());
   const workspace = server.workspace("parent");
-  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["researcher"]\n[agent.tools]\nbuiltin = ["ask_user", "job_list", "job_status", "job_wait", "job_cancel"]\n');
+  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["researcher"]\n[agent.tools]\nbuiltin = { ask_user_question = "direct" }\n[agent.tools.derived]\nagents = "direct"\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
-  writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nbuiltin = ["ask_user"]\n');
+  writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nbuiltin = { ask_user_question = "direct" }\n');
   const launch = server.launch('parent', 'unrelated');
   const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
   let host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });
@@ -1456,7 +1495,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       assert.equal(inspection.error,undefined);assert.ok(inspection.content);assert.equal(inspection.content.next,undefined);
       const original:unknown=JSON.parse(inspection.content.text);
       assert.ok(original&&typeof original==='object'&&'name' in original&&'input_schema' in original);
-      assert.equal(original.name,'ask_user');
+      assert.equal(original.name,'ask_user_question');
       const schema=original.input_schema;assert.ok(schema&&typeof schema==='object'&&'truncated' in schema&&'value' in schema);assert.equal(schema.truncated,false);
       const value=schema.value;assert.ok(value&&typeof value==='object'&&'properties' in value);
       const resultField=inspection.traceFields.findIndex(field=>field.field==='result'&&field.type==='content'&&field.binding.content_ref.source.type==='canonical_message_block'&&field.binding.content_ref.source.component==='message_metadata');assert.ok(resultField>=0,'the genuine Tool C advertises original result metadata');
@@ -1471,7 +1510,7 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
       const resultPayload=resultPage.items.flatMap(item=>item.content).find(binding=>binding.content_ref.source.type==='canonical_message_block'&&binding.content_ref.source.component==='payload');assert.ok(resultPayload);
       const resultPayloadIndex=inspection.collectionSources.findIndex(source=>source.type==='content'&&JSON.stringify(source.binding)===JSON.stringify(resultPayload));assert.ok(resultPayloadIndex>=0);
       await inspection.loadContent(toolBase+inspection.traceFields.length+resultPayloadIndex);assert.equal(inspection.error,undefined);assert.ok(inspection.content);assert.equal(inspection.content.next,undefined);
-      assert.deepEqual(JSON.parse(inspection.content.text),{cancelled:false,answers:[{question_index:0,question:'Inspection checkpoint?',header:'Inspect',kind:'option',answer:'Continue'}]});
+      assert.deepEqual(JSON.parse(inspection.content.text),{answers:[{id:'inspection',selected:['Continue']}]});
       const toolMessage=inspection.inspectionMessage;assert.equal(toolMessage,undefined,'a Tool result does not manufacture a Message inspection head');
       assert.equal(session.state.agents.find(agent=>agent.agent_id===child.agent_id)?.state,'active','Tool C result access never claims Child settlement');
       const assistantRecord=childTrace.page.records.find(record=>record.kind==='assistant'&&record.message_id===proposal.id);
@@ -1553,9 +1592,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
   const provider = await ProviderEmulator.start("tui_agent_interrupt");
   const server = ServerFixture.create("rustx-agent-interrupt-", provider.url());
   const workspace = server.workspace("parent");
-  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
+  writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools.derived]\nagents = "direct"\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
-  writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nbuiltin = ["read"]\n');
+  writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nbuiltin = { read = "direct" }\n');
   const launch = server.launch('parent');
   const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
   const host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });

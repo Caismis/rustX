@@ -146,6 +146,7 @@ fn frozen_result() -> ToolExecutionResult {
             mime_type: Some("text/markdown".into()),
             description: None,
         }],
+        todo_effects: Vec::new(),
         deliveries: vec![],
         truncation: None,
         workflow: None,

@@ -1,5 +1,5 @@
-import { modelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v90';
+import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v91';
 import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
@@ -8,7 +8,7 @@ import { parseJson } from '../presentation/primitives/json';
 import { readContentText } from './content-text';
 import type { TraceFieldReader } from './trace';
 
-export async function readTraceValue(reader: TraceFieldReader, cut: CheckpointReadCut, field: TraceValueField | TraceValueSelector, current: () => boolean) {
+export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: CheckpointReadCut, field: TraceValueField | TraceValueSelector, current: () => boolean) {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), parts: string[] = [];
   let offset: number | undefined = 0, end: number | undefined, representation: string | undefined;
   do {
@@ -153,10 +153,9 @@ export async function readRequestField(reader: TraceFieldReader, cut: Checkpoint
 }
 /** These native contracts match runtime_client/trace/tool.rs, never a name or file extension. */
 export function traceProgram(toolId: string | null | undefined, args: unknown): TraceToolSource | undefined {
-  const field = toolId === 'tool-bash' ? 'command' : toolId === 'tool-write' ? 'content' : toolId === 'tool-code_mode' ? 'code' : undefined;
-  if (!field) return;
-  const body = toolId === 'tool-code_mode' && typeof args === 'object' && args !== null && 'code' in args
-    ? args.code : modelToolCall(args)?.arguments[field];
-  const language = toolId === 'tool-bash' ? 'shell' : toolId === 'tool-code_mode' ? 'javascript' : undefined;
+  const field = toolId === 'tool-bash' ? 'command' : toolId === 'tool-write' ? 'content' : toolId === CODE_MODE_TOOL_ID ? 'code' : undefined;
+  if (!field || !args || typeof args !== 'object') return;
+  const body = (args as Record<string, unknown>)[field];
+  const language = toolId === 'tool-bash' ? 'shell' : toolId === CODE_MODE_TOOL_ID ? 'javascript' : undefined;
   return typeof body === 'string' ? { field, text: text(body), language } : undefined;
 }

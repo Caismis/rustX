@@ -2214,6 +2214,7 @@ async fn read_page_in_session(
         canonical_occurrence: None,
         code_mode: None,
         programmatic_output: None,
+        bash_route: crate::capabilities::selection::SourceExposure::Disabled,
         bound_mutation: None,
     };
     registry

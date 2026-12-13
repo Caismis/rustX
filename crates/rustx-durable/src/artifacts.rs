@@ -137,6 +137,24 @@ impl ArtifactStore {
         database.with_file_name("artifacts")
     }
 
+    /// Present objects are outside the ordinary artifact lookup. Only a
+    /// committed delivery in the owning Conversation authorizes their bytes.
+    #[must_use]
+    pub fn delivery_root(artifacts: &Path) -> PathBuf {
+        artifacts.join("deliveries")
+    }
+
+    /// Retain the Session allocation while a delivery writer is in flight.
+    /// # Errors
+    /// Fails when the private delivery directory is unavailable.
+    pub fn delivery_store(&self) -> Result<Self, ArtifactError> {
+        Self::new(
+            self.conversation_id.clone(),
+            Self::delivery_root(&self.root),
+        )
+        .map(|store| store.with_lifecycle(self.lifecycle.clone()))
+    }
+
     /// The conversation this handle attributes new artifacts to.
     #[must_use]
     pub fn conversation_id(&self) -> &ConversationId {

@@ -1,9 +1,11 @@
+import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v90';
+import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v91';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
-import type { ForegroundToolExecution, SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v90';
+import type { CardTool } from './tools';
+import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v91';
 import type { PresentRowView } from '../presentation/agent/PresentRow';
 
 /** Raw arguments can be partial while a call streams; then they show verbatim. */
@@ -15,7 +17,7 @@ function declaredPaths(raw: string): string {
 }
 
 /** Native canonical declaration status is independent of execution settlement. */
-export function presentRow(tool: ForegroundToolExecution): PresentRowView {
+export function presentRow(tool: CardTool): PresentRowView {
   const result = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   const status = result?.status;
   const phase = !status ? (tool.state.type === 'running' ? 'running' : 'preparing')
@@ -30,11 +32,10 @@ export interface PresentedDelivery { readonly key: string; readonly locator: Can
 
 /**
  * The typed deliveries of one committed canonical Tool-result message, in
- * canonical order. Only a successful result delivers; arguments, content JSON
- * and prose are never read.
+ * canonical order. A failed script can retain committed child deliveries.
  */
-export function presentedDeliveries(locator: CanonicalContentLocator, result: ToolExecutionResult): PresentedDelivery[] {
-  if (result.status.type !== 'success') return [];
+export function presentedDeliveries(locator: CanonicalContentLocator, toolId: string, result: ToolExecutionResult): PresentedDelivery[] {
+  if (result.status.type !== 'success' && toolId !== CODE_MODE_TOOL_ID) return [];
   return (result.deliveries ?? []).map((file, index) => ({ key: `${canonicalLocatorKey(locator)}:${index}`, locator, index, file }));
 }
 
@@ -64,7 +65,7 @@ export function turnDeliveries(entries: readonly RuntimeClientTranscriptEntry[],
   };
   for (const entry of entries) {
     if (!entry.turn_process || entry.item.type !== 'message' || entry.item.message.role !== 'tool') continue;
-    const deliveries = presentedDeliveries({ type: 'by_message_id', message_id: entry.item.message.id }, entry.item.message.result);
+    const deliveries = presentedDeliveries({ type: 'by_message_id', message_id: entry.item.message.id }, entry.item.message.tool_id, entry.item.message.result);
     if (deliveries.length) add(entry.turn_process, { position: entry.cursor, deliveries });
   }
   for (const descriptor of descriptors) {

@@ -1,5 +1,8 @@
 //! Bounded prospective diagnostics. This module owns no runtime or executor.
 
+mod profiles;
+pub(super) use profiles::ProfileMetadata;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

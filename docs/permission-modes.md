@@ -1,15 +1,26 @@
-# Fixed execution-permission modes (Issue #544)
+# Execution permissions
 
 rustX ships exactly three built-in execution-permission modes: `plan`,
 `automatic`, and `full_access`. They are Rust-owned, not TOML presets, and
 never change Tool Registry membership, model-facing names, schemas, MCP
 discovery, or capability selection.
 
-## Protocol regeneration note
+## Direct calls
 
-`protocol/app-server/v90.ts` and `v90.schema.json` are generated from Rust
-schemars. Regenerate both artifacts from `ExecutionPermissionMode` (exported as
-`ApprovalMode`) with the protocol generator; do not hand-edit generated files.
+The [tool reference](tool-reference.md) lists the business fields and results.
+Mode defaults apply after capability selection. These operations default to
+Allow in every mode.
+
+- Native reads, including search and directory listing
+- Writes and edits targeting the Workspace root's `PLAN.md` and Bash commands proven read-only
+- Questions, file delivery, and Todo replacement
+- Goal reads and authorized completion or blocker reports
+- Schedule reads, Job observations, Agent lists, and Agent waits
+
+Other file mutations, unproven Bash commands, Goal creation and changes to
+objective or pursuit, schedule changes, stops, delegation, messaging, and
+external calls follow the defaults below. External calls include MCP Resources,
+Managed Python, Hosted tools, and Workflow invocation.
 
 ## Modes
 
@@ -31,13 +42,58 @@ Effective `deny` cannot be overridden by elevation, review, or Full Access.
 
 ## Elevation
 
-Every model-facing tool call uses `{arguments: {...}}`. Tools that can escalate
-in Plan or Automatic also accept an optional outer `elevation_reason`. Native
-reads, Todo operations, and Goal reads and status updates omit this field.
-Creating a Goal can require approval and exposes the field.
-Business schemas own their fields independently of the invocation envelope. A nonblank elevation reason requests human escalation for the exact frozen
-invocation. It never reaches business executors and never becomes a persistent
-grant.
+An elevatable tool accepts a root `elevation_reason` alongside its business
+fields. `update_goal` exposes it because some actions can require approval.
+Absent, null, and blank reasons request no elevation. The runtime extracts the
+reason once, checks the original schema, and passes only business data to the
+executor. The root name is reserved. Nested fields of the same name remain data.
+
+MCP policy uses the bound server and exact raw tool name. For plugin servers,
+`plugin_packages.<binding>.mcp.<server>.permissions` supplies the default and
+`plugin_packages.<binding>.mcp.<server>.tools.<tool>.permissions` the override.
+Clearing the override restores inheritance. An Allow cannot expose a missing
+route or provide Goal or Scheduler authority.
+
+## Code Mode approval
+
+Before executing any JavaScript or child call, rustX checks the full input,
+including first-line options. A nonblank outer `elevation_reason` requests one
+human decision in **every** mode, including Full Access. Without a reason, the
+mode determines the check.
+
+| Mode | Before the script starts |
+| --- | --- |
+| Plan | Classify literal references such as `tools.write`, `tools["write"]`, and literal namespace chains. Any identified operation requiring elevation blocks the entire script |
+| Automatic | Review the complete program once against the user task and current capabilities. Denial, invalid output, timeout, or an unavailable reviewer prevents execution |
+| Full Access | Allow subject to explicit restrictions |
+
+Plan applies argument-sensitive exceptions only to direct JSON literals. A
+variable path in a visible write cannot establish the `PLAN.md` exception.
+References in unreachable branches still count. Comments and strings do not.
+Plan does not follow aliases, evaluate expressions, or analyze `tools[name]`.
+A dynamic target alone causes neither refusal nor a second mode review.
+
+Automatic review accepts up to 64 KiB of serialized Code Mode arguments.
+If the complete input exceeds that budget, the script does not start. Submit
+a new call with an outer `elevation_reason` to request human approval.
+
+For example, this request submits the whole program for human approval.
+
+```json
+{"code":"return await tools.write({path:'notes.txt',content:'Reviewed'})","elevation_reason":"Save the review notes you requested"}
+```
+
+The decision binds one principal, occurrence, and complete input. Technical
+retries reuse that decision. Changing the input requires a new call. A child
+reason has no effect. Every child still checks the selected route, resource
+Deny, business arguments, Client binding, domain grants, and revisions. An
+explicit resource Ask requires actual outer human approval. If missing, the
+child fails without a nested prompt. Earlier effects may have committed, so
+rustX never replays the script automatically.
+
+Later Turns, Agent Activations, independent Workflow Runs, and scheduled
+occurrences obtain their own permissions. A transferred Bash command continues
+under its original decision. Approval never changes the Session mode.
 
 ## Bash analysis
 
@@ -89,13 +145,12 @@ lowest Profile). The reviewer returns a strict `{decision, explanation}` JSON
 object (`allow`|`deny`). Invalid, timed-out, or unavailable review fails closed.
 Native review facts include the canonical task's Human/Agent provenance or the
 admitted scheduled Claim, business arguments, mutation target, matrix decision
-and structured Bash analysis. A built-in `write` with up to 64 KiB of encoded
-business arguments can be reviewed in full. Larger writes go directly to human
-approval for the prepared invocation. Other tools retain the 8 KiB argument
-limit. Missing or incomplete evidence cannot authorize an automatic execution.
-Model-authored explanations never establish user authority.
-A nonblank `elevation_reason` may escalate a denial or reviewer failure to
-human Ask for the exact frozen invocation.
+and structured Bash analysis. The direct-call reviewer requires complete
+evidence. Code Mode uses the whole program review described above. Model-authored
+explanations never establish user authority.
+For a direct call, a nonblank `elevation_reason` can escalate denial or review
+failure to human approval for the exact frozen invocation. After a script
+review fails, human approval requires a new outer call with that reason.
 
 ## Sparse reminders
 
@@ -116,4 +171,4 @@ Permission decides whether a prepared invocation may start. Independent
 authorized calls may start as soon as their own decision is Allow, without
 waiting for unrelated Ask/Review siblings. ToolResults still commit atomically
 in original model call order. Tool-level Sequential/Parallel authoring is
-removed. Bash can request background execution with `arguments.run_in_background`.
+removed. Bash can request background execution with `run_in_background`.

@@ -132,15 +132,26 @@ max_output_tokens = 2048
       mkdirSync(agents, { recursive: true });
       writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\ntype = "stdio"\ncommand = "python3"\nargs = [${[resolve(root, 'web-console/test/e2e/image-mcp.py'), String(options.handshakeSeconds ?? 0)].map(arg => JSON.stringify(arg)).join(', ')}]\n`);
     }
-    const imageSource = imageMcp ? `
+    const toolSources = imageMcp ? `
 [agent.tools.sources.image_fixture]
 exposure = "direct"
 selection = ["render_image"]
+` : scenario === 'web_scripted_tools' ? `
+[agent.plugins.todo]
+enabled = true
+` : scenario === 'web_goal_schedule_cas' ? `
+[agent.plugins.goal]
+enabled = true
+exposure = "direct"
+[agent.plugins.scheduler]
+enabled = true
+exposure = "direct"
 ` : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
 [agent.plugins.todo]
 enabled = true
 [agent.plugins.goal]
 enabled = true
+exposure = "direct"
 [agent.plugins.agent_status]
 enabled = true
 [agent.plugins.agent_status.time]
@@ -150,13 +161,16 @@ timezone = "UTC"
     // Ask proofs and permission-mode UI stay on Plan so elevation_reason can
     // publish Allow once. Lifecycle fixtures that mutate without a browser Ask
     // use Full Access (root here and/or Workspace rustx.toml below).
-    const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history'].includes(scenario))
+    const rootApprovalMode = (chunked || ['web_composer_context', 'web_chat_history', 'web_goal_schedule_cas'].includes(scenario))
       ? 'full_access'
       : 'plan';
     // The reading fixture builds real text-only history, with no Tool calls.
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
     const streamIdleTimeoutMs = scenario === 'web_timeout_retry' ? 5_000 : 600_000;
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
+    const mode = scenario === 'web_scripted_tools' ? 'only' : scenario === 'web_reading_surface' ? 'off' : 'on';
+    const builtins = scenario === 'web_reading_surface' ? '{}'
+      : '{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }';
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\ncodemode = "${mode}"\nbuiltin = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);
@@ -169,10 +183,10 @@ timezone = "UTC"
     }
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nbuiltin = ["read", "write", "present"]\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nbuiltin = { read = "direct", write = "direct", present = "direct" }\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
       // Lifecycle/UI fixtures are not permission tests: Full Access lets the
       // elevated tool calls proceed without hanging on an unanswered Ask.
-      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
+      writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n[agent.tools.derived]\nagents = "direct"\n');
     }
     if (scenario === 'web_large_write') {
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n');
@@ -181,7 +195,7 @@ timezone = "UTC"
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/workflows'), { recursive: true });
       mkdirSync(join(workspaceA, '.agents/skills/acceptance'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nbuiltin = ["read"]\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Workflow-only reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_workflow_observation' ? '[tools]\nbuiltin = { read = "direct" }\n' : ''));
       writeFileSync(join(workspaceA, '.agents/workflows/review_pr.yaml'), readFileSync(resolve(root, scenario === 'web_workflow_review' ? 'web-console/test/e2e/workflow_review.yaml' : 'web-console/test/e2e/review_pr.yaml')));
       writeFileSync(join(workspaceA, '.agents/skills/acceptance/SKILL.md'), '---\nname: acceptance\ndescription: Inspect the native acceptance fixture.\n---\nUse native authority.\n');
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nworkflows = ["review_pr"]\n');

@@ -29,7 +29,7 @@ def web_console_dogfood() -> Scenario:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(prompt,))
 
     questions = json.dumps({"questions": [{
-        "header": "Direction", "question": "Keep runtime authority in rustX?",
+        "id": "direction", "header": "Direction", "question": "Keep runtime authority in rustX?",
         "options": [{"label": "Keep native (Recommended)", "description": "Use rustX owners."},
                     {"label": "Inspect first", "description": "Read the protocol."}],
         "multi_select": False,
@@ -43,11 +43,11 @@ def web_console_dogfood() -> Scenario:
             "elevation_reason": "integration fixture escalates mutating bash under Plan mode",
         }, separators=(",", ":"))), Finish("tool_calls"))),
         Step(expected("console-approved"), Stream(Text("Approval completed."), Finish())),
-        Step(expected("Questionnaire please"), Stream(ToolCall("console-question", "ask_user", questions), Finish("tool_calls"))),
-        Step(expected("Keep native"), Stream(Text("Questionnaire completed."), Finish())),
+        Step(expected("Questionnaire please"), Stream(ToolCall("console-question", "ask_user_question", questions), Finish("tool_calls"))),
+        Step(expected(r'\"selected\":[\"Keep native (Recommended)\"]'), Stream(Text("Questionnaire completed."), Finish())),
         Step(expected("Publish while detached"), Stream(Text("Preparing a question."), Gate("publish-question"),
-             ToolCall("console-detached-question", "ask_user", questions), Finish("tool_calls"))),
-        Step(expected("Keep native"), Stream(Text("Detached question completed."), Finish())),
+             ToolCall("console-detached-question", "ask_user_question", questions), Finish("tool_calls"))),
+        Step(expected(r'\"selected\":[\"Keep native (Recommended)\"]'), Stream(Text("Detached question completed."), Finish())),
     )
 
 
@@ -83,7 +83,7 @@ def web_chat_history() -> Scenario:
                       Stream(Text("Uploaded workspace file received."), Finish())))
     steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Image please",)),
                       Stream(ToolCall("chat-image", "render_image", "{}"), Finish("tool_calls"))))
-    steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("Image artifact", "chat-image")), Stream(Text("Image reference retained for a vision-capable model."), Finish("stop"))))
+    steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=("image omitted from this request", "chat-image")), Stream(Text("Image reference retained for a vision-capable model."), Finish("stop"))))
     return Scenario("web_chat_history", *steps)
 
 
@@ -197,27 +197,110 @@ def web_composer_context() -> Scenario:
     def expected(text: str) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(text,))
 
-    def todo(call: str, arguments: dict[str, object]) -> ToolCall:
-        return ToolCall(call, "todo", json.dumps(arguments))
-
     return Scenario(
         "web_composer_context",
         Step(expected("Plan the composer docks"), Stream(
-            todo("todo-bind", {"action": "create", "subject": "Bind native Todo"}),
-            todo("todo-goal", {"action": "create", "subject": "Render the Goal dock", "blocked_by": [1]}),
-            todo("todo-start", {"action": "update", "id": 1, "status": "in_progress", "active_form": "Binding native Todo"}),
-            Finish("tool_calls"))),
-        Step(expected("Binding native Todo"), Stream(Text("Plan recorded."), Finish())),
+            ToolCall("todo-docks", "todo_write", json.dumps({"todos": [
+                {"content": "Binding native Todo", "status": "in_progress"},
+                {"content": "Render the Goal dock", "status": "pending"},
+            ]})), Finish("tool_calls"))),
+        Step(expected("1 pending, 1 in progress, 0 completed"), Stream(Text("Plan recorded."), Finish())),
         Step(expected("Keep working until the docks are verified"), Stream(ToolCall("goal-create", "create_goal", json.dumps(
             {"objective": "Verify the composer docks"})), Finish("tool_calls"))),
         Step(expected("Verify the composer docks"), Stream(Text("Goal recorded."), Finish())),
         Step(expected("Continue pursuing the current Goal"), Stream(
             Text("Continuing the Goal."), Gate("goal-round"), Text(" Round finished."), Finish())),
         Step(expected("Queued during the Goal round"), Stream(Text("Queued input handled."), Finish())),
+        Step(expected("Continue pursuing the current Goal"), Stream(
+            Text("Resumed work."), Gate("resumed-round"), Text(" Second round finished."), Finish())),
     )
 
 
 SCENARIOS["web_composer_context"] = web_composer_context
+
+
+def web_goal_schedule_cas() -> AdaptiveScenario:
+    """Use each native creation receipt to pause that exact revision."""
+    def receipt(request, call):
+        results = [m for m in (request.json or {}).get("messages", [])
+                   if m.get("role") == "tool" and m.get("tool_call_id") == call]
+        if len(results) != 1 or not isinstance(results[0].get("content"), str):
+            raise ValueError(f"expected one text result for {call}")
+        value = json.loads(results[0]["content"])
+        goal = call.startswith("goal-")
+        row = value.get("goal") if goal and isinstance(value, dict) else value
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
+                or type(row.get("revision")) is not int or row["revision"] < 1):
+            raise ValueError(f"invalid identity or revision for {call}")
+        expected = "active" if call.endswith("-create") else "paused"
+        if row.get("phase" if goal else "status") != expected:
+            raise ValueError(f"expected {expected} state for {call}")
+        return row
+
+    def check_pause(requests, domain):
+        before = receipt(requests[-2], f"{domain}-create")
+        after = receipt(requests[-1], f"{domain}-pause")
+        if after["id"] != before["id"] or after["revision"] != before["revision"] + 1:
+            raise ValueError(f"pause did not advance the created {domain} by one revision")
+
+    def select(requests):
+        def invoke(call, name, **arguments):
+            return Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                               body_contains=("Create and pause a release Goal and a weekly release reminder",),
+                               tools_include=(name,)),
+                        Stream(ToolCall(call, name, json.dumps(arguments)), Finish("tool_calls"))), False
+
+        if len(requests) == 1:
+            return invoke("goal-create", "create_goal", objective="Prepare the weekly release")
+        if len(requests) == 2:
+            goal = receipt(requests[-1], "goal-create")
+            return invoke("goal-pause", "update_goal", action="pause",
+                          goal_id=goal["id"], revision=goal["revision"])
+        if len(requests) == 3:
+            check_pause(requests, "goal")
+            return invoke("schedule-create", "schedule_create", title="Weekly release", target="this_session",
+                          rrule="DTSTART:20300107T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO",
+                          prompt="Review the release checklist")
+        if len(requests) == 4:
+            schedule = receipt(requests[-1], "schedule-create")
+            return invoke("schedule-pause", "schedule_edit", action="update", active=False,
+                          id=schedule["id"], revision=schedule["revision"])
+        if len(requests) == 5:
+            check_pause(requests, "schedule")
+            return Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
+                        Stream(Text("Release Goal and reminder paused."), Finish())), True
+        raise ValueError("unexpected Goal or Scheduler request")
+
+    return AdaptiveScenario("web_goal_schedule_cas", select)
+
+
+def web_scripted_tools() -> Scenario:
+    """A real question, Todo replacement and delivery survive a later script error."""
+    code = r"""const {answers} = await tools.ask_user_question({questions: [{
+  id: 'format', question: 'Which release report?', options: [{label: 'Brief'}, {label: 'Detailed'}]
+}]});
+const format = answers[0].selected[0];
+if (!format) throw new Error('Report format missing');
+const path = 'release-report.md';
+await tools.write({path, content: '# ' + format + ' release report\n'});
+const delivery = await tools.present({files: [{path, description: 'Release report'}]});
+const list = await tools.todo_write({todos: [{content: 'Deliver release report', status: 'completed'}]});
+if (delivery.files.length !== 1 || list.counts.completed !== 1) throw new Error('Missing receipt');
+text(format + ' report ' + 'delivered');
+throw new Error('post-delivery ' + 'failure');"""
+    return Scenario("web_scripted_tools",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", tools_include=("codemode",),
+                    body_contains=("Prepare a release report and record the Todo",)),
+             Stream(ToolCall("scripted-delivery", "codemode", json.dumps({
+                 "code": code, "elevation_reason": "Write and deliver the selected release report",
+             })), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                    body_contains=("report delivered", "post-delivery failure")),
+             Stream(Text("The report was delivered before the script failed."), Finish())))
+
+
+SCENARIOS["web_goal_schedule_cas"] = web_goal_schedule_cas
+SCENARIOS["web_scripted_tools"] = web_scripted_tools
 
 
 def web_upload_conformance() -> Scenario:
@@ -367,8 +450,8 @@ def web_agent_continuation() -> Scenario:
                     body_contains=("WEB_AGENT_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("web-agent-create", "subagent", json.dumps({
                  "agent": "reviewer",
-                 "title": "Review workspace",
-                 "task": "WEB_AGENT_CHILD: review the workspace",
+                 "description": "Review workspace",
+                 "prompt": "WEB_AGENT_CHILD: review the workspace",
                  "elevation_reason": "integration fixture escalates subagent under Plan mode",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
@@ -486,8 +569,8 @@ def web_compaction() -> Scenario:
     return Scenario("web_compaction",
                     Step(expected, Stream(Text("Original context ready."), Finish(), Usage(32000, 20))),
                     Step(expected, Stream(Gate("manual-summary"), Text(summary_json("The user supplied compaction-evidence-435. Preserve that fact.")), Finish())),
-                    Step(expected, Stream(ToolCall("after-compact-question", "ask_user", json.dumps({"questions": [{
-                        "header": "Continuation", "question": "Continue after compaction?",
+                    Step(expected, Stream(ToolCall("after-compact-question", "ask_user_question", json.dumps({"questions": [{
+                        "id": "continuation", "header": "Continuation", "question": "Continue after compaction?",
                         "options": [{"label": "Continue", "description": "Keep the compacted history."},
                                     {"label": "Inspect", "description": "Inspect the history first."}],
                     }]})), Finish("tool_calls"))),
@@ -706,8 +789,8 @@ def web_child_capabilities() -> Scenario:
                     body_contains=("CHILD_CAPABILITIES_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("child-capabilities-create", "subagent", json.dumps({
                  "agent": "reviewer",
-                 "title": "Research UI capabilities",
-                 "task": "CHILD_CAPABILITIES_TASK",
+                 "description": "Research UI capabilities",
+                 "prompt": "CHILD_CAPABILITIES_TASK",
                  "elevation_reason": "integration fixture escalates subagent under Plan mode",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model"),
@@ -881,7 +964,8 @@ def web_bash_promotion() -> Scenario:
             "elevation_reason": "Record the shell PID in the test workspace",
         })), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(
-            "promoted_after_seconds", "job_id", "output_path",
+            r'\"background_reason\":\"foreground_timeout\"', r'\"status\":\"running\"',
+            r'\"job_id\":\"', r'\"full_output_path\":\"',
         )), Stream(Text("The shell is continuing in the background."), Finish())),
         Step(expected("Continue while the shell runs"), Stream(Text("Chat continued while the shell ran."), Finish())),
         Step(expected("settled: cancelled"), Stream(Text("The shell has stopped."), Finish())))

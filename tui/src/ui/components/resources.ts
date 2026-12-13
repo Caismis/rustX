@@ -9,7 +9,7 @@
  *   commit, review, release
  *
  * [Tools]
- *   bash, edit, glob, grep, read, write
+ *   bash, edit, find, grep, read, write
  * ```
  *
  * It answers one question — *what is this runtime actually running with?* —
@@ -88,7 +88,8 @@ export function renderResourceBanner(
 
   const extensions = state.effectivePlugins;
   if (extensions != null) {
-    const names = [extensions.agent_status && "Agent Status", extensions.todo && "Todo", extensions.goal && "Goal"].filter((name): name is string => typeof name === "string");
+    const scheduler = state.resources.inspection?.main?.plugins.some(plugin => plugin.identity === 'scheduler' && plugin.active);
+    const names = [extensions.agent_status && "Agent Status", extensions.todo && "Todo", extensions.goal && "Goal", scheduler && "Scheduler"].filter((name): name is string => typeof name === "string");
     if (names.length) sections.push(section("Extensions", names));
   }
   const inspection = state.resources.inspection;
@@ -98,10 +99,9 @@ export function renderResourceBanner(
   const main = inspection?.main;
   if (main != null) {
     if (main.agents.length) sections.push(section("Agents", main.agents));
-    // The runtime composes these five controls from the Agents admission
-    // alone; they are never an ordinary Tool selection.
+    // Admission and derived exposure determine the available controls.
     if (main.agent_controls.length) {
-      sections.push(section("Agent controls · automatic", main.agent_controls.map((tool) => tool.name)));
+      sections.push(section("Agent controls · derived", main.agent_controls.map((tool) => tool.name)));
     }
     if (main.workflows.length) sections.push(section("Workflows", main.workflows));
   }

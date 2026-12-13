@@ -21,7 +21,6 @@ block:
 ";
 
 fn tool_reply(name: &str, arguments: &Value) -> crate::common::FixtureReply {
-    let arguments = crate::common::tool_call_envelope(arguments.clone());
     let chunk = json!({"id":"shared-tools", "object":"chat.completion.chunk",
         "created":1, "model":"subagent-model", "choices":[{"index":0,
         "delta":{"role":"assistant", "tool_calls":[{"index":0,
@@ -52,7 +51,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
         return if results.is_empty() {
             tool_reply(
                 "subagent",
-                &json!({"title":"Exercise native file tools", "agent":"explore", "task":"CHILD-NATIVE-TOOLS"}),
+                &json!({"description":"Exercise native file tools", "agent":"explore", "prompt":"CHILD-NATIVE-TOOLS"}),
             )
         } else {
             assert!(
@@ -66,9 +65,11 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
                     .expect("Chat tool content is plain text"),
             )
             .expect("the creation result retains its exact business JSON");
-            assert_eq!(receipt.as_object().unwrap().len(), 4);
+            assert_eq!(receipt.as_object().unwrap().len(), 6);
             assert_eq!(receipt["agent"], "explore");
-            assert_eq!(receipt["state"], "active");
+            assert_eq!(receipt["status"], "running");
+            assert_eq!(receipt["description"], "Exercise native file tools");
+            assert_eq!(receipt["background_job_ids"], json!([]));
             for identity in ["agent_id", "activation_id"] {
                 assert!(receipt[identity].as_str().is_some_and(|id| !id.is_empty()));
             }
@@ -108,7 +109,7 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
     tools.sort_unstable();
     assert_eq!(
         tools,
-        ["bash", "edit", "read", "write"],
+        ["bash", "codemode", "edit", "read", "write"],
         "child scope has no Root controls"
     );
     // Advance only from the actual committed Tool result, never request count
@@ -282,8 +283,8 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
             "[agent.plugins.agent_status]\nenabled = false",
         )
         .replace(
-            "builtin = [\"read\"]",
-            "builtin = [\"read\", \"write\", \"edit\", \"bash\"]",
+            "builtin = {read = 'direct'}",
+            "builtin = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
         );
     // The Client starts a real preparation before Bash's FIFO reader
     // completes. Session drain must reap the physical probe.

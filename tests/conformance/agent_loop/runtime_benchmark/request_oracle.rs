@@ -1,14 +1,13 @@
 //! Independent fixed-workload expectations, not selected from captured history.
 //!
 //! Expected system prompt, permission reminder, replay binding, capabilities,
-//! and tool invocation envelopes are anchored directly to the immutable fixture
+//! and flat tool schemas are anchored directly to the immutable fixture
 //! inputs and documented public runtime contracts without invoking production
 //! translators or schema compilers to verify themselves:
 //! - Core system prompt: `src/context/system_prompt.rs` (`DEFAULT_SYSTEM_PROMPT`)
 //! - Full-access reminder: `src/runtime/permission/reminder.rs`
 //! - Provider replay binding: `SHA256(provider_bytes || 0x00 || endpoint_bytes)`
-//! - Tool invocation envelope: `urn:rustx:invocation` (`src/tools/schema.rs`,
-//!   `src/tools/native/{read,write,edit,glob,grep,bash,todo}`)
+//! - Native contracts in `src/tools/native/{read,write,edit,find,grep,bash,todo}` and `src/tools/code_mode`
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -47,9 +46,20 @@ Working guidelines:
 const FULL_ACCESS_PERMISSION_REMINDER: &str = "Execution permission mode: full_access. All selected tools remain visible. \
 Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.";
 
-const EXPECTED_TOOL_NAMES: [&str; 7] = ["read", "write", "edit", "glob", "grep", "bash", "todo"];
-const ARGUMENTS_DESCRIPTION_SUFFIX: &str =
-    "Pass business tool inputs inside the required arguments object.";
+const EXPECTED_TOOL_NAMES: [&str; 8] = [
+    "read",
+    "write",
+    "edit",
+    "find",
+    "grep",
+    "bash",
+    "todo_write",
+    "codemode",
+];
+
+fn expected_tool_id(name: &str) -> String {
+    format!("tool-{}", name.replace('_', "-"))
+}
 
 pub(super) fn expected_replay_binding(provider: &str, endpoint: &str) -> String {
     let mut hash = Sha256::new();
@@ -69,10 +79,12 @@ fn text(role: &str, value: &str) -> Value {
 }
 
 fn expected_system_prompt() -> String {
-    format!("{CORE_SYSTEM_PROMPT}{WORKSPACE_CWD_PREFIX}<WORKSPACE>")
+    format!(
+        "{CORE_SYSTEM_PROMPT}{WORKSPACE_CWD_PREFIX}<WORKSPACE>\n\nInspect and control background jobs. Inspect this group in codemode with api('jobs')."
+    )
 }
 
-fn assert_tool_envelope_contract(tools: &[Value]) {
+fn assert_flat_tool_contract(tools: &[Value]) {
     let actual_names: Vec<&str> = tools
         .iter()
         .map(|tool| {
@@ -87,65 +99,35 @@ fn assert_tool_envelope_contract(tools: &[Value]) {
     for tool in tools {
         let function = &tool["function"];
         let name = function["name"].as_str().unwrap();
-        let description = function["description"].as_str().expect("tool description");
+        let parameters = &function["parameters"];
+        assert_eq!(parameters["type"], "object", "tool {name} root");
+        assert_eq!(
+            parameters["additionalProperties"], false,
+            "tool {name} must reject unknown properties"
+        );
+        let properties = parameters["properties"]
+            .as_object()
+            .expect("tool properties");
+        let business_field = match name {
+            "read" | "write" | "edit" => "path",
+            "find" | "grep" => "pattern",
+            "bash" => "command",
+            "todo_write" => "todos",
+            "codemode" => "code",
+            _ => unreachable!(),
+        };
         assert!(
-            description.contains(ARGUMENTS_DESCRIPTION_SUFFIX),
-            "tool {name} missing arguments envelope instruction"
+            properties.contains_key(business_field),
+            "tool {name} missing {business_field}"
         );
-
-        let parameters = function["parameters"].as_object().expect("tool parameters");
-        assert_eq!(
-            parameters.get("$schema").and_then(Value::as_str),
-            Some("https://json-schema.org/draft/2020-12/schema"),
-            "tool {name} must declare its business schema dialect"
-        );
-        assert_eq!(
-            parameters.get("$id").and_then(Value::as_str),
-            Some("urn:rustx:invocation"),
-            "tool {name} must declare urn:rustx:invocation"
-        );
-        assert_eq!(
-            parameters.get("type").and_then(Value::as_str),
-            Some("object"),
-            "tool {name} envelope root must be object"
-        );
-        assert_eq!(
-            parameters.get("additionalProperties"),
-            Some(&Value::Bool(false)),
-            "tool {name} envelope must forbid unknown outer properties"
-        );
-
         assert!(
-            !parameters.contains_key("$defs"),
-            "tool {name} has no shared or recursive schemas"
-        );
-
-        let properties = parameters
-            .get("properties")
-            .and_then(Value::as_object)
-            .expect("envelope properties");
-        assert_eq!(
-            properties["arguments"]["type"], "object",
-            "tool {name} must inline the business object inside arguments"
+            !properties.contains_key("arguments"),
+            "tool {name} must be flat"
         );
         assert_eq!(
             properties.contains_key("elevation_reason"),
-            matches!(name, "write" | "edit" | "bash"),
+            matches!(name, "write" | "edit" | "bash" | "codemode"),
             "tool {name} elevation metadata"
-        );
-
-        let required = parameters
-            .get("required")
-            .and_then(Value::as_array)
-            .expect("envelope required fields");
-        assert_eq!(required, &[json!("arguments")], "tool {name} envelope");
-        assert_eq!(
-            properties.len(),
-            if matches!(name, "write" | "edit" | "bash") {
-                2
-            } else {
-                1
-            }
         );
         if name == "bash" {
             crate::common::assert_compiled_bash_schema(&function["parameters"]);
@@ -155,7 +137,7 @@ fn assert_tool_envelope_contract(tools: &[Value]) {
 
 fn expected_tools() -> Value {
     let tools: Value = serde_json::from_str(include_str!("expected_tools.json")).unwrap();
-    assert_tool_envelope_contract(tools.as_array().expect("expected_tools array"));
+    assert_flat_tool_contract(tools.as_array().expect("expected_tools array"));
     tools
 }
 
@@ -177,7 +159,7 @@ pub(super) fn expected_body(case: &str, index: usize) -> Value {
     } else if case == "tool" && index == 1 {
         messages.push(json!({"role":"assistant","content":"","tool_calls":[{
             "type":"function","id":"benchmark-read","function":{"name":"read",
-            "arguments":{"arguments":{"path":"<WORKSPACE>/note.txt"}}}}]}));
+            "arguments":{"path":"<WORKSPACE>/note.txt"}}}]}));
         messages.push(json!({"role":"tool","tool_call_id":"benchmark-read",
             "content":NOTE,"tool_calls":null}));
     } else {
@@ -240,10 +222,8 @@ fn normalize(body: &Value, workspace: &str, dynamic: bool) -> Value {
                         .expect("wire JSON arguments"),
                 )
                 .unwrap();
-                if dynamic
-                    && arguments["arguments"]["path"] == json!(format!("{workspace}/note.txt"))
-                {
-                    arguments["arguments"]["path"] = json!("<WORKSPACE>/note.txt");
+                if dynamic && arguments["path"] == json!(format!("{workspace}/note.txt")) {
+                    arguments["path"] = json!("<WORKSPACE>/note.txt");
                 }
                 call["function"]["arguments"] = arguments;
             }
@@ -287,15 +267,12 @@ pub(super) fn reconstructed_body(request: &Value, provider: &str, endpoint: &str
         .unwrap()
         .iter()
         .map(|tool| {
-            assert_eq!(
-                tool["id"],
-                json!(format!("tool-{}", tool["name"].as_str().unwrap()))
-            );
+            assert_eq!(tool["id"], expected_tool_id(tool["name"].as_str().unwrap()));
             json!({"type":"function","function":{"name":tool["name"],
             "description":tool["description"],"parameters":tool["input_schema"]}})
         })
         .collect();
-    assert_tool_envelope_contract(&tools);
+    assert_flat_tool_contract(&tools);
     let mut messages = vec![json!({
         "role": "system",
         "content": system_prompt,
@@ -414,9 +391,7 @@ mod tests {
         if case == "tool" && index == 1 {
             body["messages"][4]["tool_calls"][0]["function"]["arguments"] = json!(
                 serde_json::to_string(&json!({
-                    "arguments": {
-                        "path": format!("{FIXTURE_WORKSPACE}/note.txt"),
-                    }
+                    "path": format!("{FIXTURE_WORKSPACE}/note.txt"),
                 }))
                 .unwrap()
             );
@@ -425,8 +400,7 @@ mod tests {
     }
 
     fn canonical_request_from_fixture(case: &str, index: usize) -> Value {
-        let system_prompt =
-            format!("{CORE_SYSTEM_PROMPT}{WORKSPACE_CWD_PREFIX}{FIXTURE_WORKSPACE}");
+        let system_prompt = expected_system_prompt().replace("<WORKSPACE>", FIXTURE_WORKSPACE);
         let tools: Vec<Value> = expected_tools()
             .as_array()
             .unwrap()
@@ -434,7 +408,7 @@ mod tests {
             .map(|entry| {
                 let name = entry["function"]["name"].as_str().unwrap();
                 json!({
-                    "id": format!("tool-{name}"),
+                    "id": expected_tool_id(name),
                     "name": name,
                     "description": entry["function"]["description"],
                     "input_schema": entry["function"]["parameters"],
@@ -485,9 +459,7 @@ mod tests {
                     "tool_id": "tool-read",
                     "name": "read",
                     "arguments": {
-                        "arguments": {
-                            "path": format!("{FIXTURE_WORKSPACE}/note.txt"),
-                        }
+                        "path": format!("{FIXTURE_WORKSPACE}/note.txt"),
                     }
                 }],
             }));
@@ -529,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_oracle_accepts_current_projection_for_multi_turn_and_tool_envelope() {
+    fn complete_oracle_accepts_current_projection_for_multi_turn_and_flat_tool_calls() {
         for (case, index) in [
             ("short-small", 0),
             ("short-small", 1),
@@ -632,31 +604,33 @@ mod tests {
     }
 
     #[test]
-    fn complete_oracle_rejects_broken_tool_envelope_or_flat_arguments() {
+    fn complete_oracle_rejects_broken_tool_schemas_or_wrapped_arguments() {
         let good_wire = wire("short-small", 0);
         assert_bodies("short-small", 0, FIXTURE_WORKSPACE, &good_wire, &good_wire);
 
-        let mut bad_id = good_wire.clone();
-        bad_id["tools"][0]["function"]["parameters"]["$id"] = json!("urn:other:envelope");
-        assert_rejected("short-small", 0, &bad_id);
+        let mut missing_reason = good_wire.clone();
+        missing_reason["tools"][5]["function"]["parameters"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("elevation_reason");
+        assert_rejected("short-small", 0, &missing_reason);
 
-        let mut permissive_outer = good_wire.clone();
-        permissive_outer["tools"][0]["function"]["parameters"]["additionalProperties"] =
-            json!(true);
-        assert_rejected("short-small", 0, &permissive_outer);
+        let mut permissive = good_wire.clone();
+        permissive["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(true);
+        assert_rejected("short-small", 0, &permissive);
 
         let mut missing_bash_background_flag = good_wire;
-        missing_bash_background_flag["tools"][5]["function"]["parameters"]["properties"]["arguments"]
-            ["properties"]
+        missing_bash_background_flag["tools"][5]["function"]["parameters"]["properties"]
             .as_object_mut()
             .unwrap()
             .remove("run_in_background");
         assert_rejected("short-small", 0, &missing_bash_background_flag);
 
-        let mut flat_call = wire("tool", 1);
-        flat_call["messages"][4]["tool_calls"][0]["function"]["arguments"] =
-            json!(format!(r#"{{"path":"{FIXTURE_WORKSPACE}/note.txt"}}"#));
-        assert_rejected("tool", 1, &flat_call);
+        let mut wrapped_call = wire("tool", 1);
+        wrapped_call["messages"][4]["tool_calls"][0]["function"]["arguments"] = json!(
+            json!({"arguments":{"path":format!("{FIXTURE_WORKSPACE}/note.txt")}}).to_string()
+        );
+        assert_rejected("tool", 1, &wrapped_call);
     }
 
     #[test]
@@ -738,12 +712,12 @@ mod tests {
         removed["tools"].as_array_mut().unwrap().remove(0);
         assert_rejected("short-small", 0, &removed);
 
-        let mut missing_read_selector = good.clone();
-        missing_read_selector["tools"][0]["function"]["parameters"]["properties"]["arguments"]
+        let mut missing_read_path = good.clone();
+        missing_read_path["tools"][0]["function"]["parameters"]
             .as_object_mut()
             .unwrap()
-            .remove("oneOf");
-        assert_rejected("short-small", 0, &missing_read_selector);
+            .remove("required");
+        assert_rejected("short-small", 0, &missing_read_path);
 
         let mut mutated_desc = good;
         mutated_desc["tools"][0]["function"]["description"] = json!("mutated description");

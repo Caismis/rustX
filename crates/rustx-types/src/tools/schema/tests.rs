@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use serde_json::json;
+
 use super::*;
 use crate::runtime::identity::ToolId;
 use crate::tools::types::{ToolOrigin, ToolReplayPolicy};
@@ -17,7 +19,7 @@ fn definition(policy: ToolExecutionPolicy, schema: Value) -> ToolDefinition {
 }
 
 #[test]
-fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
+fn flat_calls_use_only_the_declared_business_fields() {
     let tool = definition(
         ToolExecutionPolicy::ForegroundOnly,
         json!({
@@ -26,62 +28,53 @@ fn misplaced_and_flat_tool_inputs_have_valid_corrections() {
             "required":["query"],
         }),
     );
-    let reason = "Inspect the workspace";
-    for (call, supports_elevation, diagnostics, corrected) in [
-        (
-            json!({"arguments":{"query":"test"},"limit":2,"typo":true}),
-            false,
-            [
-                "Move \"limit\" inside \"arguments\".",
-                "Remove unknown outer field \"typo\". Accepted outer fields: \"arguments\".",
-            ],
-            json!({"arguments":{"query":"test","limit":2}}),
-        ),
-        (
-            json!({"query":"test","limit":2,"elevation_reason":reason}),
-            true,
-            [
-                "Wrap \"query\" inside the \"arguments\" object.",
-                "Wrap \"limit\" inside the \"arguments\" object.",
-            ],
-            json!({"arguments":{"query":"test","limit":2},"elevation_reason":reason}),
-        ),
-    ] {
-        let error = resolve_invocation_metadata(&tool, &call, supports_elevation)
-            .unwrap_err()
-            .to_string();
-        for diagnostic in diagnostics {
-            assert!(error.contains(diagnostic), "{error}");
-        }
-        let (_, example) = error.split_once(" Example: ").expect("a corrected call");
-        assert_eq!(serde_json::from_str::<Value>(example).unwrap(), corrected);
-        let (_, _, arguments) =
-            resolve_invocation_metadata(&tool, &corrected, supports_elevation).unwrap();
-        validate_business_arguments(&tool.input_schema, &arguments).unwrap();
-    }
+    let model = compile_model_definition(&tool, true).unwrap();
+    assert_eq!(model.description, tool.description);
+    assert_eq!(model.input_schema["required"], json!(["query"]));
+    assert!(model.input_schema["properties"].get("arguments").is_none());
+    let validator = compile_business_validator(&tool.input_schema).unwrap();
+    let call = json!({"query":"test","limit":2,"elevation_reason":"  inspect  "});
+    assert!(
+        build_validator(&model.input_schema)
+            .unwrap()
+            .is_valid(&call)
+    );
+    let (_, reason, business) = resolve_invocation_metadata(&tool, &call, true).unwrap();
+    assert_eq!(reason.as_deref(), Some("inspect"));
+    assert_eq!(business, json!({"query":"test", "limit":2}));
+    validate_with(&validator, &tool.input_schema, &business, reason.as_deref()).unwrap();
+
+    let wrapped = json!({"arguments":{"query":"test"},"elevation_reason":"inspect"});
+    assert!(
+        !build_validator(&model.input_schema)
+            .unwrap()
+            .is_valid(&wrapped)
+    );
+    let (_, _, business) = resolve_invocation_metadata(&tool, &wrapped, true).unwrap();
+    assert!(!validator.is_valid(&business));
 }
 
 #[test]
-fn reserved_outer_properties_use_a_payload_independent_diagnostic() {
-    let tool = definition(
-        ToolExecutionPolicy::ForegroundOnly,
-        json!({"type":"object"}),
+fn genuine_arguments_and_nested_reasons_remain_business_data() {
+    let schema = json!({"type":"object", "additionalProperties":false,
+        "properties":{"arguments":{"type":"object", "properties":{
+            "elevation_reason":{"type":"integer"}, "arguments":{"type":"array"}
+        }, "required":["elevation_reason"]}}, "required":["arguments"]});
+    let tool = definition(ToolExecutionPolicy::ForegroundOnly, schema.clone());
+    let business =
+        json!({"arguments":{"elevation_reason":7,"arguments":[{"elevation_reason":false}]}});
+    let mut call = business.clone();
+    call[ELEVATION_REASON_FIELD] = json!("  permit  ");
+    let model = compile_model_definition(&tool, true).unwrap();
+    assert!(
+        build_validator(&model.input_schema)
+            .unwrap()
+            .is_valid(&call)
     );
-    let private_key = format!("__rustx_{}", "秘密".repeat(1024));
-    for call in [
-        json!({"arguments":{"query":"test"}, "__rustx_typo":true}),
-        json!({"arguments":{"query":private_key}, (private_key):true, "elevation_reason":false}),
-        json!({"other":"typo", "__rustx_typo":true}),
-    ] {
-        let error = resolve_invocation_metadata(&tool, &call, true).unwrap_err();
-        let SchemaError::InvalidArguments(detail) = error else {
-            panic!("expected a rejection of the invocation envelope: {error}");
-        };
-        assert_eq!(
-            detail,
-            "$ contains a reserved __rustx_* runtime envelope property. Remove all reserved envelope fields."
-        );
-    }
+    let (_, reason, stripped) = resolve_invocation_metadata(&tool, &call, true).unwrap();
+    assert_eq!(reason.as_deref(), Some("permit"));
+    assert_eq!(stripped, business);
+    validate_business_arguments(&schema, &stripped).unwrap();
 }
 
 #[test]
@@ -99,7 +92,7 @@ fn unknown_business_properties_name_allowed_fields_and_preserve_values() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("Remove unknown field \"typo\" at \"/options\" inside \"arguments\"."),
+        error.contains("Remove unknown field \"typo\" at \"/options\"."),
         "{error}"
     );
     assert!(
@@ -108,8 +101,8 @@ fn unknown_business_properties_name_allowed_fields_and_preserve_values() {
     );
     let (_, example) = error.split_once(" Example: ").expect("a corrected call");
     let corrected: Value = serde_json::from_str(example).unwrap();
-    assert_eq!(corrected, json!({"arguments":{"options":{"limit":12}}}));
-    validate_business_arguments(&schema, &corrected["arguments"]).unwrap();
+    assert_eq!(corrected, json!({"options":{"limit":12}}));
+    validate_business_arguments(&schema, &corrected).unwrap();
 }
 
 #[test]
@@ -124,26 +117,30 @@ fn invocation_examples_and_validation_diagnostics_are_bounded() {
         "required":["command"]
     });
     let command = format!("echo {}", "é".repeat(10_000));
-    let reason = "Inspect generated output";
+    let reason = "Inspect generated output 界".repeat(10_000);
     let tool = definition(ToolExecutionPolicy::ForegroundOnly, schema.clone());
-    let error = resolve_invocation_metadata(
+    let (_, extracted, business) = resolve_invocation_metadata(
         &tool,
         &json!({"command":command,"typo":command,"elevation_reason":reason}),
         true,
     )
-    .unwrap_err()
-    .to_string();
+    .unwrap();
+    assert_eq!(extracted.as_deref(), Some(reason.as_str()));
+    let validator = compile_business_validator(&schema).unwrap();
+    let error = validate_with(&validator, &schema, &business, extracted.as_deref())
+        .unwrap_err()
+        .to_string();
     let example = |error: &str| {
         assert!(error.len() < 4096, "{} bytes", error.len());
         assert_eq!(error.matches(" Example: ").count(), 1);
         let (_, example) = error.split_once(" Example: ").unwrap();
         serde_json::from_str::<Value>(example).expect("complete JSON example")
     };
-    let wrap = example(&error);
-    assert!(error.contains("Remove unknown outer field \"typo\"."));
-    assert_eq!(wrap["elevation_reason"], reason);
-    assert!(wrap["arguments"].get("typo").is_none());
-    let truncated = wrap["arguments"]["command"].as_str().unwrap();
+    let flat = example(&error);
+    assert!(error.contains("Remove unknown field \"typo\" at the root."));
+    assert!(flat["elevation_reason"].as_str().unwrap().ends_with("..."));
+    assert!(flat.get("typo").is_none());
+    let truncated = flat["command"].as_str().unwrap();
     assert!(truncated.starts_with("echo é") && truncated.ends_with("..."));
     assert!(truncated.len() <= 203);
     let arguments = json!({"command":command,"first":{"typo":command},"second":{"extra":true}});
@@ -155,9 +152,9 @@ fn invocation_examples_and_validation_diagnostics_are_bounded() {
     let corrected = example(&error);
     assert_eq!(
         corrected,
-        json!({"arguments":{"command":truncated,"first":{},"second":{}}})
+        json!({"command":truncated,"first":{},"second":{}})
     );
-    validate_business_arguments(&schema, &corrected["arguments"]).unwrap();
+    validate_business_arguments(&schema, &corrected).unwrap();
 
     let schema = json!({"type":"object", "additionalProperties":{"type":"integer"}});
     let many_errors = json!(serde_json::Map::from_iter(
@@ -184,24 +181,20 @@ fn static_tool_references_use_root_defs_for_provider_requests() {
         "additionalProperties": false,
     });
     let model = compile_model_definition(
-        &definition(ToolExecutionPolicy::ForegroundOnly, canonical.clone()),
+        &definition(ToolExecutionPolicy::ForegroundOnly, canonical),
         true,
     )
     .unwrap();
-    let reference = model.input_schema["properties"]["arguments"]["$ref"]
-        .as_str()
-        .unwrap();
-    assert!(reference.starts_with("#/$defs/"), "{reference}");
-    let root = model.input_schema.pointer(&reference[1..]).unwrap();
-    assert_eq!(root["type"], "object");
+    let root = &model.input_schema;
     let child_ref = root["properties"]["child"]["$ref"].as_str().unwrap();
     assert!(child_ref.starts_with("#/$defs/"));
-    assert_eq!(child_ref, reference);
-    assert_eq!(root["properties"]["value"]["type"], "integer");
-    assert_eq!(
-        root["properties"]["literal"]["const"],
-        canonical["properties"]["literal"]["const"]
-    );
+    let nested = root.pointer(&child_ref[1..]).unwrap();
+    assert!(nested["properties"].get(ELEVATION_REASON_FIELD).is_none());
+    let validator = build_validator(root).unwrap();
+    assert!(validator.is_valid(&json!({"value":42,"child":{"value":3},"elevation_reason":"ask"})));
+    assert!(!validator.is_valid(&json!({"child":{"elevation_reason":"nested"}})));
+    assert!(validator.is_valid(&json!({"literal":{"$ref":"https://example.test/tool"}})));
+    assert!(!validator.is_valid(&json!({"literal":{"$ref":"changed"}})));
     assert!(model.input_schema.get("definitions").is_none());
 }
 
@@ -219,7 +212,10 @@ fn single_use_open_objects_stay_inline_and_preserve_arbitrary_json() {
         true,
     )
     .unwrap();
-    assert_eq!(compiled.input_schema["properties"]["arguments"], canonical);
+    assert_eq!(
+        compiled.input_schema["properties"]["metadata"],
+        canonical["properties"]["metadata"]
+    );
     assert!(compiled.input_schema.get("$defs").is_none());
     let validator = build_validator(&compiled.input_schema).unwrap();
     for metadata in [
@@ -227,11 +223,9 @@ fn single_use_open_objects_stay_inline_and_preserve_arbitrary_json() {
         json!({"nested":{"list":[1,null,true,"x",{}]}}),
         json!({"$ref":"literal instance data"}),
     ] {
-        assert!(validator.is_valid(&json!({"arguments":{"action":"create", "metadata":metadata}})));
+        assert!(validator.is_valid(&json!({"action":"create", "metadata":metadata})));
     }
-    assert!(
-        !validator.is_valid(&json!({"arguments":{"action":"create", "metadata":"not an object"}}))
-    );
+    assert!(!validator.is_valid(&json!({"action":"create", "metadata":"not an object"})));
 }
 
 #[test]
@@ -248,7 +242,7 @@ fn shared_schemas_remain_shared_instead_of_expanding_a_dag() {
         true,
     )
     .unwrap();
-    let root = &compiled.input_schema["properties"]["arguments"];
+    let root = &compiled.input_schema;
     assert_eq!(root["type"], "object");
     let reference = root["properties"]["left"]["$ref"].as_str().unwrap();
     assert_eq!(root["properties"]["right"]["$ref"], reference);
@@ -260,131 +254,174 @@ fn shared_schemas_remain_shared_instead_of_expanding_a_dag() {
 }
 
 #[test]
-fn wrapped_projection_preserves_business_semantics_and_metadata_names() {
+fn projection_matches_the_original_validator_on_complex_roots() {
     let cases = [
-        json!({"type":"object","enum":[{}]}),
+        json!({"type":"object","enum":[{}, {"a":1}, {"child":{"elevation_reason":7}}]}),
         json!({"type":"object","const":{"command":"status"}}),
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"propertyNames":{"pattern":"^[a-z]+$"}}),
-        json!({"type":"object","patternProperties":{"^e":{"type":"integer"}},"additionalProperties":false}),
+        json!({"type":"object","patternProperties":{"^a":{"type":"integer"}},"additionalProperties":false}),
         json!({"type":"object","minProperties":1,"maxProperties":1}),
-        json!({"type":"object","properties":{"business_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"},"__rustx_business":{}},"required":["business_mode","elevation_reason"]}),
-        json!({"type":"object","allOf":[{"required":["a"]}],"anyOf":[{"required":["b"]},{"required":["c"]}]}),
+        json!({"type":"object","maxProperties":0}),
+        json!({"type":"object","minProperties":1.0,"maxProperties":2.0}),
+        json!({"type":"object","additionalProperties":{"type":"integer"}}),
+        json!({"type":"object","allOf":[{"properties":{"a":{"type":"integer"}},"additionalProperties":false},{"enum":[{}, {"a":1}]}]}),
+        json!({"type":"object","anyOf":[{"required":["a"],"properties":{"a":{}}},{"required":["b"],"properties":{"b":{}}}],"unevaluatedProperties":false}),
+        json!({"type":"object","oneOf":[{"const":{"a":1}},{"properties":{"b":{}},"required":["b"],"additionalProperties":false}]}),
+        json!({"type":"object","allOf":[{"$ref":"#/$defs/item"}],"$defs":{"item":{"oneOf":[{"const":{}},{"const":{"a":1}}]}}}),
+        json!({"type":"object","if":{"const":{}},"then":{"maxProperties":0},"else":{"required":["a"]}}),
         json!({"$schema":"http://json-schema.org/draft-07/schema#","type":"object","dependencies":{"command":["mode"]}}),
         json!({"type":"object","properties":{"child":{"$ref":"#"}},"additionalProperties":false}),
         json!({"type":"object","properties":{"literal":{"const":{"$ref":"#/definitions/value"}},"value":{"$ref":"#/definitions/value"}},"definitions":{"value":{"type":"integer"}}}),
     ];
     let values = [
         json!({}),
+        json!({"a":1}),
+        json!({"a":"wrong"}),
+        json!({"b":2}),
+        json!({"a":1,"b":2}),
         json!({"command":"status"}),
         json!({"command":"status","mode":1}),
-        json!({"elevation_reason":1}),
-        json!({"business_mode":1,"elevation_reason":true,"__rustx_business":7}),
-        json!({"a":1,"b":2}),
+        json!({"child":{"elevation_reason":7}}),
         json!({"child":{"child":{}}}),
         json!({"child":{"extra":true}}),
         json!({"literal":{"$ref":"#/definitions/value"},"value":1}),
     ];
     for schema in cases {
-        let canonical = build_validator(&schema).unwrap();
-        for policy in [
-            ToolExecutionPolicy::ForegroundOnly,
-            ToolExecutionPolicy::BackgroundOnly,
-        ] {
-            let original = definition(policy, schema.clone());
-            let compiled = compile_model_definition(&original, true).unwrap();
-            assert_eq!(original.input_schema.as_ref(), &schema);
-            let model = build_validator(&compiled.input_schema).unwrap();
-            for business in &values {
-                for reason in [None, Some(json!(null)), Some(json!("Request elevation"))] {
-                    let mut envelope = json!({"arguments":business});
-                    if let Some(reason) = reason {
-                        envelope[ELEVATION_REASON_FIELD] = reason;
-                    }
-                    assert_eq!(
-                        model.is_valid(&envelope),
-                        canonical.is_valid(business),
-                        "schema={schema}, call={envelope}"
-                    );
-                    assert_eq!(
-                        resolve_invocation_metadata(&original, &envelope, true)
-                            .unwrap()
-                            .2,
-                        *business
-                    );
+        let canonical = compile_business_validator(&schema).unwrap();
+        let original = definition(ToolExecutionPolicy::ForegroundOnly, schema.clone());
+        let compiled = compile_model_definition(&original, true).unwrap();
+        assert_eq!(original.input_schema.as_ref(), &schema);
+        let model = build_validator(&compiled.input_schema).unwrap();
+        for business in &values {
+            for reason in [None, Some(json!("Request elevation"))] {
+                let mut call = business.clone();
+                if let Some(reason) = reason {
+                    call[ELEVATION_REASON_FIELD] = reason;
                 }
+                let (_, _, stripped) = resolve_invocation_metadata(&original, &call, true).unwrap();
+                assert_eq!(stripped, *business);
+                assert_eq!(
+                    model.is_valid(&call),
+                    canonical.is_valid(&stripped),
+                    "schema={schema}, call={call}, projection={}",
+                    compiled.input_schema
+                );
             }
         }
     }
 }
 
 #[test]
-fn decoder_rejects_flat_calls_unknown_metadata_and_missing_business() {
-    let foreground = definition(
-        ToolExecutionPolicy::ForegroundOnly,
-        json!({"type":"object"}),
-    );
-    for call in [
-        json!({}),
-        json!({"command":"status"}),
-        json!({"arguments":[]}),
-        json!({"arguments":{},"command":"status"}),
-        json!({"arguments":{},"__rustx_approval":true}),
-        json!({"arguments":{},"business_mode":"foreground"}),
+fn shared_root_and_nested_references_keep_distinct_metadata_rules() {
+    let schema = json!({
+        "type":"object", "allOf":[{"$ref":"#/$defs/body"}],
+        "$defs":{"body":{
+            "type":"object", "properties":{
+                "value":{"type":"integer"}, "child":{"$ref":"#/$defs/body"}
+            }, "additionalProperties":false, "maxProperties":1
+        }}
+    });
+    let tool = definition(ToolExecutionPolicy::ForegroundOnly, schema.clone());
+    let model = compile_model_definition(&tool, true).unwrap();
+    let projected = build_validator(&model.input_schema).unwrap();
+    let business = compile_business_validator(&schema).unwrap();
+    for (call, valid) in [
+        (json!({"child":{"value":1},"elevation_reason":"ask"}), true),
+        (json!({"child":{"elevation_reason":"ask"}}), false),
+        (
+            json!({"child":{"value":"wrong"},"elevation_reason":"ask"}),
+            false,
+        ),
+        (
+            json!({"child":{},"value":1,"elevation_reason":"ask"}),
+            false,
+        ),
     ] {
-        assert!(
-            resolve_invocation_metadata(&foreground, &call, true).is_err(),
-            "{call}"
-        );
+        let (_, _, stripped) = resolve_invocation_metadata(&tool, &call, true).unwrap();
+        assert_eq!(projected.is_valid(&call), valid, "{call}");
+        assert_eq!(business.is_valid(&stripped), valid, "{stripped}");
     }
 }
 
 #[test]
-fn decoder_enforces_elevation_utf8_budget_and_preserves_business_names() {
-    let foreground = definition(
+fn reserved_root_collisions_are_rejected_before_registration() {
+    for schema in [
+        json!({"type":"object","properties":{"elevation_reason":{"type":"string"}}}),
+        json!({"type":"object","oneOf":[{"required":["elevation_reason"]},{}]}),
+        json!({"type":"object","anyOf":[{"const":{"elevation_reason":null}}]}),
+        json!({"type":"object","enum":[{"elevation_reason":true}]}),
+        json!({"type":"object","patternProperties":{"^elevation_reason$":{}}}),
+        json!({"type":"object","dependentRequired":{"business":["elevation_reason"]}}),
+        json!({"type":"object","allOf":[{"$ref":"#/$defs/shared"}],"$defs":{"shared":{"properties":{"elevation_reason":{}}}}}),
+    ] {
+        assert!(validate_canonical_schema(&schema).is_err(), "{schema}");
+        assert!(compile_business_validator(&schema).is_err(), "{schema}");
+        let tool = definition(ToolExecutionPolicy::ForegroundOnly, schema);
+        for enabled in [false, true] {
+            let error = compile_model_definition(&tool, enabled).unwrap_err();
+            assert!(
+                error.to_string().contains(ELEVATION_REASON_FIELD),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reasons_are_optional_trimmed_and_not_subject_to_a_separate_size_limit() {
+    let tool = definition(
         ToolExecutionPolicy::ForegroundOnly,
         json!({"type":"object"}),
     );
-    for reason in [json!(null), json!("  "), json!("\n")] {
+    let model = compile_model_definition(&tool, true).unwrap();
+    let field = &model.input_schema["properties"][ELEVATION_REASON_FIELD];
+    assert_eq!(field["type"], "string");
+    assert!(field.get("maxLength").is_none());
+    let validator = build_validator(&model.input_schema).unwrap();
+    for call in [
+        json!({}),
+        json!({"elevation_reason":null}),
+        json!({"elevation_reason":"  \n "}),
+    ] {
         assert_eq!(
-            resolve_invocation_metadata(
-                &foreground,
-                &json!({"arguments":{},"elevation_reason":reason}),
-                true,
-            )
-            .unwrap()
-            .1,
+            resolve_invocation_metadata(&tool, &call, true).unwrap().1,
             None
         );
     }
-    assert_eq!(resolve_invocation_metadata(&foreground,&json!({"arguments":{"elevation_reason":7,"business_mode":false},"elevation_reason":"  permit  "}),true).unwrap(),(ToolInvocationMode::Foreground,Some("permit".into()),json!({"elevation_reason":7,"business_mode":false})));
     for reason in [
-        json!("界".repeat(171)),
-        json!("x".repeat(513)),
+        "界".repeat(171),
+        "x".repeat(513),
+        "review 🦀".repeat(10_000),
+    ] {
+        let call = json!({"elevation_reason":format!("  {reason}  ")});
+        assert!(validator.is_valid(&call));
+        assert_eq!(
+            resolve_invocation_metadata(&tool, &call, true).unwrap().1,
+            Some(reason)
+        );
+    }
+    for reason in [
         json!(false),
         json!(7),
         json!([]),
+        json!({"large":"x".repeat(50_000)}),
     ] {
+        let call = json!({"elevation_reason":reason});
+        let error = resolve_invocation_metadata(&tool, &call, true).unwrap_err();
+        assert!(matches!(error, SchemaError::InvalidElevationReason(_)));
+        assert!(error.to_string().len() < 4096);
+        assert!(error.to_string().ends_with("Example: {}"));
+    }
+    for call in [json!(null), json!(false), json!([]), json!("query")] {
         assert!(matches!(
-            resolve_invocation_metadata(
-                &foreground,
-                &json!({"arguments":{},"elevation_reason":reason}),
-                true,
-            ),
-            Err(SchemaError::InvalidElevationReason(_))
+            resolve_invocation_metadata(&tool, &call, true),
+            Err(SchemaError::InvalidArguments(_))
         ));
     }
-    assert!(
-        resolve_invocation_metadata(
-            &foreground,
-            &json!({"arguments":{},"elevation_reason":"界".repeat(170)}),
-            true,
-        )
-        .is_ok()
-    );
 }
 
 #[test]
-fn fixed_policies_resolve_ownership_with_the_same_envelope() {
+fn fixed_policies_resolve_ownership_from_flat_calls() {
     for (policy, mode) in [
         (
             ToolExecutionPolicy::ForegroundOnly,
@@ -398,7 +435,7 @@ fn fixed_policies_resolve_ownership_with_the_same_envelope() {
         assert_eq!(
             resolve_invocation_metadata(
                 &definition(policy, json!({"type":"object"})),
-                &json!({"arguments":{}}),
+                &json!({}),
                 true
             )
             .unwrap()
@@ -458,22 +495,23 @@ fn dependency_defaults_cannot_reintroduce_schema_host_access() {
 
 #[test]
 fn elevation_metadata_follows_tool_identity_and_the_permission_matrix() {
-    let reason = json!({"arguments": {}, "elevation_reason": "request approval"});
+    let reason = json!({"elevation_reason": "request approval"});
     let mut tool = definition(
         ToolExecutionPolicy::ForegroundOnly,
         json!({"type": "object"}),
     );
     for (name, expected) in [
         ("read", false),
-        ("read_image", false),
-        ("glob", false),
+        ("find", false),
+        ("ls", false),
         ("grep", false),
-        ("todo", false),
+        ("todo_write", false),
         ("get_goal", false),
-        ("update_goal", false),
-        ("ask_user", false),
+        ("update_goal", true),
+        ("ask_user_question", false),
         ("present", false),
-        ("job_status", false),
+        ("job_list", false),
+        ("codemode", true),
         ("write", true),
         ("edit", true),
         ("bash", true),
@@ -493,7 +531,7 @@ fn elevation_metadata_follows_tool_identity_and_the_permission_matrix() {
             expected,
             "{name}"
         );
-        assert!(resolve_invocation_metadata(&tool, &json!({"arguments":{}}), expected).is_ok());
+        assert!(resolve_invocation_metadata(&tool, &json!({}), expected).is_ok());
     }
     tool.name = "get_goal".into();
     tool.id = crate::runtime::identity::ToolId::new("tool-workflow-get_goal");

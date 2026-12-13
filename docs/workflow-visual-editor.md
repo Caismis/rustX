@@ -77,7 +77,7 @@ The canvas **+** and the next-step popover share one chooser, as Dify's block
 selector: a **Nodes** tab classified into a default group, **Logic** and data processing, a
 **Tools** tab, and, for a next step, the **Existing** nodes. The Tools tab
 lists the builtin Tools (the scope's vocabulary carries each one's
-description, argument schema and result; `ask_user` is left out, as a
+description, argument schema and result; `ask_user_question` is left out, as a
 Workflow asks a person through Review), then, as Dify's tool providers, each
 MCP server and Managed Python package a Workflow of this scope can use, with
 a Global or Workspace badge: a Global Workflow sees the User sources, a

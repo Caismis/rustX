@@ -425,10 +425,7 @@ impl<'a> AgentExecution<'a> {
                 Ok(None) => {
                     self.logical_step.accepted_context = None;
                     self.permission_task.clone_from(&permission_task);
-                    *self
-                        .goal_creation_authorization
-                        .get_mut()
-                        .expect("Goal authorization") = None;
+                    *self.goal_human_grant.get_mut().expect("Goal authorization") = None;
                     *self
                         .schedule_authorization
                         .get_mut()

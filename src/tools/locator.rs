@@ -4,7 +4,7 @@
 //! locators. An absolute path is a locator, never authority: this module is
 //! the boundary that resolves one against explicitly authorized roots for
 //! runtime-owned read operations. Native
-//! Read/Write/Edit/Grep/Glob intentionally do not call this module; they
+//! Read/Write/Edit/Grep/Find intentionally do not call this module; they
 //! resolve model paths against the execution cwd and accept absolute host
 //! paths.
 //!
@@ -98,7 +98,7 @@ impl std::error::Error for LocatorError {}
 enum OwningRoot {
     /// The runtime workspace root.
     Workspace,
-    /// The read-only managed tool-output root (Read/Grep/Glob only).
+    /// The read-only managed tool-output root (Read/Grep/Find only).
     ManagedOutput,
 }
 

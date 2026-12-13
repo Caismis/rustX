@@ -258,10 +258,10 @@ impl RuntimeInner {
             return Err(Busy::Durability);
         }
         // Issue #351: residency follows real semantics. A composed Goal that
-        // is durably Active with autonomous budget remaining still owns future
+        // is durably Active and armed with budget remaining still owns future
         // work, so evicting it would race its own eligible continuation.
         // Paused, Blocked, Complete, absent, an uncomposed extension, and an
-        // Active Goal whose budget is exhausted all own nothing — an
+        // Active Goal that is disarmed or exhausted all own nothing — an
         // exhausted Goal therefore cannot spin to pin residency forever.
         if matches!(probe, IdleProbe::Durable)
             && admissible
@@ -298,9 +298,7 @@ impl RuntimeInner {
 
     /// Whether a composed Goal still owns future autonomous work.
     ///
-    /// Both halves are required and neither is an activation bit: the current
-    /// resource generation must actually compose the Goal extension (a
-    /// Goal-disabled composition never executes stored Goal state), and the
+    /// The current root profile must compose the Goal extension and the
     /// durable snapshot must still authorize continuation. This is the same
     /// answer the Goal-round admission decision uses, so residency and
     /// admission can never disagree.
@@ -321,11 +319,12 @@ impl RuntimeInner {
         state: &CoordinatorState,
     ) -> Option<&'a crate::goal::GoalDomain> {
         self.tool_runtime.goal().filter(|_| {
-            state
-                .config
-                .resources
-                .root_profile()
-                .is_some_and(|profile| profile.extensions.goal().is_some())
+            self.role.is_root()
+                && state
+                    .config
+                    .resources
+                    .root_profile()
+                    .is_some_and(|profile| profile.extensions.goal().is_some())
         })
     }
 
@@ -1085,13 +1084,6 @@ impl RuntimeInner {
             .acquire_attempt_lease_for(capability)
             .with_instance_code_directory(self.instance_code_directory.as_ref());
         self.observe(ConversationObservation::AttemptAdmitted {
-            read_image_active: resources
-                .capability()
-                .tool_registry()
-                .for_model(model.primary().capabilities())
-                .definitions()
-                .iter()
-                .any(|tool| tool.id.as_str() == "tool-read-image"),
             attempt_id: attempt_id.clone(),
             model: crate::model::session::AttemptModelReadSource::new(model.clone()),
             resource_revision: resources.revision(),

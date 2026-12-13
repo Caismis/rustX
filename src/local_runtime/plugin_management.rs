@@ -1042,10 +1042,11 @@ impl PluginInventory {
                                 let selected =
                                     cut.resources.capability().resolved_profile().is_some_and(
                                         |profile| {
-                                            profile
-                                                .tools
-                                                .iter()
-                                                .any(|selected| selected.id == tool.definition.id)
+                                            crate::capabilities::selection::definition_route(
+                                                &profile.routes,
+                                                &tool.definition,
+                                            )
+                                            .is_some_and(|route| route.reachable())
                                         },
                                     );
                                 Some(PluginComponent::Tool {

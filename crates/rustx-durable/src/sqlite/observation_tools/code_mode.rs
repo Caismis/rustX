@@ -4,9 +4,7 @@ use chrono::{DateTime, Utc};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::MessageId;
-use rustx_types::tools::invocation::{
-    InvocationFact, NativeInvocationFact, PROGRAMMATIC_CALL_BUDGET,
-};
+use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
 use rustx_types::tools::types::{ToolExecutionStatus, ToolInvocationId};
 
 use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
@@ -22,11 +20,10 @@ pub(super) fn children(
     offset: usize,
     limit: usize,
 ) -> Result<CodeModeObservation, ConversationStoreError> {
-    const MAX_FACTS: usize = PROGRAMMATIC_CALL_BUDGET as usize * 4;
     let sql_error = |error: rusqlite::Error| crate::sqlite::sqlite_error(&error, error.to_string());
     let mut statement = connection
         .prepare_cached(
-            "SELECT event_json FROM entries INDEXED BY entries_journal_programmatic_parent_idx
+            "WITH facts AS (SELECT event_json, json_extract(event_json, '$.event.invocation_id.child_sequence') AS seq, wire_sequence FROM entries INDEXED BY entries_journal_programmatic_parent_idx
          WHERE conversation_id=rustx_conversation_row() AND event_kind='native_tool_invocation'
            AND json_extract(event_json,'$.event.invocation_id.caller')='programmatic'
            AND json_extract(event_json,'$.event.invocation_id.parent.assistant_message_id')=?1
@@ -34,7 +31,12 @@ pub(super) fn children(
            AND wire_sequence<=?3
            AND (json_extract(event_json,'$.event.fact.type') IN ('prepared','started','completed')
                OR json_extract(event_json,'$.event.fact.fact.type')='settlement_control_failed')
-         ORDER BY wire_sequence LIMIT ?4",
+         ), page AS (SELECT DISTINCT seq FROM facts
+         ORDER BY seq LIMIT ?4 OFFSET ?5)
+         SELECT event_json, NULL, wire_sequence
+         FROM facts WHERE seq IN page
+         UNION ALL SELECT NULL, COUNT(DISTINCT seq), NULL FROM facts
+         ORDER BY wire_sequence",
         )
         .map_err(sql_error)?;
     let mut rows = statement
@@ -42,17 +44,17 @@ pub(super) fn children(
             message.as_str(),
             block.get(),
             through,
-            MAX_FACTS + 1
+            limit,
+            offset
         ])
         .map_err(sql_error)?;
     let mut children = BTreeMap::new();
-    let mut fact_count = 0;
+    let mut total = 0;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        fact_count += 1;
-        if fact_count > MAX_FACTS {
-            return Err(storage("too many Code Mode lifecycle facts"));
-        }
-        let json: String = row.get(0).map_err(sql_error)?;
+        let Some(json) = row.get::<_, Option<String>>(0).map_err(sql_error)? else {
+            total = row.get(1).map_err(sql_error)?;
+            continue;
+        };
         let envelope = crate::sqlite::decode(&json, "Code Mode child fact")?;
         apply_child_fact(&mut children, envelope, message, block)?;
     }
@@ -64,13 +66,8 @@ pub(super) fn children(
         params![ledger, block.get(), through], |row| row.get::<_, String>(0),
     ).optional().map_err(sql_error)?.map(|reason| preview(&reason));
     Ok(CodeModeObservation {
-        total: children.len(),
-        children: children
-            .into_values()
-            .skip(offset)
-            .take(limit)
-            .map(|(child, _)| child)
-            .collect(),
+        total,
+        children: children.into_values().map(|(child, _)| child).collect(),
         control_failure,
     })
 }
@@ -98,13 +95,14 @@ fn apply_child_fact(
     if envelope.attempt_id.as_ref() != Some(&attempt_id)
         || &parent.assistant_message_id != message
         || parent.block_index != block
-        || !(1..=PROGRAMMATIC_CALL_BUDGET).contains(&child_sequence)
+        || child_sequence == 0
     {
         return Err(storage("invalid Code Mode child owner"));
     }
     let at = envelope.timestamp;
     if let NativeInvocationFact::Prepared {
         tool_name,
+        arguments,
         mut display,
         ..
     } = fact
@@ -115,6 +113,9 @@ fn apply_child_fact(
         children.entry(child_sequence).or_insert((
             CodeModeChild {
                 sequence: child_sequence,
+                tool_id,
+                arguments,
+                result: None,
                 name: preview(&tool_name),
                 display,
                 state: CodeModeChildState::Prepared,
@@ -123,34 +124,9 @@ fn apply_child_fact(
             None,
         ));
     } else if let Some((child, started)) = children.get_mut(&child_sequence) {
-        match (&child.state, fact) {
-            (CodeModeChildState::Prepared, NativeInvocationFact::Started) => {
-                *started = Some(at);
-                child.state = CodeModeChildState::Running;
-            }
-            (
-                CodeModeChildState::Prepared | CodeModeChildState::Running,
-                NativeInvocationFact::Completed { status },
-            ) => {
-                child.duration_ms =
-                    started.and_then(|start| u32::try_from((at - start).num_milliseconds()).ok());
-                child.state = CodeModeChildState::Settled {
-                    status: status_preview(status),
-                };
-            }
-            (
-                _,
-                NativeInvocationFact::Lifecycle {
-                    fact: InvocationFact::SettlementControlFailed { reason },
-                },
-            ) => {
-                child.state = CodeModeChildState::ControlFailed {
-                    reason: preview(&reason),
-                };
-            }
-            _ => {}
-        }
+        update_child(child, started, fact, at);
     } else if let NativeInvocationFact::Completed {
+        result,
         status:
             status @ ToolExecutionStatus::Cancelled {
                 phase: rustx_types::tools::types::ToolCancellationPhase::BeforeStart,
@@ -164,6 +140,9 @@ fn apply_child_fact(
                 CodeModeChild {
                     sequence: child_sequence,
                     name: preview(tool_id.as_str()),
+                    tool_id,
+                    arguments: None,
+                    result,
                     display: None,
                     state: CodeModeChildState::Settled { status },
                     duration_ms: None,
@@ -173,6 +152,42 @@ fn apply_child_fact(
         );
     }
     Ok(())
+}
+
+fn update_child(
+    child: &mut CodeModeChild,
+    started: &mut Option<DateTime<Utc>>,
+    fact: NativeInvocationFact,
+    at: DateTime<Utc>,
+) {
+    match (&child.state, fact) {
+        (CodeModeChildState::Prepared, NativeInvocationFact::Started) => {
+            *started = Some(at);
+            child.state = CodeModeChildState::Running;
+        }
+        (
+            CodeModeChildState::Prepared | CodeModeChildState::Running,
+            NativeInvocationFact::Completed { status, result },
+        ) => {
+            child.result = result;
+            child.duration_ms =
+                started.and_then(|start| u32::try_from((at - start).num_milliseconds()).ok());
+            child.state = CodeModeChildState::Settled {
+                status: status_preview(status),
+            };
+        }
+        (
+            _,
+            NativeInvocationFact::Lifecycle {
+                fact: InvocationFact::SettlementControlFailed { reason },
+            },
+        ) => {
+            child.state = CodeModeChildState::ControlFailed {
+                reason: preview(&reason),
+            };
+        }
+        _ => {}
+    }
 }
 
 fn preview(text: &str) -> String {

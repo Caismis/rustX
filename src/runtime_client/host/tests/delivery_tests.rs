@@ -14,7 +14,21 @@ fn commit_delivery_result(
 ) -> MessageBlock {
     let proposal_id = MessageId::new(format!("{id}-proposal"));
     let call_id = ToolCallId::new(format!("{id}-call"));
-    let tool_id = ToolId::new("original-present-tool");
+    let nested = file.snapshot.as_ref().is_some_and(|snapshot| {
+        matches!(
+            snapshot.invocation,
+            crate::tools::types::ToolInvocationId::Programmatic { .. }
+        )
+    });
+    let (name, arguments) = if nested {
+        (
+            "codemode",
+            serde_json::json!({"code":"await tools.present({files:[{path:'report.md'}]}); throw Error('later')"}),
+        )
+    } else {
+        ("present", serde_json::json!({"files":[{"path":file.path}]}))
+    };
+    let tool_id = ToolId::new(format!("original-{name}-tool"));
     store
         .append_canonical(&MessageBlock::Assistant(
             crate::message::types::AssistantMessageBlock {
@@ -23,8 +37,8 @@ fn commit_delivery_result(
                 content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
                     id: call_id.clone(),
                     tool_id: tool_id.clone(),
-                    name: "present".into(),
-                    arguments: serde_json::json!({"arguments":{"files":[{"path":file.path}]}}),
+                    name: name.into(),
+                    arguments,
                     arguments_error: None,
                 })],
             },
@@ -45,6 +59,7 @@ fn commit_delivery_result(
             duration_ms: u64::MAX,
             exit_code: None,
             artifacts: vec![],
+            todo_effects: Vec::new(),
             deliveries: vec![file],
             truncation: None,
             workflow: None,
@@ -310,6 +325,73 @@ async fn t08_t12_t14_t19_cold_host_selects_tiny_delivery_from_giant_original_too
     assert_eq!(
         store.read_events(None, 32).unwrap().events,
         [] as [crate::events::types::RuntimeEventEnvelope; 0]
+    );
+}
+
+#[tokio::test]
+async fn failed_outer_call_retains_only_its_own_nested_present_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let conversation = ConversationId::generate();
+    let path = root.join("nested.sqlite");
+    std::fs::write(root.join("report.md"), b"delivered").unwrap();
+    let mut file =
+        crate::tools::session_files::declare(&root, &conversation, "report.md", None).unwrap();
+    let snapshots = crate::tools::ArtifactStore::new(
+        conversation.clone(),
+        crate::tools::ArtifactStore::delivery_root(&crate::tools::ArtifactStore::session_root(
+            &path,
+        )),
+    )
+    .unwrap();
+    file.snapshot = Some(Box::new(crate::tools::session_files::DeliverySnapshot {
+        artifact_id: snapshots.put_bounded(b"delivered").unwrap(),
+        invocation: crate::tools::types::ToolInvocationId::Programmatic {
+            attempt_id: crate::runtime::identity::AttemptId::new("script-attempt"),
+            parent: ToolCallOccurrenceRef::new(
+                MessageId::new("script-proposal"),
+                ContentBlockIndex::new(0),
+            ),
+            child_sequence: 1,
+        },
+    }));
+    {
+        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        store.initialize(&[]).unwrap();
+        for id in ["script", "unrelated"] {
+            commit_delivery_result(
+                &store,
+                id,
+                file.clone(),
+                MessageId::new(format!("{id}-result")),
+                crate::tools::types::ToolExecutionStatus::Failed {
+                    error: "later".into(),
+                },
+            );
+        }
+    }
+    let store = Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
+    let host = RuntimeClientHost::new_durable(store, None).unwrap();
+    let locator = CanonicalContentLocator::ByLedgerPosition { position: 2 };
+    assert_eq!(
+        host.inner.session_file_reference(&locator, 0).unwrap(),
+        file
+    );
+    let checkpoint = host.checkpoint().unwrap();
+    let descriptor = checkpoint
+        .snapshot
+        .message_descriptors
+        .iter()
+        .find(|entry| entry.locator == locator)
+        .unwrap();
+    assert_eq!(descriptor.deliveries.as_ref().unwrap().total, 1);
+    assert!(
+        host.inner
+            .session_file_reference(
+                &CanonicalContentLocator::ByLedgerPosition { position: 4 },
+                0
+            )
+            .is_err()
     );
 }
 

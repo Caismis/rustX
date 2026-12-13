@@ -1,0 +1,523 @@
+//! Model-facing Job reads and control. Only the Session owner can supply the
+//! descendant set. No invocation argument can select a Conversation or Agent.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::{
+    AgentId, BACKGROUND_CANCEL_REASON, BackgroundDispatchError, BackgroundLifecycle,
+    BackgroundRecord, BackgroundWaitError, ConversationBackgroundRegistry, JobKill, JobKillOutcome,
+    JobList, JobOutput, JobSnapshot, JobStatus, ToolExecutionId, ToolExecutionResult,
+    ToolExecutionStatus, ToolResultContent,
+};
+use crate::tools::types::ManagedOutputContinuation;
+
+pub(super) struct JobOwner {
+    agent_id: AgentId,
+    descendants: Arc<dyn Fn() -> Vec<ConversationBackgroundRegistry> + Send + Sync>,
+}
+
+/// Failure to observe or physically control one supervised Job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobControlError {
+    UnknownJob,
+    PublicationAbandoned,
+    SettlementUnconfirmed(String),
+    Unavailable(String),
+}
+
+impl ConversationBackgroundRegistry {
+    pub(crate) fn install_child_job_client(
+        &self,
+        client: crate::runtime::subagent::ipc::jobs::Client,
+    ) {
+        assert!(
+            self.child_jobs.set(client).is_ok(),
+            "child Job authority already bound"
+        );
+    }
+
+    pub(crate) fn child_job_client(&self) -> Option<&crate::runtime::subagent::ipc::jobs::Client> {
+        self.child_jobs.get()
+    }
+
+    pub(crate) fn bind_supervisor(&self, mailbox: super::ConversationInboundMailbox) {
+        self.state().supervisor = Some(mailbox);
+    }
+
+    pub(super) fn notify_supervisor(
+        &self,
+        mailbox: &super::ConversationInboundMailbox,
+        snapshot: &super::BackgroundExecutionSnapshot,
+    ) {
+        let agent = self
+            .state()
+            .job_owner
+            .as_ref()
+            .expect("supervised Job owner")
+            .agent_id
+            .clone();
+        let id = &snapshot.execution_id;
+        let notice = crate::durable::InboundDraft {
+            message_id: None,
+            correlation: Some(format!("child-job-terminal:{id}")),
+            content: vec![super::UserContentBlock::Text(super::TextBlock {
+                text: format!(
+                    "Job {id} owned by Agent {agent} settled: {}",
+                    snapshot.state.name()
+                ),
+            })],
+            source: super::UserSource::Runtime,
+            kind: super::InboundKind::Message,
+            timestamp: self.resources.clock.now(),
+        };
+        if let Err(error) = mailbox
+            .accept_child_job_notice(notice.clone())
+            .or_else(|_| mailbox.accept_child_job_notice(notice))
+        {
+            let sink = self.state().failure_sink.clone();
+            if let Some(sink) = sink {
+                sink.terminal_publication_failed(
+                    id,
+                    format!("notify supervising Conversation: {error}"),
+                );
+            }
+        }
+    }
+
+    pub(crate) async fn execute_child_job_tool(
+        &self,
+        invocation: super::ToolInvocation,
+        budget: Option<std::time::Duration>,
+        environment: &super::ToolEnvironment,
+        cancellation: super::ExecutionCancellation,
+    ) -> (ToolExecutionResult, bool) {
+        // Native Bash and the three Job controls declare no progress protocol.
+        struct NoProgress;
+        impl super::ProgressReporter for NoProgress {
+            fn report(&self, _: super::ToolProgress) {}
+        }
+        let context = super::ToolExecutionContext::new(
+            &self.conversation_id,
+            None,
+            cancellation,
+            &self.resources.workspace,
+            &NoProgress,
+            &self.resources.artifacts,
+            &self.resources.tool_output,
+            environment,
+        );
+        if invocation.tool_name == crate::tools::native::BASH_TOOL_NAME {
+            self.supervised_bash(invocation, context, budget).await
+        } else {
+            (
+                crate::tools::native::jobs::execute(self, invocation, context).await,
+                false,
+            )
+        }
+    }
+
+    /// Bind the durable Agent once, before admitting Bash. The trusted Session
+    /// returns a finite set of all currently supervised descendants, including
+    /// inactive children. A leaf supplies `Vec::new`. The callback runs outside
+    /// every registry lock and should capture a weak Session reference.
+    ///
+    /// # Errors
+    /// Refuses rebinding a Conversation to a different supervision authority.
+    pub fn bind_job_owner(
+        &self,
+        agent_id: AgentId,
+        descendants: impl Fn() -> Vec<Self> + Send + Sync + 'static,
+    ) -> Result<(), BackgroundDispatchError> {
+        let mut state = self.state();
+        if state.job_owner.is_some() || !state.prepared.is_empty() || !state.records.is_empty() {
+            return Err(BackgroundDispatchError::Internal(
+                "Job ownership must be bound once before dispatch".into(),
+            ));
+        }
+        state.job_owner = Some(JobOwner {
+            agent_id,
+            descendants: Arc::new(descendants),
+        });
+        Ok(())
+    }
+
+    /// Check native ownership before registering or starting a process. The
+    /// prepared record then excludes Goal admission through the handoff cut.
+    ///
+    /// # Errors
+    /// Returns the native refusal before a foreground process can escape.
+    pub fn ensure_job_admission(&self) -> Result<(), BackgroundDispatchError> {
+        let gate = {
+            let state = self.state();
+            if state.job_owner.is_none() {
+                return Err(BackgroundDispatchError::Internal(
+                    "Job supervision is unavailable for this Conversation".into(),
+                ));
+            }
+            if state.goal_idle_claimed {
+                return Err(BackgroundDispatchError::GoalAdmissionInProgress);
+            }
+            state.durability_gate.clone()
+        };
+        if self.resources.mailbox.is_bound_inactive() {
+            return Err(BackgroundDispatchError::ConversationInactive {
+                conversation_id: self.conversation_id.clone(),
+            });
+        }
+        if let Some(failure) = gate.and_then(|gate| gate.admission_failure()) {
+            return Err(BackgroundDispatchError::DurabilityFailed {
+                detail: failure.diagnostic,
+            });
+        }
+        Ok(())
+    }
+
+    fn visible_owners(&self) -> Result<impl Iterator<Item = Self>, JobControlError> {
+        let descendants = self
+            .state()
+            .job_owner
+            .as_ref()
+            .map(|owner| owner.descendants.clone())
+            .ok_or_else(|| JobControlError::Unavailable("Job supervision is unavailable".into()))?;
+        Ok(std::iter::once(self.clone()).chain(descendants()))
+    }
+
+    fn owner_of(&self, id: &ToolExecutionId) -> Result<Self, JobControlError> {
+        self.visible_owners()?
+            .find(|registry| registry.state().index.contains_key(id))
+            .ok_or(JobControlError::UnknownJob)
+    }
+
+    /// Collect only compact metadata at each Conversation's registry cut.
+    ///
+    /// # Errors
+    /// An unbound registry has no authority to disclose Jobs.
+    pub fn job_list(&self) -> Result<JobList, JobControlError> {
+        let mut jobs = Vec::new();
+        for registry in self.visible_owners()? {
+            let state = registry.state();
+            let owner = state
+                .job_owner
+                .as_ref()
+                .ok_or(JobControlError::UnknownJob)?;
+            jobs.extend(
+                state
+                    .records
+                    .iter()
+                    .rev()
+                    .map(|record| snapshot(record, &owner.agent_id)),
+            );
+        }
+        Ok(JobList { jobs })
+    }
+
+    fn job_read(
+        &self,
+        id: &ToolExecutionId,
+    ) -> Result<(JobSnapshot, Option<Arc<ToolExecutionResult>>), JobControlError> {
+        let state = self.state();
+        let owner = state
+            .job_owner
+            .as_ref()
+            .ok_or(JobControlError::UnknownJob)?;
+        let index = state.index.get(id).ok_or(JobControlError::UnknownJob)?;
+        let record = &state.records[*index];
+        if record.publication_abandoned {
+            return Err(JobControlError::PublicationAbandoned);
+        }
+        Ok((snapshot(record, &owner.agent_id), record.result.clone()))
+    }
+
+    // A stop or drain must also wake when the runner exhausts its ability to
+    // confirm local containment. This is not a terminal Job observation.
+    pub(crate) async fn wait_job(&self, id: &ToolExecutionId) -> Result<(), JobControlError> {
+        let mut changes = self.state_version.subscribe();
+        loop {
+            {
+                let state = self.state();
+                let index = state.index.get(id).ok_or(JobControlError::UnknownJob)?;
+                let record = &state.records[*index];
+                if let Some(outcome) = &record.unconfirmed {
+                    return Err(JobControlError::SettlementUnconfirmed(
+                        control_detail(outcome).to_owned(),
+                    ));
+                }
+                if record.publication_abandoned {
+                    return Err(JobControlError::PublicationAbandoned);
+                }
+                if record.lifecycle.is_terminal() {
+                    return Ok(());
+                }
+            }
+            changes
+                .changed()
+                .await
+                .map_err(|_| JobControlError::PublicationAbandoned)?;
+        }
+    }
+
+    /// A deadline bounds only the terminal observation. A live read is one
+    /// positional tail request. The executor's immutable captured preview takes
+    /// over if the live slot is released during that request.
+    ///
+    /// # Errors
+    /// Unknown Jobs and abandoned publications never expose a terminal value.
+    pub async fn job_output(
+        &self,
+        id: &ToolExecutionId,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<JobOutput, JobControlError> {
+        let owner = self.owner_of(id)?;
+        let timed_out = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, owner.wait_until_terminal(id)).await {
+                Ok(Ok(_)) => false,
+                Ok(Err(BackgroundWaitError::UnknownJob)) => {
+                    return Err(JobControlError::UnknownJob);
+                }
+                Ok(Err(BackgroundWaitError::PublicationAbandoned)) => {
+                    return Err(JobControlError::PublicationAbandoned);
+                }
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
+        let (job, result) = owner.job_read(id)?;
+        if let Some(result) = result {
+            return Ok(terminal_output(job, &result, timed_out));
+        }
+        let registry = owner.clone();
+        let execution = id.clone();
+        let tail = tokio::task::spawn_blocking(move || registry.live_output_tail(&execution))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(std::convert::identity);
+        let (mut job, result) = owner.job_read(id)?;
+        if let Some(result) = result {
+            return Ok(terminal_output(job, &result, timed_out));
+        }
+        let (output, truncated, full_output_error) = match tail {
+            Ok((output, truncated)) => (output, truncated, None),
+            Err(error) => {
+                job.full_output_path = None;
+                (String::new(), true, Some(error.to_string()))
+            }
+        };
+        Ok(JobOutput {
+            full_output_path: job.full_output_path.clone(),
+            job,
+            output,
+            truncated,
+            timed_out,
+            full_output_error,
+        })
+    }
+
+    /// Commit the stop synchronously before the first await. The runner, not
+    /// this waiter, owns physical cancellation and canonical publication.
+    ///
+    /// # Errors
+    /// No successful receipt is constructed without a committed settlement.
+    pub async fn job_kill(
+        &self,
+        id: &ToolExecutionId,
+        reason: Option<&str>,
+    ) -> Result<JobKill, JobControlError> {
+        let owner = self.owner_of(id)?;
+        let (mut job, result) = owner.job_read(id)?;
+        let mut stopping = false;
+        if result.is_none() {
+            stopping = owner
+                .cancel_at_cut(id, BACKGROUND_CANCEL_REASON, reason, |record| {
+                    record.lifecycle == BackgroundLifecycle::Cancelling
+                })
+                .map_err(|error| JobControlError::Unavailable(error.to_string()))?
+                .ok_or(JobControlError::UnknownJob)?;
+            owner.retry_unconfirmed_stop(id)?;
+            owner.wait_job(id).await?;
+            job = owner.job_read(id)?.0;
+        }
+        let outcome = if stopping && job.status == JobStatus::Cancelled {
+            JobKillOutcome::Stopped
+        } else {
+            JobKillOutcome::AlreadyFinished
+        };
+        Ok(JobKill { job, outcome })
+    }
+
+    // The original driver and its cancellation relay have returned. A later
+    // explicit kill can ask the same binding to reconcile the same operation.
+    // Taking the candidate elects one owner even with concurrent callers.
+    fn retry_unconfirmed_stop(&self, id: &ToolExecutionId) -> Result<(), JobControlError> {
+        let mut state = self.state();
+        let index = *state.index.get(id).ok_or(JobControlError::UnknownJob)?;
+        let record = &mut state.records[index];
+        if record.unconfirmed.is_none() {
+            return Ok(());
+        }
+        let admission = self
+            .resources
+            .mailbox
+            .begin_running_admission()
+            .map_err(|error| JobControlError::Unavailable(error.to_string()))?;
+        if let (Some(path), Some(result)) =
+            (record.client_output.clone(), record.unconfirmed.take())
+        {
+            let owner = self.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                let _admission = admission;
+                owner.confirm_bash_settlement(&id, path, result).await;
+            });
+        }
+        Ok(())
+    }
+
+    /// A Client may return an unknown business outcome with or without proof
+    /// of containment. The exact operation key survives output release.
+    pub(super) async fn confirm_bash_settlement(
+        &self,
+        id: &ToolExecutionId,
+        path: PathBuf,
+        result: Arc<ToolExecutionResult>,
+    ) {
+        let owner = self.clone();
+        if tokio::task::spawn_blocking(move || owner.bash_settled(&path))
+            .await
+            .is_ok_and(|reply| matches!(reply, Ok(true)))
+        {
+            self.settle_terminal(id, &result);
+            return;
+        }
+        let mut state = self.state();
+        let index = state.index[id];
+        state.records[index].unconfirmed = Some(result);
+        Self::observe_record(&mut state, index);
+        drop(state);
+        self.notify_state_change();
+    }
+
+    fn bash_settled(&self, path: &Path) -> std::io::Result<bool> {
+        use rustx_execution_protocol::process::{OperationState, ProcessReply, ProcessRequest};
+        let (scope, operation) = self
+            .resources
+            .workspace
+            .execution_scope()
+            .zip(crate::tools::native::bash_operation_at(path))
+            .ok_or_else(|| std::io::Error::other("Bash supervision is unavailable"))?;
+        let endpoint = scope.endpoint()?;
+        let key = operation.key_for(&endpoint)?;
+        let proven = || -> std::io::Result<bool> {
+            Ok(
+                matches!(endpoint.process(&ProcessRequest::Query { key: key.clone() })?,
+                ProcessReply::State { state: OperationState::Settled(snapshot), .. } if snapshot.physical_settlement_proven),
+            )
+        };
+        if proven()? {
+            return Ok(true);
+        }
+        endpoint.cancel_operation(
+            &key,
+            std::time::Instant::now()
+                + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT,
+            || false,
+        );
+        proven()
+    }
+}
+
+fn control_detail(result: &ToolExecutionResult) -> &str {
+    match &result.status {
+        ToolExecutionStatus::OutcomeUnknown { detail } => detail,
+        _ => "Physical settlement is unconfirmed",
+    }
+}
+
+fn snapshot(record: &BackgroundRecord, agent_id: &AgentId) -> JobSnapshot {
+    let result = record.result.as_deref();
+    let label = record
+        .bash
+        .as_ref()
+        .map_or(record.tool_name.as_ref(), |bash| {
+            bash.description.as_deref().unwrap_or(&bash.command)
+        });
+    let detail = if let Some(outcome) = &record.unconfirmed {
+        Some(control_detail(outcome))
+    } else if record.publication_abandoned {
+        Some("job_publication_abandoned")
+    } else {
+        match result.map(|result| &result.status) {
+            Some(ToolExecutionStatus::Failed { error }) => Some(error.as_str()),
+            Some(ToolExecutionStatus::Denied { reason }) => Some(reason.as_str()),
+            Some(ToolExecutionStatus::OutcomeUnknown { detail }) => Some(detail.as_str()),
+            _ => None,
+        }
+    };
+    let full_output_path = match result {
+        Some(result) => match result.managed_output.as_deref() {
+            Some(ManagedOutputContinuation::Complete { locator }) => Some(locator.clone()),
+            _ => None,
+        },
+        None => record.client_output.clone(),
+    };
+    JobSnapshot {
+        id: record.execution_id.clone(),
+        owner_agent_id: agent_id.clone(),
+        kind: record.tool_name.to_string(),
+        label: label.chars().take(160).collect(),
+        status: record.lifecycle.into(),
+        started_at: record.started_at,
+        finished_at: record.finished_at,
+        exit_code: result.and_then(|result| result.exit_code),
+        signal: result
+            .filter(|_| record.tool_id.as_str() == "tool-bash")
+            .and_then(bash_value)
+            .and_then(|value| match &value["signal"] {
+                serde_json::Value::String(signal) => Some(signal.clone()),
+                serde_json::Value::Number(signal) => Some(signal.to_string()),
+                _ => None,
+            }),
+        full_output_path,
+        detail: detail.map(|text| text.chars().take(512).collect()),
+    }
+}
+
+fn bash_value(result: &ToolExecutionResult) -> Option<&serde_json::Value> {
+    match &result.content[..] {
+        [ToolResultContent::Json { value }] => Some(value),
+        _ => None,
+    }
+}
+
+fn terminal_output(job: JobSnapshot, result: &ToolExecutionResult, timed_out: bool) -> JobOutput {
+    let full_output_error = match result.managed_output.as_deref() {
+        Some(
+            ManagedOutputContinuation::Partial { diagnostic, .. }
+            | ManagedOutputContinuation::Unavailable { diagnostic },
+        ) => Some(diagnostic.clone()),
+        _ => None,
+    };
+    let output = match &result.content[..] {
+        [ToolResultContent::Json { value }] if job.kind == "bash" => value["output"]
+            .as_str()
+            .or_else(|| value["combined"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        [ToolResultContent::Text(block)] => block.text.clone(),
+        [] => String::new(),
+        _ => result.model_facing_projection().as_text(),
+    };
+    JobOutput {
+        full_output_path: job.full_output_path.clone(),
+        job,
+        output,
+        truncated: full_output_error.is_some()
+            || result
+                .truncation
+                .as_ref()
+                .is_some_and(|state| state.truncated),
+        timed_out,
+        full_output_error,
+    }
+}

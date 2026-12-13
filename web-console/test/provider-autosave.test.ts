@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActor, SimulatedClock } from 'xstate';
-import type { ProviderWrite, SourceMutation } from '../../protocol/app-server/v90';
+import type { ProviderWrite, SourceMutation } from '../../protocol/app-server/v91';
 import { settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import type { ConfigurationPort, WriteOutcome } from '../src/app/settings/machines/port';
 import { revisionSelector, userSettingsTarget } from '../src/app/settings/projection';
@@ -106,7 +106,7 @@ it('a queued Provider save cannot erase another editor\'s completion before it i
   let releaseProvider!: (value: WriteOutcome) => void;
   f.write.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   f.write.mockImplementationOnce(() => new Promise(resolve => { releaseProvider = resolve; }));
-  const mutation: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } };
+  const mutation: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } };
   const identity = JSON.stringify({ kind: 'config', mutation: { unit: 'native_tools', authored: null } });
   const selector = revisionSelector(mutation);
   f.actor.send({ type: 'UNIT.EDIT', identity, selector, revision: 'user-1', value: ['read'] });

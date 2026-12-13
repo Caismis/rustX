@@ -577,6 +577,7 @@ async fn run_permission_review_sideband(
     let origin = ToolOrigin::Builtin;
     let arguments = serde_json::json!({ "command": "cat Cargo.toml" });
     let view = PreToolView {
+        script_capabilities: None,
         task: Some(&task),
         conversation_id,
         execution: InteractionExecution::Attempt {

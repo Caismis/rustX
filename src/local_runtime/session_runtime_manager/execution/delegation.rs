@@ -5,21 +5,18 @@ mod identities;
 use super::{
     EndpointAuthority, ExecutionRoute, LocalExecutionEndpoint, SessionExecutionScope, SessionId,
 };
+use crate::runtime::subagent::ipc::descriptor;
 use crate::runtime::subagent::{ResolvedSubagentSpec, ResolvedSubagentTool};
 use base64::Engine as _;
 use rustx_execution_protocol::mcp::{
     Launch as McpLaunch, Reply as McpReply, Request as McpRequest,
 };
-use rustx_execution_protocol::process::{
-    BashCaptureState, MAX_OPERATIONS_PER_SESSION, OperationId, OperationState, ProcessOperationKey,
-    ProcessProgram, ProcessReply, ProcessRequest,
-};
-use rustx_execution_protocol::transport::{
-    LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT, encode_record,
-};
+use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+use rustx_execution_protocol::save::{ConversationId as SaveConversation, SaveRequest};
+use rustx_execution_protocol::transport::{PAGE_REQUEST_TIMEOUT, encode_record};
 use rustx_execution_protocol::{
     Admission, Capability, ClientReply, ClientRequest, ConnectionId, ControlReply, ControlRequest,
-    DecimalU64, MAX_DATA_RECORDS_PER_CONNECTION, ProcessCancelDisposition,
+    DecimalU64, MAX_DATA_RECORDS_PER_CONNECTION,
 };
 use rustx_execution_server::LocalConnection;
 use rustx_execution_server::delegation::{ControlReceipt, DataReply, DataRequest, Refusal};
@@ -59,6 +56,7 @@ impl ChildExecutionGrant {
         let [data, control] = descriptor::receive(startup).await?;
         let shutdown = RecordChannel::unix(data.try_clone()?).shutdown_handle()?;
         let stdio_mcp = self.capabilities.contains(&Capability::StdioMcp);
+        let managed_output = self.capabilities.contains(&Capability::ManagedOutput);
         let connection = LocalConnection::delegated(
             self.admission.clone(),
             self.connection,
@@ -93,7 +91,7 @@ impl ChildExecutionGrant {
             agent_writer: Arc::new(Semaphore::new(1)),
             admission: std::sync::OnceLock::from(self.admission),
             user_root: std::sync::OnceLock::from(self.user_root),
-            managed_output: std::sync::OnceLock::from(false),
+            managed_output: std::sync::OnceLock::from(managed_output),
             stdio_mcp: std::sync::OnceLock::from(stdio_mcp),
             user_skill_flights: super::skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
@@ -146,10 +144,10 @@ impl ChildExecutionSettlement {
 struct Authority {
     conversation: String,
     tools: BTreeSet<String>,
-    // Only a fast path for live cancellation. Every key is also on disk.
-    live: Mutex<BTreeMap<OperationId, ProcessOperationKey>>,
     identities: Mutex<identities::Identities>,
-    tickets: Mutex<BTreeMap<DecimalU64, u64>>,
+    /// An edit upload is abortable immediately, but has no commit size
+    /// until the physical Client validates the complete batch.
+    tickets: Mutex<BTreeMap<DecimalU64, Option<u64>>>,
     mcp_sources: Vec<ChildMcpSource>,
     _plugin_packages: Vec<Arc<super::package_sync::RetainedPlugin>>,
     stop: rustx_process_supervisor::signal::ProcessSignal,
@@ -168,14 +166,6 @@ struct ChildMcpOperation {
     physical: ProcessOperationKey,
     source: usize,
     retained: bool,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ChildOperation {
-    key: ProcessOperationKey,
-    physically_settled: bool,
-    journal_released: bool,
-    capture_disposed: bool,
 }
 
 impl ChildExecutionRelay {
@@ -212,7 +202,6 @@ impl ChildExecutionRelay {
                     ResolvedSubagentTool::Source { .. } => None,
                 })
                 .collect(),
-            live: Mutex::default(),
             identities: Mutex::new(identities::Identities::new()?),
             tickets: Mutex::default(),
             mcp_sources: resolved
@@ -270,7 +259,7 @@ impl ChildExecutionRelay {
     }
 
     pub(crate) async fn transfer(&self, startup: &tokio::net::UnixStream) -> io::Result<()> {
-        descriptor::send(startup, &self.child_data, &self.child_control).await
+        descriptor::send(startup, [&self.child_data, &self.child_control]).await
     }
 
     pub(crate) fn start(self) -> io::Result<ChildExecutionSettlement> {
@@ -328,39 +317,87 @@ impl Authority {
     fn permits(&self, endpoint: &LocalExecutionEndpoint, request: &ClientRequest) -> bool {
         let tool = |name| self.tools.contains(name);
         match request {
-            ClientRequest::ReadLines { .. } | ClientRequest::ReadDocument { .. } => tool("read"),
-            ClientRequest::ReadRange { .. } => tool("read_image"),
-            ClientRequest::Search { spec, .. } => match spec {
-                rustx_execution_protocol::SearchSpec::Glob { .. } => tool("glob"),
-                rustx_execution_protocol::SearchSpec::Grep { .. } => tool("grep"),
-            },
+            ClientRequest::ReadLines { .. }
+            | ClientRequest::ReadDocument { .. }
+            | ClientRequest::ReadRange { .. } => tool("read"),
+            ClientRequest::ReadDeliveryRange { .. } => tool("present"),
+            ClientRequest::GetMetadata { relative_path }
+                if relative_path.as_os_str().is_empty() && tool("present") =>
+            {
+                true
+            }
+            ClientRequest::Search { spec, .. } => {
+                rustx_execution_protocol::save::ConversationId::parse(&self.conversation).as_ref()
+                    == Some(spec.conversation())
+                    && match spec {
+                        rustx_execution_protocol::SearchSpec::Find { .. } => tool("find"),
+                        rustx_execution_protocol::SearchSpec::Ls { .. } => tool("ls"),
+                        rustx_execution_protocol::SearchSpec::Grep { .. } => tool("grep"),
+                    }
+            }
             ClientRequest::GetMetadata { .. } | ClientRequest::ReadDirectory { .. } => {
-                tool("read") || tool("glob") || tool("grep") || tool("write") || tool("edit")
+                tool("read")
+                    || tool("find")
+                    || tool("ls")
+                    || tool("grep")
+                    || tool("write")
+                    || tool("edit")
             }
             ClientRequest::PrepareWrite { .. } | ClientRequest::BeginWrite { .. } => tool("write"),
-            ClientRequest::PrepareEdit { .. } => tool("edit"),
+            ClientRequest::PrepareEdit { .. } | ClientRequest::BeginEdit { .. } => tool("edit"),
+            ClientRequest::FinishEdit { ticket, .. } => tool("edit") && self.owns_ticket(*ticket),
             ClientRequest::WriteChunk { ticket, .. }
             | ClientRequest::CommitWrite { ticket }
             | ClientRequest::AbortWrite { ticket } => self.owns_ticket(*ticket),
-            ClientRequest::Process(ProcessRequest::RegisterAgentBash { key, spec, .. }) => {
-                tool("bash")
-                    && matches!(&spec.program, ProcessProgram::Shell { conversation, .. } if *conversation == self.conversation)
-                    && endpoint
-                        .process_key(key.operation)
-                        .is_ok_and(|current| current == *key)
-            }
-            ClientRequest::Process(ProcessRequest::Register { .. }) => false,
-            ClientRequest::Process(request) => self.owns_process(request.key()),
             ClientRequest::Mcp(request) => self.permits_mcp(endpoint, request),
-            ClientRequest::ReadBashOutput {
-                key, conversation, ..
-            } => tool("read") && *conversation == self.conversation && self.owns_process(key),
-            ClientRequest::ReadBashOutputRange {
-                key, conversation, ..
-            } => tool("bash") && *conversation == self.conversation && self.owns_process(key),
+            ClientRequest::Save(request) => {
+                // Output is internal to the granted invocation. It cannot name
+                // an arbitrary destination or use another Conversation's owner.
+                let owner = match request {
+                    SaveRequest::Begin { owner, .. } => owner,
+                    SaveRequest::Chunk { key, .. }
+                    | SaveRequest::Seal { key, .. }
+                    | SaveRequest::Publish { key, .. }
+                    | SaveRequest::Probe { key }
+                    | SaveRequest::Abort { key } => &key.owner,
+                };
+                endpoint.managed_output.get() == Some(&true)
+                    && SaveConversation::parse(&self.conversation).as_ref()
+                        == Some(&owner.conversation)
+                    && endpoint.admission().is_some_and(|grant| {
+                        owner.incarnation == grant.server_incarnation
+                            && owner.session == grant.session
+                            && owner.instance == grant.instance
+                            && owner.generation == grant.generation
+                    })
+            }
+            ClientRequest::ReadSavedOutput { conversation, .. }
+            | ClientRequest::ReadSavedOutputRange { conversation, .. } => {
+                tool("read")
+                    && SaveConversation::parse(&self.conversation).as_ref() == Some(conversation)
+            }
+            ClientRequest::SearchSavedOutput {
+                conversation,
+                spec: rustx_execution_protocol::SearchSpec::Grep { .. },
+                ..
+            } => {
+                tool("grep")
+                    && SaveConversation::parse(&self.conversation).as_ref() == Some(conversation)
+            }
+            // The Execution Client verifies the operation's stored owner and
+            // complete Session key. Logs outlive the creating Activation.
+            ClientRequest::ReadBashOutput { conversation, .. } => {
+                tool("read") && *conversation == self.conversation
+            }
             ClientRequest::SearchBashOutput {
-                key, conversation, ..
-            } => tool("grep") && *conversation == self.conversation && self.owns_process(key),
+                conversation, spec, ..
+            } => {
+                tool("grep")
+                    && *conversation == self.conversation
+                    && rustx_execution_protocol::save::ConversationId::parse(conversation).as_ref()
+                        == Some(spec.conversation())
+            }
+            // This includes Process. Only the Session Job owner controls Bash processes.
             _ => false,
         }
     }
@@ -474,23 +511,6 @@ impl Authority {
         }
     }
 
-    fn owns_process(&self, key: &ProcessOperationKey) -> bool {
-        if self
-            .live
-            .lock()
-            .expect("child live keys")
-            .get(&key.operation)
-            == Some(key)
-        {
-            return true;
-        }
-        self.identities
-            .lock()
-            .expect("child identities")
-            .process(key.operation)
-            .is_ok_and(|op| op.is_some_and(|op| op.key == *key))
-    }
-
     fn owns_ticket(&self, ticket: DecimalU64) -> bool {
         self.tickets
             .lock()
@@ -507,13 +527,11 @@ impl Authority {
             .expect("child mutation tickets")
             .get(ticket)
             .copied()
+            .flatten()
     }
 
     fn retain_reply(&self, request: &ClientRequest, reply: &ClientReply) -> io::Result<()> {
         match (request, reply) {
-            (ClientRequest::Process(request), ClientReply::Process(reply)) => {
-                self.retain_process_reply(request, reply)?;
-            }
             (ClientRequest::Mcp(request), ClientReply::Mcp(response)) => {
                 self.retain_mcp_reply(request, &response.reply)?;
             }
@@ -524,7 +542,25 @@ impl Authority {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(data_base64)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                return self.retain_ticket(*ticket, bytes.len() as u64);
+                return self.retain_ticket(*ticket, Some(bytes.len() as u64));
+            }
+            (ClientRequest::BeginEdit { .. }, ClientReply::WritePrepared { ticket, .. }) => {
+                return self.retain_ticket(*ticket, None);
+            }
+            (
+                ClientRequest::FinishEdit { ticket, .. },
+                ClientReply::EditPrepared {
+                    ticket: echoed,
+                    published_size,
+                    ..
+                },
+            ) => {
+                let mut tickets = self.tickets.lock().expect("child mutation tickets");
+                let size = tickets.get_mut(ticket).ok_or(io::ErrorKind::InvalidData)?;
+                if ticket != echoed || size.is_some() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                *size = Some(published_size.get());
             }
             (
                 ClientRequest::BeginWrite { total: size, .. },
@@ -538,7 +574,7 @@ impl Authority {
                     ..
                 },
             ) => {
-                return self.retain_ticket(*ticket, size.get());
+                return self.retain_ticket(*ticket, Some(size.get()));
             }
             (
                 ClientRequest::CommitWrite { ticket },
@@ -573,7 +609,7 @@ impl Authority {
         identities.save_mcp(&operation)
     }
 
-    fn retain_ticket(&self, ticket: DecimalU64, size: u64) -> io::Result<()> {
+    fn retain_ticket(&self, ticket: DecimalU64, size: Option<u64>) -> io::Result<()> {
         let mut tickets = self.tickets.lock().expect("child mutation tickets");
         let std::collections::btree_map::Entry::Vacant(entry) = tickets.entry(ticket) else {
             return Err(io::Error::new(
@@ -582,79 +618,6 @@ impl Authority {
             ));
         };
         entry.insert(size);
-        Ok(())
-    }
-
-    fn retain_process_reply(
-        &self,
-        request: &ProcessRequest,
-        reply: &ProcessReply,
-    ) -> io::Result<()> {
-        let key = request.key();
-        if key != reply.key() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let registration = matches!(request, ProcessRequest::RegisterAgentBash { .. });
-        let identities = self.identities.lock().expect("child identities");
-        let mut operation = match identities.process(key.operation)? {
-            Some(operation) => operation,
-            None if registration
-                && matches!(
-                    reply,
-                    ProcessReply::Registered { .. }
-                        | ProcessReply::State {
-                            state: OperationState::Settled(_),
-                            ..
-                        }
-                ) =>
-            {
-                ChildOperation {
-                    key: key.clone(),
-                    physically_settled: false,
-                    journal_released: false,
-                    capture_disposed: false,
-                }
-            }
-            None => return Ok(()),
-        };
-        match (request, reply) {
-            (ProcessRequest::RegisterAgentBash { .. }, ProcessReply::Registered { .. }) => {}
-            (
-                ProcessRequest::BashCapture { .. },
-                ProcessReply::BashCapture {
-                    capture: Some(capture),
-                    ..
-                },
-            ) if capture.output == BashCaptureState::None => {
-                operation.capture_disposed = true;
-            }
-            (
-                _,
-                ProcessReply::State {
-                    state: OperationState::Settled(snapshot),
-                    ..
-                },
-            ) => {
-                operation.physically_settled |= snapshot.physical_settlement_proven;
-            }
-            (ProcessRequest::ReleaseOutput { .. }, ProcessReply::OutputReleased { .. }) => {
-                operation.journal_released = true;
-            }
-            (ProcessRequest::DiscardBashOutput { .. }, ProcessReply::OutputReleased { .. }) => {
-                operation.capture_disposed = true;
-            }
-            _ => return Ok(()),
-        }
-        identities.save_process(&operation)?;
-        let mut live = self.live.lock().expect("child live keys");
-        if operation.physically_settled || operation.journal_released {
-            live.remove(&key.operation);
-        } else if registration && !live.contains_key(&key.operation) {
-            if live.len() >= MAX_OPERATIONS_PER_SESSION {
-                live.pop_first();
-            }
-            live.insert(key.operation, key.clone());
-        }
         Ok(())
     }
 
@@ -682,10 +645,11 @@ impl Authority {
                 return owner.finish_child_cleanup(deadline);
             }
         }
-        let cleanup = self.identities.lock().expect("child identities").release(
-            |operation| Self::release_operation(owner, &operation, deadline),
-            |operation| Self::release_mcp(owner, &operation.physical, deadline),
-        );
+        let cleanup = self
+            .identities
+            .lock()
+            .expect("child identities")
+            .release(|operation| Self::release_mcp(owner, &operation.physical, deadline));
         if cleanup.is_err() {
             return owner.finish_child_cleanup(deadline);
         }
@@ -713,95 +677,6 @@ impl Authority {
                 }
             }
         }
-    }
-
-    fn release_operation(
-        owner: &LocalExecutionEndpoint,
-        operation: &ChildOperation,
-        deadline: Instant,
-    ) -> io::Result<()> {
-        Self::settle_process(owner, operation, deadline)?;
-        if !operation.capture_disposed {
-            let key = &operation.key;
-            let discarded = owner.with_bounded_data_connection(deadline, |connection| {
-                connection.process_until(
-                    &ProcessRequest::DiscardBashOutput { key: key.clone() },
-                    deadline,
-                )
-            })?;
-            if !matches!(discarded, ProcessReply::OutputReleased { key: echoed } if echoed == *key)
-            {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-        }
-        Ok(())
-    }
-
-    fn settle_process(
-        owner: &LocalExecutionEndpoint,
-        operation: &ChildOperation,
-        deadline: Instant,
-    ) -> io::Result<()> {
-        if operation.physically_settled && operation.journal_released {
-            return Ok(());
-        }
-        let key = &operation.key;
-        let exchange = |request| {
-            owner.with_bounded_data_connection(deadline, |connection| {
-                connection.process_until(&request, deadline)
-            })
-        };
-        let mut state = exchange(ProcessRequest::Query { key: key.clone() })?;
-        if !matches!(
-            state,
-            ProcessReply::State {
-                state: OperationState::Settled(_),
-                ..
-            }
-        ) {
-            let control = owner.control().ok_or(io::ErrorKind::NotConnected)?;
-            if control.cancel_process_by(key, deadline)? == ProcessCancelDisposition::Unknown {
-                return Err(io::ErrorKind::NotConnected.into());
-            }
-            loop {
-                state = exchange(ProcessRequest::Query { key: key.clone() })?;
-                if matches!(
-                    state,
-                    ProcessReply::State {
-                        state: OperationState::Settled(_),
-                        ..
-                    }
-                ) {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        let ProcessReply::State {
-            state: OperationState::Settled(snapshot),
-            ..
-        } = state
-        else {
-            unreachable!();
-        };
-        if !operation.journal_released {
-            let released = exchange(ProcessRequest::ReleaseOutput {
-                key: key.clone(),
-                final_sequence: snapshot.final_sequence,
-            })?;
-            if !matches!(released, ProcessReply::OutputReleased { key: echoed } if echoed == *key) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-        }
-        if !snapshot.physical_settlement_proven {
-            return Err(io::Error::other(
-                "the child process has no physical settlement proof",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -882,10 +757,10 @@ fn forward_data_request(
     // without a confirmable settlement.
     let needs_receipt = matches!(
         request,
-        ClientRequest::Process(ProcessRequest::RegisterAgentBash { .. })
-            | ClientRequest::Mcp(McpRequest::Open { .. })
+        ClientRequest::Mcp(McpRequest::Open { .. })
             | ClientRequest::PrepareWrite { .. }
             | ClientRequest::BeginWrite { .. }
+            | ClientRequest::BeginEdit { .. }
             | ClientRequest::PrepareEdit { .. }
             | ClientRequest::CommitWrite { .. }
     );
@@ -951,11 +826,7 @@ fn forward_data_request(
         Ok(reply) => {
             let unconfirmed = needs_receipt
                 && crossed.get()
-                && matches!(
-                    reply,
-                    ClientReply::CommitUnknown { .. }
-                        | ClientReply::Process(ProcessReply::Unknown { .. })
-                );
+                && matches!(reply, ClientReply::CommitUnknown { .. });
             (DataReply::Client(Box::new(reply)), unconfirmed)
         }
         Err(error) => {
@@ -998,9 +869,6 @@ fn run_control(
                         }
                     })
                 }
-                ControlRequest::CancelProcess { key } if authority.owns_process(&key) => control
-                    .cancel_process(&key)
-                    .map(|disposition| ControlReply::ProcessCancelled { key, disposition }),
                 _ => Err(io::ErrorKind::PermissionDenied.into()),
             });
         let reply = match result {
@@ -1019,95 +887,64 @@ fn run_control(
     data_stop.shutdown();
 }
 
-mod descriptor {
-    use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
-    use std::io::{self, IoSlice, IoSliceMut};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::net::UnixStream;
-    use tokio::io::Interest;
-
-    const TRANSFER: u8 = 1;
-
-    pub(super) async fn send(
-        stream: &tokio::net::UnixStream,
-        data: &UnixStream,
-        control: &UnixStream,
-    ) -> io::Result<()> {
-        let fds = [data.as_raw_fd(), control.as_raw_fd()];
-        tokio::time::timeout(
-            super::LOCAL_HANDSHAKE_TIMEOUT,
-            stream.async_io(Interest::WRITABLE, || {
-                let bytes = [TRANSFER];
-                let iov = [IoSlice::new(&bytes)];
-                let ancillary = [ControlMessage::ScmRights(&fds)];
-                let size = sendmsg::<()>(
-                    stream.as_raw_fd(),
-                    &iov,
-                    &ancillary,
-                    MsgFlags::MSG_DONTWAIT,
-                    None,
-                )?;
-                if size != bytes.len() {
-                    return Err(io::ErrorKind::WriteZero.into());
-                }
-                Ok(())
-            }),
-        )
-        .await
-        .map_err(|_| io::ErrorKind::TimedOut)?
-    }
-
-    pub(super) async fn receive(stream: &tokio::net::UnixStream) -> io::Result<[UnixStream; 2]> {
-        tokio::time::timeout(
-            super::LOCAL_HANDSHAKE_TIMEOUT,
-            stream.async_io(Interest::READABLE, || {
-                let mut bytes = [0u8];
-                let mut iov = [IoSliceMut::new(&mut bytes)];
-                let mut ancillary = nix::cmsg_space!([RawFd; 256]);
-                let flags = MsgFlags::MSG_DONTWAIT;
-                #[cfg(target_os = "linux")]
-                let flags = flags | MsgFlags::MSG_CMSG_CLOEXEC;
-                let message =
-                    recvmsg::<()>(stream.as_raw_fd(), &mut iov, Some(&mut ancillary), flags)?;
-                let mut fds = Vec::new();
-                let valid = message.bytes == 1
-                    && !message
-                        .flags
-                        .intersects(MsgFlags::MSG_CTRUNC | MsgFlags::MSG_TRUNC);
-                for control in message.cmsgs()? {
-                    if let ControlMessageOwned::ScmRights(received) = control {
-                        fds.extend(received.into_iter().map(take));
-                    }
-                }
-                if !valid || bytes != [TRANSFER] || fds.len() != 2 {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                for fd in &fds {
-                    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-                    fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
-                    nix::sys::socket::getpeername::<nix::sys::socket::UnixAddr>(fd.as_raw_fd())?;
-                }
-                let [data, control] = fds.try_into().map_err(|_| io::ErrorKind::InvalidData)?;
-                Ok([data.into(), control.into()])
-            }),
-        )
-        .await
-        .map_err(|_| io::ErrorKind::TimedOut)?
-    }
-
-    #[allow(unsafe_code)]
-    fn take(fd: RawFd) -> OwnedFd {
-        // SAFETY: recvmsg(SCM_RIGHTS) returned a newly allocated, uniquely owned
-        // descriptor. Adopt every received fd, including on a malformed transfer.
-        unsafe { OwnedFd::from_raw_fd(fd) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustx_execution_protocol::process::{BashCaptureResult, ServerIncarnation};
+    use rustx_execution_protocol::process::ServerIncarnation;
+    use rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT;
     use rustx_execution_protocol::{ClientInstanceId, Generation};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn child_publishes_only_for_its_conversation_without_granting_model_write_or_read() {
+        use crate::runtime::{
+            CancellationSignal, ExecutionCancellation, types::CancellationReason,
+        };
+        use crate::tools::managed_import::{Import, locator_at};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let execution = crate::session_execution_support::ExecutionFixture::new(&root);
+        let owner = crate::runtime::identity::ConversationId::new(
+            "conv_0410af39-84e2-7896-a1f1-06c4c338553d",
+        );
+        let relay =
+            ChildExecutionRelay::create(&execution.scope, &root, &owner, &[], None).unwrap();
+        let (parent, child) = tokio::net::UnixStream::pair().unwrap();
+        relay.transfer(&parent).await.unwrap();
+        let child = relay
+            .grant()
+            .open(&execution.scope.session, &root, &child)
+            .await
+            .unwrap();
+        let cleanup = relay.start().unwrap();
+        let cancellation = ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            CancellationReason::UserRequested,
+        );
+        let text = "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
+        let mut import = Import::new(child.clone(), owner.clone(), cancellation.clone());
+        import.push(&text);
+        let path = import.publish().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let locator = locator_at(&path).unwrap();
+        let conversation = SaveConversation::parse(owner.as_str()).unwrap();
+        assert!(
+            child
+                .read_saved_output(locator, conversation, 1, None, &cancellation)
+                .await
+                .is_err()
+        );
+        let other = crate::runtime::identity::ConversationId::new(
+            "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
+        );
+        let mut denied = Import::new(child, other, cancellation);
+        denied.push(&text);
+        assert!(denied.publish().await.is_none());
+        cleanup.after_child_reaped().await.unwrap();
+        assert!(path.exists());
+        execution.settle().await;
+        assert!(!path.exists());
+    }
 
     #[tokio::test]
     async fn reaping_retires_both_relays_even_when_their_peers_are_open() {
@@ -1174,7 +1011,6 @@ mod tests {
         let authority = Authority {
             conversation: "child".into(),
             tools: BTreeSet::new(),
-            live: Mutex::default(),
             identities: Mutex::new(identities::Identities::new().unwrap()),
             tickets: Mutex::default(),
             mcp_sources: vec![
@@ -1812,7 +1648,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let mut relay =
             ChildExecutionRelay::create(&parent_scope, &root, &conversation, &[], None).unwrap();
         let authority = Arc::get_mut(&mut relay.authority).unwrap();
-        authority.tools.insert("read_image".into());
+        authority.tools.insert("read".into());
         authority.mcp_sources.extend([
             ChildMcpSource {
                 id: ready_source.to_string(),
@@ -1976,130 +1812,59 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let _ = proxy_join.join();
     }
 
-    fn child_with_pending_output() -> (Authority, ProcessOperationKey) {
-        let key = ProcessOperationKey {
-            incarnation: ServerIncarnation::generate(),
-            session: rustx_execution_protocol::SessionId::new("session"),
-            instance: ClientInstanceId::new("client"),
-            generation: Generation::new(std::num::NonZeroU64::MIN),
-            operation: OperationId::new(),
-        };
+    #[test]
+    fn delegated_edit_has_no_commit_size_until_the_client_validates_it() {
         let authority = Authority {
             conversation: "child".into(),
-            tools: BTreeSet::from(["bash".into()]),
-            live: Mutex::default(),
+            tools: BTreeSet::from(["edit".into()]),
             identities: Mutex::new(identities::Identities::new().unwrap()),
             tickets: Mutex::default(),
             mcp_sources: Vec::new(),
             _plugin_packages: Vec::new(),
             stop: rustx_process_supervisor::signal::ProcessSignal::new(),
         };
-        authority
-            .identities
-            .lock()
-            .unwrap()
-            .save_process(&ChildOperation {
-                key: key.clone(),
-                physically_settled: false,
-                journal_released: false,
-                capture_disposed: false,
-            })
-            .unwrap();
-        (authority, key)
-    }
-
-    #[test]
-    fn child_drain_uses_the_physical_output_and_capture_receipts() {
-        let (authority, key) = child_with_pending_output();
-        let command = ClientRequest::Process;
-        let receipt = ClientReply::Process;
-        let output_released = receipt(ProcessReply::OutputReleased { key: key.clone() });
-        let state = || {
-            let operation = authority
-                .identities
-                .lock()
-                .unwrap()
-                .process(key.operation)
-                .unwrap()
-                .unwrap();
-            (operation.journal_released, operation.capture_disposed)
+        let ticket = DecimalU64::new(7);
+        let original = rustx_execution_protocol::FileStamp {
+            size: DecimalU64::new(4),
+            revision: "a".repeat(64),
+            identity: "1:1".into(),
+            modified_at_ms: None,
         };
+        let commit = ClientRequest::CommitWrite { ticket };
         authority
             .retain_reply(
-                &command(ProcessRequest::BashCapture { key: key.clone() }),
-                &receipt(ProcessReply::BashCapture {
-                    key: key.clone(),
-                    capture: None,
-                }),
+                &ClientRequest::BeginEdit {
+                    relative_path: "file".into(),
+                    expectation: rustx_execution_protocol::WriteExpectation::Current,
+                },
+                &ClientReply::WritePrepared {
+                    ticket,
+                    original: Some(original.clone()),
+                },
             )
             .unwrap();
-        assert_eq!(state(), (false, false));
+        assert!(authority.owns_ticket(ticket));
+        assert_eq!(authority.commit_size(&commit), None);
         authority
             .retain_reply(
-                &command(ProcessRequest::BashCapture { key: key.clone() }),
-                &receipt(ProcessReply::BashCapture {
-                    key: key.clone(),
-                    capture: Some(BashCaptureResult {
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        combined: String::new(),
-                        truncated: true,
-                        total: None,
-                        output: BashCaptureState::Unavailable,
-                        text_seal: None,
-                        started: true,
-                        signal: None,
-                    }),
-                }),
+                &ClientRequest::FinishEdit {
+                    ticket,
+                    total: DecimalU64::new(100),
+                },
+                &ClientReply::EditPrepared {
+                    ticket,
+                    original,
+                    published_size: DecimalU64::new(9),
+                },
             )
             .unwrap();
-        assert_eq!(state(), (false, false));
+        assert_eq!(authority.commit_size(&commit), Some(9));
         authority
             .retain_reply(
-                &command(ProcessRequest::ReleaseOutput {
-                    key: key.clone(),
-                    final_sequence: 0.into(),
-                }),
-                &output_released,
+                &ClientRequest::AbortWrite { ticket },
+                &ClientReply::WriteAborted { ticket },
             )
             .unwrap();
-        assert_eq!(state(), (true, false));
-        authority
-            .retain_reply(
-                &command(ProcessRequest::DiscardBashOutput { key: key.clone() }),
-                &receipt(ProcessReply::Conflict { key: key.clone() }),
-            )
-            .unwrap();
-        assert_eq!(state(), (true, false));
-        authority
-            .retain_reply(
-                &command(ProcessRequest::DiscardBashOutput { key: key.clone() }),
-                &output_released,
-            )
-            .unwrap();
-        assert_eq!(state(), (true, true));
-        assert!(authority.owns_process(&key));
-        let identities = authority.identities.lock().unwrap();
-        let pending = std::cell::Cell::new(0);
-        let count_pending = || {
-            pending.set(0);
-            identities
-                .release(
-                    |operation| {
-                        assert_eq!(operation.key, key);
-                        pending.set(pending.get() + 1);
-                        Ok(())
-                    },
-                    |_| panic!("no MCP operations"),
-                )
-                .unwrap();
-            pending.get()
-        };
-        assert_eq!(count_pending(), 1);
-        let mut operation = identities.process(key.operation).unwrap().unwrap();
-        operation.physically_settled = true;
-        identities.save_process(&operation).unwrap();
-        assert_eq!(count_pending(), 0);
-        assert!(identities.process(key.operation).unwrap().is_some());
+        assert!(!authority.owns_ticket(ticket));
     }
 }

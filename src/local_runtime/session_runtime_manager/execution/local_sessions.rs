@@ -3,15 +3,17 @@
 use super::{Claim, LocalExecutionEndpoint, Slot};
 use crate::local_runtime::{
     configuration::{AdmittedSessionConfig, SessionConfigInput},
-    session::{SessionError, SessionId},
+    session::{SessionError, SessionId, SessionPersistentState},
     session_runtime_manager::{RuntimeManagerError, SessionRuntimeManager, error},
 };
+use crate::scheduler::ScheduleBinding;
 use std::{path::Path, sync::Arc};
 use tokio_util::task::TaskTracker;
 
 #[derive(Default)]
 pub(in crate::local_runtime::session_runtime_manager) struct LocalSessions {
     tasks: TaskTracker,
+    scheduled_creation: tokio::sync::Mutex<()>,
 }
 
 pub(in crate::local_runtime::session_runtime_manager) struct PendingClient {
@@ -53,13 +55,68 @@ impl PendingClient {
 }
 
 impl SessionRuntimeManager {
+    /// Keep the Client claim through catalog publication even if the delivery
+    /// waiter disappears. Concurrent first triggers recheck the same receipt
+    /// before opening a Client or allocating any Conversation storage.
+    pub(crate) async fn create_scheduled_session(
+        &self,
+        id: &SessionId,
+        settings: SessionPersistentState,
+        workspace_id: Option<uuid::Uuid>,
+    ) -> Result<ScheduleBinding, RuntimeManagerError> {
+        let owner = self.clone();
+        let id = id.clone();
+        self.execution
+            .local
+            .tasks
+            .spawn(async move {
+                let _creation = owner.execution.local.scheduled_creation.lock().await;
+                if let Some(binding) = owner
+                    .sessions
+                    .catalog
+                    .lock()
+                    .await
+                    .scheduled_root_binding(&id)
+                    .map_err(error)?
+                {
+                    return Ok(binding);
+                }
+                let created = owner
+                    .create_session_inner(settings, Vec::new(), None, Some((&id, workspace_id)))
+                    .await
+                    .map_err(error)?;
+                if created.durability_diagnostic.is_some() {
+                    owner
+                        .sessions
+                        .catalog
+                        .lock()
+                        .await
+                        .confirm_catalog_durability()
+                        .map_err(error)?;
+                }
+                Ok(ScheduleBinding {
+                    session_id: created.session.id,
+                    node_id: created.session.active_node,
+                    conversation_id: created.session.active_conversation_id,
+                })
+            })
+            .await
+            .map_err(error)?
+    }
+
     pub(in crate::local_runtime::session_runtime_manager) async fn prepare_local_session(
         &self,
         input: &SessionConfigInput,
+        scheduled: Option<(&SessionId, Option<uuid::Uuid>)>,
     ) -> Result<(PendingClient, AdmittedSessionConfig), SessionError> {
         let registration = self
             .require_registered_workspace(&input.cwd)
             .map_err(creation_error)?;
+        if let Some((_, Some(id))) = scheduled
+            && registration.id != id
+        {
+            return Err(creation_error("scheduled Workspace registration changed"));
+        }
         crate::local_runtime::configuration::capture::storage_disjoint(
             self.configuration.runtime_root(),
             &registration.path,
@@ -70,7 +127,7 @@ impl SessionRuntimeManager {
                 .await
                 .map_err(creation_error)?;
         }
-        let session = SessionId::generate();
+        let session = scheduled.map_or_else(SessionId::generate, |(id, _)| id.clone());
         let claim = {
             let registry = self.registry.0.lock().expect("registry mutex");
             if registry.draining {
@@ -80,7 +137,7 @@ impl SessionRuntimeManager {
         }
         .map_err(creation_error)?;
         let Claim::Create(claim) = claim else {
-            unreachable!("fresh local Session identity already claimed");
+            return Err(creation_error("Session identity already claimed"));
         };
         let pending = self
             .start_registered_session(session, claim, registration, None)

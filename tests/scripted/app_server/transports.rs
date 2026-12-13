@@ -803,7 +803,7 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
 async fn adapter_disconnect_cannot_settle_approval_or_questionnaire() {
     bounded(async {
         for ws in [false, true] {
-            for tool in ["read", "ask_user"] {
+            for tool in ["read", "ask_user_question"] {
                 let mut f = Fixture::with_tool(Some(tool)).await;
                 let clock = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
                 f.manager.clock = clock.clone();
@@ -947,7 +947,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v90, {}",
+                "rustx.app-server.v91, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1157,6 +1157,7 @@ impl crate::tools::executor::ToolExecutor for BackgroundGate {
             Box::pin(async move {
                 gate.park().await;
                 crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: crate::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1360,7 +1361,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v90, {}",
+                "rustx.app-server.v91, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1400,7 +1401,6 @@ fn replenish_observation(native: &crate::runtime::ConversationRuntime) {
     native.installed_observation_bridge().unwrap().push(
         crate::runtime::observation::ConversationObservation::SessionModelChanged {
             model: native.model_read_source(),
-            capability: None,
         },
     );
 }

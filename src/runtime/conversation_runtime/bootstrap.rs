@@ -649,15 +649,16 @@ impl ConversationRuntime {
         );
         let required = composition.expected_tool_plane();
         let configured_plane = config.capability.extension_tool_plane_shape();
-        let active_plane = crate::extensions::ExtensionToolPlaneShape::of_published_registry(
-            snapshot.tool_registry(),
-        );
-        if (configured_plane.todo && materialized.todo().is_none())
-            || (configured_plane.goal && materialized.goal().is_none())
+        let active_plane = crate::extensions::ExtensionToolPlaneShape::published(&snapshot);
+        let expected = required.for_routes(snapshot.tool_routes());
+        let missing_goal =
+            (required.goal || configured_plane.goal) && materialized.goal().is_none();
+        if (required.goal && !config.role.is_root())
+            || (configured_plane.todo && materialized.todo().is_none())
+            || missing_goal
             || configured_plane.invalid_goal
-            || active_plane != required
+            || active_plane != expected
             || (required.todo && materialized.todo().is_none())
-            || (required.goal && materialized.goal().is_none())
             || materialized.agent_status() != composition.agent_status()
         {
             return Err(ConversationRuntimeError::ExtensionCompositionMismatch {
@@ -667,9 +668,9 @@ impl ConversationRuntime {
                 configured_todo_tool: configured_plane.todo,
                 active_todo_tool: active_plane.todo,
                 agent_status_agrees: materialized.agent_status() == composition.agent_status(),
-                goal_agrees: materialized.goal() == composition.goal()
-                    && configured_plane.goal == required.goal
-                    && active_plane.goal == required.goal
+                goal_agrees: (!required.goal || config.role.is_root())
+                    && !missing_goal
+                    && active_plane.goal == expected.goal
                     && !configured_plane.invalid_goal
                     && !active_plane.invalid_goal,
             });
@@ -819,10 +820,9 @@ impl ConversationRuntime {
         // - *after* the claim, because reconciliation commits new durable
         //   facts. A construction that loses the ownership race must leave no
         //   trace, so it must never have reconciled anything; and the claim's
-        //   pristine-background-plane precondition is exactly what proves the
-        //   durably-owned-but-unpublished background executions this phase
-        //   terminalizes have **no** live in-process record — they really are
-        //   remnants of a dead process, never work this process owns.
+        //   local plane is pristine. A child Activation can additionally have
+        //   live Jobs in its Server. Only that authenticated owner can exempt
+        //   exact executions from crash reconciliation.
         // - *before* the runtime exists, because activation and admission
         //   must not race an unfinished reconciliation. There is no
         //   coordinator lock yet, so no `SQLite` work here can ever be
@@ -839,7 +839,16 @@ impl ConversationRuntime {
         // A recovery failure rolls the ownership transfer back to its exact
         // previous standalone state and returns typed, so no runtime exists
         // that could admit work as though recovery had completed.
-        let recovery = match crate::runtime::recovery::recover(store.as_ref(), clock.as_ref()) {
+        let supervised = config
+            .tool_runtime
+            .background()
+            .child_job_client()
+            .map_or(&[][..], |client| client.supervised());
+        let recovery = match crate::runtime::recovery::recover_with_supervised_jobs(
+            store.as_ref(),
+            clock.as_ref(),
+            supervised,
+        ) {
             Ok(recovery) => recovery,
             Err(error) => {
                 config.capability.release_conversation_runtime_claim();
@@ -941,6 +950,21 @@ impl ConversationRuntime {
             }
         };
 
+        // Opening a disabled profile must revoke pursuit before any new admission
+        // or client attachment. Reopening enabled never implicitly restores it.
+        if config.role.is_root()
+            && config
+                .resources
+                .root_profile()
+                .is_none_or(|profile| profile.extensions.goal().is_none())
+            && let Some(domain) = config.tool_runtime.goal()
+            && let Err(error) = domain.disarm()
+        {
+            config.capability.release_conversation_runtime_claim();
+            config.tool_runtime.release_conversation_runtime_claim();
+            return Err(ConversationRuntimeError::Storage(error.to_string()));
+        }
+
         // ---- Infallible wiring: from here construction always succeeds. ----
         let mailbox = config.tool_runtime.mailbox();
         // The conversation is inert until `activate`: the ownership
@@ -996,11 +1020,13 @@ impl ConversationRuntime {
         .map_err(|error| ConversationRuntimeError::Storage(error.message))?;
         let catalog_revision = config.capability.catalog_revision();
         let instance_code_directory = config.role.is_child().then(|| {
-            Arc::new(
-                config
-                    .capability
-                    .build_code_directory(config.resources.capability()),
-            )
+            let mut directory = config
+                .capability
+                .build_code_directory(config.resources.capability());
+            if matches!(config.role, super::ConversationRole::SubagentChild) {
+                directory.retain_agent_catalogs(config.tool_runtime.sqlite_store());
+            }
+            Arc::new(directory)
         });
         let state = Arc::new(Mutex::new(CoordinatorState {
             foreground: super::ForegroundState {
@@ -1156,6 +1182,23 @@ impl ConversationRuntime {
                 .restore_agents(inner.store.as_ref())
                 .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
         }
+        if inner.role.is_root() {
+            let root = Arc::downgrade(&inner);
+            inner
+                .tool_runtime
+                .background()
+                .bind_job_owner(inner.agent_id.clone(), move || {
+                    root.upgrade()
+                        .and_then(|runtime| {
+                            runtime
+                                .subagents
+                                .as_ref()
+                                .map(crate::runtime::subagent::SubagentRegistry::job_owners)
+                        })
+                        .unwrap_or_default()
+                })
+                .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
+        }
         // The runtime is the durability-health owner of its background
         // plane (Issue #63): install the narrow failure seam the
         // background settlement owner reports an exhausted
@@ -1175,12 +1218,13 @@ impl ConversationRuntime {
                 }
             }
         }));
+        let background_sink = Arc::new(BackgroundFailureSink {
+            inner: Arc::downgrade(&inner),
+        });
         inner
             .tool_runtime
             .background()
-            .install_failure_sink(Arc::new(BackgroundFailureSink {
-                inner: Arc::downgrade(&inner),
-            }));
+            .install_failure_sink(background_sink.clone());
         // The runtime durability frontier is shared with both
         // conversation-owned durable ownership planes: a new subagent or
         // background ownership commit must linearize against the runtime's
@@ -1194,6 +1238,7 @@ impl ConversationRuntime {
         // bounded terminal-publication retry budget is exhausted, and never
         // while its own registry mutex is held.
         if let Some(subagents) = &inner.subagents {
+            subagents.install_job_supervision(inner.lifecycle.clone(), background_sink);
             subagents.install_failure_sink(Arc::new(SubagentFailureSink {
                 inner: Arc::downgrade(&inner),
             }));

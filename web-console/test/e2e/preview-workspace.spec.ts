@@ -14,7 +14,6 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
   let passed = false;
   const errors: string[] = [];
   const reads: string[] = [], derivations: string[] = [];
-  const contentReadCount = () => reads.filter(body => !JSON.parse(body).read?.read?.range).length;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.url().endsWith('/product-host/file-read')) reads.push(request.postData() ?? ''); });
   page.on('request', request => { if (request.url().endsWith('/product-host/document-preview')) derivations.push(request.postData() ?? ''); });
@@ -137,7 +136,7 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
       await page.getByRole('button', { name: 'Reopen previews', exact: true }).click();
       await expect(workspace.locator('[data-preview-pane]:visible')).toHaveCount(1);
       await expect(panel.locator('[data-pdf-preview]')).toHaveCount(1); await expect.poll(liveWorkers).toBe(1);
-      expect(reads.length - readsBeforeReveal).toBe(1);
+      expect(reads.length).toBe(readsBeforeReveal);
       expect(await page.evaluate(() => (window as any).previewObservation.revealMaximumWorkers)).toBe(1);
       await page.setViewportSize({ width: 1920, height: 1000 });
       await expect(panel.locator('[data-pdf-preview]')).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
@@ -196,7 +195,7 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     expect(derivationsBeforeReveal).toBeGreaterThan(0);
     await page.getByRole('button', { name: 'Reopen previews', exact: true }).click();
     await expect(panel.locator('[data-pdf-preview]')).toHaveCount(1); await expect.poll(liveWorkers).toBe(1);
-    expect(reads.length - readsBeforeOfficeReveal).toBe(1);
+    expect(reads.length).toBe(readsBeforeOfficeReveal);
     expect(derivations.length).toBe(derivationsBeforeReveal);
     await page.setViewportSize({ width: 1920, height: 1000 });
     await expect(panel.locator('[data-pdf-preview]')).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
@@ -264,7 +263,7 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     expect(wire.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(0);
     const beforeSession = await tabs.evaluateAll(elements => elements.map(element => element.getAttribute('data-preview-tab')));
     const readsBeforeSession = reads.length;
-    const contentBeforeSession = contentReadCount(), conversionsBeforeSession = derivations.length;
+    const conversionsBeforeSession = derivations.length;
     const sessionB = await openEmptySession(page, fixture, 'Workspace B');
     await expect.poll(liveWorkers).toBe(0); await expect.poll(liveUrls).toBe(0);
     await page.locator(`button[data-session-id="${sessionA}"]`).click();
@@ -287,8 +286,7 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await expect.poll(() => retainedTextPane.locator('[data-preview-scroll="body"]').evaluate(element => element.scrollTop)).toBe(420);
     await retainedTextPane.locator(`[data-preview-tab="${selectedBeforeViewCheck}"]`).click();
     await expect.poll(liveWorkers).toBe(2);
-    expect(reads.length).toBeGreaterThan(readsBeforeSession);
-    expect(contentReadCount()).toBe(contentBeforeSession);
+    expect(reads.length).toBe(readsBeforeSession);
     expect(derivations.length).toBe(conversionsBeforeSession);
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

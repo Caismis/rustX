@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::tests::{catalog, frozen_spec, role_with};
 use super::{FrozenAgentComposition, ResolvedSubagentSpec};
-use crate::capabilities::selection::AgentToolSelection;
+use crate::capabilities::selection::{
+    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    ToolSelectionDocument,
+};
 use crate::capabilities::{CapabilitySourceState, ToolSourceId};
 use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
 use crate::runtime::identity::McpServerId;
@@ -16,7 +19,7 @@ fn sources() -> [ToolSourceId; 2] {
     ]
 }
 
-fn binding(source: &ToolSourceId) -> McpServerBinding {
+pub(super) fn binding(source: &ToolSourceId) -> McpServerBinding {
     McpServerBinding {
         credentials: serde_json::from_value(serde_json::json!({
             "environment": { "API_KEY": "$SOURCE_KEY" }
@@ -42,16 +45,16 @@ fn binding(source: &ToolSourceId) -> McpServerBinding {
 }
 
 /// Exercise selection and freezing before supplying the unrelated model fixture.
-fn resource_only_spec(source: &ToolSourceId, binding: McpServerBinding) -> ResolvedSubagentSpec {
+fn source_spec(
+    source: &ToolSourceId,
+    binding: McpServerBinding,
+    tools: ToolSelectionDocument,
+    state: CapabilitySourceState,
+) -> ResolvedSubagentSpec {
     let available = catalog(Vec::new()).with_resource_sources([source.clone()].into());
-    let availability = [(source.clone(), CapabilitySourceState::Ready)].into();
+    let availability = [(source.clone(), state)].into();
     let skills = crate::skills::SkillSnapshot::new(Vec::new());
-    let definition = role_with(
-        vec![AgentToolSelection::All {
-            source_id: source.clone(),
-        }],
-        crate::extensions::NativeAgentExtensions::none(),
-    );
+    let definition = role_with(tools, crate::extensions::NativeAgentExtensions::none());
     let profile = resolve_agent_profile(
         definition.profile(),
         &AgentProfileAuthority {
@@ -80,9 +83,114 @@ fn resource_only_spec(source: &ToolSourceId, binding: McpServerBinding) -> Resol
         spec.tools,
         [] as [crate::runtime::subagent::resolver::ResolvedSubagentTool; 0]
     );
+    assert_eq!(spec.child_profile().routes, profile.routes);
+    assert_eq!(spec.child_profile().tool_selection, profile.tool_selection);
+    spec
+}
+
+fn resource_only_spec(source: &ToolSourceId, binding: McpServerBinding) -> ResolvedSubagentSpec {
+    let tools = ToolSelectionDocument {
+        sources: [(source.clone(), SourcePolicyDocument::DIRECT_ALL)].into(),
+        ..Default::default()
+    };
+    let spec = source_spec(source, binding, tools, CapabilitySourceState::Ready);
     assert_eq!(spec.resource_sources, [source.clone()].into());
     assert_eq!(spec.materialization.sources.len(), 1);
     spec
+}
+
+#[test]
+fn pending_bindings_follow_only_the_admitted_script_grant() {
+    let [source, _] = sources();
+    let mut tools = ToolSelectionDocument {
+        sources: [(
+            source.clone(),
+            SourcePolicyDocument {
+                exposure: SourceExposure::CodeMode,
+                selection: SourceToolSelection::exact(vec!["fetch".into()]).unwrap(),
+                tool_exposure: BTreeMap::new(),
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let freeze = |tools| {
+        source_spec(
+            &source,
+            binding(&source),
+            tools,
+            CapabilitySourceState::Unprepared,
+        )
+    };
+    let pending = freeze(tools.clone());
+    assert_eq!(
+        pending.selection.routes.sources[&source].script,
+        RouteStatus::Pending
+    );
+    assert_eq!(
+        pending.materialization.sources,
+        [(source.clone(), binding(&source))].into()
+    );
+    assert!(pending.resource_sources.is_empty());
+    let restored: ResolvedSubagentSpec =
+        serde_json::from_slice(&serde_json::to_vec(&pending).unwrap()).unwrap();
+    assert_eq!(restored, pending);
+    tools.codemode = CodeMode::Off;
+    assert!(freeze(tools.clone()).materialization.is_empty());
+    tools.codemode = CodeMode::On;
+    tools.sources.get_mut(&source).unwrap().exposure = SourceExposure::Disabled;
+    assert!(freeze(tools).materialization.is_empty());
+}
+
+#[test]
+fn lazy_profile_identifies_only_applicable_permissions_and_execution_policy() {
+    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    let [source, _] = sources();
+    let deny = ResourcePermissionSet {
+        plan: ResourcePermissionValue::Deny,
+        ..Default::default()
+    };
+    for selection in [
+        SourceToolSelection::All,
+        SourceToolSelection::exact(vec!["fetch".into(), "hidden".into()]).unwrap(),
+    ] {
+        let all = selection == SourceToolSelection::All;
+        let tools = ToolSelectionDocument {
+            sources: [(
+                source.clone(),
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection,
+                    tool_exposure: [("hidden".into(), SourceExposure::Disabled)].into(),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let digest = |binding| {
+            source_spec(
+                &source,
+                binding,
+                tools.clone(),
+                CapabilitySourceState::Unprepared,
+            )
+            .profile_digest()
+        };
+        let mut configured = binding(&source);
+        let base = digest(configured.clone());
+        configured.tool_permissions.insert("hidden".into(), deny);
+        assert_eq!(digest(configured.clone()), base);
+        configured.tool_permissions.insert("fetch".into(), deny);
+        assert_ne!(digest(configured.clone()), base);
+        configured
+            .tool_permissions
+            .insert("fetch".into(), ResourcePermissionSet::default());
+        configured.permissions = Some(deny);
+        assert_eq!(digest(configured) != base, all);
+        let mut background = binding(&source);
+        background.policy = ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly);
+        assert_ne!(digest(background), base);
+    }
 }
 
 #[test]

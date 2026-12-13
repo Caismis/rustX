@@ -21,9 +21,23 @@ import urllib.request
 
 import websockets
 
+from turn_growth_oracle import PERMISSION_REMINDER, text_content
+
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = 'capacity_fixture_' + 'x' * 48
-PROTOCOL_VERSION = 76
+PROTOCOL_VERSION = int(re.search(r'APP_SERVER_PROTOCOL_VERSION: u16 = (\d+)',
+                       (REPO / 'src/app_server/protocol.rs').read_text())[1])
+
+
+def canonical_messages(connection, thread):
+    # The durable views use connection-local functions to select the conversation
+    # and verify tool results stored by reference in the event journal.
+    (row,) = connection.execute('SELECT id FROM conversations WHERE key = ?', (thread,)).fetchone()
+    connection.create_function('rustx_conversation_row', 0, lambda: row)
+    connection.create_function('rustx_conversation', 0, lambda: thread)
+    connection.create_function('rustx_content_digest', 1, lambda value: hashlib.sha256(value.encode()).hexdigest())
+    return [json.loads(data) for (data,) in connection.execute(
+        'SELECT resolved_message_json FROM canonical_messages ORDER BY message_ordinal')]
 
 
 def write(path, value):
@@ -153,6 +167,7 @@ async def main(a):
         ['git', 'ls-files', '--', 'test-support/fake-provider'], cwd=REPO, text=True).splitlines()
     inputs = {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in [Path(__file__), Path(__file__).with_name('app-server-capacity-provider.py'),
+                           Path(__file__).with_name('turn_growth_oracle.py'),
                            *(REPO / name for name in provider_sources)] if path.is_file()}
     write(out / 'identity.json', {
         'binary': str(a.binary.resolve()),
@@ -210,23 +225,22 @@ async def main(a):
         config = out / 'rustx.toml'
         config.write_text(f'''[agent]
 [agent.tools]
-builtin = ["read", "write", "edit", "glob", "grep", "bash", "job_status"]
+codemode = "off"
+builtin = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/capacity"
 [providers.fixture]
+protocol = "openai_chat_completions"
 base_url = "{base}/v1"
 api_key = "$RUSTX_CAPACITY_KEY"
 [models."fixture/capacity"]
 provider = "fixture"
 id = "capacity-model"
-protocol = "openai_chat_completions"
 context_window = 128000
 max_output_tokens = 4096
 [models."fixture/capacity".capabilities]
 input_modalities = ["text"]
 output_modalities = ["text"]
-tool_calls = true
-reasoning = false
 [models."fixture/capacity".compat]
 chat_reasoning_replay = "omit"
 [app_server]
@@ -245,10 +259,15 @@ shutdown_deadline_ms = 30000
                               CPUPROFILE=str(out / 'active.cpu'),
                               CPUPROFILESIGNAL=str(int(signal.SIGUSR2)),
                               CPUPROFILE_FREQUENCY='250')
+        workspaces = [out / 'workspaces' / str(index) for index in range(a.sessions)]
+        for workspace in workspaces:
+            workspace.mkdir(parents=True)
         process = await asyncio.create_subprocess_exec(
             str(a.binary.resolve()), 'app-server', '--listen', 'ws://127.0.0.1:0',
             '--config', str(config), '--runtime-root', str(out / 'runtime'),
-            '--token-file', str(token), cwd=out,
+            '--token-file', str(token),
+            *(arg for workspace in workspaces for arg in ('--local-session-root', str(workspace))),
+            cwd=out,
             env=server_env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stderr_log = (out / 'server.stderr').open('w')
@@ -326,9 +345,7 @@ shutdown_deadline_ms = 30000
                     'acknowledgement': acknowledgement, 'terminal': terminal}
 
         await sample('empty_server')
-        for index in range(a.sessions):
-            workspace = out / 'workspaces' / str(index)
-            workspace.mkdir(parents=True)
+        for index, workspace in enumerate(workspaces):
             result = await client.call('thread/start', {'settings': {'cwd': str(workspace)}})
             session = result['session']['id']
             assert result['thread']['sessionId'] == session
@@ -551,7 +568,7 @@ shutdown_deadline_ms = 30000
         assert expected_turns == turn_counts
         write(out / 'request-bindings.json', request_bindings)
         # Native closed-database checks are independent of observer delivery.
-        databases = sorted((out / 'runtime').rglob('conversation.sqlite'))
+        databases = sorted((out / 'runtime').rglob('sessions/*/store.sqlite'))
         assert len(databases) == a.sessions, len(databases)
         native = []
         for db in databases:
@@ -561,12 +578,13 @@ shutdown_deadline_ms = 30000
             connection = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
             assert connection.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             index = next(i for i, target in enumerate(routing)
-                         if target['conversation_id'] == db.parent.name)
-            messages = [json.loads(row[0]) for row in connection.execute(
-                'SELECT message_json FROM message_ledger ORDER BY position')]
+                         if target['session_id'] == db.parent.name)
+            messages = canonical_messages(connection, routing[index]['conversation_id'])
             users = [m for m in messages if m['role'] == 'user']
+            assert len(users) == turn_counts[index] + 1
+            assert text_content(users[1]['content']) == PERMISSION_REMINDER
+            del users[1]
             assistants = [m for m in messages if m['role'] == 'assistant']
-            assert len(users) == turn_counts[index]
             assert len(assistants) == turn_counts[index] - int(not a.memory_only and index == 0)
             for turn, user in enumerate(users):
                 assert user['content'] == [{'type': 'text',
@@ -577,7 +595,7 @@ shutdown_deadline_ms = 30000
             assert not any('forbidden' in json.dumps(m) for m in messages)
             native.append({'path': str(db.relative_to(out)),
                            'session_index': index, 'messages': len(messages),
-                           'events': connection.execute('SELECT count(*) FROM events').fetchone()[0],
+                           'events': connection.execute('SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL').fetchone()[0],
                            'pages': connection.execute('PRAGMA page_count').fetchone()[0],
                            'free_pages': connection.execute('PRAGMA freelist_count').fetchone()[0],
                            'page_size': connection.execute('PRAGMA page_size').fetchone()[0],

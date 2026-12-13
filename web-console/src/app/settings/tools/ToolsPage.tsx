@@ -3,12 +3,15 @@ import { useTranslation } from '../../../locale/react';
 import { useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode,
-  RuntimeLayer, SourceMutation, SourceScope, SourceSettings,
-} from '../../../../../protocol/app-server/v90';
+  RuntimeLayer, SourceMutation, SourceScope, SourceSettings, ToolSelectionDocument,
+} from '../../../../../protocol/app-server/v91';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
+import { BuiltinFields, DerivedFields, ModeField } from './ToolFields';
+import type { AppServerClient } from '../../../client/app-server';
+import { InstanceTools } from './InstanceTools';
+import { EffectiveTools } from './EffectiveTools';
 import { UnitForm } from '../forms/bridge';
-import { TextField, nativeTools } from '../forms/controls';
+import { TextField } from '../forms/controls';
 import { AvailabilityDetail } from '../../resources/shared/AvailabilityDetail';
 import { Choice } from '../primitives/aria';
 import { reachableIdentities, sourceView } from '../projection';
@@ -18,9 +21,9 @@ import { WorkspaceFollowGlobal } from '../WorkspaceFollowGlobal';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
 /** The Tools & Permissions product page. */
-export function ToolsPage({ source, document, scope, revision, bodyDisabled = false }: {
+export function ToolsPage({ source, document, scope, revision, client, openExtensions, bodyDisabled = false }: {
   source: SourceSettings; document: RuntimeLayer; scope: SourceScope; revision: string;
-  bodyDisabled?: boolean;
+  bodyDisabled?: boolean; client?: AppServerClient; openExtensions?: () => void;
 }) {
   const tx = useTranslation();
   const resolved = source.resolved;
@@ -29,13 +32,10 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
   const [added, setAdded] = useState<string[]>([]);
   const authoredSources = agent?.tools?.sources ?? {};
   const sources = [...new Set([...reachableIdentities(scope, authoredSources, resolved?.agent?.tools?.sources), ...added])].filter(id => id.startsWith('python:'));
-  // Only the sources this page owns count (python:*, same as sources and
-  // workspaceRemovals); other grant kinds do not block Follow global.
-  const hasWorkspaceOverrides = scope === 'workspace' && (
-    document.approval_mode != null || agent?.tools?.builtin != null || Object.keys(authoredSources).some(id => id.startsWith('python:'))
-  );
   const workspaceRemovals: SourceMutation[] = scope === 'workspace' ? [
     ...(document.approval_mode != null ? [{ kind: 'config', mutation: { unit: 'approval', authored: null } } as const] : []),
+    ...(agent?.tools?.codemode != null ? [{ kind: 'config', mutation: { unit: 'code_mode', authored: null } } as const] : []),
+    ...(agent?.tools?.derived != null ? [{ kind: 'config', mutation: { unit: 'derived_tools', authored: null } } as const] : []),
     ...(agent?.tools?.builtin != null ? [{ kind: 'config', mutation: { unit: 'native_tools', authored: null } } as const] : []),
     // Only the sources this page owns (python:*); other grant kinds keep
     // their authored selections when this page follows global again.
@@ -50,7 +50,7 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
       bodyDisabled={bodyDisabled}
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
     >
-      <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['approval', 'native_tools', 'source_tools']}>
+      <WorkspaceFollowGlobal scope={scope} hasOverrides={workspaceRemovals.length > 0} authoredRemovals={workspaceRemovals} units={['approval', 'code_mode', 'native_tools', 'derived_tools', 'source_tools']}>
         <SettingsGroup title={tx('settings:tools-page.approval-mode')}>
           <UnitForm<ApprovalMode> immediate
             title={tx('settings:tools-page.approval-mode')}
@@ -72,29 +72,34 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
           </UnitForm>
         </SettingsGroup>
 
+        <SettingsGroup title={tx('resources:source-policy.code_mode')}>
+          <UnitForm<NonNullable<ToolSelectionDocument['codemode']>> immediate legendHidden
+            title={tx('resources:source-policy.code_mode')} authored={agent?.tools?.codemode ?? undefined} blank="on" revision={revision}
+            mutation={authored => ({ kind: 'config', mutation: { unit: 'code_mode', authored } })}>
+            {(value, change) => <ModeField value={value} change={change} />}
+          </UnitForm>
+        </SettingsGroup>
+
         <SettingsGroup title={tx('settings:extension-detail.native-tools')}>
-          <UnitForm<string[]> immediate
+          <UnitForm<NonNullable<ToolSelectionDocument['builtin']>> immediate
             title={tx('settings:extension-detail.native-tools')}
             legendHidden
             authored={agent?.tools?.builtin ?? undefined}
-            blank={[]}
+            blank={{}}
             revision={revision}
             mutation={authored => ({ kind: 'config', mutation: { unit: 'native_tools', authored } })}
           >
-            {(value, change) => (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
-                {nativeTools.map(tool => (
-                  <div key={tool} className="flex items-center justify-between gap-3 px-3 py-2.5 border border-border rounded-lg bg-card transition-colors hover:bg-accent/50">
-                    <code className="font-mono text-[13px] font-medium text-foreground truncate">{tool}</code>
-                    <Switch
-                      aria-label={tool}
-                      checked={value.includes(tool)}
-                      onCheckedChange={on => change(on ? [...value, tool] : value.filter(entry => entry !== tool))}
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
+            {(value, change) => <BuiltinFields value={value} change={change} />}
+          </UnitForm>
+        </SettingsGroup>
+
+        <SettingsGroup title={tx('settings:tools-page.derived')}>
+          <UnitForm<NonNullable<ToolSelectionDocument['derived']>> immediate legendHidden
+            title={tx('settings:tools-page.derived')} authored={agent?.tools?.derived ?? undefined} blank={{}} revision={revision}
+            inherited={() => undefined}
+            mutation={authored => ({ kind: 'config', mutation: { unit: 'derived_tools', authored } })}>
+            {(value, change) => <DerivedFields value={value} change={change}
+              inherited={scope === 'workspace' ? source.user.authored?.agent?.tools?.derived ?? undefined : undefined} />}
           </UnitForm>
         </SettingsGroup>
 
@@ -113,6 +118,9 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
           {scopeNotice && <div className="pt-1 empty:hidden"><SettingsNotice text={scopeNotice} /></div>}
         </SettingsGroup>
       </WorkspaceFollowGlobal>
+      {openExtensions && <Button type="button" size="coss-sm" variant="outline" onClick={openExtensions}>{tx('settings:native-extensions.native-extensions')}</Button>}
+      <EffectiveTools inspection={source.prospective_resources?.main} mode={source.prospective_approval_mode} />
+      {client && <InstanceTools client={client} directory={source.target.kind === 'workspace' ? source.target.directory : undefined} />}
     </SettingsPageShell>
   );
 }

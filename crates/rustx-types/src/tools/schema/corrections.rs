@@ -3,96 +3,13 @@
 use jsonschema::{ValidationError, Validator, error::ValidationErrorKind};
 use serde_json::{Map, Value, json};
 
-use super::{ARGUMENTS_FIELD, ELEVATION_REASON_FIELD, RUNTIME_PROPERTY_PREFIX, SchemaError};
+use super::{ELEVATION_REASON_FIELD, SchemaError};
 
 const MAX_DETAILS: usize = 8;
 const MAX_DIAGNOSTIC_BYTES: usize = 1536;
 const MAX_EXAMPLE_BYTES: usize = 2048;
 const MAX_EXAMPLE_DEPTH: usize = 6;
 const MAX_STRING_BYTES: usize = 200;
-
-pub(super) fn envelope_error(
-    schema: &Value,
-    object: Option<&Map<String, Value>>,
-    supports_elevation: bool,
-    reason: Option<&str>,
-) -> Option<SchemaError> {
-    if object.is_some_and(|object| {
-        object
-            .keys()
-            .any(|name| name.starts_with(RUNTIME_PROPERTY_PREFIX))
-    }) {
-        return Some(SchemaError::InvalidArguments(
-            "$ contains a reserved __rustx_* runtime envelope property. Remove all reserved envelope fields."
-                .into(),
-        ));
-    }
-    let accepted = if supports_elevation {
-        &[ARGUMENTS_FIELD, ELEVATION_REASON_FIELD][..]
-    } else {
-        &[ARGUMENTS_FIELD][..]
-    };
-    let arguments = object.and_then(|object| object.get(ARGUMENTS_FIELD));
-    let properties = schema.get("properties");
-    let business_field = |name: &str| {
-        !name.starts_with(RUNTIME_PROPERTY_PREFIX)
-            && !accepted.contains(&name)
-            && properties.is_some_and(|properties| properties.get(name).is_some())
-    };
-    let mut details = Vec::new();
-    if object.is_none() {
-        details.push("The tool call must be an invocation envelope object.".to_owned());
-    } else if !arguments.is_some_and(Value::is_object) {
-        details.push("The required arguments must be an object.".to_owned());
-    }
-    let mut has_unknown = false;
-    for (name, _) in object
-        .into_iter()
-        .flatten()
-        .filter(|(name, _)| !accepted.contains(&name.as_str()))
-    {
-        if details.len() == MAX_DETAILS {
-            details.push("More violations omitted.".into());
-            break;
-        }
-        let label = snippet(name, 80);
-        if business_field(name) {
-            if arguments.is_none() {
-                details.push(format!("Wrap {label:?} inside the \"arguments\" object."));
-            } else {
-                details.push(format!("Move {label:?} inside \"arguments\"."));
-            }
-        } else {
-            details.push(format!("Remove unknown outer field {label:?}."));
-            has_unknown = true;
-        }
-    }
-    if details.is_empty() {
-        return None;
-    }
-    if has_unknown {
-        details.push(format!(
-            "Accepted outer fields: {}.",
-            quoted_fields(accepted.iter().copied())
-        ));
-    }
-    let mut example = Example::new(schema, arguments.unwrap_or(&Value::Null));
-    for (name, _) in properties.and_then(Value::as_object).into_iter().flatten() {
-        if example.remaining == 0 {
-            break;
-        }
-        if business_field(name)
-            && arguments.and_then(|args| args.get(name)).is_none()
-            && let Some(value) = object.and_then(|object| object.get(name))
-        {
-            example.insert(name, value);
-        }
-    }
-    example.fill_required(schema);
-    Some(SchemaError::InvalidArguments(
-        example.render(&details.join(" "), reason),
-    ))
-}
 
 pub(super) fn validate(
     validator: &Validator,
@@ -121,9 +38,9 @@ pub(super) fn validate(
 fn repair(error: &ValidationError<'_>, schema: &Value, example: &mut Example) -> String {
     let path = error.instance_path().as_str();
     let location = if path.is_empty() {
-        "inside \"arguments\"".to_owned()
+        "at the root".to_owned()
     } else {
-        format!("at {:?} inside \"arguments\"", snippet(path, 100))
+        format!("at {:?}", snippet(path, 100))
     };
     let (parent, _) = error
         .schema_path()
@@ -226,7 +143,10 @@ impl Example {
                 if example.remaining == 0 {
                     break;
                 }
-                if !closed || properties.is_some_and(|properties| properties.contains_key(name)) {
+                if name != ELEVATION_REASON_FIELD
+                    && (!closed
+                        || properties.is_some_and(|properties| properties.contains_key(name)))
+                {
                     example.insert(name, value);
                 }
             }
@@ -255,13 +175,16 @@ impl Example {
         }
     }
 
-    pub(super) fn render(self, detail: &str, reason: Option<&str>) -> String {
-        let mut envelope = Map::from_iter([(ARGUMENTS_FIELD.to_owned(), self.arguments)]);
+    pub(super) fn render(mut self, detail: &str, reason: Option<&str>) -> String {
         if let Some(reason) = reason {
-            envelope.insert(ELEVATION_REASON_FIELD.to_owned(), json!(reason));
+            // Approval retains the complete reason. Diagnostics only need a bounded sample.
+            self.insert(
+                ELEVATION_REASON_FIELD,
+                &Value::String(snippet(reason, MAX_STRING_BYTES)),
+            );
         }
         let detail = snippet(detail, MAX_DIAGNOSTIC_BYTES);
-        format!("{detail} Example: {}", Value::Object(envelope))
+        format!("{detail} Example: {}", self.arguments)
     }
 }
 

@@ -15,10 +15,7 @@ use crate::tools::native::support::{failed_result, success_text};
 use crate::tools::types::ToolInvocationPolicy;
 use crate::tools::types::{ToolExecutionResult, ToolInvocation};
 
-use input::WriteInput;
-
-// Compaction file-operation metadata decodes the path of a historical
-// canonical Write call through this tool-owned boundary (Issue #140).
+pub(super) use input::WriteInput;
 
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "write";
@@ -29,7 +26,7 @@ pub(crate) const TOOL_ID: &str = "tool-write";
 /// The tool-owned registration of the native Write tool.
 #[must_use]
 pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
-    native_definition::<WriteInput>(
+    native_definition::<WriteInput<'static>>(
         TOOL_ID,
         NAME,
         "Create or replace a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Missing parent directories are created automatically.",
@@ -79,16 +76,9 @@ pub(super) async fn run_write(
     // always holds the live ticketed owner for this exact invocation.
     let owner = bound.prepared();
     match owner.commit(&context.cancellation).await {
-        Ok(_) => success_text(
-            format!(
-                "Successfully wrote {} bytes to {}",
-                input.content.len(),
-                input.path
-            ),
-            None,
-        ),
+        Ok(_) => success_text(format!("Successfully wrote to {}", input.path), None),
         Err(error) => crate::tools::native::mutation::commit_error_result(
-            &input.path,
+            input.path,
             &context.cancellation,
             &error,
         ),

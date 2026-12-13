@@ -27,11 +27,10 @@ or explicit client Goal creation. This bounded restart limitation is detailed in
 Goal rounds enter as `InboundKind::GoalContinuation(GoalRef)` through ordinary
 durable Pending Inbound. The existing coordinator selects/adopts them and admits
 the ordinary Agent Loop. At idle, its synchronous GoalRoundDriver may request one
-round when the composed Goal is durably `Active`, under budget, and there is no
-pending inbound and no owned background/Subagent work. `GoalPhase::Active` **is**
-durable authorization to continue when runtime admission becomes eligible; there
-is no activation precondition and no separate arm step. Runtime stopped is not
-Goal paused — drain leaves `Active` intact — while explicit interruption of an
+round when the composed Goal is Active, armed, and under budget, with no
+pending inbound or owned background or Subagent work. Disabling the extension
+disarms pursuit until an authorized resume. Drain preserves phase and
+activation. Explicit interruption of an
 autonomous active Goal attempt durably pauses the Goal and requests cancellation
 of that attempt only while its admitted GoalRef is still current. A later Goal
 revision wins unchanged; coordinator settlement winning first refuses the stale
@@ -516,12 +515,8 @@ canonical boundary in `src/tools/executor.rs`:
   foreground/background mode, and the stripped business arguments) inside a
   `ToolExecutionContext` that carries conversation identity, an
   `ExecutionCancellation` view, the workspace boundary, the progress
-  reporter, the artifact store (genuine semantic artifacts), the managed
-  tool-output store (lazy foreground textual spill files for the native
-  Bash path — foreground MCP results stay preview-only until an Execution
-  Client save binding exists — plus the
-  dispatch-allocated background live-output channel), and the explicit
-  authorized environment.
+  reporter, the artifact store, the Client output publisher, and the explicit
+  authorized environment. A transferred Job keeps its own live output.
 - `ExecutionCancellation` observes the runtime `CancellationSignal` and
   provides a **live read of the owning authority's absorbing first-winner
   cause** — not a start-time copy of it. A foreground execution views its
@@ -1205,11 +1200,11 @@ Subagent source metadata, then forwards the human response back to that same
 child coordinator. The parent Agent Loop and model never see the question,
 approval, answer, or child ToolResult, and the route never creates a parent
 interaction or changes primary canonical history. A root attachment provides
-the route but does not select the child's ask_user capability.
+the route but does not select the child's ask_user_question capability.
 
 Publication has one root admission frontier. Before an exact ephemeral permit,
 absence of a capable root human surface is the narrow `Unavailable` case: no
-`InteractionRequested` fact exists and Approval/`ask_user` can fail closed
+`InteractionRequested` fact exists and Approval/`ask_user_question` can fail closed
 through their ordinary product result. After the permit and the coordinator's
 requested audit commit, a failed reliable Requested route is not provider
 absence. It is a supervised control failure; the interaction is not converted
@@ -1293,7 +1288,7 @@ The coordinator does not arbitrate cancellation causes. Each runtime-owned
 pending interaction retains an `ExecutionCancellation` observation view, not
 the owning attempt's `AgentCancellation` handle. Generic ToolExecutors receive
 that owner-observing `ExecutionCancellation` capability only; the native
-`ask_user` path receives a
+`ask_user_question` path receives a
 crate-private `QuestionnaireRequester` bound to the same attempt and coordinator.
 If that authority has already selected a cause before a waiter or client
 response reaches the terminal transition, the interaction records the same
@@ -1306,12 +1301,12 @@ settlement. `UserRequested` therefore survives a later drain, while
 
 The interaction domain is provider-independent and bounded to Approval and
 Questionnaire in 0.1. Questionnaire is not a pre-tool Agent Loop branch: the
-native `ask_user` capability is an ordinary foreground-only Tool whose
+native `ask_user_question` capability is an ordinary foreground-only Tool whose
 executor requests one whole questionnaire through the bounded requester and
 the same coordinator, then returns an ordinary ToolResult. The
 Registry normalizer and canonical schema reject malformed nesting, unknown
-fields, empty/duplicate/out-of-bounds values, reserved labels, and
-multi-select previews before an interaction provider is consulted. The
+fields, empty question lists, duplicate IDs, and duplicate option labels
+before consulting an interaction provider. The
 executor never revalidates model arguments after preflight. Generic
 forms/workflows, provider SDK payloads, argument rewriting, and a generalized
 permission language are not part of this seam.
@@ -1322,8 +1317,8 @@ execution ownership, grant authority, or auto-answer a pending Approval or
 Questionnaire. While an attempt is busy, `desired_approval_mode` changes and
 `effective_approval_mode` remains frozen; after terminal settlement the
 runtime reconciles the latest desired value before admitting the next attempt.
-The current runtime/project configuration may set `approvalMode` (default
-`policy`), but Session history never persists `FullAccess`.
+The Session owns the permission mode. Child executions inherit the invoking
+execution’s frozen mode.
 
 Availability, activation, approval, approval mode, execution ownership, and
 concurrency are separate facts. No one of them is inferred from another.
@@ -1386,7 +1381,7 @@ These are absent by decision, not as TODO compatibility hooks:
   `ToolCall` (`id`, `tool_id`, `name`, `arguments`) is a conversation fact.
 - **Generic forms/workflows, generalized permission/risk policy, and
   provider-specific interaction payloads** — Issue #100 deliberately keeps
-  Questionnaire bounded and makes `ask_user` an ordinary Tool Plane capability.
+  Questionnaire bounded and makes `ask_user_question` an ordinary Tool Plane capability.
 - **Subagent lifecycle control** — Issue #60 owns the native subagent
   runtime, and the Agent Loop exposes no seam that steers a child's
   lifecycle. Live visibility now exists outside this list as the Issue #178
@@ -1612,7 +1607,7 @@ structurally exactly once:
 - Result slots are preallocated in model call order, so completion timing
   can never influence message identities or canonical ordering.
 - Tool-level Sequential/Parallel authoring is removed. Independent authorized
-  calls may execute concurrently; domain owners (notably `todo`) keep their own
+  calls may execute concurrently; domain owners (notably `todo_write`) keep their own
   exclusive barriers. The complete ToolResult batch still commits atomically in
   original call order.
 - A background call is settled for the originating attempt when its

@@ -50,13 +50,7 @@ pub(crate) fn page(
             message: "invalid historical page bounds".into(),
         });
     }
-    let native = cut
-        .source_cut
-        .as_ref()
-        .ok_or(RuntimeClientError::ReadCutExpired)?;
-    if cut.conversation_id != native.read.conversation_id || cut.through != native.read.journal {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
+    let native = native_cut(cut)?;
     if crate::runtime_client::delivery::selection(domain).is_some() {
         return crate::runtime_client::delivery::page(store, cut, domain, offset, limit);
     }
@@ -64,17 +58,10 @@ pub(crate) fn page(
         return super::response::identity_page(store, cut, domain, cursor, offset, limit);
     }
     if let Some((identity, block)) = code_mode_selection(domain) {
-        let child_offset = usize::try_from(offset.saturating_sub(1))
-            .unwrap_or(usize::MAX)
-            .min(256);
-        let children_limit = limit - usize::from(offset == 0);
+        let window = child_window(offset, limit)?;
+        let child_offset = window.start;
         let view = store
-            .code_mode_children(
-                native,
-                &locator(identity)?,
-                block,
-                child_offset..child_offset + children_limit,
-            )
+            .code_mode_children(native, &locator(identity)?, block, window)
             .map_err(source_error)?;
         let mut items = Vec::with_capacity(limit);
         if offset == 0 {
@@ -146,17 +133,39 @@ pub(crate) fn code_mode_selection(
     Some((identity, block))
 }
 
+fn native_cut(
+    cut: &CheckpointReadCut,
+) -> Result<&crate::durable::observation::ObservationReadCut, RuntimeClientError> {
+    cut.source_cut
+        .as_ref()
+        .filter(|native| {
+            cut.conversation_id == native.read.conversation_id && cut.through == native.read.journal
+        })
+        .ok_or(RuntimeClientError::ReadCutExpired)
+}
+
+// Item zero belongs to the parent. Every later item is a child in sequence order.
+fn child_window(offset: u64, limit: usize) -> Result<std::ops::Range<usize>, RuntimeClientError> {
+    let start = usize::try_from(offset.saturating_sub(1))
+        .map_err(|_| RuntimeClientError::ReadCutExpired)?;
+    let end = start
+        .checked_add(limit - usize::from(offset == 0))
+        .ok_or(RuntimeClientError::ReadCutExpired)?;
+    Ok(start..end)
+}
+
 fn code_mode_item(
     offset: u64,
     identity: String,
     value: &(impl serde::Serialize + schemars::JsonSchema),
 ) -> CheckpointPageItem {
+    let value = crate::observation::bounded::structural_value(value);
     CheckpointPageItem {
         offset,
         identity,
-        value: crate::observation::bounded::structural_value(value),
+        deferred: value.is_none(),
+        value,
         content: Vec::new(),
-        deferred: false,
         body_complete: None,
         key: None,
     }
@@ -320,6 +329,37 @@ pub(crate) fn value_read(
     path: &[String],
     range: (u64, u32),
 ) -> Result<CheckpointValueChunk, RuntimeClientError> {
+    if let Some((identity, block)) = code_mode_selection(domain) {
+        let view = store
+            .code_mode_children(
+                native_cut(cut)?,
+                &locator(identity)?,
+                block,
+                child_window(item_offset, 1)?,
+            )
+            .map_err(source_error)?;
+        let source = if item_offset == 0 {
+            rustx_durable::read_layout::SeekableObservationSource::new(&view.control_failure)
+        } else {
+            let child = view
+                .children
+                .first()
+                .ok_or(RuntimeClientError::ReadCutExpired)?;
+            rustx_durable::read_layout::SeekableObservationSource::new(child)
+        }
+        .map_err(super::domain::source_error)?;
+        let chunk = source
+            .read(path, range.0, range.1)
+            .map_err(super::domain::source_error)?;
+        return Ok(super::pending_observation::checkpoint_chunk(
+            cut,
+            domain,
+            item_offset,
+            path,
+            range.0,
+            (chunk.bytes, chunk.readable_end, chunk.next_offset),
+        ));
+    }
     if crate::runtime_client::delivery::selection(domain).is_some() {
         return crate::runtime_client::delivery::value_read(
             store,
@@ -369,6 +409,15 @@ pub(crate) fn value_read(
             "historical message bodies are read through the descriptor's authoritative ContentRefs"
                 .into(),
     })
+}
+
+#[test]
+fn child_page_offsets_reserve_the_parent_only_once_and_have_no_256_child_ceiling() {
+    assert_eq!(child_window(0, 1).unwrap(), 0..0);
+    assert_eq!(child_window(0, 32).unwrap(), 0..31);
+    assert_eq!(child_window(32, 32).unwrap(), 31..63);
+    assert_eq!(child_window(257, 1).unwrap(), 256..257);
+    assert_eq!(child_window(513, 32).unwrap(), 512..544);
 }
 
 fn source_error(error: crate::durable::ConversationStoreError) -> super::RuntimeClientError {

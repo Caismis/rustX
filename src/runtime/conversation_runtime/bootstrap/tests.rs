@@ -1242,7 +1242,9 @@ async fn construction_rejects_a_non_pristine_registry_with_committed_children() 
                             task: "pre-constructed".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-pre-constructed"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-pre-constructed"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1373,7 +1375,9 @@ async fn a_standalone_subagent_commit_winning_the_transfer_race_rejects_construc
                         task: "transfer race".into(),
                         context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                            tool_call_id: ToolCallId::new("call-transfer-race"),
+                            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                call_id: ToolCallId::new("call-transfer-race"),
+                            },
                         },
                         terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                         approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1520,7 +1524,9 @@ async fn a_runtime_claim_winning_first_refuses_the_later_standalone_commit() {
                     task: "refused after claim".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("call-refused"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("call-refused"),
+                        },
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                     approval_mode: crate::runtime::types::ApprovalMode::FullAccess,

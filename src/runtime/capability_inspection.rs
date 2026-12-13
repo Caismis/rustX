@@ -17,6 +17,12 @@ use crate::runtime::workflow::{
 use crate::skills::{SkillDiagnostic, SkillProvenance, SkillSnapshot};
 use crate::tools::types::ToolOrigin;
 
+mod routes;
+pub use routes::{
+    EffectiveSourceRoutes, EffectiveToolRoute, EffectiveToolRoutes, ExposureOrigin,
+    PermissionOrigin, PermissionOrigins,
+};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
@@ -42,7 +48,8 @@ pub struct AgentInspection {
     /// admitted `agents` alone, never from `tool_selection`, and is either
     /// empty or all five controls.
     pub agent_controls: Vec<ToolInspection>,
-    pub tool_selection: Vec<crate::capabilities::selection::AgentToolSelection>,
+    pub tool_selection: crate::capabilities::selection::ToolSelectionDocument,
+    pub routes: EffectiveToolRoutes,
     pub skills: Vec<SkillProvenance>,
     pub agents: Vec<SubagentName>,
     pub workflows: Vec<WorkflowId>,
@@ -75,6 +82,7 @@ pub enum NativeExtension {
     AgentStatus,
     Todo,
     Goal,
+    Scheduler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +138,7 @@ impl AgentInspection {
     pub(crate) fn from_resolved(profile: &ResolvedAgentProfile, skills: &SkillSnapshot) -> Self {
         Self {
             tool_selection: profile.tool_selection.clone(),
+            routes: (&profile.routes).into(),
             identity: AgentIdentity::Main,
             source: None,
             tools: profile
@@ -163,6 +172,10 @@ impl AgentInspection {
                     identity: NativeExtension::Goal,
                     active: profile.extensions.goal().is_some(),
                 },
+                ExtensionInspection {
+                    identity: NativeExtension::Scheduler,
+                    active: profile.extensions.scheduler().is_some(),
+                },
             ],
             diagnostics: profile
                 .diagnostics
@@ -173,7 +186,30 @@ impl AgentInspection {
     }
 
     pub(crate) fn set_root_agents(&mut self, agents: impl IntoIterator<Item = SubagentName>) {
-        let agents = agents.into_iter().collect();
+        use crate::capabilities::selection::RouteStatus;
+        use crate::runtime::agent_profile::{AgentScope, supervision_routes};
+
+        let agents = agents
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        let bash = self.routes.native.get("bash").is_some_and(|route| {
+            matches!(
+                route.direct,
+                RouteStatus::Allowed | RouteStatus::JobsUnavailable
+            ) || route.script == RouteStatus::Allowed
+        });
+        let (controls, jobs) = supervision_routes(
+            bash,
+            &self.tool_selection,
+            AgentScope::Root,
+            !agents.is_empty(),
+        );
+        for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
+            self.routes.native.insert(name.into(), (&controls).into());
+        }
+        for name in crate::tools::native::jobs::NAMES {
+            self.routes.native.insert(name.into(), (&jobs).into());
+        }
         self.agent_controls = Self::controls_for(&agents);
         self.agents = agents.into_iter().collect();
     }
@@ -354,7 +390,20 @@ impl CapabilityInspection {
                 })
                 .collect(),
             resource_diagnostics: Vec::new(),
-            main: main.map(|profile| AgentInspection::from_resolved(profile, skills)),
+            main: main.map(|profile| {
+                let mut inspection = AgentInspection::from_resolved(profile, skills);
+                for id in &profile.workflows {
+                    if let Some(program) = workflows.get(id)
+                        && let Some(route) = inspection
+                            .routes
+                            .registered
+                            .get_mut(&crate::tools::native::workflow_tool_id(id))
+                    {
+                        route.bind(program.permissions(), PermissionOrigin::Workflow);
+                    }
+                }
+                inspection
+            }),
             agents: agents
                 .map(|(name, profile, source)| {
                     let mut projection = AgentInspection::from_resolved(profile, skills);
@@ -497,6 +546,84 @@ mod tests {
                     family: ResourceFamily::Workflow
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn inherited_and_exact_route_evidence_survives_offline_inspection() {
+        use crate::capabilities::selection::{RouteStatus, SourceExposure};
+        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+        let source = ToolSourceId::Mcp(McpServerId::new("optional"));
+        let document = crate::toml_authoring::parse::<
+            crate::local_runtime::config::NamedAgentProfileDocument,
+        >(
+            br#"description = "Inspect"
+instructions = "Review the input"
+[tools.sources.optional]
+exposure = "code_mode"
+selection = ["inspect", "raw.name"]
+[tools.sources.optional.tool_exposure]
+"raw.name" = "disabled"
+"#,
+        )
+        .unwrap();
+        let availability =
+            CapabilityAvailability::from([(source.clone(), CapabilitySourceState::Unprepared)]);
+        let skills = SkillSnapshot::new(Vec::new());
+        let profile = resolve_agent_profile(
+            &document.lower().unwrap(),
+            &AgentProfileAuthority {
+                tools: &crate::capabilities::AvailableToolCatalog::metadata([]),
+                availability: &availability,
+                skills: &skills,
+                workflows: &std::collections::BTreeSet::new(),
+                scope: AgentScope::OneShotChild,
+            },
+        );
+        let mut inspection = AgentInspection::from_resolved(&profile, &skills);
+        let routes = inspection.routes.sources.get_mut(&source).unwrap();
+        assert_eq!(routes.exposure, SourceExposure::CodeMode);
+        assert_eq!(routes.status, RouteStatus::Pending);
+        assert_eq!(routes.tools["inspect"].origin, ExposureOrigin::Inherited);
+        assert_eq!(routes.tools["raw.name"].origin, ExposureOrigin::Configured);
+        assert_eq!(routes.tools["raw.name"].direct, RouteStatus::Disabled);
+        let source_policy = ResourcePermissionSet {
+            plan: ResourcePermissionValue::Deny,
+            ..Default::default()
+        };
+        routes.bind_mcp(Some(source_policy), |name| {
+            matches!(name, "raw.name" | "read_mcp_resource").then(ResourcePermissionSet::default)
+        });
+        assert_eq!(routes.resources.permissions, Some(source_policy));
+        assert_eq!(
+            routes.resource_tools["read_mcp_resource"]
+                .permission_origins
+                .unwrap()
+                .full_access,
+            PermissionOrigin::ExactTool
+        );
+        assert_eq!(
+            routes.resource_tools["read_mcp_resource"].direct,
+            routes.resources.direct
+        );
+        assert_eq!(routes.tools["inspect"].permissions, Some(source_policy));
+        assert_eq!(
+            routes.tools["inspect"].permission_origins.unwrap().plan,
+            PermissionOrigin::Source
+        );
+        assert_eq!(
+            routes.tools["raw.name"].permissions,
+            Some(ResourcePermissionSet::default())
+        );
+        assert_eq!(
+            routes.tools["raw.name"].permission_origins.unwrap().plan,
+            PermissionOrigin::ExactTool
+        );
+        assert_eq!(routes.tools["raw.name"].script, RouteStatus::Disabled);
+        let wire = serde_json::to_vec(&inspection).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<AgentInspection>(&wire).unwrap(),
+            inspection
         );
     }
 

@@ -547,6 +547,7 @@ pub(super) fn plan_round(
             }
             let header = bounded_header(translated.title.as_deref().unwrap_or(property));
             questions.push(QuestionSpecification {
+                id: None,
                 question,
                 header,
                 answer: translated.answer,

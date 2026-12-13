@@ -29,19 +29,14 @@ export interface DebugDiagnostics {
   resyncCount: number;
 }
 
-/** The product Goal surface, derived from durable `GoalPhase` alone.
- *
- * `Active` means rustX is authorized to continue pursuing the objective
- * whenever the runtime reaches an eligible idle boundary — there is no
- * separate arm/play/start step to report, and no inactive-but-active state
- * to render. The exact revision is kept for the CAS token users pass back. */
+/** Show the native activation and durable phase together with the exact revision. */
 export function goalSummary(view: import("../protocol/app-server.ts").RuntimeClientGoalView): string {
   const goal = view.current;
   if (!goal) return "No current Goal.";
   const status = goal.phase[0]!.toUpperCase() + goal.phase.slice(1);
   const lines = [
     `Goal: ${goal.objective_deferred?"Objective deferred; inspect its native Goal fields with /observation goal":goal.objective}`,
-    `Status: ${status}`,
+    `Status: ${status} · ${goal.activation}`,
     `Progress: ${goal.autonomous_rounds_consumed}/${goal.autonomous_round_budget} autonomous rounds`,
     `Revision: ${goal.reference.id} r${goal.reference.revision}`,
   ];
@@ -163,7 +158,6 @@ export function renderModel(state: PresentationState): string {
       `- profile: ${(attempt.model ? describeProfile(attempt.model.primary) : "unavailable")}`,
       `- max output tokens: ${attempt.model?.primary.maxOutputTokens ?? "unavailable"}`,
       `- effective capabilities: ${attempt.model ? capabilitySummary(attempt.model.primary) : "unavailable"}`,
-      `- read_image active: ${attempt.executionSettings?.read_image_active ?? "unavailable"}`,
     );
     if (attempt.model) {
       lines.push("- frozen request parameters (provider-owned, opaque):", "```json", JSON.stringify(attempt.model.primary.requestParams ?? {}, null, 2), "```",
@@ -378,6 +372,7 @@ export function renderSettings(state: PresentationState, configuration?: import(
       "Effective configuration and provenance:", JSON.stringify(configuration, null, 2),
     ] : []),
     "/settings edits User/Workspace sources; /settings repairs shows their automatic repairs. /session settings inspects Session state; saved configuration applies automatically between turns.",
+    "/settings user tools help lists Root, Profile, Workflow, MCP and extension controls. /tools effective [agent-id] inspects frozen routes.",
     "/settings user source-policy root <source> code_mode exact <tool> edits Root policy.",
     "/settings workspace source-policy agent <name> <source> disabled preserves that Agent's selection. Use inherit to remove a Workspace Root override or remove to delete an authored policy.",
   ].join("\n");

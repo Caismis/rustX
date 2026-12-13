@@ -73,13 +73,13 @@ QUESTIONNAIRE_ARGUMENTS = json.dumps(
     {
         "questions": [
             {
+                "id": "style",
                 "question": "Which visual direction should I use?",
                 "header": "Visual style",
                 "options": [
                     {
                         "label": "Swiss / Klein blue",
                         "description": "Information-first typography with strong hierarchy.",
-                        "preview": "## Swiss preview\n\nBlue hierarchy.",
                     },
                     {
                         "label": "Electronic magazine",
@@ -89,6 +89,7 @@ QUESTIONNAIRE_ARGUMENTS = json.dumps(
                 "multi_select": False,
             },
             {
+                "id": "elements",
                 "question": "Which elements should be enabled?",
                 "header": "Elements",
                 "options": [
@@ -104,7 +105,7 @@ QUESTIONNAIRE_ARGUMENTS = json.dumps(
 
 
 def tui_ask_user_questionnaire() -> Scenario:
-    """One structured ask_user call, then the model's next turn."""
+    """One structured ask_user_question call, then the model's next turn."""
     return Scenario(
         "tui_ask_user_questionnaire",
         Step(
@@ -112,13 +113,13 @@ def tui_ask_user_questionnaire() -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=INTEGRATION_MODEL,
                 body_contains=(QUESTIONNAIRE_PROMPT, "multi_select", "description"),
-                tools_include=("ask_user",),
+                tools_include=("ask_user_question",),
                 headers_present=("content-type",),
             ),
             Stream(
                 ToolCall(
                     "call-ask-user-1",
-                    "ask_user",
+                    "ask_user_question",
                     QUESTIONNAIRE_ARGUMENTS,
                 ),
                 Finish("tool_calls"),
@@ -129,13 +130,12 @@ def tui_ask_user_questionnaire() -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=INTEGRATION_MODEL,
                 body_contains=(
-                    r'\"cancelled\":false',
-                    r'\"question_index\":0',
-                    r'\"header\":\"Visual style\"',
-                    r'\"kind\":\"option\"',
-                    "Swiss / Klein blue",
+                    r'\"answers\":[',
+                    r'\"id\":\"style\"',
+                    r'\"selected\":[\"Swiss / Klein blue\"]',
+                    r'\"id\":\"elements\"',
                 ),
-                tools_include=("ask_user",),
+                tools_include=("ask_user_question",),
             ),
             Stream(Text("Questionnaire continued"), Finish("stop")),
         ),
@@ -288,18 +288,18 @@ def tui_subagent_inspection() -> Scenario:
     # Parent continuation and child admission may arrive in either order.
     # Identical read-only question proposals park both native owners. The test
     # answers the exact child-routed InteractionRef first, then the parent.
-    question = json.dumps({"questions": [{"question": "Inspection checkpoint?", "header": "Inspect", "options": [{"label": "Continue", "description": "Continue inspection"}, {"label": "Stop", "description": "Stop inspection"}]}]})
+    question = json.dumps({"questions": [{"id": "inspection", "question": "Inspection checkpoint?", "header": "Inspect", "options": [{"label": "Continue", "description": "Continue inspection"}, {"label": "Stop", "description": "Stop inspection"}]}]})
     return Scenario("tui_subagent_inspection",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
              Stream(ToolCall("spawn-child", "subagent", json.dumps({
                  "agent": "researcher",
-                 "title": "Research canonical history",
-                 "task": "Inspect canonical child history",
+                 "description": "Research canonical history",
+                 "prompt": "Inspect canonical child history",
                  "elevation_reason": "integration fixture escalates subagent under Plan mode",
              }, separators=(",", ":"))), Finish("tool_calls"))),
-        *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user",)),
-               Stream(Gate(f"inspection-request-{index}"), ToolCall(f"inspection-question-{index}", "ask_user", question), Finish("tool_calls"), Usage(10, 2))) for index in range(2)),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user",)),
+        *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user_question",)),
+               Stream(Gate(f"inspection-request-{index}"), ToolCall(f"inspection-question-{index}", "ask_user_question", question), Finish("tool_calls"), Usage(10, 2))) for index in range(2)),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("ask_user_question",)),
              Stream(Gate("child-completion"), Text("Canonical child answer"), Finish("stop"), Usage(100, 20))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL, tools_include=("subagent",)),
              Stream(Text("Parent inspected child"), Finish("stop"))),
@@ -342,7 +342,7 @@ def tui_present_delivery() -> Scenario:
             Expect(
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=INTEGRATION_MODEL,
-                body_contains=("Declared 2 deliverable(s)",),
+                body_contains=("/报告 final file.md", "/data set.csv"),
             ),
             Stream(Text("Delivered the report."), Finish("stop")),
         ),
@@ -358,29 +358,29 @@ def mcp_startup() -> Scenario:
     ))
 
 
-def code_mode_observation() -> Scenario:
+def codemode_observation() -> Scenario:
     marker = "program-" + "finished"
-    first = """const target = {source: 'startup', tool: 'startup_echo'};
+    first = """const target = tools.mcp__startup__startup_echo;
 for (let index = 0; index < 21; index += 4) {
   await Promise.all(Array.from({length: Math.min(4, 21 - index)}, (_, n) =>
-    tools.call(target, {message: String(index + n)})));
+    target({message: String(index + n)})));
 }
 return 'program-' + 'finished';"""
-    second = """await tools.call({source: 'startup', tool: 'startup_echo'}, {message: 'last'});
+    second = """await tools.mcp__startup__startup_echo({message: 'last'});
 throw new Error('program-' + 'error');"""
     return Scenario(
-        "code_mode_observation",
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("inspect program calls",), tools_include=("code_mode",)),
-             Stream(ToolCall("program-success", "code_mode", json.dumps({"code": first})), Finish("tool_calls"))),
+        "codemode_observation",
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("inspect program calls",), tools_include=("codemode",)),
+             Stream(ToolCall("program-success", "codemode", json.dumps({"code": first})), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=(marker,), body_excludes=("mcp-startup-startup_echo",)),
-             Stream(ToolCall("program-failure", "code_mode", json.dumps({"code": second})), Finish("tool_calls"))),
+             Stream(ToolCall("program-failure", "codemode", json.dumps({"code": second})), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, body_contains=("program-error",)),
              Stream(Text("Program calls verified."), Finish("stop"))),
     )
 
 
 SCENARIOS = {
-    "code_mode_observation": code_mode_observation,
+    "codemode_observation": codemode_observation,
     "mcp_startup": mcp_startup,
     "mcp_submission_refused": lambda: Scenario("mcp_submission_refused"),
     "tui_present_delivery": tui_present_delivery,
@@ -403,8 +403,8 @@ def tui_agent_interrupt() -> Scenario:
                     body_contains=("TUI_AGENT_PARENT",), tools_include=("subagent",)),
              Stream(ToolCall("tui-agent-create", "subagent", json.dumps({
                  "agent": "reviewer",
-                 "title": "Review workspace",
-                 "task": "TUI_AGENT_CHILD: inspect the workspace",
+                 "description": "Review workspace",
+                 "prompt": "TUI_AGENT_CHILD: inspect the workspace",
                  "elevation_reason": "integration fixture escalates subagent under Plan mode",
              }, separators=(",", ":"))), Finish("tool_calls"))),
         *(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=INTEGRATION_MODEL),

@@ -92,6 +92,7 @@ fn sample() -> SelectedModelInput {
                         .collect(),
                     exit_code: Some(0),
                     duration_ms: 0,
+                    todo_effects: Vec::new(),
                     deliveries: vec![],
                     artifacts: vec![],
                     truncation: None,

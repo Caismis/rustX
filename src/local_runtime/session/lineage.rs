@@ -539,6 +539,7 @@ pub(crate) fn lineage_cut(
         .cloned()
         .collect();
     seed.with_projections(projections)
+        .and_then(|seed| seed.with_code_mode_history(&source.code_mode_history))
         .and_then(|seed| seed.with_adopted_batches(batches))
         .map_err(|error| SessionError::Seed {
             detail: error.to_string(),

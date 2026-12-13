@@ -4,7 +4,7 @@ const origin = 'http://127.0.0.1:' + (process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174
 test('a deferred Goal update keeps expanded hydrated Todo rows in place', async ({ page }) => {
   await page.goto(origin + '/test/fixtures/ui-continuity.html');
   await page.getByRole('button', { name: /To-dos/ }).click();
-  const rows = page.locator('[data-task-id]'); await expect(rows).toHaveCount(3);
+  const rows = page.locator('[data-todo-state] li'); await expect(rows).toHaveCount(3);
   await rows.evaluateAll(elements => elements.forEach(element => element.setAttribute('data-retained-row', 'true')));
   const positions = await rows.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top));
   await page.evaluate(() => window.continuity.changeGoal());

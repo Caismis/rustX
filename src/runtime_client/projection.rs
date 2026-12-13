@@ -604,6 +604,7 @@ fn deferred_result_content(result: &ToolExecutionResult) -> ToolExecutionResult 
         duration_ms: result.duration_ms,
         exit_code: result.exit_code,
         artifacts: Vec::new(),
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         truncation: result.truncation.clone(),
         managed_output: None,

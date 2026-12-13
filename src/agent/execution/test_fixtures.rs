@@ -30,7 +30,7 @@ use crate::tools::executor::ToolExecutor;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::types::{
     ToolCall, ToolCallStart, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolExecutionStatus, ToolInvocation, ToolReplayPolicy,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -480,7 +480,7 @@ impl InstantTool {
             input_schema: serde_json::json!({"type": "object"}).into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
             replay_policy: ToolReplayPolicy::Never,
-            origin: ToolOrigin::Builtin,
+            origin: crate::scripted_suites::common::fixture_origin(name),
         }
     }
 }
@@ -494,6 +494,7 @@ impl ToolExecutor for InstantTool {
         crate::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async {
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),

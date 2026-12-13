@@ -978,7 +978,7 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
     let bad = rustx::model::adapter::proposal::accept_tool_call_arguments(&bad_start, bad_raw);
     assert!(bad.arguments_error.is_some());
 
-    let valid_arguments = common::tool_call_envelope(serde_json::json!({"path": "valid.txt"}));
+    let valid_arguments = serde_json::json!({"path": "valid.txt"});
     let valid_raw = serde_json::to_string(&valid_arguments).expect("valid arguments serialize");
     let valid_start = ToolCallStart {
         id: ToolCallId::new("call-valid-fork"),
@@ -1830,7 +1830,7 @@ async fn opaque_continuation_is_never_inspected() {
                     "summary": [],
                     "encrypted_content": "opaque-bytes"
                 }),
-                serde_json::json!({"type":"function_call", "id":"fc_1", "call_id":"call-1", "name":"alpha", "arguments":"{\"arguments\":{}}"}),
+                serde_json::json!({"type":"function_call", "id":"fc_1", "call_id":"call-1", "name":"alpha", "arguments":"{}"}),
             ].into(),
         },
     );

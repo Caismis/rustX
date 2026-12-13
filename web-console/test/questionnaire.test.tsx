@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v90';
+import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v91';
 import { Questionnaire } from '../src/app/agent/Questionnaire';
 import { askUserRow } from '../src/bindings/ask-user';
 import { QuestionRow } from '../src/presentation/agent/QuestionRow';
@@ -31,12 +31,12 @@ it('seeds all marked multi-choice indices and Enter submits the draft rather tha
   expect(result.submitted).toEqual({ answers: [{ question_index: 0, answer: { type: 'options', value: { option_indices: [0, 2] } } }] });
 });
 
-it('renders a submitted ask_user receipt at settlement with native labels and skipped questions visible', () => {
+it('renders a submitted ask_user_question receipt at settlement with native labels and skipped questions visible', () => {
   const current = snapshot();
   const receipt = { attempt_id: 'attempt', turn_id: 'turn', interaction_id: 'ask', timestamp: '2026-11-03T06:44:00Z' };
   current.transcript.entries = [
     { cursor: '1', item: { ...receipt, type: 'interaction_requested', event_id: 'ask-start', subject: { type: 'questionnaire',
-      invocation_id: { caller: 'agent', call_id: 'call' }, requester: { tool_id: 'tool-ask-user', tool_name: 'ask_user', origin: 'builtin' },
+      invocation_id: { caller: 'agent', call_id: 'call' }, requester: { tool_id: 'tool-ask-user', tool_name: 'ask_user_question', origin: 'builtin' },
       questionnaire: { questions: [choice('Skipped', ['A']), choice('Checks', ['Browser', 'Unit'], true)] } } } },
     { cursor: '2', item: { ...receipt, type: 'interaction_settled', event_id: 'ask-end', settlement: { type: 'questionnaire_submitted',
       submission: { answers: [{ question_index: 1, answer: { type: 'options', value: { option_indices: [1, 0] } } }] } } } },
@@ -115,29 +115,32 @@ it('collapsing keeps the header strip and the draft', () => {
   expect(screen.getByRole('radio', { name: 'Keep' }).getAttribute('aria-checked')).toBe('true');
 });
 
-const asked = JSON.stringify({ arguments: { questions: [{ header: 'Direction', question: 'Which direction?', options: [] }, { header: 'Scope', question: 'Which scope?', options: [] }] } });
+const asked = JSON.stringify({ questions: [
+  { id: 'direction', header: 'Direction', question: 'Which direction?' },
+  { id: 'scope', header: 'Scope', question: 'Which scope?', multi_select: true, options: [{ label: 'Unit' }, { label: 'Browser' }] },
+] });
 const call = (state: ForegroundToolExecution['state']): ForegroundToolExecution =>
-  ({committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'m'},block_index:0},assembly_complete:true, message_id: 'm', block_index: 0, call_id: 'call-ask', tool_id: 'tool-ask-user', name: 'ask_user', state });
+  ({committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'m'},block_index:0},assembly_complete:true, message_id: 'm', block_index: 0, call_id: 'call-ask', tool_id: 'tool-ask-user', name: 'ask_user_question', state });
 const settled = (status: { type: string }, value?: unknown) => call({ type: 'settled', arguments: asked,
   result: { status, duration_ms: "0", content: value === undefined ? [] : [{ type: 'json', value }] } } as ForegroundToolExecution['state']);
 
-it('the native ask_user record projects its verdict and pairs answers by question index', () => {
+it('the native ask_user_question record projects its verdict and pairs answers by authored ID', () => {
   expect(askUserRow(call({ type: 'running', arguments: '{"questions":[' }))).toEqual({ id: 'call-ask', verdict: 'waiting' });
-  expect(askUserRow(settled({ type: 'success' }, { cancelled: false, answers: [
-    { question_index: 1, question: 'Which scope?', header: 'Scope', kind: 'multiple', selected: ['Unit', 'Browser'] },
+  expect(askUserRow(settled({ type: 'success' }, { answers: [
+    { id: 'scope', selected: ['Unit', 'Browser'] }, { id: 'direction', selected: [] },
   ] }))).toEqual({ id: 'call-ask', verdict: 'answered', answered: 1, total: 2, questions: [
     { question: 'Which direction?', answers: [] }, { question: 'Which scope?', answers: ['Unit', 'Browser'] },
   ] });
-  expect(askUserRow(settled({ type: 'success' }, { cancelled: true, answers: [] }))).toEqual({ id: 'call-ask', verdict: 'cancelled', questions: ['Which direction?', 'Which scope?'] });
+  expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'scope', selected: [] }, { id: 'direction', selected: [] }] }))).toMatchObject({ verdict: 'answered', answered: 0 });
   expect(askUserRow(settled({ type: 'cancelled' }))).toEqual({ id: 'call-ask', verdict: 'interrupted', questions: ['Which direction?', 'Which scope?'] });
   // Failures and records that cannot be paired fall back to the generic card.
   expect(askUserRow(settled({ type: 'failed' }))).toBeUndefined();
-  expect(askUserRow(settled({ type: 'success' }, { cancelled: false, answers: [{ question_index: 2, kind: 'option', answer: 'X' }] }))).toBeUndefined();
-  expect(askUserRow(settled({ type: 'success' }, { cancelled: false, answers: [{ question_index: 0, kind: 'option', answer: 'X' }, { question_index: 0, kind: 'custom', answer: 'Y' }] }))).toBeUndefined();
+  expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'unknown', selected: [] }, { id: 'direction', selected: [] }] }))).toBeUndefined();
+  expect(askUserRow(settled({ type: 'success' }, { answers: [{ id: 'scope', selected: [] }, { id: 'scope', selected: [] }] }))).toBeUndefined();
 });
 
 it('the question row summarizes the verdict and expands to the read-only record', () => {
-  const row = askUserRow(settled({ type: 'success' }, { cancelled: false, answers: [{ question_index: 0, kind: 'custom', answer: 'Fly a plane' }] }))!;
+  const row = askUserRow(settled({ type: 'success' }, { answers: [{ id: 'direction', custom: 'Fly a plane', selected: [] }, { id: 'scope', selected: [] }] }))!;
   render(<QuestionRow row={row}/>);
   expect(screen.getByText('Ask question')).toBeTruthy();
   expect(screen.getByText('1/2 answered')).toBeTruthy();
@@ -151,7 +154,7 @@ it('the question row summarizes the verdict and expands to the read-only record'
   expect(screen.getByText('waiting')).toBeTruthy();
 });
 
-it('ask_user interaction audits are told by the call row, while other questionnaires keep their audit', async () => {
+it('ask_user_question interaction audits are told by the call row, while other questionnaires keep their audit', async () => {
   const s = snapshot();
   const questionnaire = { questions: [{ header: 'Direction', question: 'Which direction?', answer: { type: 'single_choice' as const, allow_custom: true, options: [{ label: 'Keep', description: 'Keep it.' }, { label: 'Drop', description: 'Drop it.' }] } }] };
   const requested = (interaction_id: string, tool_id: string) => ({ type: 'interaction_requested' as const, event_id: `${interaction_id}-requested`, timestamp: '2026-10-06T00:00:00Z', attempt_id: 'a', turn_id: 't', interaction_id,

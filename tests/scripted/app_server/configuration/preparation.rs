@@ -81,7 +81,13 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
         &fixture,
         0,
         ConfigMutation::NativeTools {
-            authored: Some(vec!["read".into()]),
+            authored: Some(
+                [(
+                    "read".into(),
+                    crate::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into(),
+            ),
         },
     )
     .await;
@@ -94,7 +100,19 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
         &fixture,
         0,
         ConfigMutation::NativeTools {
-            authored: Some(vec!["read".into(), "grep".into()]),
+            authored: Some(
+                [
+                    (
+                        "read".into(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    ),
+                    (
+                        "grep".into(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    ),
+                ]
+                .into(),
+            ),
         },
     )
     .await;
@@ -281,7 +299,19 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
             &fixture,
             0,
             ConfigMutation::NativeTools {
-                authored: Some(vec!["read".into(), "grep".into()]),
+                authored: Some(
+                    [
+                        (
+                            "read".into(),
+                            crate::capabilities::selection::SourceExposure::Direct,
+                        ),
+                        (
+                            "grep".into(),
+                            crate::capabilities::selection::SourceExposure::Direct,
+                        ),
+                    ]
+                    .into(),
+                ),
             },
         )
         .await;
@@ -566,7 +596,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         "approval_mode='full_access'\n[subagents]\nmax_concurrent=3\n[agent.agents_md]\ninherit=true\n",
     )
     .unwrap();
-    document["agent"]["tools"]["builtin"] = toml::Value::try_from(vec!["read"]).unwrap();
+    document["agent"]["tools"]["builtin"] = toml::from_str("read = 'direct'").unwrap();
     std::fs::write(&source.user.path, toml::to_string(&document).unwrap()).unwrap();
     fixture
         .manager
@@ -577,7 +607,19 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         &fixture,
         0,
         ConfigMutation::NativeTools {
-            authored: Some(vec!["read".into(), "grep".into()]),
+            authored: Some(
+                [
+                    (
+                        "read".into(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    ),
+                    (
+                        "grep".into(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    ),
+                ]
+                .into(),
+            ),
         },
     )
     .await;

@@ -273,7 +273,6 @@ impl RuntimeInner {
             capability: crate::observation::capability_source::CapabilityReadSource::new(
                 Arc::clone(resources.capability()),
                 availability,
-                model.capabilities().cloned(),
             ),
             model,
             approval_mode: state.config.effective_approval_mode,
@@ -485,6 +484,11 @@ impl RuntimeInner {
         }
         let reopens =
             state.config.model.unavailable().is_some() && prepared.model.unavailable().is_none();
+        let disabled_goal = self.composed_goal(state).filter(|_| {
+            resources
+                .root_profile()
+                .is_none_or(|profile| profile.extensions.goal().is_none())
+        });
         state.config.model = prepared.model;
         state.config.effective_approval_mode = resources
             .configuration()
@@ -497,7 +501,22 @@ impl RuntimeInner {
         // critical section: no Attempt can be admitted between them. A record
         // that cannot be made durable fences admission instead of letting new
         // work run on an unrecorded generation.
-        let outcome = self.record_effective_change(state, change);
+        // Revoke durable pursuit inside the same admission boundary. A storage
+        // failure must fence this generation just like an unrecorded change.
+        let outcome = if let Some(goal) = disabled_goal
+            && let Err(error) = goal.disarm()
+        {
+            let diagnostic = format!("Could not disarm Goal during configuration change: {error}");
+            let _ = self.unrecorded_configuration.set(diagnostic.clone());
+            self.record_durability_failure(
+                state,
+                DurableOperation::RecordConfigurationChange,
+                diagnostic.clone(),
+            );
+            StagedOutcome::Uncertain { diagnostic }
+        } else {
+            self.record_effective_change(state, change)
+        };
         self.observe_resources(state, availability);
         if reopens {
             // Work accepted before the selection became unavailable was held,

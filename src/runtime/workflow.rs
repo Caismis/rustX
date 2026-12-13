@@ -314,6 +314,8 @@ pub struct WorkflowAgentProgram {
     pub(crate) resolved: Option<Arc<crate::runtime::subagent::resolver::FrozenAgentComposition>>,
     /// The admitted native profile.
     pub profile: SubagentName,
+    /// Trusted static Profile replacements frozen at Workflow admission.
+    pub selection: crate::runtime::subagent::SubagentInvocationOverride,
     /// The task's fixed text and references.
     pub task: Vec<WorkflowValue>,
     /// Frozen output contract.
@@ -700,7 +702,7 @@ impl WorkflowRuntime {
     pub(crate) async fn run_foreground(
         &self,
         workflow: WorkflowId,
-        run_id: ToolCallId,
+        run_id: impl Into<Option<ToolCallId>>,
         context: WorkflowExecutionContext,
         input: Value,
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
@@ -740,7 +742,7 @@ impl WorkflowRuntime {
         self.run_native(
             program,
             native_id,
-            Some(run_id),
+            run_id.into(),
             context,
             input,
             cancellation,
@@ -758,11 +760,15 @@ impl WorkflowRuntime {
         cancellation: crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         if context.agent.origin() != &claim.start.head.run_id.origin
-            || prepared.contract().binding != claim.start.head.binding
-            || claim.start.contract.as_ref().is_none_or(|saved| {
-                saved.definition != prepared.contract().definition
-                    || saved.limits != prepared.contract().limits
-            })
+            || prepared.binding != claim.start.head.binding
+            || store.conversation_id() != &prepared.binding.conversation_id
+            || self.event_store.conversation_id() != &prepared.binding.conversation_id
+            || !Arc::ptr_eq(context.agent.resources(), prepared.resources())
+            || claim
+                .start
+                .contract
+                .as_ref()
+                .is_none_or(|saved| !saved.matches_execution_contract(prepared.contract()))
         {
             return Err(WorkflowRunError::InvocationAuthority(
                 "scheduled origin, binding or frozen program mismatch".into(),
@@ -1055,6 +1061,7 @@ impl WorkflowRuntime {
         );
         let workspace_root = services.runtime.workspace().root();
         let view = crate::agent::PreToolView {
+            script_capabilities: None,
             task: services.task.as_deref(),
             conversation_id: &run.run_id.conversation_id,
             execution: services.execution.clone(),
@@ -1075,7 +1082,7 @@ impl WorkflowRuntime {
                 reason: read_model::WorkflowWait::Approval,
             }
         });
-        if let Some(result) =
+        if let crate::tools::invocation::Authorization::Stopped(result) =
             crate::tools::invocation::authorize(&services.lifecycle, &view, cancellation)
                 .await
                 .map_err(|error| WorkflowRunError::InvocationAuthority(error.to_string()))?

@@ -2,7 +2,7 @@ description = "Inspect repositories and data with explicitly selected Tools."
 instructions = "Use the selected repository and data-analysis capabilities."
 
 [tools]
-builtin = ["read", "grep"]
+builtin = { read = "direct", grep = "direct" }
 
 [tools.sources.github]
 exposure = "direct"

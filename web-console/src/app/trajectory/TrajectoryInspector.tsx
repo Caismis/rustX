@@ -15,7 +15,7 @@ import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { backgroundLaunch, bashOutput } from '../../bindings/jobs';
-import { READ_IMAGE_RECEIPT, READ_IMAGE_TOOL, readImageName } from '../../bindings/tools';
+import { READ_IMAGE_RECEIPT, READ_TOOL, readImageName } from '../../bindings/tools';
 import { traceStateLabel } from '../../bindings/status-labels';
 import { ToolDetails } from '../../presentation/agent/ToolDetails';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';
@@ -31,7 +31,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v90';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v91';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -401,7 +401,7 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   if (!result) return <><NoPayload>{tx(stateOf(record) === 'running' ? 'trajectory:code.running' : 'trajectory:record.no-result')}</NoPayload><Attachments artifacts={record.attachments} preview={preview} /></>;
   const error = result.outcome !== 'success';
   const artifacts = [...new Map([...record.attachments, ...result.attachments, ...blockArtifacts(result.blocks)].map(artifact => [artifact.artifact_id, artifact])).values()];
-  const imageRead = !error && record.tool?.tool_id === READ_IMAGE_TOOL && artifacts.some(artifact => artifact.image);
+  const imageRead = !error && record.tool?.tool_id === READ_TOOL && artifacts.some(artifact => artifact.image);
   const args = modelToolCall(detail?.arguments?.value)?.arguments;
   const path = args && typeof args === 'object' && 'path' in args && typeof args.path === 'string' ? args.path : undefined;
   const imageName = imageRead ? readImageName(path) ?? tx('tools:tool-card.read-image') : undefined;
@@ -411,11 +411,11 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   const bash = record.tool?.tool_id === 'tool-bash';
   const launch = !error ? backgroundLaunch(value, record.tool?.name ?? '') : undefined;
   if (launch) return <div>
-    <p>{tx(launch.promotion ? 'common:activity.background-promoted' : 'common:activity.background-started')}</p>
+    <p>{tx(launch.promoted ? 'common:activity.background-promoted' : 'common:activity.background-started')}</p>
     <p>{tx('common:activity.job-title', { id: launch.jobId })}</p>
-    <pre className={trajectoryCss.payload}>{launch.outputPath}</pre>
-    {launch.promotion && (launch.promotion.truncated || block?.type === 'json' && block.value.truncated) && <p>{tx('common:activity.job-output-truncated')}</p>}
-    {launch.promotion?.output && <pre className={trajectoryCss.resultBlockText}>{launch.promotion.output}</pre>}
+    <pre className={trajectoryCss.payload}>{launch.outputPath ?? launch.outputError}</pre>
+    {(launch.truncated || block?.type === 'json' && block.value.truncated) && <p>{tx('common:activity.job-output-truncated')}</p>}
+    {launch.output && <pre className={trajectoryCss.resultBlockText}>{launch.output}</pre>}
     <Attachments artifacts={artifacts} preview={preview}/>
   </div>;
   // The overview shares Chat's recorded details. Result keeps the original
@@ -599,9 +599,9 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v90').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v91').CheckpointReadCut;
   inputReader?:import('../../client/trace').TraceFieldReader;
-  detailPage?:import('../../../../protocol/app-server/v90').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v91').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -716,7 +716,8 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const [programOpen, setProgramOpen] = useState(false);
   const programRun = useCodeModeRun({ identity: JSON.stringify([detailReader?.scope, record.id]), revision: detailPage?.read_cut.revision,
     children: programOpen, read: programDomain && detailPage && detailReader
-      ? (offset, limit, owns) => detailReader.page(detailPage.read_cut, programDomain, offset, owns, limit) : undefined });
+      ? { page: (offset, limit, owns) => detailReader.page(detailPage.read_cut, programDomain, offset, owns, limit),
+        value: (...args) => detailReader.value(...args) } : undefined });
   const usage = usageOf(item.type === 'RequestBoundary' ? record : ownRequest);
   const cumulative = (() => {
     if (!completeHistory) return undefined;
@@ -746,7 +747,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const detailError = native?.error ?? error;
   const toolResult = (preview = false) => pending
     ? <><DetailPending error={detailError} />
-      {(record.tool?.tool_id !== READ_IMAGE_TOOL || detailError) && <Attachments artifacts={record.attachments} preview={preview} />}
+      {(record.tool?.tool_id !== READ_TOOL || !record.attachments.some(artifact => artifact.image) || detailError) && <Attachments artifacts={record.attachments} preview={preview} />}
     </>
     : <ToolResult record={record} detail={toolDetail} preview={preview} />;
   const schema = (preview = false) => inspection?.content.type === 'tool' && inspection.content.definition.type !== 'available'

@@ -46,6 +46,8 @@ mod mutation;
 mod plugin_packages;
 mod plugin_sources;
 mod process;
+mod read;
+use read::read_lines;
 mod saves;
 mod search;
 mod skill_transfer;
@@ -1125,17 +1127,17 @@ fn dispatch_session(
             conversation,
             spec,
         } => {
-            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
-                operations
+            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. })
+                && rustx_execution_protocol::save::ConversationId::parse(&conversation).as_ref()
+                    == Some(spec.conversation())
+            {
+                let selection = operations
                     .with_bash_file(&key, &conversation, |file| {
-                        file.read(|root, name| {
-                            search::search(root, name, &spec, search::deadline())
-                        })
+                        file.read(|root, name| search::search(root, name, None, &spec))
                     })
                     .flatten()
-                    .unwrap_or(ClientReply::Error {
-                        kind: ReadError::NotFound,
-                    })
+                    .unwrap_or(Err(ReadError::NotFound));
+                search::reply(selection, &spec, saves, arbitration)
             } else {
                 ClientReply::Error {
                     kind: ReadError::Invalid,
@@ -1207,22 +1209,17 @@ fn dispatch_session(
             conversation,
             spec,
         } => {
-            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
-                saves
+            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. })
+                && spec.conversation() == &conversation
+            {
+                let selection = saves
                     .lock()
                     .expect("managed output")
                     .with_published(&locator, &conversation, |root, path| {
-                        search::search_as(
-                            root,
-                            path,
-                            Some(locator.file_name()),
-                            &spec,
-                            search::deadline(),
-                        )
+                        search::search(root, path, Some(locator.file_name()), &spec)
                     })
-                    .unwrap_or_else(|error| ClientReply::Error {
-                        kind: read_error(&error),
-                    })
+                    .unwrap_or_else(|error| Err(read_error(&error)));
+                search::reply(selection, &spec, saves, arbitration)
             } else {
                 ClientReply::Error {
                     kind: ReadError::Invalid,
@@ -1234,13 +1231,22 @@ fn dispatch_session(
             offset,
             max_bytes,
             expected_revision,
-        } => read_range(
-            root,
-            &relative_path,
+        } => with_file_target(root, &relative_path, |root, path| {
+            read_range(root, path, offset, max_bytes, expected_revision.as_deref())
+        }),
+        ClientRequest::ReadDeliveryRange {
+            path,
             offset,
-            max_bytes,
-            expected_revision.as_deref(),
-        ),
+            expected_revision,
+        } => with_file_target(root, &path, |root, path| {
+            read_range(
+                root,
+                path,
+                offset,
+                u32::try_from(MAX_RAW_CHUNK_BYTES).expect("wire chunk size"),
+                expected_revision.as_deref(),
+            )
+        }),
         ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
         ClientRequest::ResolveResourceEntry {
             relative_path,
@@ -1332,6 +1338,11 @@ fn dispatch_session(
             expectation,
             total,
         } => writes.begin(root, &relative_path, &expectation, total),
+        ClientRequest::BeginEdit {
+            relative_path,
+            expectation,
+        } => writes.begin_edit(root, &relative_path, &expectation),
+        ClientRequest::FinishEdit { ticket, total } => writes.finish_edit(ticket, total),
         ClientRequest::WriteChunk {
             ticket,
             offset,
@@ -1342,10 +1353,14 @@ fn dispatch_session(
             expectation,
             replacements,
         } => writes.prepare_edit(root, &relative_path, &expectation, &replacements),
-        ClientRequest::CommitWrite { ticket } => match operations.admit_auxiliary() {
-            Some(_staging) => writes.commit(ticket),
-            None => ClientReply::WriteCancelled { ticket },
-        },
+        ClientRequest::CommitWrite { ticket } => {
+            if let Some(_staging) = operations.admit_auxiliary() {
+                writes.commit(ticket)
+            } else {
+                writes.abort(ticket);
+                ClientReply::WriteCancelled { ticket }
+            }
+        }
         ClientRequest::AbortWrite { ticket } => writes.abort(ticket),
         ClientRequest::ReadLines {
             relative_path,
@@ -1367,7 +1382,12 @@ fn dispatch_session(
             relative_root,
             spec,
         } => with_file_target(root, &relative_root, |root, path| {
-            search::search(root, path, &spec, search::deadline())
+            search::reply(
+                search::search(root, path, None, &spec),
+                &spec,
+                saves,
+                arbitration,
+            )
         }),
     };
     Ok(reply)
@@ -1469,104 +1489,6 @@ fn read_range(
         Err(error) => ClientReply::Error {
             kind: read_error(&error),
         },
-    }
-}
-
-/// `ReadLines`: one bounded logical-text page under the selected retained
-/// filesystem root — the same streaming scanner the native Read tool projects,
-/// under the same complete-line byte/line budgets. The file is opened
-/// once, stamped before the scan, and proven unchanged after it (the
-/// retained descriptor plus a freshly opened path) — a mid-scan change is
-/// a conflict, never unverified text. Errors cross as stable [`ReadError`]
-/// codes only; non-UTF-8 bytes anywhere in the source — the whole source
-/// is validated even past the page — are [`ReadError::InvalidUtf8`].
-fn read_lines(
-    root: &PackageDirectory,
-    relative_path: &Path,
-    offset: DecimalU64,
-    limit: Option<DecimalU64>,
-    expected_revision: Option<&str>,
-) -> ClientReply {
-    // A text page names one file leaf — never the empty root — and the
-    // scanner's contract rejects a zero offset or a zero requested limit.
-    let Ok(relative) = relative_entry(relative_path) else {
-        return ClientReply::Error {
-            kind: ReadError::Invalid,
-        };
-    };
-    if relative.as_os_str().is_empty()
-        || offset.get() == 0
-        || limit.is_some_and(|limit| limit.get() == 0)
-    {
-        return ClientReply::Error {
-            kind: ReadError::Invalid,
-        };
-    }
-    let file = match root.file(relative) {
-        Ok(file) => file,
-        Err(error) => {
-            return ClientReply::Error {
-                kind: read_error(&error),
-            };
-        }
-    };
-    let Ok(before) = rustx_confined_fs::FileMetadata::of(&file) else {
-        return ClientReply::Error {
-            kind: ReadError::Unavailable,
-        };
-    };
-    if expected_revision.is_some_and(|expected| expected != before.revision) {
-        return ClientReply::Error {
-            kind: ReadError::Conflict,
-        };
-    }
-    // The wire policy constants are the scanner's own bound — one policy,
-    // no duplicate source. The scan is bounded to the stamped size: a
-    // file that keeps growing can never stream without end, and the
-    // scanned byte count must equal the stamp exactly.
-    let limits = rustx_confined_fs::PageLimits {
-        max_bytes: MAX_TEXT_BYTES,
-        max_lines: MAX_TEXT_LINES,
-    };
-    let page = match limits.scan_text(
-        (&file).take(before.size),
-        offset.get(),
-        limit.map(DecimalU64::get),
-    ) {
-        Ok(page) => page,
-        Err(error) => {
-            return ClientReply::Error {
-                kind: if error.kind() == std::io::ErrorKind::InvalidData {
-                    ReadError::InvalidUtf8
-                } else {
-                    read_error(&error)
-                },
-            };
-        }
-    };
-    if page.original_bytes != before.size {
-        return ClientReply::Error {
-            kind: ReadError::Conflict,
-        };
-    }
-    // The retained descriptor and a freshly opened path must still name
-    // the file that was scanned.
-    let unchanged = rustx_confined_fs::FileMetadata::of(&file).is_ok_and(|after| after == before)
-        && root
-            .file(relative)
-            .and_then(|reopened| rustx_confined_fs::FileMetadata::of(&reopened))
-            .is_ok_and(|reopened| reopened == before);
-    if !unchanged {
-        return ClientReply::Error {
-            kind: ReadError::Conflict,
-        };
-    }
-    ClientReply::Lines {
-        metadata: stamp(&before).stamp,
-        text: page.text,
-        total_lines: DecimalU64::new(page.total_lines),
-        shown_lines: page.shown_lines,
-        end: line_end(page.end),
     }
 }
 

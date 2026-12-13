@@ -728,10 +728,6 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
                     tools: rustx::capabilities::selection::ToolSelectionDocument {
-                        builtin: rustx::capabilities::AgentActivation::default()
-                            .profile
-                            .tools
-                            .builtin,
                         sources: ["crasher", "exportless"]
                             .map(|package| {
                                 (
@@ -742,6 +738,7 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
                                 )
                             })
                             .into(),
+                        ..Default::default()
                     },
                     ..rustx::capabilities::AgentActivation::default().profile
                 },
@@ -944,10 +941,6 @@ def add(a: int, b: int) -> str:
                 agent_activation: rustx::capabilities::AgentActivation {
                     profile: rustx::local_runtime::config::AgentProfileDocument {
                         tools: rustx::capabilities::selection::ToolSelectionDocument {
-                            builtin: rustx::capabilities::AgentActivation::default()
-                                .profile
-                                .tools
-                                .builtin,
                             sources: ["calc"]
                                 .map(|package| {
                                     (
@@ -958,6 +951,7 @@ def add(a: int, b: int) -> str:
                                     )
                                 })
                                 .into(),
+                            ..Default::default()
                         },
                         ..rustx::capabilities::AgentActivation::default().profile
                     },
@@ -1293,7 +1287,7 @@ def ping() -> str:
         .compose([(
             rustx::tools::types::ToolDefinition {
                 id: rustx::runtime::identity::ToolId::new("native-unrelated"),
-                name: "unrelated_native".to_owned(),
+                name: "read".to_owned(),
                 description: "An unrelated native capability.".to_owned(),
                 input_schema: serde_json::json!({
                     "type": "object", "properties": {}, "additionalProperties": false
@@ -1323,7 +1317,7 @@ def ping() -> str:
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
                     tools: rustx::capabilities::selection::ToolSelectionDocument {
-                        builtin: vec!["unrelated_native".into()],
+                        builtin: [("read".into(), rustx::capabilities::selection::SourceExposure::Direct)].into(),
                         sources: ["healthy", "conflicting"]
                             .map(|package| {
                                 (
@@ -1334,6 +1328,7 @@ def ping() -> str:
                                 )
                             })
                             .into(),
+                        ..Default::default()
                     },
                     ..rustx::capabilities::AgentActivation::default().profile
                 },
@@ -1388,6 +1383,7 @@ impl ToolExecutor for UnusedExecutor {
         rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async {
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Failed {
                         error: "never invoked".to_owned(),

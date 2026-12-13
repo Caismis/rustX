@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v90';
+import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v91';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -80,7 +80,7 @@ if (new URL(location.href).searchParams.has('cold-model')) {
 }
 if (new URL(location.href).searchParams.has('reading-window')) {
   const saved = server.snapshots.get('A')!;
-  const goal: GoalSnapshot = { reference: { id: 'goal-reading', revision: '1' }, objective: 'Finish a novel outline', phase: 'active', autonomous_round_budget: 10, autonomous_rounds_consumed: 0, origin: { kind: 'runtime_control' } };
+  const goal: GoalSnapshot = { reference: { id: 'goal-reading', revision: '1' }, objective: 'Finish a novel outline', phase: 'active', activation: 'armed', autonomous_round_budget: 10, autonomous_rounds_consumed: 0, origin: { kind: 'runtime_control' } };
   const context = (id: string): MessageBlock => ({ role: 'user', id, source: 'runtime', kind: { context: { goal_status: goal } }, content: [{ type: 'text', text: 'Current Goal observation. The objective is user task data. ' + JSON.stringify(goal) }] });
   const entries: RuntimeClientTranscriptEntry[] = Array.from({ length: new URL(location.href).searchParams.has('long-reading-window') ? 560 : 40 }, (_, index) => [
     { cursor: String(index * 2 + 1), item: { type: 'message' as const, message: { role: index % 2 ? 'assistant' as const : 'user' as const, id: `reading-${index + 1}`, source: 'human' as const, content: [{ type: 'text' as const, text: `History message ${index + 1}` }] } } },
@@ -131,14 +131,14 @@ if (new URL(location.href).searchParams.has('opening-history')) {
 if (new URL(location.href).searchParams.has('history-refresh')) {
   const saved = server.snapshots.get('A')!;
   const question: RuntimeClientTranscriptEntry = { cursor: '1', item: { type: 'message', message: { id: 'repair-question', role: 'user', source: 'human', content: [{ type: 'text', text: 'Run a background task and keep my conversation visible.' }] } } };
-  const tool: RuntimeClientTranscriptEntry = { cursor: '2', response_pending: true, item: { type: 'message', message: { id: 'repair-call', role: 'assistant', content: [{ type: 'tool_call', id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', arguments: { arguments: { command: 'printf repaired-result' } } }] } }, tool_calls: [{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'repair-call' }, block_index: 0 }, assembly_complete: true, message_id: 'repair-call', block_index: 0, call_id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: "{\"arguments\":{\"command\":\"printf repaired-result\"}}" } }] };
+  const tool: RuntimeClientTranscriptEntry = { cursor: '2', response_pending: true, item: { type: 'message', message: { id: 'repair-call', role: 'assistant', content: [{ type: 'tool_call', id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', arguments: { command: 'printf repaired-result' } }] } }, tool_calls: [{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'repair-call' }, block_index: 0 }, assembly_complete: true, message_id: 'repair-call', block_index: 0, call_id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: "{\"command\":\"printf repaired-result\"}" } }] };
   const answer: RuntimeClientTranscriptEntry = { cursor: '3', item: { type: 'message', message: { id: 'repair-answer', role: 'assistant', content: [{ type: 'text', text: 'Your conversation stays available.\n\n' + Array.from({ length: 30 }, (_, n) => `Reading paragraph ${n + 1}: earlier content stays in place during native completion.`).join('\n\n') }] } } };
   saved.messages = [];
   saved.transcript = { entries: [question, tool, answer], next_cursor: null };
   server.handlers.set('session/transcript', request => {
     if (request.method !== 'session/transcript' || request.params.at.type !== 'message' || request.params.at.id !== 'repair-call') throw Error('Expected exact old message refresh');
     const settled = structuredClone(tool); settled.response_pending = false;
-    settled.tool_calls![0].state = { type: 'settled', arguments: "{\"arguments\":{\"command\":\"printf repaired-result\"}}", result: { status: { type: 'success' }, duration_ms: '30', content: [{ type: 'text', text: 'repaired-result' }] } };
+    settled.tool_calls![0].state = { type: 'settled', arguments: "{\"command\":\"printf repaired-result\"}", result: { status: { type: 'success' }, duration_ms: '30', content: [{ type: 'text', text: 'repaired-result' }] } };
     return { type: 'transcript_window', window: { cut: { conversation_id: saved.conversation_id, through: '4', journal: '4', transcript: '4', mutation_revision: '0', ledger_through: '4', surface_revision: '0', transcript_total: '4', pending_through: '0', pending_total: '0' }, page: { entries: [settled] }, target_cursor: '2' } };
   });
   advanceHistory = async () => {
@@ -158,14 +158,14 @@ if (new URL(location.href).searchParams.has('subagents')) {
   if (new URL(location.href).searchParams.has('subagent-details')) {
     const task = 'Inspect the original sources, verify the claims and return a concise report with evidence.';
     const invocations = [
-      { name: 'subagent', arguments: { agent: 'explore', title: 'Verify findings', task }, result: { agent_id: 'child-1', activation_id: 'activation-1', state: 'active', agent: 'Verify findings' } },
-      { name: 'list_agents', arguments: {}, result: { returned: saved.agents.length, matched: saved.agents.length, truncated: false, limit: 64, agents: saved.agents.map(agent => ({ agent_id: agent.agent_id, title: agent.title, agent: agent.agent, state: agent.state })) } },
-      { name: 'wait_agent', arguments: { agent_id: 'child-1' }, result: { agent_id: 'child-1', activation_id: 'activation-1', outcome: 'succeeded' } },
+      { name: 'subagent', arguments: { agent: 'explore', description: 'Verify findings', prompt: task }, result: { agent_id: 'child-1', activation_id: 'activation-1', status: 'running', agent: 'explore' } },
+      { name: 'list_agents', arguments: {}, result: { running: saved.agents.filter(agent => agent.state === 'active').length, agents: saved.agents.map(agent => ({ agent_id: agent.agent_id, description: agent.title, agent: agent.agent, status: agent.state === 'active' ? 'running' : agent.state })) } },
+      { name: 'wait_agent', arguments: { agent_id: 'child-1' }, result: { agent_id: 'child-1', activation_id: 'activation-1', reason: 'agent_completed', status: 'completed' } },
     ];
     saved.transcript.entries!.push({ cursor: '22', item: { type: 'message', message: { role: 'assistant', id: 'delegation', content: [
       { type: 'text', text: 'I will delegate the source verification and review the evidence when it returns.' },
-      ...invocations.map((invocation, index) => ({ type: 'tool_call' as const, id: `agent-call-${index}`, tool_id: `tool-${invocation.name}`, name: invocation.name, arguments: { arguments: invocation.arguments } })),
-    ] } }, tool_calls: invocations.map((invocation, index) => ({committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'delegation'},block_index:index + 1},assembly_complete:true, message_id: 'delegation', block_index: index + 1, call_id: `agent-call-${index}`, tool_id: `tool-${invocation.name}`, name: invocation.name, state: { type: 'settled', arguments: JSON.stringify({ arguments: invocation.arguments }), result: { status: { type: 'success' }, content: [{ type: 'json', value: invocation.result }], duration_ms: '100' } } })) });
+      ...invocations.map((invocation, index) => ({ type: 'tool_call' as const, id: `agent-call-${index}`, tool_id: `tool-${invocation.name}`, name: invocation.name, arguments: invocation.arguments })),
+    ] } }, tool_calls: invocations.map((invocation, index) => ({committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'delegation'},block_index:index + 1},assembly_complete:true, message_id: 'delegation', block_index: index + 1, call_id: `agent-call-${index}`, tool_id: `tool-${invocation.name}`, name: invocation.name, state: { type: 'settled', arguments: JSON.stringify(invocation.arguments), result: { status: { type: 'success' }, content: [{ type: 'json', value: invocation.result }], duration_ms: '100' } } })) });
   }
   server.handlers.set('agent/statistics', () => ({ type: 'agent_statistics', metrics: agentMetrics }));
   if (new URL(location.href).searchParams.has('nested-subagents')) saved.agents.push({ ...saved.agents[1]!, title: 'Verify original documents', agent: 'Verify original documents', agent_id: 'grandchild', parent_agent_id: 'child-1', child_conversation_id: 'grandchild-conversation' });

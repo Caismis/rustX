@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v14
+## Machine admission in v15
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -193,7 +193,7 @@ partial body — is a truncation error, never a silent end.
 
 ### Negotiation (implemented)
 
-The Client opens a pair with a revision 14 Hello. The negotiated identity
+The Client opens a pair with a revision 15 Hello. The negotiated identity
 belongs to the machine pair. Managed Python and stdio launch carry their
 Session context. Terminal process snapshots retain `physical_settlement_proven`,
 and recovery after a transport loss requires the same Client instance.
@@ -926,10 +926,10 @@ existing original, so `Absent` is malformed). `WriteTarget::with_original`
 checks the retained descriptor, ancestor chain and named revision before
 and after preparation. The Client scans the stamped length in 64 KiB
 chunks, carrying partial UTF-8, CRLF and anchor suffixes across reads.
-Exact matches resolve against the original LF-normalized coordinates.
-Only an exact miss needs the bounded NFKC projection. The Client replays
-the same descriptor into an anonymous temporary file, restoring the BOM
-and first line ending. The ticket owns the file and reserves one transfer
+The Client matches every edit against one snapshot, trying exact text before
+Unicode and whitespace normalization. It verifies uniqueness, disjoint ranges
+and a changed result before writing once. Original BOM and untouched line endings
+survive the write. The ticket owns the prepared output and reserves one transfer
 buffer. Abort or owner loss drops the file. Commit checks the prepared
 file stamp around the copy into the private publication stage and checks
 the target revision again before the shared publish gate. The temporary
@@ -939,13 +939,12 @@ filesystem and destination must both have space for the result.
 reports the verified source stamp and the exact planned byte count.
 `ClientReply::EditRefused { reason }` carries only the stable typed
 `EditRefusal`. The Client discards any temporary output on refusal.
-The request permits at most `MAX_EDIT_REPLACEMENTS` (128)
-replacements with at most `MAX_EDIT_REQUEST_BYTES` (64 KiB) aggregate
-old+new bytes. A malformed request fails validation before scanning.
-Each fuzzy provenance buffer holds at most 1,048,576 scalar entries
-(`MAX_FUZZY_PROJECTION_ENTRIES`). Exhaustion reports `FuzzyCapacity`.
-An ambiguous anchor carries the exact non-overlapping occurrence count
-as a decimal `u64`.
+For a large batch, `BeginEdit` reserves the same target and returns a
+`WritePrepared` ticket. The Server sends the JSON array in sequential
+`WriteChunk` frames. `FinishEdit` checks the UTF-8 byte count before the
+Client plans the batch. Only `EditPrepared` allows a commit. Frame sizes
+limit each transfer. The number and total size of replacements can exceed
+a single frame. A failed match identifies the offending edit.
 
 `LocalConnection::edit_file(relative_path, expected_revision,
 replacements, authorize)` runs the identical shape as `write_file`
@@ -1013,8 +1012,7 @@ physical Client:
   retained `PackageDirectory` and the shared `scan_text` scanner,
   `ReadDocument` answered through `rustx-document-reader` — the same
   whitelist, bounded acquisition, and parser policy as the native
-  Read tool — `Search` answered through its bounded shared-universe
-  traversal and streaming matcher (see *Paged workspace search*) — and
+  Read tool. `Search` uses [native search](#native-search) and
   `PrepareWrite`/`CommitWrite`/`AbortWrite` answered through the
   `WriteTarget`/`StagedWrite` kernel by the per-connection `Writes`
   owner. EOF
@@ -1022,58 +1020,25 @@ physical Client:
   replayed: the binding is `Detached` and the Server answers
   `RecoveryRequired`.
 
-### Paged workspace search
+### Native search
 
-Revision 14 adds an optional `cursor` to both `SearchSpec` variants and
-`next_cursor` and `incomplete` to `ClientReply::SearchPage`. The same
-contract covers Grep on authorized Bash and saved outputs. Every request
-passes through the original path or locator admission, cancellation and
-exchange deadline. The Server checks reply accounting and formats notices.
-It never derives authority from display text.
+The Execution Client owns traversal, pattern matching and output capture.
+`SearchSpec` selects Find, Grep or Ls. The Server supplies the authorized root
+and a positive result count. Neither path interpretation nor ignore rules depend
+on a Server checkout or an installed shell command.
 
-The Client walks the selected root depth first in raw component byte order.
-For example, `a/b` precedes `a.txt`. Each active directory retains up to 512
-names, selecting the smallest names after the previous batch on each refill.
-The Client checks the no-follow descriptor chain and directory revisions
-around each scan. Literal leading glob components prune unrelated directories
-before opening them. Simple non-recursive patterns also prune directories
-below the final component. Matching uses root-relative, lossy UTF-8 paths
-with POSIX separators and literal glob separators. Hidden and ignored files
-are included. Links and special entries are skipped, a symlink root is
-refused, and only Grep accepts a regular file as root.
+Find matches basenames recursively unless a slash selects root-relative paths.
+It uses smart case. Find and Grep respect ignore rules and include nonignored
+hidden entries. Grep takes matches and context from the same source read. Ls
+returns one directory in case-insensitive order and marks directories with `/`.
 
-Grep validates the whole stamped source as UTF-8 before matching on the same
-descriptor. Invalid UTF-8 excludes the file. The descriptor and named reopen
-must still match its original stamp before any of its rows can publish.
-Each page holds at most 50 KiB of newline-joined records. Grep shortens rows
-after 500 Unicode scalars and includes the source revision with shortened
-rows. Use Read with the displayed line number as `offset` and `limit=1` to
-inspect the current source within Read's page budget. This does not pin an
-old version. Grep context rows consume bytes and cursor positions but do
-not count toward the match limit. Context is a u32 request, subject to the
-searcher's working buffer. Regex compilation, determinization and the
-searcher each have an 8 MiB budget. Glob parser input is bounded separately.
-
-A result or byte cutoff requires a nonempty page and a fresh cursor. The
-Client proves `hit_limit` by observing an additional match. Repeat the same
-arguments with `cursor` set to the returned token. The Client hashes the
-query, root, raw paths and revisions through the resume file with SHA-256.
-It replays earlier metadata, skipping earlier file bodies, and replays the
-current file through the last emitted row, including context. The two u64
-positions and digest use 96 lowercase hex characters. The token grants no
-path authority. A changed or missing prefix fails validation. Restart without
-a cursor in that case. The unvisited suffix is live, with no atomic snapshot
-across calls. Broad searches pay for metadata replay on subsequent pages.
-
-An interruption reports `incomplete` with its cause and the number of fully
-verified files on this page, even for zero hits. A work deadline after a
-completed file includes a cursor after that file. The work slice reserves
-10% of the page timeout for returning the result. A blocked kernel call or
-transport failure can still time out the exchange. Without progress, or on
-access, revision, I/O or matcher failures, retry or narrow the scope. A
-record or matching buffer that cannot fit before any output gives the typed
-`SearchBudgetExceeded` error. Only a page with neither interruption nor
-continuation claims exhaustion.
+`ClientReply::SearchPage` distinguishes the selected match count from the
+preview. Only an observed extra match sets `hit_limit`. Context does not count
+toward the match limit. `byte_limit` and `short_lines` describe display clipping.
+The Client captures the complete selection before clipping and reports the
+publication outcome in `full_output`. An interruption sets `incomplete`, even
+with no verified matches. The model can narrow its query or raise its limit.
+There is no model continuation cursor.
 
 ### Session-bound tree mutations
 
@@ -1148,11 +1113,10 @@ no second set may exist.
 | Data records per connection | `MAX_DATA_RECORDS_PER_CONNECTION` = 8 |
 | Control records per connection | `MAX_CONTROL_RECORDS_PER_CONNECTION` = 4 |
 | Optional Server → Client save absolute deadline | `OPTIONAL_SAVE_DEADLINE` = 5 s |
-| Glob pattern or Grep file-filter glob | `MAX_SEARCH_GLOB_BYTES` = 8 KiB |
-| Search cursor | Two u64 positions and SHA-256 in 96 hex characters |
+| Find pattern or Grep file-filter glob | `MAX_SEARCH_GLOB_BYTES` = 8 KiB |
 | Grep searcher working buffer | `MAX_SEARCH_BUFFER_BYTES` = 8 MiB |
 | Edit source and result | Streamed in 64 KiB chunks with request-bounded lookbehind |
-| Edit request: replacements / aggregate bytes | `MAX_EDIT_REPLACEMENTS` = 128 / `MAX_EDIT_REQUEST_BYTES` = 64 KiB |
+| Edit request | Chunked transfer. Commit covers all replacements together |
 
 The encoded-frame bound is enforced on the final serialized bytes —
 envelope, metadata, and escape expansion included — at the read/parse
@@ -1205,20 +1169,13 @@ registration.
 
 ### Server → Client optional save
 
-The Client negotiates `ManagedOutput` and admits at most 16 candidates,
-17 MiB per file and 4,096 identities per binding. It appends validated,
-contiguous new bytes. Seal fixes the raw length and SHA-256. Publish
-makes the opaque locator readable only by the owning Conversation. Abort
-and expiry hold the file and quota until unlink is proved. Graceful data
-teardown and Revoke attempt cleanup. Offline cleanup after Client death
-requires physical-domain attestation. See the Hosted reception contract.
-
-Both ordinary Hosted replies and verified uploads retain the ordered response
-as a sealed Session JSON artifact whenever the preview omits text or item
-boundaries. `Read` can page through that artifact by ID. A storage failure
-is reported explicitly. The separate Execution Client save joins text items
-with one newline, including empty items. Its continuation reports whether
-the normalized text copy is available.
+The Server sends contiguous chunks through the Session's live `ManagedOutput`
+binding. The Client verifies length and digest before publication. Only a
+confirmed save can yield a usable absolute Client path. A saved contiguous
+prefix carries a partial-output diagnostic. A failed save leaves the available
+preview and an explicit error. Neither case retries the originating call.
+Admitted `read`, `present`, and Bash can use the published path. Internal
+references and offsets remain transport details.
 
 ### Bound Session resource policy
 
@@ -1234,7 +1191,7 @@ metadata from its own standing tree. Bound User Skill addresses retain a
 collection-relative name until projection, so a non-UTF-8 Host ancestor cannot
 invalidate a representable Client address.
 
-Read, Write, Edit, Grep and Glob accept Client absolute paths and
+Read, Write, Edit, Grep, Find and Ls accept Client absolute paths and
 Workspace-relative paths. The Client retains directory descriptors, rejects
 links and escaping relative components, and denies file-tool writes inside
 the official User Skill tree. Bash continues to use the Workspace as its
@@ -1356,7 +1313,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v90 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v91 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
@@ -1401,9 +1358,8 @@ invocation hard deadline. It covers the prefix, continuation chunks, seal and
 publish. A full
 writer window abandons saving while the Host continues to send and verify
 its result. The native cancellation signal can cut both timelines earlier.
-Only the winner requests publication, and a confirmed reply allows Read and
-Grep through `/.rustx-output/import/` for the owning Conversation. Without
-confirmed publication the normalized text continuation carries `Unavailable`.
+Only the winner requests publication. A confirmed reply exposes the stored
+Client path. An unconfirmed save reports an unavailable continuation.
 For results beyond the preview window, the receiver spools accepted bytes
 once per candidate, keeping up to 64 KiB in memory before using a temporary
 file. Only the verified winner can publish the original Session artifact.
@@ -1637,7 +1593,7 @@ envelope.
 - Agent tools resolve the binding through a non-owning
   `SessionExecutionScope`. The physical side performs bounded line,
   search and document work and returns the verified projection. Artifact
-  validation, commit and model-facing references remain on the Server.
+  validation and commit stay on the Server. Model paths name Client files.
   Data exchanges share the endpoint's finite permits and absolute deadline.
   Malformed or lost replies retire the pair when framing or ownership
   becomes uncertain.
@@ -1655,8 +1611,8 @@ collections, observed invalid shapes and transport failures remain distinct.
 
 Execution revision 5 adds `ReadSavedOutputRange`. It checks the same
 Conversation and published locator as the line and Grep requests. Reusing
-the verified range reply caps each fetch at 50 KiB. Native Read exposes
-`byte_offset` for saved outputs and resumes at a complete UTF-8 boundary.
+the verified range reply bounds each fetch. The model reads the published
+Client path with a logical line offset and count.
 Revision 4 peers are refused before either lane admits business work.
 
 Execution revision 6 returns the contained symlink paths verified during
@@ -2044,12 +2000,12 @@ zero business spawn when revocation wins and exactly one when START
 does. This is a T05 fragment (cancel before dispatch → zero
 execution) and the first T29 implementation evidence (UI-direct
 commands create no Attempt; disconnect cleans only the issuing
-connection's operations); the process kernel's independent build and
-the supervisor-helper staging are a further T24 fragment, with Agent
-Server retains canonical Bash settlement and projection.
+connection's operations). The process kernel's independent build and the
+supervisor-helper staging are a further T24 fragment. The Server retains
+canonical Bash settlement and projection.
 These cases establish initial T03/T24/T28 connection-singularity,
 dependency-boundary and cross-instance rejection proofs, and T42
 bounded-read evidence. The process-owned Session claim tests cover concurrent
-preparation and cancellation. The v14 machine contract tests cover shared
+preparation and cancellation. The machine contract tests cover shared
 pair admission and independent Session context settlement. The evidence ledgers
 record the product execution and recovery proofs and their verification.

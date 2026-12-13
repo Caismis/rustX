@@ -2,7 +2,7 @@ import { setPositions } from '../src/app/workflows/document/presentation';
 import { describe, expect, it } from 'vitest';
 import { createActor } from 'xstate';
 import { statusSource } from './workflow-fixtures';
-import type { WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary } from '../../protocol/app-server/v90';
+import type { WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary } from '../../protocol/app-server/v91';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type WorkflowCommit } from '../shared/workspaces/host';
@@ -35,7 +35,7 @@ const listing = (scope: WorkflowScope, files: string[]): WorkflowLibrary => ({
   directory: '/fixture', absent_revision: 'missing', diagnostic: null,
   files: files.map(id => ({ file_name: `${id}.yaml`, id, relative_path: `.agents/workflows/${id}.yaml`, revision: `sha256:${id}`, byte_length: '1', modified_ms: null, description: id, nodes: 1, diagnostic: null, shadows_global: false, enabled: false })),
 });
-const valid: WorkflowCheckReport = { revision: 'sha256:candidate', structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null };
+const valid: WorkflowCheckReport = { revision: 'sha256:candidate', agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null };
 const commit = (revision: string, reread: WorkflowCommit['reread']): WorkflowCommit => ({ acknowledgement: { revision, configuration_revision: '7' }, reread });
 
 interface Scripted {

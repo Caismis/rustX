@@ -1,4 +1,5 @@
-//! Conversation-owned disposable output, shared by Native and MCP producers.
+//! Conversation-owned disposable output. Client publications use the managed
+//! import protocol and remain under the admitted Client's storage ownership.
 //!
 //! Foreground `r-<16 hex>.txt` spills allocate lazily at the preview threshold;
 //! background `e-<16 hex>.output` files allocate before dispatch acceptance.
@@ -213,10 +214,14 @@ impl ManagedToolOutput {
         &self,
         effective_target: &Path,
     ) -> Result<(), ManagedOutputError> {
-        if self
-            .roots()
-            .iter()
-            .any(|root| effective_target.starts_with(root))
+        if effective_target
+            .to_str()
+            .and_then(rustx_execution_protocol::save::Locator::parse)
+            .is_some()
+            || self
+                .roots()
+                .iter()
+                .any(|root| effective_target.starts_with(root))
         {
             return Err(ManagedOutputError::ModelMutationReadOnly(
                 effective_target.display().to_string(),

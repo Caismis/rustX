@@ -244,15 +244,12 @@ fn render_user(content: &[UserContentBlock], label: &str, parts: &mut Vec<String
                     file.name, file.batch_id
                 );
             }
-            UserContentBlock::Image(image) => {
-                let _ = write!(rendered, "[image {}]", image.artifact_id);
-            }
+            UserContentBlock::Image(_) => rendered.push_str("[image]"),
             UserContentBlock::File(file) => {
                 let _ = write!(
                     rendered,
-                    "[file {} · {}]",
-                    file.name.as_deref().unwrap_or("attachment"),
-                    file.artifact_id
+                    "[file {}]",
+                    file.name.as_deref().unwrap_or("attachment")
                 );
             }
         }
@@ -280,9 +277,7 @@ fn render_assistant(content: &[AssistantContentBlock], parts: &mut Vec<String>) 
             AssistantContentBlock::Refusal(refusal) => {
                 parts.push(format!("[Assistant refusal]: {}", refusal.text));
             }
-            AssistantContentBlock::Image(image) => {
-                parts.push(format!("[Assistant image]: {}", image.artifact_id));
-            }
+            AssistantContentBlock::Image(_) => parts.push("[Assistant image]".into()),
             AssistantContentBlock::Text(_) | AssistantContentBlock::Reasoning(_) => {}
         }
     }
@@ -343,15 +338,12 @@ fn render_tool(
     for (position, block) in projection.media {
         append_until(&mut rendered, position);
         match block {
-            ToolMedia::Image(image) => {
-                let _ = write!(rendered, "\n[image {}]", image.artifact_id);
-            }
+            ToolMedia::Image(_) => rendered.push_str("\n[image]"),
             ToolMedia::File(file) => {
                 let _ = write!(
                     rendered,
-                    "\n[file {} · {}]",
-                    file.name.as_deref().unwrap_or("attachment"),
-                    file.artifact_id
+                    "\n[file {}]",
+                    file.name.as_deref().unwrap_or("attachment")
                 );
             }
         }
@@ -717,6 +709,7 @@ mod tests {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-bash"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: vec![ToolResultContent::Text(TextBlock {
@@ -819,10 +812,11 @@ mod tests {
                 Output::Unavailable {
                     diagnostic: "offline".into(),
                 },
-                "no complete output file is available",
+                "Full output unavailable",
             ),
         ] {
             let result = ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: vec![],
                 status: ToolExecutionStatus::Failed {
                     error: "compile error".into(),
@@ -857,7 +851,7 @@ mod tests {
             super::render_tool(&ToolCallId::new("read"), &result, &mut rendered);
             let text = &rendered[0];
             assert!(text.contains(&format!(
-                "{}\n[summary preview: omitted 15 UTF-8 bytes between head and tail]\n{}\n[image artifact_2]\n🙂z\n42\n[file build.log · artifact_1]",
+                "{}\n[summary preview: omitted 15 UTF-8 bytes between head and tail]\n{}\n[image]\n🙂z\n42\n[file build.log]",
                 "中".repeat(1000), "中".repeat(993)
             )));
             assert_eq!(text.matches("[summary preview:").count(), 1);
@@ -865,13 +859,12 @@ mod tests {
                 label,
                 "[exit code 17]",
                 "Tool call failed: compile error",
-                "artifact_1",
-                "artifact_2",
                 "build.log",
                 "\"original_bytes\":90000",
             ] {
                 assert!(text.contains(required), "{required}");
             }
+            assert!(!text.contains("artifact_"));
             assert!(!text.contains("9471"));
             let mut short = result;
             short.content[0] = ToolResultContent::Text(TextBlock {
@@ -880,10 +873,7 @@ mod tests {
             assert!(short.model_facing_projection().contains_non_text_content());
             super::render_tool(&ToolCallId::new("read"), &short, &mut rendered);
             assert_media_after_truncated_body(short);
-            assert!(
-                rendered[1]
-                    .contains("before\n[image artifact_2]\n🙂z\n42\n[file build.log · artifact_1]")
-            );
+            assert!(rendered[1].contains("before\n[image]\n🙂z\n42\n[file build.log]"));
         }
     }
 
@@ -913,6 +903,7 @@ mod tests {
                         tool_call_id: ToolCallId::new("call-cancelled"),
                         tool_id: ToolId::new("tool-cancelled"),
                         result: ToolExecutionResult {
+                            todo_effects: Vec::new(),
                             deliveries: Vec::new(),
                             status: ToolExecutionStatus::Cancelled { reason, phase },
                             content: Vec::new(),
@@ -968,6 +959,7 @@ mod tests {
                     tool_call_id: ToolCallId::new("call-unknown"),
                     tool_id: ToolId::new("tool-unknown"),
                     result: ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status,
                         content: Vec::new(),

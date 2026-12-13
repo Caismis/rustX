@@ -20,7 +20,7 @@
 //! > **present** override dimension replaces that dimension completely.
 //!
 //! There is no additive mode, no removal mode, no wildcard, and no recursive
-//! merge. `"tools": {"builtin": ["bash"]}` is the child's whole tool
+//! merge. `"tools": {"builtin": {"bash":"direct"}}` is the child's whole tool
 //! selection, not the role's selection plus Bash; `"plugins": {}` is the
 //! empty composition, not the role's composition with nothing changed.
 //! Replacement applies per dimension and independently: an override naming
@@ -45,9 +45,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::selection::{
-    AgentToolSelection, SourceToolSelection, ToolSelectionDocument,
-};
+use crate::capabilities::selection::{SourceToolSelection, ToolSelectionDocument};
 use crate::extensions::{NativeAgentExtensionSelection, NativeAgentExtensions};
 
 use super::catalog::NamedAgentDefinition;
@@ -135,18 +133,13 @@ impl SubagentInvocationOverride {
         profile
     }
 
-    /// The effective Tool selectors of this invocation, canonically ordered
-    /// and deduplicated exactly as a definition's own selection is.
-    ///
-    /// Sharing the definition's normalization is what makes "no override" and
-    /// "an override restating the defaults" produce one identical effective
-    /// profile rather than two profiles that merely look alike.
+    /// Each present selection replaces the entire Tool dimension, including global mode.
     #[must_use]
-    pub fn effective_tools(&self, definition: &NamedAgentDefinition) -> Vec<AgentToolSelection> {
-        match &self.tools {
-            None => definition.tools().to_vec(),
-            Some(selection) => canonical_selectors(selection.selectors()),
-        }
+    pub fn effective_tools(&self, definition: &NamedAgentDefinition) -> ToolSelectionDocument {
+        self.tools
+            .as_ref()
+            .unwrap_or(&definition.profile().tools)
+            .clone()
     }
 
     /// The effective Skill selection of this invocation, canonically ordered
@@ -192,32 +185,37 @@ impl SubagentInvocationOverride {
     /// from it without parsing prose.
     pub fn validate_spelling(&self) -> Result<(), SubagentOverrideError> {
         if let Some(selection) = &self.tools {
-            let selectors = selection.selectors();
-            let count = selectors
-                .iter()
-                .map(|selector| match selector {
-                    AgentToolSelection::CodeMode {
-                        selection: SourceToolSelection::Exact(names),
-                        ..
-                    } => names.as_slice().len(),
-                    _ => 1,
-                })
-                .sum();
+            let count = selection.builtin.len()
+                + selection
+                    .sources
+                    .values()
+                    .map(|policy| match &policy.selection {
+                        SourceToolSelection::Exact(names) => names.as_slice().len(),
+                        SourceToolSelection::All => 1 + policy.tool_exposure.len(),
+                    })
+                    .sum::<usize>();
             if count > MAX_OVERRIDE_TOOLS {
                 return Err(SubagentOverrideError::TooManyTools { count });
             }
-            for selector in &selectors {
-                if let AgentToolSelection::Builtin { name } = selector
-                    && crate::tools::native::is_agent_control(name)
-                {
+            for name in selection.builtin.keys() {
+                if crate::tools::native::is_agent_control(name) {
                     return Err(SubagentOverrideError::RecursiveSelector {
-                        selector: selector.canonical(),
+                        selector: format!("builtin:{name}"),
                     });
                 }
             }
             selection
-                .validate_spelling()
+                .validate_child()
                 .map_err(|detail| SubagentOverrideError::InvalidTools { detail })?;
+        }
+        if self
+            .extensions
+            .as_ref()
+            .is_some_and(|plugins| plugins.goal.is_some() || plugins.scheduler.is_some())
+        {
+            return Err(SubagentOverrideError::InvalidTools {
+                detail: "Goal and Scheduler require the Root Agent".into(),
+            });
         }
         if let Some(skills) = &self.skills {
             if skills.len() > MAX_OVERRIDE_SKILLS {
@@ -231,13 +229,6 @@ impl SubagentInvocationOverride {
         }
         Ok(())
     }
-}
-
-/// Canonically orders and deduplicates a Tool selection.
-fn canonical_selectors(mut selectors: Vec<AgentToolSelection>) -> Vec<AgentToolSelection> {
-    selectors.sort();
-    selectors.dedup();
-    selectors
 }
 
 /// Canonically orders and deduplicates a Skill selection.
@@ -308,6 +299,7 @@ impl std::error::Error for SubagentOverrideError {}
 #[cfg(test)]
 mod tests {
     use super::{MAX_OVERRIDE_TOOLS, SubagentInvocationOverride, SubagentOverrideError};
+    use crate::capabilities::selection::{SourceExposure, ToolSelectionDocument};
     use crate::extensions::NativeAgentExtensions;
 
     fn parse(value: serde_json::Value) -> Result<SubagentInvocationOverride, String> {
@@ -315,7 +307,7 @@ mod tests {
     }
 
     fn definition(
-        tools: Vec<crate::capabilities::selection::AgentToolSelection>,
+        tools: ToolSelectionDocument,
         skills: Vec<String>,
         extensions: NativeAgentExtensions,
     ) -> crate::runtime::subagent::NamedAgentDefinition {
@@ -340,11 +332,10 @@ mod tests {
 
     fn role() -> crate::runtime::subagent::NamedAgentDefinition {
         definition(
-            vec![
-                crate::capabilities::selection::AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-            ],
+            ToolSelectionDocument {
+                builtin: [("read".into(), SourceExposure::Direct)].into(),
+                ..Default::default()
+            },
             vec!["code-review".to_owned()],
             crate::extensions::NativeAgentExtensions::with_agent_status(
                 crate::context::AgentStatusConfig::default(),
@@ -364,7 +355,7 @@ mod tests {
             std::path::PathBuf::from("/w/reviewer.toml"),
         )
         .unwrap();
-        let replacement = parse(serde_json::json!({"tools":{"builtin":[]}})).unwrap();
+        let replacement = parse(serde_json::json!({"tools":{"builtin":{}}})).unwrap();
         assert_eq!(
             replacement.effective_profile(&role).skills,
             crate::runtime::agent_profile::AgentSkillSelection::All
@@ -396,7 +387,7 @@ mod tests {
         let role = role();
         let absent = SubagentInvocationOverride::default();
         assert!(absent.is_empty());
-        assert_eq!(absent.effective_tools(&role), role.tools());
+        assert_eq!(absent.effective_tools(&role), role.profile().tools);
         assert_eq!(absent.effective_skills(&role), role.skills());
         assert_eq!(&absent.effective_plugins(&role), role.extensions());
 
@@ -404,14 +395,10 @@ mod tests {
         assert_eq!(empty_object, absent, "an empty object overrides nothing");
 
         let tools_only =
-            parse(serde_json::json!({"tools": {"builtin": ["grep"]}})).expect("parses");
+            parse(serde_json::json!({"tools": {"builtin": {"grep": "direct"}}})).expect("parses");
         assert_eq!(
-            tools_only
-                .effective_tools(&role)
-                .iter()
-                .map(crate::capabilities::selection::AgentToolSelection::canonical)
-                .collect::<Vec<_>>(),
-            vec!["builtin:grep"],
+            tools_only.effective_tools(&role).builtin,
+            [("grep".into(), SourceExposure::Direct)].into(),
             "a present tools dimension replaces rather than unions"
         );
         assert_eq!(
@@ -452,7 +439,7 @@ mod tests {
         let cleared = parse(serde_json::json!({"tools": {}, "skills": []})).expect("parses");
         assert_eq!(
             cleared.effective_tools(&role),
-            [] as [crate::capabilities::selection::AgentToolSelection; 0]
+            ToolSelectionDocument::default()
         );
         assert_eq!(
             cleared.effective_skills(&role),
@@ -496,14 +483,14 @@ mod tests {
 
     #[test]
     fn sub258_structural_child_rules_survive_at_the_invocation_boundary() {
-        let delivery = parse(serde_json::json!({"tools": {"builtin": ["present"]}}))
+        let delivery = parse(serde_json::json!({"tools": {"builtin": {"present":"direct"}}}))
             .unwrap()
             .validate_spelling();
         assert!(delivery.is_ok(), "child deliveries have native ownership");
         // Issue #462 A15: no override can individually author any of the
         // Root-only Agent controls; they are never child capabilities.
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
-            let recursive = parse(serde_json::json!({"tools": {"builtin": [control]}}))
+            let recursive = parse(serde_json::json!({"tools": {"builtin": {(control):"direct"}}}))
                 .expect("parses")
                 .validate_spelling();
             assert!(
@@ -514,11 +501,18 @@ mod tests {
                 "{control}"
             );
         }
+        for request in [
+            serde_json::json!({"plugins":{"goal":{"enabled":false}}}),
+            serde_json::json!({"plugins":{"scheduler":{"exposure":"direct"}}}),
+            serde_json::json!({"tools":{"derived":{"agents":"direct"}}}),
+        ] {
+            assert!(parse(request).unwrap().validate_spelling().is_err());
+        }
         let empty_skill = parse(serde_json::json!({"skills": ["  "]}))
             .expect("parses")
             .validate_spelling();
         assert_eq!(empty_skill, Err(SubagentOverrideError::EmptySkillSelector));
-        let blank_selector = parse(serde_json::json!({"tools": {"builtin": [""]}}))
+        let blank_selector = parse(serde_json::json!({"tools": {"builtin": {"":"direct"}}}))
             .expect("parses")
             .validate_spelling();
         assert!(matches!(
@@ -534,17 +528,17 @@ mod tests {
     fn sub258_override_selections_are_canonically_normalized() {
         let role = role();
         let shuffled = parse(serde_json::json!({
-            "tools": {"builtin": ["read", "grep", "read"]},
+            "tools": {"builtin": {"read":"direct", "grep":"code_mode"}},
             "skills": ["b", "a", "b"]
         }))
         .expect("parses");
         assert_eq!(
-            shuffled
-                .effective_tools(&role)
-                .iter()
-                .map(crate::capabilities::selection::AgentToolSelection::canonical)
-                .collect::<Vec<_>>(),
-            vec!["builtin:grep", "builtin:read"]
+            shuffled.effective_tools(&role).builtin,
+            [
+                ("grep".into(), SourceExposure::CodeMode),
+                ("read".into(), SourceExposure::Direct)
+            ]
+            .into()
         );
         assert_eq!(
             shuffled.effective_skills(&role),
@@ -559,8 +553,8 @@ mod tests {
         let role = role();
         let restated = SubagentInvocationOverride {
             tools: Some(crate::capabilities::selection::ToolSelectionDocument {
-                builtin: vec!["read".to_owned()],
-                sources: std::collections::BTreeMap::new(),
+                builtin: [("read".to_owned(), SourceExposure::Direct)].into(),
+                ..Default::default()
             }),
             skills: Some(vec!["code-review".to_owned()]),
             extensions: Some(crate::extensions::NativeAgentExtensionSelection::of(
@@ -568,7 +562,7 @@ mod tests {
             )),
         };
         assert!(!restated.is_empty());
-        assert_eq!(restated.effective_tools(&role), role.tools());
+        assert_eq!(restated.effective_tools(&role), role.profile().tools);
         assert_eq!(restated.effective_skills(&role), role.skills());
         assert_eq!(&restated.effective_plugins(&role), role.extensions());
     }

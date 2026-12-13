@@ -4,7 +4,7 @@ import { MODEL_TIME } from './pi-oracle.mjs';
 import { comparePayloads } from './compare-http.mjs';
 
 const CORE_GUIDANCE = 'You are an expert coding assistant operating inside rustX.';
-const PERMISSION_REMINDER = 'Execution permission mode: full_access.';
+const PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>';
 
 function makeTools() {
   return [
@@ -12,16 +12,15 @@ function makeTools() {
       type: 'function',
       function: {
         name: 'read',
-        description: 'Read file.\n\nPass business tool inputs inside the required arguments object.',
+        description: 'Read file.',
         parameters: {
-          $schema: 'http://json-schema.org/draft-07/schema#',
-          $id: 'urn:rustx:invocation',
           type: 'object',
           properties: {
-            arguments: { $ref: 'json-schema:///' },
-            elevation_reason: { type: ['string', 'null'] },
+            path: { type: 'string', minLength: 1 },
+            offset: { type: 'integer', minimum: 0 },
+            limit: { type: 'integer', minimum: 1 },
           },
-          required: ['arguments'],
+          required: ['path'],
           additionalProperties: false,
         },
       },
@@ -53,8 +52,7 @@ function makeShortOrCancelRecord(caseName, workspace, promptCwd, timestamp, guid
               role: 'system',
               content: promptCwd === null
                 ? guidance
-                : `${guidance}\n\nCurrent working directory: ${promptCwd}\n\n${PERMISSION_REMINDER}`,
-              tool_calls: null,
+                : `${guidance}\n\nCurrent working directory: ${promptCwd}`,
             },
             { role: 'user', content: [{ type: 'text', text: 'benchmark turn 0000' }], tool_calls: null },
             {
@@ -62,6 +60,7 @@ function makeShortOrCancelRecord(caseName, workspace, promptCwd, timestamp, guid
               content: [{ type: 'text', text: `<system-reminder>\nTimezone: UTC\nCurrent time: ${timestamp}\n</system-reminder>` }],
               tool_calls: null,
             },
+            { role: 'user', content: [{ type: 'text', text: PERMISSION_REMINDER }], tool_calls: null },
           ],
           ...extraBody,
         },
@@ -92,8 +91,7 @@ function makeToolPairRecord(workspace, timestamp, toolCallArgs, promptCwd = work
           messages: [
             {
               role: 'system',
-              content: `${guidance}\n\nCurrent working directory: ${promptCwd}\n\n${PERMISSION_REMINDER}`,
-              tool_calls: null,
+              content: `${guidance}\n\nCurrent working directory: ${promptCwd}`,
             },
             { role: 'user', content: [{ type: 'text', text: 'benchmark turn 0000' }], tool_calls: null },
             {
@@ -101,6 +99,7 @@ function makeToolPairRecord(workspace, timestamp, toolCallArgs, promptCwd = work
               content: [{ type: 'text', text: `<system-reminder>\nTimezone: UTC\nCurrent time: ${timestamp}\n</system-reminder>` }],
               tool_calls: null,
             },
+            { role: 'user', content: [{ type: 'text', text: PERMISSION_REMINDER }], tool_calls: null },
           ],
           ...extraBody,
         },
@@ -120,7 +119,6 @@ function makeToolPairRecord(workspace, timestamp, toolCallArgs, promptCwd = work
             {
               role: 'system',
               content: `${guidance}\n\nCurrent working directory: ${promptCwd}`,
-              tool_calls: null,
             },
             { role: 'user', content: [{ type: 'text', text: 'benchmark turn 0000' }], tool_calls: null },
             {
@@ -128,9 +126,10 @@ function makeToolPairRecord(workspace, timestamp, toolCallArgs, promptCwd = work
               content: [{ type: 'text', text: `<system-reminder>\nTimezone: UTC\nCurrent time: ${timestamp}\n</system-reminder>` }],
               tool_calls: null,
             },
+            { role: 'user', content: [{ type: 'text', text: PERMISSION_REMINDER }], tool_calls: null },
             {
               role: 'assistant',
-              content: [],
+              content: '',
               tool_calls: [
                 {
                   type: 'function',
@@ -145,7 +144,7 @@ function makeToolPairRecord(workspace, timestamp, toolCallArgs, promptCwd = work
             {
               role: 'tool',
               tool_call_id: 'benchmark-read',
-              content: [{ type: 'text', text: 'deterministic-note-payload-6d41' }],
+              content: 'deterministic-note-payload-6d41',
               tool_calls: null,
             },
           ],
@@ -177,18 +176,38 @@ test('same-engine comparator accepts short-small and cancel without Read across 
   }
 });
 
-test('same-engine comparator accepts nested arguments.path and distinct declared workspaces on tool case', () => {
+test('same-engine comparator accepts flat read arguments and distinct declared workspaces on tool case', () => {
   const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
-    arguments: { path: '/tmp/before-run/workspace/note.txt' },
+    path: '/tmp/before-run/workspace/note.txt',
   });
   const after = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
-    arguments: { path: '/tmp/after-run/workspace/note.txt' },
+    path: '/tmp/after-run/workspace/note.txt',
   });
   const result = comparePayloads(before, after);
   assert.equal(result.case, 'tool');
   assert.equal(result.checked.length, 2);
   assert.equal(result.checked[0].fullRequestEqual, true);
   assert.equal(result.checked[1].fullRequestEqual, true);
+});
+
+test('cross-engine comparison preserves the shared transcript and checks the native permission reminder', () => {
+  const rust = makeToolPairRecord('/rust', MODEL_TIME, { path: '/rust/note.txt' });
+  const pi = { workload_version: 3, model_time: MODEL_TIME, scenario: 'tool', requests: structuredClone(rust.wire_requests) };
+  for (const { body } of pi.requests) {
+    body.messages.splice(3, 1);
+    body.messages.shift();
+  }
+  const messages = pi.requests[1].body.messages;
+  messages[2].content = [];
+  messages[2].tool_calls[0].function.arguments = JSON.stringify({ path: '/pi/note.txt' });
+  messages[3].content = [{ type: 'text', text: 'deterministic-note-payload-6d41' }];
+  const result = comparePayloads(rust, pi);
+  assert.equal(result.checked[1].coreEqual, true);
+  assert.equal(result.checked[1].fullRequestEqual, false);
+  messages[3].content[0].text = 'changed';
+  assert.throws(() => comparePayloads(rust, pi));
+  rust.wire_requests[0].body.messages[3].content[0].text = 'changed';
+  assert.throws(() => comparePayloads(rust, pi), /permission reminder/);
 });
 
 test('same-engine comparator rejects wrong CWD relative to declared workspace even when both sides agree', () => {
@@ -246,35 +265,35 @@ test('same-engine comparator rejects changed system guidance', () => {
   assert.throws(() => comparePayloads(before, after));
 });
 
-test('same-engine comparator rejects flat legacy read arguments without envelope', () => {
-  const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
-    path: '/tmp/before-run/workspace/note.txt',
-  });
-  const after = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
-    path: '/tmp/after-run/workspace/note.txt',
-  });
-  assert.throws(() => comparePayloads(before, after), /invocation arguments envelope/);
-});
-
-test('same-engine comparator rejects changed semantic envelope metadata', () => {
+test('same-engine comparator rejects wrapped read arguments', () => {
   const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
     arguments: { path: '/tmp/before-run/workspace/note.txt' },
   });
   const after = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
     arguments: { path: '/tmp/after-run/workspace/note.txt' },
-    elevation_reason: 'explicit escalation',
+  });
+  assert.throws(() => comparePayloads(before, after), /tool arguments must be flat/);
+});
+
+test('same-engine comparator rejects changed optional read parameters', () => {
+  const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
+    path: '/tmp/before-run/workspace/note.txt',
+  });
+  const after = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
+    path: '/tmp/after-run/workspace/note.txt',
+    limit: 10,
   });
   assert.throws(() => comparePayloads(before, after));
 });
 
 test('same-engine comparator rejects unknown extra request fields and changed tool schemas', () => {
   const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
-    arguments: { path: '/tmp/before-run/workspace/note.txt' },
+    path: '/tmp/before-run/workspace/note.txt',
   });
   const afterUnknown = makeToolPairRecord(
     '/tmp/after-run/workspace',
     MODEL_TIME,
-    { arguments: { path: '/tmp/after-run/workspace/note.txt' } },
+    { path: '/tmp/after-run/workspace/note.txt' },
     '/tmp/after-run/workspace',
     CORE_GUIDANCE,
     { temperature: 0.7 },
@@ -282,7 +301,7 @@ test('same-engine comparator rejects unknown extra request fields and changed to
   assert.throws(() => comparePayloads(before, afterUnknown));
 
   const afterToolDrift = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
-    arguments: { path: '/tmp/after-run/workspace/note.txt' },
+    path: '/tmp/after-run/workspace/note.txt',
   });
   afterToolDrift.wire_requests[0].body.tools[0].function.parameters.additionalProperties = true;
   assert.throws(() => comparePayloads(before, afterToolDrift));
@@ -290,10 +309,10 @@ test('same-engine comparator rejects unknown extra request fields and changed to
 
 test('same-engine comparator rejects outside-fixture read path even when both sides agree', () => {
   const before = makeToolPairRecord('/tmp/before-run/workspace', MODEL_TIME, {
-    arguments: { path: '/etc/passwd' },
+    path: '/etc/passwd',
   });
   const after = makeToolPairRecord('/tmp/after-run/workspace', MODEL_TIME, {
-    arguments: { path: '/etc/passwd' },
+    path: '/etc/passwd',
   });
   assert.throws(() => comparePayloads(before, after), /read tool path must target declared fixture workspace/);
 });

@@ -234,10 +234,9 @@ are projected into user messages after the complete consecutive tool-result
 group, keeping the original image order. Responses function tools explicitly
 use `strict: false` so the provider cannot silently change optional parameters
 or open objects in the authored schema.
-The compiled invocation envelope keeps single-use business schemas inline;
-only shared or recursive references retain root `$defs`. This preserves
-free-form JSON metadata without introducing unnecessary reference boundaries
-that MFJS services can reject. Canonical business validation is unchanged.
+Provider adapters project flat tool schemas. The runtime removes root
+`elevation_reason` metadata before validating the original business schema.
+Nested fields and business fields named `arguments` retain their meaning.
 
 Anthropic endpoints accept either an API root or a root ending in `/v1`, and
 send both `x-api-key` and Bearer authentication for compatible services. Native
@@ -451,7 +450,13 @@ agents = ["reviewer"]
 workflows = []
 
 [agent.tools]
-builtin = ["read", "glob", "grep"]
+codemode = "on"
+
+[agent.tools.builtin]
+read = "direct"
+find = "direct"
+grep = "direct"
+ls = "direct"
 
 [agent.tools.sources]
 github = { exposure = "direct", selection = ["search"] }
@@ -466,15 +471,17 @@ enabled = true
 inherit = true
 ```
 
-Native Tools use an exact whitelist. An omitted whitelist grants none. MCP source
-identities use their server names. Managed Python uses `python:<package>`.
-Each source policy requires both `exposure` and `selection`. Use `direct` to
-advertise the selected Tools individually, `code_mode` to make them available
-through one `code_mode` Tool, or `disabled` to grant no access through this
-profile. Selection is the literal `"all"` or a nonempty array of distinct raw
-Tool names. The example uses `selection = "all"` for the disabled entry, which
-has no effect while that policy is disabled. See [Tool source policies and Code
-Mode](tool-source-selection.md).
+The builtin map accepts `direct`, `code_mode`, or `disabled` per ordinary tool.
+Missing names in a supplied map grant nothing. `codemode` defaults to `"on"`.
+In `on`, scripts can use both direct and script-only tools. In `only`, the
+model invokes business tools through `codemode` alone. In `off`, only direct
+entries remain available. Optional `[agent.tools.derived]` preferences for
+`jobs`, `agents`, and `mcp_resources` set group exposure without granting access.
+
+MCP and Managed Python policies require both `exposure` and `selection`.
+Select `"all"` or distinct exact raw names. An MCP `tool_exposure` map overrides
+the source default per selected raw name. See [tool owners, exposure, and Code
+Mode](tool-source-selection.md) and the [tool reference](tool-reference.md).
 
 An enabled `"all"` policy with an admitted source binding grants MCP Resources,
 including for Managed Python. One or more grants automatically compose one
@@ -489,14 +496,12 @@ support on that transport before dispatch. A peer without Resources reports
 with only Resources, empty listings, or only URI templates can serve helpers.
 Admission fetches no resource listings or bodies.
 
-The list Tools accept an optional `server` and `cursor`. A cursor requires its
-server. Named requests return one bounded page and its next cursor. Aggregate
-requests return one page per server in source identity order, with independent
-statuses and cursors (at most 32 servers, four concurrent requests). Use a named
-request for larger sets. Reads require `server` and `uri`. The URI is passed only
-to that peer, including `file://` URIs, and need not have appeared in a listing.
-Large text uses managed output continuations and blobs use managed artifacts.
-Resource bodies enter model context as untrusted output from a committed Tool call.
+Both list helpers require `server` and accept the peer's optional `cursor`.
+Pass `nextCursor` unchanged to the same server. Reads require `server` and
+`uri`, including expanded templates. Only that peer interprets a `file://` URI.
+Direct access requires direct exposure for both helper group and server.
+Individual tool overrides cannot grant Resources. Large outputs use Client
+paths. Resource contents remain untrusted tool output.
 
 Named and Workflow Agents freeze their own Resources grants and execution bindings.
 An All policy can admit a resource-only source with zero ordinary Tools. Later
@@ -504,7 +509,7 @@ configuration changes affect future admissions. An existing Named Agent retains
 its frozen grants across `send_message` activations.
 
 A Workspace policy replaces the entire User policy for that source, including
-both exposure and selection. Use `disabled` to shadow it. Remove the Workspace
+selection, exposure, and exact overrides. Use `disabled` to shadow it. Remove the Workspace
 entry to restore inheritance. An empty source map changes no entries. The Agent
 allowlist is a complete array, default empty. `agent.workflows` is the one
 accumulating unit. The User and Workspace arrays are merged, and each enables
@@ -534,16 +539,17 @@ Root has no child timeout field; it belongs to named profiles.
 
 ### Native Extensions
 
-`agent.plugins` configures the Rust-owned `agent_status`, `todo`, and `goal` Extensions.
-All default off. Enable one explicitly with `enabled = true`. Agent Status also
-has `time` and `background` contributor objects. Time accepts its native timezone
-setting. Replacing `agent_status` replaces its complete object, including both
-contributors; a higher time setting never inherits the lower background setting.
+The Rust-owned `agent_status`, `todo`, `goal`, and `scheduler` extensions all
+default off. Each has one `enabled` switch. Agent Status has `time` and
+`background` contributors and no tool exposure. Its complete object replaces
+the lower one. Time accepts a timezone.
 
-Todo and Goal's current state lives in their Conversation domains, outside
-configuration. Plugin composition controls capability availability. Named Agents
-own their own supported Plugin composition; the native child scope rejects
-Root-only Goal pursuit.
+Todo defaults to direct exposure. Root-only Goal and Scheduler default to
+`code_mode`. An optional `exposure` sets the group's route even when saved
+while disabled. It cannot enable the extension. Named and Workflow Agents
+can enable their own Todo and Agent Status. Disabling Todo preserves committed
+lists. Disabling Goal disarms pursuit until authorized resume. Disabling
+Scheduler management leaves existing [schedules](scheduler.md) running.
 
 ### Agent Plugin packages
 
@@ -607,7 +613,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. Execution protocol v14 adds Workspace plugin directory reads.
+manifests. The host reads Workspace plugin directories over Execution Protocol v15.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently
@@ -661,11 +667,12 @@ Context compaction adjusts automatically to the selected model. Remove the obsol
 `{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-For native Bash in the Agent Loop, a foreground call can move to the
-background when its budget expires. With `timeout` omitted, the budget is
-120 seconds or `hard_deadline_ms`, whichever is shorter. An explicit
-`timeout` sets the budget in seconds, capped at 600, and can exceed the
-configured hard deadline.
+Bash waits in the foreground for 120 seconds by default. A positive integer
+`timeout` replaces that wait in seconds. A process still running at the threshold
+continues as a Job. `run_in_background: true` skips the wait. Background Bash
+has no default deadline. Code Mode has no default script timeout. Its optional
+first-line `timeout_ms` bounds only work the script still owns. See
+[Jobs and Agents](jobs-and-agents.md).
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
 
@@ -686,10 +693,9 @@ for it.
 The startup wait covers required preparation, including MCP Direct sources that
 need discovery and sources used by admitted Workflow Tool nodes or MCP hooks.
 Direct can use a qualified catalog snapshot for declarations without opening a
-Session connection. An MCP Code Mode policy alone adds no startup discovery
-work. Its directory binds on first tool search, schema lookup or call under the
-Tool execution deadline. An All Resources helper can also negotiate its source
-on demand.
+Session connection. Purely script-only MCP demand stays lazy until an explicit
+namespace query or call. A direct override requires direct preparation even
+in `only`. An All Resources helper can negotiate its selected source on demand.
 
 Without already accepted executable intent, preparation before submission consumes
 none of this budget. Native captures the first submission intent before any
@@ -729,13 +735,12 @@ client can discover, attribute and override an environment variable without ever
 reading its value.
 
 Native tools and MCP bindings default to foreground ownership. Bash model
-calls can request background execution with `arguments.run_in_background`.
+calls can request background execution with `run_in_background`.
 Tool-level `native_tools` / `mcp_tool_policies` execution overlays are removed
 and rejected as unknown fields. Permission is owned by `approval_mode` plus
 resource three-mode overrides. Python uses the same invocation engine with
 native source policy; it has no separate authored policy engine. Runtime
-control and Plugin Tools keep their domain-owned policies. `read_image` has
-fixed foreground-only policy; its selection still uses `agent.tools.builtin`.
+control and extension tools keep their domain-owned policies.
 
 `app_server` accepts optional positive bounded `max_resident_runtimes` (unset /
 `None` by default so server residency is uncapped; when configured, `1..=256`),
@@ -844,7 +849,8 @@ units; there is no recursive TOML merge.
 | Providers | Complete `providers.<name>` | An incomplete Provider fails; `{}` map replaces no identities |
 | Models | Complete `models.<name>` | An incomplete Model fails; `{}` map replaces no identities |
 | Root model | Complete `agent.model` | Missing required model fails; optional members use domain defaults |
-| Native selection | Complete `agent.tools.builtin` array | `[]` selects no ordinary native Tool; it never suppresses the Agent control group |
+| Native selection | Complete `agent.tools.builtin` map | `{}` clears ordinary tools. Derived groups follow their owners |
+| Code Mode and derived routes | `agent.tools.codemode` and each `agent.tools.derived` preference individually | Omission inherits the lower field |
 | MCP source policy | Complete `agent.tools.sources.<server>` object | `exposure = "disabled"` shadows inherited access. Removing the entry restores inheritance. |
 | Python source policy | Complete `agent.tools.sources."python:<package>"` object | Same as MCP source policy. |
 | Skill visibility | Complete `agent.skills` value | `[]` exposes none; `"all"` exposes valid eligible packages |
@@ -1366,9 +1372,7 @@ coerces or invents a value.
 | --- | --- |
 | Field unknown to its closed schema object — including inside policy, approval, security, plugin or isolation objects | The field and its value are deleted; there is no semantic exemption |
 | Unknown configuration table | The table is deleted; unrelated tables stay |
-| Unknown entry in `agent.tools.builtin` | That element is deleted |
-| Repeated ordinary `agent.tools.builtin` entry | Later occurrences are deleted; the first stays |
-| Agent control or Plugin-owned Tool in `agent.tools.builtin` | That element is deleted, with its classified reason |
+| Unknown or non-builtin key in `agent.tools.builtin` | Remove the invalid key and report its owner or validation reason |
 | Obsolete `native_tools` / `mcp_tool_policies` overlay | That unknown top-level table is deleted |
 | Invalid TOML syntax, wrong type or value of a known field, missing required facts, broken Provider/Model references, invalid `request_params` JSON, `app_server` in a Workspace, any other remaining failure | Nothing is edited; the source is unchanged and reported `unresolved` |
 
@@ -1676,9 +1680,9 @@ current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries
 
-A native Agent's resolved profile/resources and effective execution policies
-freeze at Agent creation and remain fixed across `send_message` resume. Reloads
-and Session configuration changes do not re-resolve that child's authority.
+An Agent keeps its resolved Profile, resources, bindings, and workspace across
+`send_message` resume. New Activations capture current permissions. A newly
+applicable Deny can block a call even when the Agent retained the tool.
 `subagents.max_concurrent` sets a positive limit on simultaneous child activations and defaults to four. Inactive durable identities consume no slots. Choose a value that fits the host’s process and memory capacity. Job controls and Agent controls are
 separate fixed foreground control Tools. See [Jobs and Agents](jobs-and-agents.md).
 
@@ -1689,13 +1693,10 @@ one runtime-composed capability group of the Root Agent. They are present
 together, exactly once each, when `agent.agents` admits at least one valid named
 Agent, and absent otherwise. Discovered but unselected definitions, Workflow-only
 Agent dependencies and existing durable Agent identities do not compose them.
-None of the five names may appear in `tools.builtin` of the Root or a named
-Agent, in an invocation override, or in a native policy table: such an entry is
-rejected at the configuration boundary instead of being ignored, and an empty
-`tools.builtin` does not suppress the group. Named and Workflow child runtimes
-never receive it. A Root that admits Agents without the subagent registry fails
-composition rather than publishing a zero-tool state. Effective inspection
-reports the group as `agent_controls`, separate from the ordinary selection.
+The builtin map rejects these names. A Root with delegation also needs reachable
+Job controls for supervision. The `agents` and `jobs` derived preferences
+control exposure. Named and Workflow children cannot delegate. Effective Tools
+reports the owner and availability of each route.
 Removing every admission removes the model-facing tools for new Attempts only;
 existing durable Agents keep their authorized typed App Server controls.
 
@@ -1708,11 +1709,9 @@ transport, text-only history projection, and presentation-only Bash descriptions
 An image-capable declaration uses `input_modalities = ["text", "image"]` in
 the Model's capabilities table with any supported protocol: `anthropic_messages`,
 `openai_responses`, or `openai_chat_completions`.
-Include `"read_image"` in `agent.tools.builtin` to express Tool intent.
-Image covers both User and ToolResult inputs. Chat Completions assumes the
-extended OpenAI-compatible/vLLM multimodal Tool contract; incompatible endpoints
-return ordinary provider errors without fallback. Text-only declarations stay
-text-only and do not activate the Tool.
+Select `read` to read files, including images. Direct image input requires an
+image-capable model. Text-only models retain text reads. Chat Completions
+requires an endpoint with multimodal tool support.
 
 For example, replace the endpoint, credential variable, wire model ID and limits
 with those of an image-capable deployment:
@@ -1736,8 +1735,9 @@ output_modalities = ["text"]
 [agent.model]
 model = "vision"
 
-[agent.tools]
-builtin = ["read", "read_image", "bash"]
+[agent.tools.builtin]
+read = "direct"
+bash = "direct"
 ```
 
 ### MCP settings observation

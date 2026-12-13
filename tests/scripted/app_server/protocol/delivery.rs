@@ -626,7 +626,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
             .await,
             ErrorData::InvalidState
         );
-        phases.enter("mutable file and capacity checks");
+        phases.enter("immutable snapshot and capacity checks");
         std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024 + 127]).unwrap();
         let MethodResult::SessionFileBytes { data, .. } =
             product_host.success( read(tool.id.clone())).await
@@ -636,9 +636,8 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         assert_eq!(
             base64::engine::general_purpose::STANDARD
                 .decode(data)
-                .unwrap()
-                .len(),
-            2 * 1024 * 1024 + 127
+                .unwrap(),
+            original
         );
         let permits = f.host.file_reads();
         let one = permits.clone().acquire_owned().await.unwrap();
@@ -655,24 +654,9 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
             permits.available_permits(),
             crate::tools::session_files::SESSION_FILE_MAX_READS
         );
-        std::fs::write(
-            &path,
-            vec![b'x'; crate::tools::session_files::preview::FILE_BYTES + 1],
-        )
-        .unwrap();
-        assert_eq!(
-            product_host.rejected( read(tool.id.clone())).await,
-            ErrorData::SessionFileRead {
-                reason: FileFailure::TooLarge
-            }
-        );
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            product_host.rejected( read(tool.id.clone())).await,
-            ErrorData::SessionFileRead {
-                reason: FileFailure::Missing
-            }
-        );
+        let MethodResult::SessionFileBytes { data, .. } = product_host.success(read(tool.id.clone())).await else {panic!("sealed bytes")};
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(data).unwrap(), original);
         std::fs::write(&path, original).unwrap();
         let probe = f.host.file_read_probe();
         for revoked in ["credential", "socket", "attachment"] {
@@ -1057,51 +1041,17 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             vec![b'x'; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1],
         )
         .unwrap();
-        assert_eq!(
-            rejected(&trusted, read(tool.id.clone(), 0)).await,
-            ErrorData::SessionFileRead {
-                reason: FileFailure::TooLarge
-            }
-        );
-        let range = |offset, length| Method::DeliveryRange {
-            target: own.clone(),
-            agent_id: None,
-            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
-                message_id: tool.id.clone(),
-            },
-            delivery_index: 0,
-            offset,
-            length,
+        let MethodResult::SessionFileBytes { data, .. } =
+            call(&trusted, 44_001, read(tool.id.clone(), 0)).await
+        else {
+            panic!("sealed bytes")
         };
-        for invalid in [range(0, 0), range(0, 65_537), range(u64::MAX, 1)] {
-            assert_eq!(rejected(&trusted, invalid).await, ErrorData::InvalidParams);
-        }
-        let mut version = None;
-        let mut received = 0;
-        for page in 0..9 {
-            let MethodResult::SessionFileRange {
-                bytes,
-                offset,
-                data,
-                eof,
-                version: current,
-                ..
-            } = call(&trusted, 44_000 + page, range(received, 65_536)).await
-            else {
-                panic!("delivery range")
-            };
-            assert_eq!(bytes, 524_289);
-            assert_eq!(offset, received);
-            assert_eq!(version.get_or_insert_with(|| current.clone()), &current);
-            let decoded = base64::engine::general_purpose::STANDARD
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
                 .decode(data)
-                .unwrap();
-            assert_eq!(decoded.len(), if page == 8 { 1 } else { 65_536 });
-            assert!(decoded.iter().all(|byte| *byte == b'x'));
-            received += decoded.len() as u64;
-            assert_eq!(eof, received == bytes);
-        }
-        assert_eq!(received, 524_289);
+                .unwrap(),
+            original
+        );
         assert!(matches!(
             call(
                 &trusted,
@@ -1118,11 +1068,16 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             MethodResult::SessionFileLocation { .. }
         ));
         std::fs::remove_file(&path).unwrap();
+        let MethodResult::SessionFileBytes { data, .. } =
+            call(&trusted, 44_002, read(tool.id.clone(), 0)).await
+        else {
+            panic!("sealed bytes")
+        };
         assert_eq!(
-            rejected(&trusted, read(tool.id.clone(), 0)).await,
-            ErrorData::SessionFileRead {
-                reason: FileFailure::Missing
-            }
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+            original
         );
         std::fs::write(&path, original).unwrap();
         // Bounded: the two native permits are shared with the Product Host.
@@ -1350,6 +1305,97 @@ async fn checkpoint_delivery_metadata(
     tool
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_delivery_download_uses_sealed_ranges_after_source_removal() {
+    use crate::tools::session_files::SessionFileReadFailure as FileFailure;
+    use base64::Engine as _;
+    bounded(async {
+        let f = Fixture::with_session_count(Some("present"), 1).await;
+        let message = committed_delivery_with(&f, &vec![b'x'; 524_289]).await;
+        std::fs::remove_file(f.workspaces[0].join("报告 file.md")).unwrap();
+        let trusted = AppServerConnection::new(f.host.clone());
+        initialize(&trusted).await;
+        let own = attach(&trusted, &f, 0).await;
+        assert_eq!(
+            rejected(
+                &trusted,
+                Method::DeliveryRead {
+                    target: own.clone(),
+                    locator: CanonicalContentLocator::ByMessageId {
+                        message_id: message.clone()
+                    },
+                    delivery_index: 0
+                }
+            )
+            .await,
+            ErrorData::SessionFileRead {
+                reason: FileFailure::TooLarge
+            }
+        );
+        let range = |offset, length| Method::DeliveryRange {
+            target: own.clone(),
+            agent_id: None,
+            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                message_id: message.clone(),
+            },
+            delivery_index: 0,
+            offset,
+            length,
+        };
+        for invalid in [range(0, 0), range(0, 65_537), range(u64::MAX, 1)] {
+            assert_eq!(rejected(&trusted, invalid).await, ErrorData::InvalidParams);
+        }
+        let mut version = None;
+        let mut received = 0;
+        for page in 0..9 {
+            let MethodResult::SessionFileRange {
+                bytes,
+                offset,
+                data,
+                eof,
+                version: current,
+                ..
+            } = call(&trusted, 44_000 + page, range(received, 65_536)).await
+            else {
+                panic!("delivery range")
+            };
+            assert_eq!(bytes, 524_289);
+            assert_eq!(offset, received);
+            assert_eq!(version.get_or_insert_with(|| current.clone()), &current);
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap();
+            assert_eq!(decoded.len(), if page == 8 { 1 } else { 65_536 });
+            assert!(decoded.iter().all(|byte| *byte == b'x'));
+            received += decoded.len() as u64;
+            assert_eq!(eof, received == bytes);
+        }
+        assert_eq!(received, 524_289);
+        trusted.close();
+        f.close().await;
+    })
+    .await;
+}
+
+pub(in super::super) fn seal_delivery_fixture(
+    file: &mut crate::tools::session_files::SessionFileReference,
+    artifacts: &std::path::Path,
+    call_id: &str,
+    bytes: &[u8],
+) {
+    let snapshots = crate::tools::ArtifactStore::new(
+        file.scope.conversation_id.clone(),
+        crate::tools::ArtifactStore::delivery_root(artifacts),
+    )
+    .unwrap();
+    file.snapshot = Some(Box::new(crate::tools::session_files::DeliverySnapshot {
+        artifact_id: snapshots.put_bounded(bytes).unwrap(),
+        invocation: crate::tools::types::ToolInvocationId::Agent {
+            call_id: crate::runtime::identity::ToolCallId::new(call_id),
+        },
+    }));
+}
+
 pub(in super::super) const DELIVERED: &[u8] = b"# Original\r\n\r\nNative bytes\r\n";
 
 /// Commits one `present` delivery of `f.sessions[0]` through an ordinary
@@ -1357,7 +1403,11 @@ pub(in super::super) const DELIVERED: &[u8] = b"# Original\r\n\r\nNative bytes\r
 pub(in super::super) async fn committed_delivery(
     f: &Fixture,
 ) -> crate::runtime::identity::MessageId {
-    std::fs::write(f.workspaces[0].join("报告 file.md"), DELIVERED).unwrap();
+    committed_delivery_with(f, DELIVERED).await
+}
+
+async fn committed_delivery_with(f: &Fixture, bytes: &[u8]) -> crate::runtime::identity::MessageId {
+    std::fs::write(f.workspaces[0].join("报告 file.md"), bytes).unwrap();
     let ordinary = AppServerConnection::new(f.host.clone());
     initialize(&ordinary).await;
     let target = attach(&ordinary, f, 0).await;
@@ -1988,7 +2038,10 @@ async fn exercise_preview_operation(
         .unwrap();
     let closed: serde_json::Value =
         serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(closed["error"]["data"]["reason"], "replaced");
+    assert_eq!(
+        closed["result"]["closed"], true,
+        "source changes preserve the committed version"
+    );
     assert!(matches!(
         socket.next().await.unwrap().unwrap(),
         Message::Close(_)

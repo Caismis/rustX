@@ -1,13 +1,18 @@
+mod measure;
+
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::sync::{Arc, Mutex};
 
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use rustx::app_server::protocol::{AttachmentTarget, Method};
+use rustx::runtime::identity::AttemptId;
 use rustx::tools::mcp::fixture::FixtureServer as McpFixture;
 use serde_json::json;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::app_server_conformance::AppServerConformanceDriver as _;
 use super::{
     CODE_MODE_WORKER, Child, Command, Fixture, attach, await_admission, bounded, driver,
     grant_environment_roots, initialize_client, installed_binary, isolated_server_bin,
@@ -16,8 +21,12 @@ use super::{
 use crate::common::{FixtureReply, FixtureServer, sse_fixture};
 
 const ECHO_CODE: &str = r"
-    const result = await tools.call({source: 'fixture', tool: 'echo'}, {});
-    return result.content[0].text.toUpperCase() + ' / ' + (6 * 7).toString(16);
+    const marker = await tools.read({path: 'marker'});
+    const result = await tools.mcp__fixture__echo({});
+    const echoed = result.content[0].text;
+    if (echoed !== 'x'.repeat(echoed.length)) throw new Error('corrupt echo');
+    store('receipt', {marker, bytes: echoed.length});
+    return load('receipt').marker.trim() + ' / ' + echoed.length;
 ";
 
 struct InstalledRun {
@@ -26,19 +35,21 @@ struct InstalledRun {
     client: driver::Driver,
     target: AttachmentTarget,
     provider: FixtureServer,
+    next_reply: Arc<Mutex<Option<FixtureReply>>>,
+    client_scratch: std::path::PathBuf,
     _mcp_server: AbortOnDropHandle<()>,
     bin: tempfile::TempDir,
     _fixture: Fixture,
 }
 
-fn code_mode_reply(code: &str) -> FixtureReply {
+pub(super) fn code_mode_reply(id: &str, code: &str) -> FixtureReply {
     let response = json!({
         "id": "installed-code-mode", "object": "chat.completion.chunk", "created": 1,
         "model": "test", "choices": [{
             "index": 0, "finish_reason": "tool_calls", "delta": {
                 "role": "assistant", "tool_calls": [{
-                    "index": 0, "id": "installed-worker", "type": "function", "function": {
-                        "name": "code_mode", "arguments": json!({"code": code}).to_string()
+                    "index": 0, "id": id, "type": "function", "function": {
+                        "name": "codemode", "arguments": json!({"code": code}).to_string()
                     }
                 }]
             }
@@ -53,15 +64,17 @@ fn code_mode_reply(code: &str) -> FixtureReply {
 }
 
 impl InstalledRun {
-    async fn start(code: &'static str, mcp: McpFixture, missing_worker: bool) -> Self {
+    async fn start(mcp: McpFixture, missing_worker: bool) -> Self {
         let installed_worker =
             installed_binary("rustx-server", CODE_MODE_WORKER).expect("extracted release archives");
-        let provider = FixtureServer::start(move |attempt, _| {
-            if attempt == 0 {
-                code_mode_reply(code)
-            } else {
-                sse_fixture("openai_chat", "plain_text.sse")
-            }
+        let next_reply = Arc::new(Mutex::new(None));
+        let reply = next_reply.clone();
+        let provider = FixtureServer::start(move |_, _| {
+            reply
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| sse_fixture("openai_chat", "plain_text.sse"))
         })
         .await;
         let service = StreamableHttpService::<McpFixture, LocalSessionManager>::new(
@@ -87,13 +100,18 @@ impl InstalledRun {
         let defaults = std::fs::read_to_string(&catalog)
             .unwrap()
             .replace("http://127.0.0.1:9/v1", &provider.url("/v1"));
-        std::fs::write(
-            &catalog,
-            format!(
-                "approval_mode = \"full_access\"\n{defaults}\n[agent.tools.sources]\nfixture = {{exposure = \"code_mode\", selection = \"all\"}}\n"
-            ),
-        )
+        let mut config: toml::Value = toml::from_str(&defaults).unwrap();
+        config
+            .as_table_mut()
+            .unwrap()
+            .insert("approval_mode".into(), "full_access".into());
+        config["agent"]["tools"] = toml::Value::try_from(json!({
+            "codemode": "only",
+            "builtin": {"read": "direct", "write": "code_mode"},
+            "sources": {"fixture": {"exposure": "code_mode", "selection": ["echo", "slow"]}}
+        }))
         .unwrap();
+        std::fs::write(&catalog, toml::to_string_pretty(&config).unwrap()).unwrap();
         std::fs::create_dir_all(home.join(".agents")).unwrap();
         std::fs::write(
             home.join(".agents/mcp.toml"),
@@ -123,7 +141,10 @@ impl InstalledRun {
                 .unwrap();
         let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
         initialize_client(&client).await;
+        let client_scratch = fixture.root.path().join("client-scratch");
+        std::fs::create_dir(&client_scratch).unwrap();
         let execution = Command::from(staged_client_command(&bootstrap))
+            .env("TMPDIR", &client_scratch)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -135,10 +156,58 @@ impl InstalledRun {
             client,
             target,
             provider,
+            next_reply,
+            client_scratch,
             _mcp_server: mcp_server,
             bin,
             _fixture: fixture,
         }
+    }
+
+    async fn begin_script(&self, id: &str, code: &str) -> AttemptId {
+        *self.next_reply.lock().unwrap() = Some(code_mode_reply(id, code));
+        start_turn(&self.client, &self.target, id).await
+    }
+
+    async fn script(&self, id: &str, code: &str) -> String {
+        let before = self.provider.attempt_count();
+        let turn = self.begin_script(id, code).await;
+        // Keep the driver's bounded notification queue flowing across turns.
+        let settlement = settled(&self.client, &self.target);
+        tokio::pin!(settlement);
+        let state = loop {
+            tokio::select! {
+                state = &mut settlement => break state,
+                _ = self.client.next_notification() => {}
+            }
+        };
+        assert_eq!(state["attempt"]["attempt_id"], turn.as_str(), "{state}");
+        assert_eq!(
+            state["attempt"]["phase"]["outcome"]["type"], "completed",
+            "{state}"
+        );
+        assert!(
+            state["messages"].to_string().contains("Hello world"),
+            "{state}"
+        );
+        assert_eq!(self.provider.attempt_count(), before + 2, "{state}");
+        let request = |index| -> serde_json::Value {
+            serde_json::from_str(&self.provider.request_body(usize::try_from(index).unwrap()))
+                .unwrap()
+        };
+        let initial = request(before);
+        let response = request(before + 1);
+        let tools = initial["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1, "{tools:?}");
+        assert_eq!(tools[0]["function"]["name"], "codemode");
+        assert_eq!(response["tools"], initial["tools"]);
+        let tool = response["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+            .unwrap_or_else(|| panic!("missing Code Mode result for {id}: {response}"));
+        tool["content"].as_str().unwrap().to_owned()
     }
 
     async fn shutdown(mut self) {
@@ -167,30 +236,16 @@ async fn uses_the_installed_server_companions_and_reports_a_missing_worker() {
     bounded(async {
         for missing_worker in [false, true] {
             let calls = tempfile::NamedTempFile::new().unwrap();
+            // Larger than a worker IPC frame and the model preview. The script must
+            // receive the complete typed MCP result without replaying the call.
+            let bytes = rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES + 1;
             let mcp = McpFixture {
+                result_bytes: Some(bytes),
                 echo_call_count_file: Some(calls.path().to_owned()),
                 ..McpFixture::default()
             };
-            let run = InstalledRun::start(ECHO_CODE, mcp, missing_worker).await;
-            start_turn(&run.client, &run.target, "exercise installed Code Mode").await;
-            let state = settled(&run.client, &run.target).await;
-            assert!(
-                state["messages"].to_string().contains("Hello world"),
-                "{state}"
-            );
-
-            let requests = run.provider.request_bodies();
-            assert_eq!(requests.len(), 2, "{requests:?}");
-            let response: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
-            let tool = response["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|message| {
-                    message["role"] == "tool" && message["tool_call_id"] == "installed-worker"
-                })
-                .expect("provider-visible Code Mode result");
-            let content = tool["content"].to_string();
+            let run = InstalledRun::start(mcp, missing_worker).await;
+            let content = run.script("installed-worker", ECHO_CODE).await;
             if missing_worker {
                 let path = run.bin.path().join(CODE_MODE_WORKER);
                 assert!(
@@ -201,7 +256,14 @@ async fn uses_the_installed_server_companions_and_reports_a_missing_worker() {
                     "{content}"
                 );
             } else {
-                assert!(content.contains("FIXTURE ECHO / 2a"), "{content}");
+                assert!(content.contains("Script completed"), "{content}");
+                assert!(
+                    content.contains(&format!("installed workspace / {bytes}")),
+                    "{content}"
+                );
+                assert!(!content.contains(&"x".repeat(100)), "{content}");
+                check_failed_script(&run, bytes).await;
+                check_full_output(&run).await;
             }
             let expected_calls = if missing_worker { "" } else { "echo\n" };
             assert_eq!(
@@ -212,6 +274,67 @@ async fn uses_the_installed_server_companions_and_reports_a_missing_worker() {
         }
     })
     .await;
+}
+
+async fn check_failed_script(run: &InstalledRun, bytes: usize) {
+    let code = r"
+        store('receipt', null);
+        await tools.write({path: 'effect', content: 'survived'});
+        text('before exception');
+        throw new Error('installed exception');
+    ";
+    let failure = run.script("installed-failure", code).await;
+    assert!(failure.contains("Script failed"), "{failure}");
+    assert!(!failure.contains("Script completed"), "{failure}");
+    assert!(failure.contains("before exception"), "{failure}");
+    assert!(failure.contains("installed exception"), "{failure}");
+
+    let code = r"
+        const receipt = load('receipt');
+        const effect = await tools.read({path: 'effect'});
+        return receipt.marker.trim() + ' / ' + receipt.bytes + ' / ' + effect.trim();
+    ";
+    let recovered = run.script("installed-recovery", code).await;
+    assert!(recovered.contains("Script completed"), "{recovered}");
+    assert!(
+        recovered.contains(&format!("installed workspace / {bytes} / survived")),
+        "{recovered}"
+    );
+}
+
+async fn check_full_output(run: &InstalledRun) {
+    let code = r#"// @options: {"max_output_tokens":256}
+        const pad = '0123456789abcdef'.repeat(512);
+        return 'spill-start' + pad + 'spill-middle' + pad + 'spill-end';
+    "#;
+    let preview = run.script("installed-spill", code).await;
+    assert!(preview.contains("Script completed"), "{preview}");
+    assert!(
+        preview.contains("spill-start") && preview.contains("spill-end"),
+        "{preview}"
+    );
+    assert!(!preview.contains("spill-middle"), "{preview}");
+
+    // Match the advertised path to a real file under the Client's private TMPDIR.
+    let path = ignore::WalkBuilder::new(&run.client_scratch)
+        .standard_filters(false)
+        .build()
+        .map(|entry| entry.unwrap().into_path())
+        .find(|path| path.is_file() && preview.contains(path.to_str().unwrap()))
+        .unwrap_or_else(|| panic!("missing Client output path: {preview}"));
+    let code = format!(
+        r"
+        const full = await tools.read({{path: {}}});
+        const pad = '0123456789abcdef'.repeat(512);
+        if (!full.includes('spill-start' + pad + 'spill-middle' + pad + 'spill-end'))
+            throw new Error('incomplete output');
+        return 'verified full output';
+    ",
+        json!(path)
+    );
+    let read_back = run.script("installed-read-back", &code).await;
+    assert!(read_back.contains("Script completed"), "{read_back}");
+    assert!(read_back.contains("verified full output"), "{read_back}");
 }
 
 #[cfg(target_os = "linux")]
@@ -227,9 +350,12 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
         let mcp = McpFixture::default();
         let started = mcp.slow_started.clone();
         let cancelled = mcp.cancel_observed.clone();
-        let code = "return await tools.call({source: 'fixture', tool: 'slow'}, {});";
-        let run = InstalledRun::start(code, mcp, false).await;
-        let turn_id = start_turn(&run.client, &run.target, "interrupt installed Code Mode").await;
+        let run = InstalledRun::start(mcp, false).await;
+        let code = r"
+            store('pending', true);
+            return await tools.mcp__fixture__slow({});
+        ";
+        let turn_id = run.begin_script("installed-cancel", code).await;
         let worker = run.bin.path().join(CODE_MODE_WORKER);
         let supervisor = run.bin.path().join("interactive-supervisor");
         let (state, pids) = {
@@ -287,6 +413,16 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
         }
         cancelled.notified().await;
         assert_eq!(run.provider.request_bodies().len(), 1);
+        let code = r"
+            if (load('pending') !== undefined) throw new Error('cancelled write committed');
+            return 'cancelled write discarded';
+        ";
+        let recovered = run.script("installed-after-cancel", code).await;
+        assert!(recovered.contains("Script completed"), "{recovered}");
+        assert!(
+            recovered.contains("cancelled write discarded"),
+            "{recovered}"
+        );
         run.shutdown().await;
     })
     .await;

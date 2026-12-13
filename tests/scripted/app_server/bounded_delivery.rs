@@ -29,7 +29,7 @@ async fn granted_connection(
             .await
         });
         let offered = format!(
-            "rustx.app-server.v90, {}",
+            "rustx.app-server.v91, {}",
             driver::credential_offer(driver::TOKEN)
         );
         (driver::websocket_offering(&url, &offered).await, server)
@@ -57,10 +57,11 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             let file_path = fixture.workspaces[0].join("原始 report.md");
             let original_bytes = b"# Original protected bytes\r\n";
             std::fs::write(&file_path, original_bytes).unwrap();
-            let file = crate::tools::session_files::declare(
+            let mut file = crate::tools::session_files::declare(
                 &fixture.workspaces[0], &session.active_conversation_id, "原始 report.md", Some("Original metadata".into()),
             ).unwrap();
             let access = fixture.manager.session_controller().acquire_session(&session.id, None).await.unwrap();
+            super::super::protocol::delivery::seal_delivery_fixture(&mut file, &crate::tools::ArtifactStore::session_root(&access.database_path), "bounded-delivery-call", original_bytes);
             let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &access.database_path).unwrap();
             // Exercise a genuinely large retained aggregate while every immutable
             // model input remains admissible under the native per-record limit.
@@ -82,7 +83,7 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
                 aborted: false,
                 id: proposal.clone(),
                 content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
-                    id: call_id.clone(), tool_id: tool_id.clone(), name: "present".into(), arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({"files":[{"path":file.path}]})),
+                    id: call_id.clone(), tool_id: tool_id.clone(), name: "present".into(), arguments: serde_json::json!({"files":[{"path":file.path}]}),
                     arguments_error: None,
                 })],
             })).unwrap();
@@ -92,7 +93,7 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
                 result: crate::tools::types::ToolExecutionResult {
                     status: crate::tools::types::ToolExecutionStatus::Success,
                     content: vec![crate::tools::types::ToolResultContent::Text(crate::message::content::TextBlock { text: "original result 水🙂".repeat(30_000) })],
-                    duration_ms: 1, exit_code: None, artifacts: vec![], deliveries: vec![file.clone(); 9], truncation: None, workflow: None, managed_output: None,
+                    duration_ms: 1, exit_code: None, artifacts: vec![], deliveries: vec![file.clone(); 9], todo_effects: vec![], truncation: None, workflow: None, managed_output: None,
                 }.into(),
             });
             assert!(original_id.as_str().len() > 256 && original_id.as_str().len() <= 4096);

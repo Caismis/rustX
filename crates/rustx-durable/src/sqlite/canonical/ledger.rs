@@ -567,6 +567,8 @@ struct MessageRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_result: Option<&'a super::tools::ExecutionResultReference>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    code_mode_store: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     producing_request_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_tool_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
@@ -596,6 +598,7 @@ impl PendingMessage<'_> {
         &self,
         producing_request_id: Option<&str>,
         raw_tool_arguments: Option<&std::collections::BTreeMap<u32, String>>,
+        code_mode_store: Option<&crate::CodeModeStore>,
         inherited_adoption: Option<usize>,
     ) -> Result<String, ConversationStoreError> {
         encode(
@@ -606,6 +609,7 @@ impl PendingMessage<'_> {
                 inherited_adoption,
                 message: self.message,
                 tool_result: self.tool_result.as_ref(),
+                code_mode_store: code_mode_store.map(|snapshot| &snapshot.values),
                 producing_request_id,
                 raw_tool_arguments: raw_tool_arguments.filter(|arguments| !arguments.is_empty()),
             },
@@ -623,7 +627,7 @@ impl PendingMessage<'_> {
                     CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
                     ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
                     CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM conversation_entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14)",
-            params![self.context,self.record(None, None, inherited_adoption)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
+            params![self.context,self.record(None, None, None, inherited_adoption)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
         ).map_err(|error| map_insert_error(&error, self.message.id()))?;
         Ok(())
     }

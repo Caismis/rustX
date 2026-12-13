@@ -2,9 +2,8 @@
 //! one becomes the canonical [`ToolExecutionResult`], under the shared Tool
 //! Plane capture and MCP's own aggregate content accounting.
 //!
-//! The transport bounds the HTTP record before rmcp materializes its result.
-//! This adapter independently bounds model content and offers normalized text
-//! to the Session artifact store.
+//! Scripts receive the complete redacted MCP envelope. Direct calls retain a
+//! bounded model preview and publish overflow on the bound Execution Client.
 
 use std::time::Instant;
 
@@ -13,9 +12,7 @@ use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
 use crate::tools::artifacts::{ARTIFACT_INLINE_MAX, ArtifactStore, result_json};
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::invocation::{
-    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
-};
+use crate::tools::invocation::ProgrammaticResultContent;
 use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 use crate::tools::managed_import::BufferedImport;
 use crate::tools::output::{
@@ -27,6 +24,7 @@ use crate::tools::types::{
 
 use super::{bound_error, duration_ms};
 
+#[cfg(test)]
 pub(super) fn translate_result(
     result: &CallToolResult,
     context: &ToolExecutionContext<'_>,
@@ -41,32 +39,25 @@ pub(super) async fn translate_remote_result(
     started: Instant,
     credentials: &crate::credentials::SourceCredentials,
 ) -> ToolExecutionResult {
-    let reply_id = context
+    let producer = context
         .programmatic_output
-        .map(ProgrammaticOutput::reply_id);
-    let cancellation = context.cancellation.clone();
+        .is_none()
+        .then(|| BufferedImport::new(context));
     let artifacts = context.artifacts.clone();
     let credentials = credentials.clone();
     let task = tokio::task::spawn_blocking(move || {
-        let mut producer = BufferedImport::new(artifacts.clone(), cancellation);
         let result = scrub_credentials(result, &credentials);
-        let (result, projection, validated) = if let Some(reply_id) = reply_id {
-            let (result, projection) =
-                translate_programmatic(result, &artifacts, started, reply_id, &mut |text| {
-                    producer.push(text);
-                });
-            let needs_save = matches!(projection.1, ProgrammaticResultContent::Referenced { .. });
-            (result, Some(projection), needs_save)
-        } else {
-            let (result, validated) = translate_output(&result, &artifacts, started, &mut |text| {
+        if let Some(mut producer) = producer {
+            let (terminal, spill) = translate_output(&result, &artifacts, started, &mut |text| {
                 producer.push(text);
             });
-            (result, None, validated)
-        };
-        let producer = validated.then(|| producer.finish()).flatten();
-        (result, projection, producer)
+            (terminal, None, spill.map(|spill| (spill, producer)))
+        } else {
+            let (terminal, projection) = translate_programmatic(result, started);
+            (terminal, Some(projection), None)
+        }
     });
-    let Ok((mut result, projection, producer)) = task.await else {
+    let Ok((mut result, projection, spill)) = task.await else {
         return mcp_empty_terminal(
             ToolExecutionStatus::OutcomeUnknown {
                 detail: "MCP result could not be projected".to_owned(),
@@ -74,12 +65,20 @@ pub(super) async fn translate_remote_result(
             started,
         );
     };
-    if let Some(locator) = producer {
-        result.managed_output = Some(Box::new(ManagedOutputContinuation::Complete { locator }));
-    } else if let Some(ManagedOutputContinuation::Unavailable { diagnostic }) =
-        result.managed_output.as_deref_mut()
-    {
-        *diagnostic = "Full output could not be saved in Session storage.".into();
+    let publication = match spill {
+        Some((DirectSpill::Text, producer)) => producer.finish().await,
+        Some((DirectSpill::Original(reference), producer)) => {
+            // Normalized text cannot recover omitted media or block boundaries.
+            drop(producer);
+            Some(crate::tools::managed_import::publish_artifact(context, &reference).await)
+        }
+        None => None,
+    };
+    if let Some(publication) = publication {
+        result.managed_output = Some(Box::new(match publication {
+            Ok(locator) => ManagedOutputContinuation::Complete { locator },
+            Err(diagnostic) => ManagedOutputContinuation::Unavailable { diagnostic },
+        }));
     }
     if let (Some(output), Some((is_error, projection))) = (context.programmatic_output, projection)
     {
@@ -207,143 +206,40 @@ fn original_result(
     .map_err(|error| format!("MCP original result storage failed: {error}"))
 }
 
-/// Keep complete values inline only while the actual fulfilled IPC reply fits.
-/// Retain the borrowed MCP envelope until that decision, including explicit null,
-/// image bytes, and the original block boundaries omitted by the text import.
+/// Serialize the native response once, including metadata, block boundaries
+/// and the distinction between absent and explicitly null structured content.
 fn translate_programmatic(
-    mut result: CallToolResult,
-    artifacts: &ArtifactStore,
+    result: CallToolResult,
     started: Instant,
-    reply_id: rustx_code_mode_protocol::RequestId,
-    import: &mut impl FnMut(&str),
 ) -> (
     ToolExecutionResult,
     (Option<bool>, ProgrammaticResultContent),
 ) {
-    use rustx_types::tools::invocation::ProgrammaticInvocationResult;
     let is_error = result.is_error;
-    let failure = |error: String| {
-        (
-            failed_mcp(&error, started),
+    match serde_json::to_value(result) {
+        Ok(value) => (
+            mcp_empty_terminal(reported_status(is_error), started),
+            (
+                is_error,
+                ProgrammaticResultContent::Complete {
+                    structured_content: Some(value),
+                    content: vec![],
+                },
+            ),
+        ),
+        Err(error) => (
+            failed_mcp(
+                &format!("MCP tool returned but its result could not be serialized: {error}"),
+                started,
+            ),
             (is_error, ProgrammaticResultContent::Unavailable),
-        )
-    };
-    let mut terminal = mcp_empty_terminal(reported_status(is_error), started);
-    let inline = match programmatic_content(&result, artifacts) {
-        Ok(inline) => inline,
-        Err(error) => return failure(error),
-    };
-    if let Some(content) = inline {
-        let projection = ProgrammaticInvocationResult {
-            status: terminal.status.clone(),
-            settlement: crate::tools::deadline::ToolSettlementCertainty::Confirmed,
-            is_error,
-            managed_output: None,
-            output: ProgrammaticResultContent::Complete {
-                structured_content: result.structured_content.take(),
-                content,
-            },
-        };
-        if programmatic_result_fits(reply_id, &projection) {
-            return (terminal, (is_error, projection.output));
-        }
-        if let ProgrammaticResultContent::Complete {
-            structured_content, ..
-        } = projection.output
-        {
-            result.structured_content = structured_content;
-        }
+        ),
     }
-    let original = match original_result(&result, artifacts) {
-        Ok(reference) => reference,
-        Err(error) => return failure(error),
-    };
-    save_programmatic_text(&result.content, result.structured_content.as_ref(), import);
-    terminal.artifacts.push(original.clone());
-    (
-        terminal,
-        (is_error, ProgrammaticResultContent::Referenced { original }),
-    )
 }
 
-fn programmatic_content(
-    result: &CallToolResult,
-    artifacts: &ArtifactStore,
-) -> Result<Option<Vec<ToolResultContent>>, String> {
-    let blocks = &result.content;
-    let mut bytes = rustx_code_mode_protocol::MAX_RECORD_BYTES;
-    let mut images = super::resources::MAX_RESOURCE_BYTES;
-    let mut inline = blocks.len() <= PREVIEW_BLOCKS && result.meta.is_none();
-    for block in blocks {
-        inline &= !has_block_metadata(block);
-        match block {
-            ContentBlock::Text(text) => {
-                inline &= text.text.len() <= bytes;
-                bytes = bytes.saturating_sub(text.text.len());
-            }
-            ContentBlock::Image(image) => {
-                let decoded = decode_media(&image.data, &mut images, "image")?;
-                inline &= decoded.len() <= ARTIFACT_INLINE_MAX;
-            }
-            _ => {
-                validate_other_media(block, &mut images)?;
-                inline = false;
-            }
-        }
-    }
-    if !inline {
-        return Ok(None);
-    }
-    let mut content = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        content.push(match block {
-            ContentBlock::Text(text) => {
-                ToolResultContent::Text(crate::message::content::TextBlock {
-                    text: text.text.clone(),
-                })
-            }
-            ContentBlock::Image(image) => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&image.data)
-                    .map_err(|error| format!("invalid MCP image data: {error}"))?;
-                ToolResultContent::Image(crate::message::content::ImageReference {
-                    artifact_id: write_artifact(artifacts, &bytes)?,
-                    alt: None,
-                })
-            }
-            _ => unreachable!("only text and images have inline representations"),
-        });
-    }
-    Ok(Some(content))
-}
-
-fn save_programmatic_text(
-    content: &[ContentBlock],
-    structured: Option<&serde_json::Value>,
-    import: &mut impl FnMut(&str),
-) {
-    let mut first = true;
-    for block in content {
-        if let ContentBlock::Text(text) = block {
-            if !first {
-                import("\n");
-            }
-            first = false;
-            import(&text.text);
-        }
-    }
-    if let Some(value) = structured {
-        if !first {
-            import("\n");
-        }
-        let mut writer = ToolOutputWriter::over_sink(|text| {
-            import(text);
-            Ok(())
-        });
-        if serde_json::to_writer(&mut writer, value).is_ok() {
-            let _ = writer.finish();
-        }
-    }
+enum DirectSpill {
+    Text,
+    Original(crate::message::content::FileReference),
 }
 
 fn translate_output(
@@ -351,7 +247,7 @@ fn translate_output(
     artifacts: &ArtifactStore,
     started: Instant,
     import: &mut impl FnMut(&str),
-) -> (ToolExecutionResult, bool) {
+) -> (ToolExecutionResult, Option<DirectSpill>) {
     let mut capture = ToolOutputCapture::preview_only();
     let captured = capture_mcp_content(result, &mut capture, import);
     let capture_result = capture.finish(captured.encoding_error.is_none());
@@ -367,13 +263,14 @@ fn translate_output(
                     .to_owned(),
         }));
     }
-    if let Some(error) = captured.encoding_error.or(storage_error) {
+    if let Some(error) = captured.encoding_error {
         terminal.status = ToolExecutionStatus::Failed {
             error: bound_error(&error),
         };
-        return (terminal, false);
+        return (terminal, None);
     }
-    if captured.omitted || capture_result.truncated {
+    let needs_original = captured.omitted || storage_error.is_some();
+    if needs_original || captured.metadata || capture_result.truncated {
         terminal
             .truncation
             .get_or_insert(crate::tools::types::TruncationState {
@@ -381,11 +278,24 @@ fn translate_output(
                 original_bytes: None,
             });
         match original_result(result, artifacts) {
-            Ok(reference) => terminal.artifacts.push(reference),
-            Err(error) => return (failed_mcp(&error, started), false),
+            Ok(reference) => {
+                if needs_original {
+                    terminal.artifacts.push(reference.clone());
+                    return (terminal, Some(DirectSpill::Original(reference)));
+                }
+                terminal.artifacts.push(reference);
+            }
+            Err(diagnostic) => {
+                terminal.managed_output = Some(Box::new(ManagedOutputContinuation::Unavailable {
+                    diagnostic,
+                }));
+                if needs_original {
+                    return (terminal, None);
+                }
+            }
         }
     }
-    (terminal, true)
+    (terminal, Some(DirectSpill::Text))
 }
 
 enum McpPendingBlock {
@@ -466,6 +376,7 @@ fn materialize_mcp_blocks(
 struct McpContentCapture {
     pending_blocks: Vec<McpPendingBlock>,
     omitted: bool,
+    metadata: bool,
     encoding_error: Option<String>,
 }
 
@@ -473,7 +384,7 @@ fn has_block_metadata(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Text(text) => text.meta.is_some() || text.annotations.is_some(),
         ContentBlock::Image(image) => image.meta.is_some() || image.annotations.is_some(),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -515,7 +426,8 @@ fn capture_mcp_content(
 ) -> McpContentCapture {
     let mut captured = McpContentCapture {
         pending_blocks: Vec::new(),
-        omitted: result.meta.is_some(),
+        omitted: false,
+        metadata: result.meta.is_some(),
         encoding_error: None,
     };
     let mut remaining_text = FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
@@ -524,7 +436,8 @@ fn capture_mcp_content(
     let mut first = true;
     for (index, block) in result.content.iter().enumerate() {
         let visible = index < PREVIEW_BLOCKS;
-        captured.omitted |= !visible || has_block_metadata(block);
+        captured.omitted |= !visible;
+        captured.metadata |= has_block_metadata(block);
         match block {
             ContentBlock::Text(text) => {
                 if !first {
@@ -557,6 +470,7 @@ fn capture_mcp_content(
             }
             // Preserve variants without a model modality in the original envelope.
             _ => {
+                captured.omitted = true;
                 if let Err(error) = validate_other_media(block, &mut remaining_images) {
                     captured.encoding_error = Some(error);
                     return captured;
@@ -624,6 +538,7 @@ pub(super) fn mcp_empty_terminal(
     started: Instant,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status,
         content: Vec::new(),
@@ -669,17 +584,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seventeen_remote_saves_survive_reopen_without_a_client() {
-        use std::io::Read as _;
+    async fn direct_spill_publishes_complete_redacted_output_on_the_client() {
+        let fixture = crate::scripted_suites::common::native_fixture_with_execution(Vec::new());
+        let context = context(&fixture.runtime, None, &NoProgress);
+        let credentials = crate::credentials::SourceCredentials {
+            literal_redactions: vec![crate::model::catalog::ResolvedCredential::new("sensitive")],
+            ..Default::default()
+        };
+        let body = "文".repeat(25_000);
+        let mut call = CallToolResult::success(vec![
+            ContentBlock::text("sensitive"),
+            ContentBlock::text(&body),
+        ]);
+        call.structured_content = Some(serde_json::json!({"key":"sensitive"}));
+        let result =
+            super::translate_remote_result(call, &context, Instant::now(), &credentials).await;
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        assert!(result.truncation.unwrap().truncated);
+        let Some(ManagedOutputContinuation::Complete { locator }) =
+            result.managed_output.as_deref()
+        else {
+            panic!("missing Client output");
+        };
+        assert!(locator.is_absolute());
+        assert_eq!(
+            std::fs::read_to_string(locator).unwrap(),
+            format!("<redacted>\n{body}\n{{\"key\":\"<redacted>\"}}")
+        );
+
+        let call = CallToolResult::success(vec![ContentBlock::audio("YQ==", "audio/wav")]);
+        let expected = serde_json::to_value(&call).unwrap();
+        let result =
+            super::translate_remote_result(call, &context, Instant::now(), &credentials).await;
+        let Some(ManagedOutputContinuation::Complete { locator }) =
+            result.managed_output.as_deref()
+        else {
+            panic!("missing Client output for omitted media");
+        };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(locator).unwrap()).unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_client_preserves_the_remote_verdict_and_preview_without_a_path() {
         let (_dir, runtime) = runtime("conv_370df53a-f449-7a5c-a084-a1da3142d1bb");
         let context = context(&runtime, None, &NoProgress);
-        let body = "文".repeat(25_000);
-        let mut paths = Vec::new();
-        for index in 0..17 {
-            let call = CallToolResult::success(vec![
-                ContentBlock::text(format!("result-{index}")),
-                ContentBlock::text(body.clone()),
-            ]);
+        for is_error in [false, true] {
+            let mut call = CallToolResult::success(vec![ContentBlock::text("a".repeat(70_000))]);
+            call.is_error = Some(is_error);
             let result = super::translate_remote_result(
                 call,
                 &context,
@@ -687,152 +641,66 @@ mod tests {
                 &crate::credentials::SourceCredentials::default(),
             )
             .await;
-            assert_eq!(result.status, ToolExecutionStatus::Success);
-            let Some(ManagedOutputContinuation::Complete { locator }) =
-                result.managed_output.as_deref()
-            else {
-                panic!("result {index} missing a Session receipt: {result:?}");
-            };
-            assert!(crate::tools::managed_import::locator_at(locator).is_some());
-            paths.push(locator.clone());
-        }
-        let reopened = super::ArtifactStore::new(
-            runtime.conversation_id().clone(),
-            runtime.artifacts().root(),
-        )
-        .unwrap();
-        for (index, path) in paths.iter().enumerate() {
-            let mut reader = crate::tools::capture::open(&reopened, path, &context.cancellation)
-                .await
-                .unwrap()
-                .unwrap();
-            let mut text = String::new();
-            reader.read_to_string(&mut text).unwrap();
-            assert_eq!(text, format!("result-{index}\n{body}"));
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_session_save_preserves_the_remote_verdict_and_preview() {
-        let (_dir, runtime) = runtime("conv_370df53a-f449-7a5c-a084-a1da3142d1bb");
-        let context = context(&runtime, None, &NoProgress);
-        let root = runtime.artifacts().root();
-        std::fs::create_dir(root.join("artifact_1.owner")).unwrap();
-        let call = CallToolResult::success(vec![ContentBlock::text("a".repeat(70_000))]);
-        let result = super::translate_remote_result(
-            call,
-            &context,
-            Instant::now(),
-            &crate::credentials::SourceCredentials::default(),
-        )
-        .await;
-        assert_eq!(result.status, ToolExecutionStatus::Success);
-        assert!(matches!(
-            result.managed_output.as_deref(),
-            Some(ManagedOutputContinuation::Unavailable { .. })
-        ));
-        assert_eq!(result.truncation.unwrap().original_bytes, Some(70_000));
-        assert!(!std::fs::read_dir(root).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("capture-")
-        }));
-    }
-
-    #[test]
-    fn programmatic_projection_preserves_values_above_the_model_preview() {
-        use crate::tools::invocation::ProgrammaticResultContent;
-        use serde_json::json;
-
-        let (_directory, runtime) = runtime("conv_370df53a-f449-7a5c-a084-a1da3142d1bb");
-        let value = json!({
-            "large": "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES * 2),
-            "exact": [i64::MIN, u64::MAX],
-            "values": [null, false, 0, [], {}],
-        });
-        let mut call =
-            CallToolResult::success(vec![ContentBlock::text("{\"plain\":true}"), image_block(8)]);
-        call.structured_content = Some(value.clone());
-        let preview =
-            translate_result(&call, &context(&runtime, None, &NoProgress), Instant::now());
-        assert!(
-            !preview
-                .content
-                .iter()
-                .any(|part| matches!(part, ToolResultContent::Json { .. }))
-        );
-        let (result, (is_error, output)) = super::translate_programmatic(
-            call,
-            runtime.artifacts(),
-            Instant::now(),
-            1,
-            &mut |_| panic!("in-budget value"),
-        );
-        assert_eq!(result.status, ToolExecutionStatus::Success);
-        assert_eq!(result.content, [] as [ToolResultContent; 0]);
-        assert_eq!(is_error, Some(false));
-        let ProgrammaticResultContent::Complete {
-            structured_content,
-            content,
-        } = output
-        else {
-            panic!("expected complete projection");
-        };
-        assert_eq!(structured_content, Some(value));
-        assert_eq!(content_kinds(&content), ["text", "image"]);
-        assert!(
-            matches!(&content[0], ToolResultContent::Text(text) if text.text == "{\"plain\":true}")
-        );
-    }
-
-    #[test]
-    fn programmatic_oversize_keeps_the_remote_verdict_and_offers_complete_text_to_managed_save() {
-        use crate::tools::invocation::ProgrammaticResultContent;
-        use rustx_code_mode_protocol::MAX_RECORD_BYTES;
-
-        let (_directory, runtime) = runtime("conv_a4ce2648-cb1c-749c-ba38-42427add2a41");
-        // Escaping counts against the encoded envelope, even when raw text fits.
-        let text = "\"".repeat(MAX_RECORD_BYTES / 2);
-        for is_error in [false, true] {
-            let mut call = CallToolResult::success(vec![ContentBlock::text(&text)]);
-            call.is_error = Some(is_error);
-            let mut saved = String::new();
-            let (result, (remote_error, output)) = super::translate_programmatic(
-                call,
-                runtime.artifacts(),
-                Instant::now(),
-                1,
-                &mut |chunk| saved.push_str(chunk),
-            );
-            assert_eq!(remote_error, Some(is_error));
             assert_eq!(
                 matches!(result.status, ToolExecutionStatus::Failed { .. }),
                 is_error
             );
-            let ProgrammaticResultContent::Referenced { original } = output else {
-                panic!("expected the sealed MCP response")
-            };
-            let store = runtime.artifacts();
-            let reader = crate::tools::ArtifactStore::open_owned_reader(
-                store.root(),
-                store.conversation_id(),
-                &original.artifact_id,
-            )
-            .unwrap();
-            let mut encoded = Vec::new();
-            reader
-                .stream_verified(|page| {
-                    encoded.extend_from_slice(page);
-                    Ok(())
-                })
-                .unwrap();
-            let recovered: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-            assert_eq!(recovered["isError"], is_error);
-            assert_eq!(recovered["content"][0]["text"], text);
-            assert_eq!(saved, text);
-            assert!(result.managed_output.is_none(), "no save receipt yet");
+            assert!(matches!(
+                result.managed_output.as_deref(),
+                Some(ManagedOutputContinuation::Unavailable { diagnostic }) if !diagnostic.is_empty()
+            ));
+            assert_eq!(result.truncation.unwrap().original_bytes, Some(70_000));
+            assert!(
+                matches!(result.content.first(), Some(ToolResultContent::Text(text)) if text.text.starts_with('a') && text.text.len() < 70_000)
+            );
+        }
+    }
+
+    fn script_value(call: CallToolResult) -> serde_json::Value {
+        let expected_error = call.is_error;
+        let (terminal, (is_error, output)) = super::translate_programmatic(call, Instant::now());
+        assert_eq!(is_error, expected_error);
+        if expected_error == Some(true) {
+            assert!(matches!(
+                terminal.status,
+                ToolExecutionStatus::Failed { .. }
+            ));
+        } else {
+            assert_eq!(terminal.status, ToolExecutionStatus::Success);
+        }
+        assert_eq!(terminal.content.len(), 0);
+        assert_eq!(terminal.artifacts.len(), 0);
+        assert!(terminal.managed_output.is_none());
+        let super::ProgrammaticResultContent::Complete {
+            structured_content: Some(value),
+            content,
+        } = output
+        else {
+            panic!("expected the complete native MCP result");
+        };
+        assert_eq!(content.len(), 0);
+        value
+    }
+
+    #[test]
+    fn programmatic_projection_keeps_large_native_results_and_business_errors() {
+        let mut call = CallToolResult::success(vec![
+            ContentBlock::text("{\"plain\":true}"),
+            image_block(8),
+            ContentBlock::text("\"".repeat(1_100_000)),
+        ]);
+        call.structured_content = Some(serde_json::json!({
+            "exact": [i64::MIN, u64::MAX],
+            "values": [null, false, 0, [], {}],
+        }));
+        for is_error in [Some(false), Some(true), None] {
+            call.is_error = is_error;
+            let value = script_value(call.clone());
+            assert_eq!(value, serde_json::to_value(&call).unwrap());
+            assert_eq!(
+                value.get("isError").cloned(),
+                is_error.map(serde_json::Value::Bool)
+            );
         }
     }
 
@@ -859,6 +727,8 @@ mod tests {
                 panic!("complete call result");
             };
             assert_eq!(call.structured_content, expected);
+            let value = script_value(call);
+            assert_eq!(value.get("structuredContent"), expected.as_ref());
         }
     }
 
@@ -997,18 +867,12 @@ mod tests {
             diagnostic,
             "No eligible Execution Client was available to save a normalized text copy."
         );
-        let projection = result.model_facing_projection();
         assert_eq!(result.artifacts.len(), 1);
         assert!(
-            projection
+            !result
+                .model_facing_projection()
                 .as_text()
                 .contains(result.artifacts[0].artifact_id.as_str())
-        );
-        assert!(!projection.as_text().contains("only record"));
-        assert!(
-            !projection.as_text().contains("Read or Grep"),
-            "an unsaved result never promises file access: {}",
-            projection.as_text()
         );
         let files: Vec<String> = std::fs::read_dir(tool_output.root().expect("output namespace"))
             .expect("output namespace")
@@ -1175,16 +1039,7 @@ mod tests {
             &result.content[1],
             ToolResultContent::Image(image) if image.artifact_id.as_str() == "artifact_1"
         ));
-        assert!(matches!(
-            result.managed_output.as_deref(),
-            Some(ManagedOutputContinuation::Unavailable { .. })
-        ));
-        assert!(
-            !result
-                .model_facing_projection()
-                .as_text()
-                .contains("Complete output:")
-        );
+        assert_unavailable_no_save(&result, runtime.tool_output());
     }
 
     #[test]
@@ -1321,7 +1176,6 @@ mod tests {
 
     #[test]
     fn many_blocks_preserve_order_null_and_late_images_in_both_projections() {
-        use crate::tools::invocation::ProgrammaticResultContent;
         let (_directory, runtime) = runtime("conv_7c1a5d2f-9f8c-7d5a-8b4e-3a2f1c0d9e8b");
         let mut blocks: Vec<_> = (0..super::PREVIEW_BLOCKS)
             .map(|index| ContentBlock::text(index.to_string()))
@@ -1341,28 +1195,16 @@ mod tests {
         assert!(foreground.truncation.as_ref().unwrap().truncated);
         let projection = foreground.model_facing_projection().as_text();
         assert!(projection.len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
-        assert!(projection.contains(foreground.artifacts[0].artifact_id.as_str()));
-        let (terminal, (_, output)) = super::translate_programmatic(
-            call,
-            runtime.artifacts(),
-            Instant::now(),
-            1,
-            &mut |_| {},
+        assert!(!projection.contains(foreground.artifacts[0].artifact_id.as_str()));
+        assert_eq!(script_value(call), expected);
+        let bytes = runtime
+            .artifacts()
+            .read_bounded(&foreground.artifacts[0].artifact_id)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            expected
         );
-        let ProgrammaticResultContent::Referenced { original } = output else {
-            panic!("missing complete result")
-        };
-        assert_eq!(terminal.status, ToolExecutionStatus::Success);
-        for reference in [&foreground.artifacts[0], &original] {
-            let bytes = runtime
-                .artifacts()
-                .read_bounded(&reference.artifact_id)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-                expected
-            );
-        }
     }
 
     #[test]
@@ -1377,7 +1219,10 @@ mod tests {
             ContentBlock::audio("YQ==", "audio/wav"),
         ]);
         call.meta = Some(serde_json::from_value(serde_json::json!({"key":"sensitive"})).unwrap());
+        call.structured_content = Some(serde_json::json!({"secret":"sensitive"}));
         let call = super::scrub_credentials(call, &credentials);
+        let script = script_value(call.clone());
+        assert_eq!(script["structuredContent"]["secret"], "<redacted>");
         let result = translate_result(&call, &context(&runtime, None, &NoProgress), Instant::now());
         assert_eq!(result.status, ToolExecutionStatus::Success);
         let bytes = runtime
@@ -1385,6 +1230,7 @@ mod tests {
             .read_bounded(&result.artifacts[0].artifact_id)
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(script, value);
         assert_eq!(value["_meta"]["key"], "<redacted>");
         assert_eq!(
             value["content"][0]["resource"]["text"],
@@ -1407,8 +1253,9 @@ mod tests {
         std::fs::create_dir(runtime.artifacts().root().join("artifact_1.bin")).unwrap();
         let call = CallToolResult::success(vec![ContentBlock::text(""); super::PREVIEW_BLOCKS + 1]);
         let failed = translate_result(&call, &ctx, Instant::now());
+        assert_eq!(failed.status, ToolExecutionStatus::Success);
         assert!(
-            matches!(failed.status, ToolExecutionStatus::Failed { error } if error.contains("original result storage failed"))
+            matches!(failed.managed_output.as_deref(), Some(ManagedOutputContinuation::Unavailable { diagnostic }) if diagnostic.contains("original result storage failed"))
         );
         assert_eq!(failed.artifacts, [] as [crate::message::FileReference; 0]);
     }

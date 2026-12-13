@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir,arch,cpus} from 'node:os';
-import {join,resolve} from 'node:path';
+import {basename,join,resolve} from 'node:path';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {AppServerHost} from '../../tui/src/app-server/host.ts';
@@ -22,8 +22,10 @@ for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:fals
   const provider=await ProviderEmulator.start('web_config_repair');
   const root=mkdtempSync(join(tmpdir(),'rustx-environment-measure-')),home=join(root,'home'),workspace=join(root,'workspace');mkdirSync(home);mkdirSync(workspace);
   const token='environment-measurement-private-token';writeFileSync(join(root,'token'),token,{mode:0o600});
-  writeFileSync(join(root,'rustx.toml'),`[app_server]\nenvironment_roots=[${JSON.stringify(workspace)}]\n[agent.model]\nmodel="measure/chat-model"\n[agent.tools]\nbuiltin=[]\n[providers.measure]\nprotocol="openai_chat_completions"\nbase_url=${JSON.stringify(provider.url())}\napi_key="$MEASURE_KEY"\n[models."measure/chat-model"]\nprovider="measure"\nid="chat-model"\ncontext_window=128000\nmax_output_tokens=1024\n[models."measure/chat-model".capabilities]\ninput_modalities=["text"]\noutput_modalities=["text"]\n[models."measure/chat-model".compat]\nchat_reasoning_replay="omit"\n`);
-  const hosts:AppServerHost[]=[],workspaces:string[]=[],sessionIds:string[]=[];
+  writeFileSync(join(root,'rustx.toml'),`[app_server]\nenvironment_roots=[${JSON.stringify(workspace)}]\n[agent.model]\nmodel="measure/chat-model"\n[agent.tools]\ncodemode="off"\nbuiltin={}\n[providers.measure]\nprotocol="openai_chat_completions"\nbase_url=${JSON.stringify(provider.url())}\napi_key="$MEASURE_KEY"\n[models."measure/chat-model"]\nprovider="measure"\nid="chat-model"\ncontext_window=128000\nmax_output_tokens=1024\n[models."measure/chat-model".capabilities]\ninput_modalities=["text"]\noutput_modalities=["text"]\n[models."measure/chat-model".compat]\nchat_reasoning_replay="omit"\n`);
+  const hosts:AppServerHost[]=[],sessionIds:string[]=[];
+  const workspaces=Array.from({length:mode.sessions},(_,index)=>join(workspace,`session-${index}`));
+  for(const cwd of workspaces)mkdirSync(cwd);
   let proxy:Awaited<ReturnType<typeof slowProxy>>|undefined;
   const bounded=<T>(promise:Promise<T>)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Measurement operation timed out')),120_000);promise.then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
   async function launch(extra:string[]) {
@@ -52,13 +54,10 @@ for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:fals
   }
   let server:Awaited<ReturnType<typeof launch>>|undefined;
   try {
-    server=await launch([]);
+    server=await launch(workspaces.flatMap(cwd=>['--local-session-root',cwd]));
     const bootstrap=await AppServerHost.connectRemote({endpoint:server.endpoint,token});
     try {
-      for(let index=0;index<mode.sessions;index++) {
-        const cwd=join(workspace,`session-${index}`);
-        mkdirSync(cwd);
-        workspaces.push(cwd);
+      for(const cwd of workspaces) {
         const {session}=await bootstrap.client.call('thread/start',{settings:{cwd},dynamicTools:[]},'session_transition');
         sessionIds.push(session.id);
       }
@@ -69,10 +68,12 @@ for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:fals
     assert.deepEqual(await server.exited,[0,null]);
     server=await launch(['--local-execution-session',sessionIds[0],'--local-execution-workspace',workspaces[0]]);
     const {child,endpoint}=server;
-    const [serverPid,executionPid]=processTree(child.pid!);
-    assert.equal(serverPid,child.pid);
-    assert.ok(executionPid,'The measured Session needs an admitted Execution Client');
-    const assertSettledTree=()=>assert.deepEqual(processTree(serverPid),[serverPid,executionPid]);
+    const serverPid=child.pid!,settledTree=new Set(processTree(serverPid));
+    // The guardian, namespace launcher and lease watcher also belong to this tree.
+    const executionPids=[...settledTree].filter(pid=>basename(readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0')[0])==='rustx-execution-client');
+    assert.equal(executionPids.length,1,'The measured Session needs one admitted Execution Client');
+    const [executionPid]=executionPids;
+    const assertSettledTree=()=>assert.deepEqual(new Set(processTree(serverPid)),settledTree);
     assertSettledTree();
     if(mode.slow)proxy=await slowProxy(endpoint);
     for(let client=0;client<mode.clients;client++)hosts.push(await AppServerHost.connectRemote({endpoint:mode.slow&&client===mode.clients-1?proxy!.endpoint:endpoint,token}));
@@ -97,7 +98,7 @@ for(const mode of [{name:'environment-one-client',clients:1,sessions:1,slow:fals
     for(let index=0;index<4;index++){const processId=`peak-${index}`;barriers.push(new Promise<void>(resolve=>ready.set(processId,{resolve,text:''})));completions.push(client.call('command/exec',{sessionId:sessionIds[0],command:['/bin/sh','-c','printf ready; read line; printf done'],cwd:workspaces[0],env:{},processId,tty:false,streamStdin:true,streamStdoutStderr:true,outputBytesCap:65536,timeoutMs:30000,size:null},'command_exec'));}
     await bounded(Promise.all(barriers));
     for(let index=0;index<8;index++)await client.call('fs/watch',{sessionId:sessionIds[0],watchId:`peak-${index}`,path:workspaces[0]},'environment_accepted');
-    const peak=counters(child.pid!),tree=processTree(child.pid!);let treeResidentKiB=0;for(const pid of tree)try{treeResidentKiB+=counters(pid).residentKiB;}catch{}
+    const peak=counters(child.pid!),tree=processTree(child.pid!);let treeResidentKiB=0;for(const pid of tree)try{treeResidentKiB+=Number(readFileSync(`/proc/${pid}/status`,'utf8').match(/^VmRSS:\s+(\d+)/m)![1]);}catch{}
     for(let index=0;index<4;index++)await client.call('command/exec/write',{processId:`peak-${index}`,deltaBase64:Buffer.from('finish\n').toString('base64'),closeStdin:true},'environment_accepted');
     await bounded(Promise.all(completions));unsubscribe();
     for(let index=0;index<8;index++)await client.call('fs/unwatch',{watchId:`peak-${index}`},'environment_accepted');

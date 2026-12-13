@@ -22,7 +22,7 @@
 //!
 //! [`RuntimeResourceSnapshot`]: crate::runtime::resources::RuntimeResourceSnapshot
 
-use crate::capabilities::selection::AgentToolSelection;
+use crate::capabilities::selection::{SourceToolSelection, ToolSelectionDocument};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,8 +65,8 @@ pub struct NamedAgentDefinitionDigest(String);
 /// behavior-affecting field bumps this constant, so two framings can never
 /// collide into the same digest.
 ///
-/// v7 removes the retired nested delegation and supplemental guidance fields.
-pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v7";
+/// v8 includes the complete typed tool policy and its exact exposure overrides.
+pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v8";
 
 impl NamedAgentDefinitionDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -185,9 +185,7 @@ impl NamedAgentDefinition {
     /// Builds one immutable definition from already-loaded resources and
     /// computes its deterministic digest.
     ///
-    /// Tool selectors and Skill selectors are canonically ordered and
-    /// deduplicated here, so two configurations that differ only in listing
-    /// order produce the same definition and the same digest.
+    /// Listing order of exact tool and Skill selections does not affect identity.
     ///
     /// Skill visibility retains the complete all/exact/none selection;
     /// it is resolved against the frozen catalog when this Agent is admitted.
@@ -228,9 +226,19 @@ impl NamedAgentDefinition {
                 bytes: instructions.len(),
             });
         }
-        let mut tools = tools;
-        tools.sort();
-        tools.dedup();
+        let invalid = |detail| NamedAgentDefinitionError::InvalidChildProfile {
+            agent: name.clone(),
+            detail,
+        };
+        tools.validate_child().map_err(invalid)?;
+        if !workflows.is_empty() {
+            return Err(invalid(
+                "Workflow invocation requires the Root Agent".into(),
+            ));
+        }
+        if let Some(unsupported) = crate::extensions::unsupported_child_scope(&extensions) {
+            return Err(invalid(unsupported.reason.into()));
+        }
         let mut skills = skills;
         if let Some(selectors) = skills.names_mut() {
             selectors.sort();
@@ -308,18 +316,13 @@ impl NamedAgentDefinition {
         self.profile.execution_deadline
     }
 
-    /// The canonically ordered typed Tool selectors.
+    /// Complete independent Tool selection, including source policies.
     #[must_use]
-    pub fn tools(&self) -> &[AgentToolSelection] {
+    pub const fn tools(&self) -> &ToolSelectionDocument {
         &self.profile.tools
     }
 
-    /// The canonically ordered exact Skill allowlist.
-    ///
-    /// Reading the identities without their polarity is sound here because
-    /// [`NamedAgentDefinition::new`] admits only
-    /// [`AgentSkillSelection::Exact`](crate::runtime::agent_profile::AgentSkillSelection::Exact),
-    /// so a named definition's selection is exact by construction.
+    /// Exact Skill names. Consult the profile for All versus an empty list.
     #[must_use]
     pub fn skills(&self) -> &[String] {
         self.profile.skills.names()
@@ -364,6 +367,8 @@ pub enum NamedAgentDefinitionError {
         /// The offending byte length.
         bytes: usize,
     },
+    /// A typed Profile selected an unsupported child capability.
+    InvalidChildProfile { agent: SubagentName, detail: String },
     /// A Skill selector is empty.
     EmptySkillSelector {
         /// The offending agent.
@@ -390,6 +395,9 @@ impl core::fmt::Display for NamedAgentDefinitionError {
                 "subagent {agent:?} instructions exceed the \
                  {MAX_SUBAGENT_INSTRUCTIONS_BYTES}-byte bound ({bytes} bytes)"
             ),
+            Self::InvalidChildProfile { agent, detail } => {
+                write!(formatter, "subagent {agent:?}: {detail}")
+            }
             Self::EmptySkillSelector { agent } => {
                 write!(formatter, "subagent {agent:?} names an empty Skill")
             }
@@ -555,10 +563,9 @@ impl std::error::Error for SubagentAdmissionError {}
 /// Computes the deterministic digest over the versioned canonical framing.
 ///
 /// The preimage is a line-oriented, length-prefixed encoding of exactly the
-/// semantics that change child behavior. Map/set-like inputs are already
-/// canonically ordered by [`NamedAgentDefinition::new`], and every variable
-/// length value is length-prefixed, so no two distinct definitions can frame
-/// to the same preimage by concatenation.
+/// semantics that change child behavior. Tool and Skill sets are canonicalized
+/// before hashing. Length prefixes keep adjacent variable-length values
+/// unambiguous.
 #[allow(clippy::too_many_arguments)] // the digest framing is the semantic input boundary
 fn compute_digest(
     name: &SubagentName,
@@ -566,7 +573,7 @@ fn compute_digest(
     instructions: &str,
     model: Option<&SessionModelConfig>,
     execution_deadline: Option<SubagentExecutionDeadline>,
-    tools: &[AgentToolSelection],
+    tools: &ToolSelectionDocument,
     skills: &crate::runtime::agent_profile::AgentSkillSelection,
     inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
@@ -601,16 +608,7 @@ fn compute_digest(
             &format!("millis:{}", deadline.as_millis()),
         ),
     }
-    count(&mut hasher, "tools", tools.len());
-    for selector in tools {
-        // Display separators are valid identity characters. Hash the typed
-        // fields, never the human-readable selector label.
-        field(
-            &mut hasher,
-            "tool",
-            &serde_json::to_string(selector).expect("typed Tool selector serializes"),
-        );
-    }
+    field(&mut hasher, "tools", &tool_selection_framing(tools));
     // The selection polarity is part of the identity: "exactly these" and
     // "everything eligible except these" are different definitions even when
     // they name the same identities.
@@ -647,6 +645,20 @@ fn compute_digest(
     NamedAgentDefinitionDigest(format!("sha256:{:x}", hasher.finalize()))
 }
 
+/// Maps are ordered. Exact selections retain authored order for display,
+/// but their order does not distinguish definition or execution identities.
+pub(super) fn tool_selection_framing(tools: &ToolSelectionDocument) -> String {
+    let mut tools = tools.clone();
+    for policy in tools.sources.values_mut() {
+        if let SourceToolSelection::Exact(names) = &policy.selection {
+            let mut names = names.as_slice().to_vec();
+            names.sort_unstable();
+            policy.selection = SourceToolSelection::exact(names).expect("valid exact selection");
+        }
+    }
+    serde_json::to_string(&tools).expect("typed tool selection serializes")
+}
+
 fn field(hasher: &mut Sha256, key: &str, value: &str) {
     hasher.update(format!("{key}={}\n", value.len()).as_bytes());
     hasher.update(value.as_bytes());
@@ -670,11 +682,17 @@ mod tests {
         NamedAgentDefinitionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
         SubagentName, SubagentNameError,
     };
-    use crate::capabilities::selection::AgentToolSelection;
+    use crate::capabilities::selection::{
+        SourceExposure, SourcePolicyDocument, SourceToolSelection, ToolSelectionDocument,
+    };
+
+    fn tools(document: &str) -> ToolSelectionDocument {
+        toml::from_str(document).expect("typed tool selection")
+    }
 
     fn definition(
         name: &str,
-        tools: Vec<AgentToolSelection>,
+        tools: ToolSelectionDocument,
         skills: Vec<String>,
     ) -> Result<NamedAgentDefinition, NamedAgentDefinitionError> {
         NamedAgentDefinition::new(
@@ -708,7 +726,7 @@ mod tests {
                 instructions: "instructions".to_owned(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills,
                 inherit_project_instructions: true,
                 permissions: None,
@@ -736,20 +754,18 @@ mod tests {
     fn source_selector_digest_preserves_identity_field_boundaries() {
         use crate::capabilities::ToolSourceId;
         use crate::runtime::identity::McpServerId;
-        let selector = |source: &str, name: &str| AgentToolSelection::Source {
-            source_id: ToolSourceId::Mcp(McpServerId::new(source)),
-            name: name.into(),
+        let selector = |source: &str, selection| ToolSelectionDocument {
+            sources: [(
+                ToolSourceId::Mcp(McpServerId::new(source)),
+                SourcePolicyDocument::direct(selection),
+            )]
+            .into(),
+            ..Default::default()
         };
-        let a = definition("agent", vec![selector("a/b", "c")], vec![]).unwrap();
-        let b = definition("agent", vec![selector("a", "b/c")], vec![]).unwrap();
-        let all = definition(
-            "agent",
-            vec![AgentToolSelection::All {
-                source_id: ToolSourceId::Mcp(McpServerId::new("a/b/c")),
-            }],
-            vec![],
-        )
-        .unwrap();
+        let exact = |name: &str| SourceToolSelection::exact(vec![name.into()]).unwrap();
+        let a = definition("agent", selector("a/b", exact("c")), vec![]).unwrap();
+        let b = definition("agent", selector("a", exact("b/c")), vec![]).unwrap();
+        let all = definition("agent", selector("a/b/c", SourceToolSelection::All), vec![]).unwrap();
         assert_ne!(a.digest(), b.digest());
         assert_ne!(b.digest(), all.digest());
     }
@@ -780,109 +796,94 @@ mod tests {
     }
 
     #[test]
-    fn selector_order_and_repetition_do_not_change_the_digest() {
+    fn selector_order_and_skill_repetition_do_not_change_the_digest() {
         let ordered = definition(
             "explore",
-            vec![
-                AgentToolSelection::Builtin {
-                    name: "glob".to_owned(),
-                },
-                AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-                AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                        .unwrap(),
-                    name: "get_issue".to_owned(),
-                },
-            ],
-            vec!["b-skill".to_owned(), "a-skill".to_owned()],
-        )
-        .expect("definition");
+            tools("builtin = {find = 'direct', read = 'direct'}\nsources.github = {exposure = 'direct', selection = ['get_diff', 'get_issue']}"),
+            vec!["b-skill".into(), "a-skill".into(), "a-skill".into()],
+        ).unwrap();
         let shuffled = definition(
             "explore",
-            vec![
-                AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                        .unwrap(),
-                    name: "get_issue".to_owned(),
-                },
-                AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-                AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-                AgentToolSelection::Builtin {
-                    name: "glob".to_owned(),
-                },
-            ],
-            vec!["a-skill".to_owned(), "b-skill".to_owned()],
-        )
-        .expect("definition");
+            tools("sources.github = {selection = ['get_issue', 'get_diff'], exposure = 'direct'}\nbuiltin = {read = 'direct', find = 'direct'}"),
+            vec!["a-skill".into(), "b-skill".into()],
+        ).unwrap();
         assert_eq!(ordered.digest(), shuffled.digest());
-        assert_eq!(ordered.tools(), shuffled.tools());
+        assert_eq!(ordered.tools().builtin["find"], SourceExposure::Direct);
     }
 
     #[test]
     fn semantically_different_definitions_have_different_digests() {
-        let base = definition(
-            "explore",
-            vec![AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            }],
-            Vec::new(),
-        )
-        .expect("definition");
-        let more_tools = definition(
-            "explore",
-            vec![
-                AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-                AgentToolSelection::Builtin {
-                    name: "grep".to_owned(),
-                },
-            ],
-            Vec::new(),
-        )
-        .expect("definition");
-        let other_origin = definition(
-            "explore",
-            vec![AgentToolSelection::Source {
-                source_id: crate::capabilities::ToolSourceId::try_from(String::from("server-1"))
-                    .unwrap(),
-                name: "read".to_owned(),
-            }],
-            Vec::new(),
-        )
-        .expect("definition");
-        let other_name = definition(
-            "research",
-            vec![AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            }],
-            Vec::new(),
-        )
-        .expect("definition");
-        let with_skill = definition(
-            "explore",
-            vec![AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            }],
-            vec!["navigation".to_owned()],
-        )
-        .expect("definition");
-        let mut digests = vec![
-            base.digest().clone(),
-            more_tools.digest().clone(),
-            other_origin.digest().clone(),
-            other_name.digest().clone(),
-            with_skill.digest().clone(),
-        ];
-        digests.sort();
-        digests.dedup();
-        assert_eq!(digests.len(), 5, "every semantic change changes the digest");
+        let read = tools("builtin.read = 'direct'");
+        let mut digests = std::collections::BTreeSet::new();
+        for selection in [
+            read.clone(),
+            tools("builtin = {read = 'direct', grep = 'direct'}"),
+            tools("builtin.read = 'code_mode'"),
+            tools("builtin.read = 'direct'\ncodemode = 'only'"),
+            tools("builtin.read = 'direct'\nderived.jobs = 'direct'"),
+            tools("builtin.read = 'direct'\nderived.mcp_resources = 'code_mode'"),
+            tools("sources.github = {exposure = 'direct', selection = ['read']}"),
+            tools(
+                "sources.github = {exposure = 'direct', selection = ['read'], tool_exposure = {read = 'direct'}}",
+            ),
+            tools("sources.github = {exposure = 'code_mode', selection = ['read']}"),
+        ] {
+            let agent = definition("explore", selection, vec![]).unwrap();
+            assert!(
+                digests.insert(agent.digest().clone()),
+                "{:?}",
+                agent.tools()
+            );
+        }
+        let other = definition("research", read.clone(), vec![]).unwrap();
+        assert!(digests.insert(other.digest().clone()));
+        let skilled = definition("explore", read, vec!["navigation".into()]).unwrap();
+        assert!(digests.insert(skilled.digest().clone()));
+    }
+
+    #[test]
+    fn definition_identifies_entry_permissions_and_extension_exposure() {
+        let mut digests = std::collections::BTreeSet::new();
+        for document in [
+            "",
+            "[permissions]\nplan = 'default'\nautomatic = 'ask'\nfull_access = 'deny'",
+            "[plugins.todo]\nenabled = true",
+            "[plugins.todo]\nenabled = true\nexposure = 'direct'",
+            "[plugins.todo]\nenabled = true\nexposure = 'code_mode'",
+        ] {
+            let profile = crate::local_runtime::agent_resources::parse(document)
+                .unwrap()
+                .lower()
+                .unwrap();
+            let agent = NamedAgentDefinition::new(
+                SubagentName::parse("reviewer").unwrap(),
+                profile,
+                "reviewer.toml".into(),
+            )
+            .unwrap();
+            assert!(digests.insert(agent.digest().clone()), "{document}");
+        }
+    }
+
+    #[test]
+    fn typed_definitions_reject_root_only_capabilities() {
+        let agent = definition("reviewer", ToolSelectionDocument::default(), vec![]).unwrap();
+        let mut recursive = agent.profile().clone();
+        recursive.tools.derived.agents = Some(crate::capabilities::selection::ToolExposure::Direct);
+        let mut workflow = agent.profile().clone();
+        workflow
+            .workflows
+            .insert(crate::runtime::workflow::WorkflowId::parse("audit").unwrap());
+        let mut goal = agent.profile().clone();
+        goal.extensions = goal.extensions.and_goal();
+        let mut scheduler = agent.profile().clone();
+        scheduler.extensions = scheduler.extensions.and_scheduler();
+        for profile in [recursive, workflow, goal, scheduler] {
+            assert!(matches!(
+                NamedAgentDefinition::new(agent.name().clone(), profile, "reviewer.toml".into()),
+                Err(NamedAgentDefinitionError::InvalidChildProfile { .. })
+            ));
+        }
     }
 
     #[test]
@@ -891,7 +892,8 @@ mod tests {
         reason = "one complete deterministic fixture boundary"
     )]
     fn instruction_and_project_policy_changes_change_the_digest() {
-        let inherit = definition("explore", Vec::new(), Vec::new()).expect("definition");
+        let inherit = definition("explore", ToolSelectionDocument::default(), Vec::new())
+            .expect("definition");
         let without_guidance = NamedAgentDefinition::new(
             SubagentName::parse("explore").expect("name"),
             crate::runtime::agent_profile::AgentProfile {
@@ -899,7 +901,7 @@ mod tests {
                 instructions: "instructions".to_owned(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: false,
                 permissions: None,
@@ -916,7 +918,7 @@ mod tests {
                 instructions: "different instructions".to_owned(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
@@ -945,7 +947,7 @@ mod tests {
                 instructions: "instructions".to_owned(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
@@ -962,7 +964,7 @@ mod tests {
                 instructions: "instructions".to_owned(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
@@ -998,7 +1000,8 @@ mod tests {
         assert!(serde_json::from_str::<SubagentExecutionDeadline>("0").is_err());
         assert!(serde_json::from_str::<SubagentExecutionDeadline>("\"30s\"").is_err());
 
-        let without_deadline = definition("explore", Vec::new(), Vec::new()).expect("definition");
+        let without_deadline = definition("explore", ToolSelectionDocument::default(), Vec::new())
+            .expect("definition");
         let with_deadline = NamedAgentDefinition::new(
             SubagentName::parse("explore").expect("name"),
             crate::runtime::agent_profile::AgentProfile {
@@ -1006,7 +1009,7 @@ mod tests {
                 instructions: "instructions".to_owned(),
                 model: None,
                 execution_deadline: Some(deadline),
-                tools: Vec::new(),
+                tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions: None,
@@ -1027,8 +1030,10 @@ mod tests {
     #[test]
     fn the_catalog_rejects_duplicate_keys_and_accepts_large_sets() {
         let catalog = AgentCatalog::new([
-            definition("research", Vec::new(), Vec::new()).expect("definition"),
-            definition("explore", Vec::new(), Vec::new()).expect("definition"),
+            definition("research", ToolSelectionDocument::default(), Vec::new())
+                .expect("definition"),
+            definition("explore", ToolSelectionDocument::default(), Vec::new())
+                .expect("definition"),
         ])
         .expect("catalog");
         assert_eq!(
@@ -1051,13 +1056,20 @@ mod tests {
                 .is_none()
         );
 
-        let duplicate = definition("research", Vec::new(), Vec::new()).unwrap();
+        let duplicate =
+            definition("research", ToolSelectionDocument::default(), Vec::new()).unwrap();
         assert!(matches!(
             AgentCatalog::new([duplicate.clone(), duplicate]),
             Err(NamedAgentDefinitionError::DuplicateDefinition { .. })
         ));
         let definitions = (0..33)
-            .map(|index| definition(&format!("agent-{index}"), Vec::new(), Vec::new()))
+            .map(|index| {
+                definition(
+                    &format!("agent-{index}"),
+                    ToolSelectionDocument::default(),
+                    Vec::new(),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()
             .expect("definitions");
         assert_eq!(AgentCatalog::new(definitions).unwrap().names().len(), 33);

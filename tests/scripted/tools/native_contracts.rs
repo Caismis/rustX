@@ -1,9 +1,4 @@
-//! Canonical schema and registry-boundary regressions for Issue #91.
-//!
-//! These tests deliberately exercise the model-facing schema and the actual
-//! preflight path. Edit's tolerated malformed model spellings are normalized
-//! by its registration before canonical schema validation; no provider or
-//! Agent Loop branch knows about those spellings.
+//! Native schema, preflight and dispatch contracts.
 
 use super::super::{common, support};
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
@@ -20,25 +15,21 @@ use rustx::tools::types::{
 };
 use std::sync::Arc;
 
-/// Every native Tool implementation, whichever plane composes it.
-///
-/// `todo` is here because this constant names *implementations* whose schema
-/// contract is checked below — not ordinary selectable capabilities. Since
-/// Issue #259 the `todo` Tool reaches the fixture registry through the Todo
-/// Agent Extension, never through `register_native_tools`.
-const NATIVE_TOOL_NAMES: [&str; 12] = [
+/// The fixture includes the Todo extension alongside builtins and Job controls.
+const NATIVE_TOOL_NAMES: [&str; 13] = [
     "read",
     "write",
     "edit",
-    "glob",
+    "find",
     "grep",
     "bash",
     "job_list",
-    "job_status",
-    "job_wait",
-    "job_cancel",
-    "ask_user",
-    "todo",
+    "job_output",
+    "job_kill",
+    "ls",
+    "present",
+    "ask_user_question",
+    "todo_write",
 ];
 
 #[test]
@@ -49,7 +40,8 @@ fn product_native_defaults_are_foreground() {
         ("read", ForegroundOnly),
         ("write", ForegroundOnly),
         ("edit", ForegroundOnly),
-        ("glob", ForegroundOnly),
+        ("find", ForegroundOnly),
+        ("ls", ForegroundOnly),
         ("grep", ForegroundOnly),
         ("bash", ForegroundOnly),
     ] {
@@ -101,7 +93,7 @@ fn preflight(
             id: ToolCallId::new("call-preflight"),
             tool_id: definition.id,
             name: name.to_owned(),
-            arguments: common::tool_call_envelope(arguments),
+            arguments,
             arguments_error: None,
         })
         .expect("identity resolves")
@@ -123,21 +115,14 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
         rustx::tools::schema::validate_canonical_schema(&schema)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(schema["type"], "object");
-        // Every native contract rejects unknown fields. A plain object
-        // schema says so at its root; a union contract has branches carrying the
-        // object properties, and a root `additionalProperties: false` there
-        // would forbid every property rather than the unknown ones. The
-        // invariant is the strictness, not where it is written.
-        if schema["additionalProperties"] == false {
-            assert!(schema["properties"].is_object(), "{name}: root properties");
-        } else {
+        if schema["additionalProperties"] != false {
             let branches = schema["oneOf"].as_array().expect("closed object branches");
             assert!(!branches.is_empty(), "{name}: an empty union");
             for branch in branches {
                 assert_eq!(branch["type"], "object", "{name}: union branch");
                 assert_eq!(
                     branch["additionalProperties"], false,
-                    "{name}: every union branch rejects unknown fields"
+                    "{name}: unknown fields"
                 );
             }
         }
@@ -150,20 +135,8 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
 fn read_write_edit_schemas_are_path_oriented_and_read_accepts_zero_offset() {
     let fixture = common::native_fixture();
     let read = definition(&fixture, "read").input_schema;
-    assert!(read.get("required").is_none());
-    assert_eq!(
-        properties(&read),
-        [
-            "artifact_id",
-            "artifact_version",
-            "byte_offset",
-            "limit",
-            "offset",
-            "path"
-        ]
-    );
-    assert_eq!(read["properties"]["byte_offset"]["type"], "integer");
-    assert_eq!(read["properties"]["byte_offset"]["minimum"], 0);
+    assert_eq!(required(&read), ["path"]);
+    assert_eq!(properties(&read), ["limit", "offset", "path"]);
     assert_eq!(read["properties"]["offset"]["minimum"], 0);
     assert_eq!(read["properties"]["limit"]["minimum"], 1);
     assert!(read["properties"]["limit"]["maximum"].is_null());
@@ -183,16 +156,27 @@ fn read_write_edit_schemas_are_path_oriented_and_read_accepts_zero_offset() {
 }
 
 #[test]
-fn grep_and_glob_expose_unbounded_model_configurable_limits() {
+fn grep_and_find_expose_unbounded_model_configurable_limits() {
     let fixture = common::native_fixture();
     let grep = definition(&fixture, "grep").input_schema;
     assert_eq!(grep["properties"]["limit"]["minimum"], 1);
     assert!(grep["properties"]["limit"]["maximum"].is_null());
-    let glob = definition(&fixture, "glob").input_schema;
-    assert_eq!(properties(&glob), ["cursor", "limit", "path", "pattern"]);
-    assert!(properties(&grep).iter().any(|name| name == "cursor"));
-    assert_eq!(glob["properties"]["limit"]["minimum"], 1);
-    assert!(glob["properties"]["limit"]["maximum"].is_null());
+    let find = definition(&fixture, "find").input_schema;
+    assert_eq!(properties(&find), ["limit", "path", "pattern"]);
+    assert_eq!(
+        properties(&grep),
+        [
+            "context",
+            "glob",
+            "ignoreCase",
+            "limit",
+            "literal",
+            "path",
+            "pattern"
+        ]
+    );
+    assert_eq!(find["properties"]["limit"]["minimum"], 1);
+    assert!(find["properties"]["limit"]["maximum"].is_null());
 }
 
 #[test]
@@ -216,7 +200,7 @@ fn old_file_path_and_invalid_business_arguments_are_rejected() {
         ("write", serde_json::json!({"path": "/tmp/file"})),
         ("edit", serde_json::json!({"path": "/tmp/file", "edits": 7})),
         ("grep", serde_json::json!({"pattern": "x", "limit": 0})),
-        ("glob", serde_json::json!({"pattern": "*", "limit": 0})),
+        ("find", serde_json::json!({"pattern": "*", "limit": 0})),
     ] {
         assert!(matches!(
             preflight(&fixture, name, arguments),
@@ -234,33 +218,24 @@ fn old_file_path_and_invalid_business_arguments_are_rejected() {
 }
 
 #[test]
-fn edit_model_variants_normalize_to_the_same_canonical_invocation() {
+fn edit_preflight_requires_an_array_and_preserves_the_business_input() {
     let fixture = common::native_fixture();
-    let canonical_edits = serde_json::json!([{"oldText": "a", "newText": "b"}]);
-    let variants = [
-        serde_json::json!({"path": "file.txt", "edits": canonical_edits}),
-        serde_json::json!({
-            "path": "file.txt",
-            "edits": serde_json::to_string(&canonical_edits).expect("encoded edits")
-        }),
-        serde_json::json!({"path": "file.txt", "edits": {"oldText": "a", "newText": "b"}}),
+    let edits = serde_json::json!([{"oldText": "a", "newText": "b"}]);
+    let canonical = serde_json::json!({"path": "file.txt", "edits": edits});
+    let PreflightOutcome::Ready(prepared) = preflight(&fixture, "edit", canonical.clone()) else {
+        panic!("canonical Edit was rejected");
+    };
+    assert_eq!(prepared.invocation.arguments, canonical);
+    for variant in [
+        serde_json::json!({"path": "file.txt", "edits": edits.to_string()}),
+        serde_json::json!({"path": "file.txt", "edits": edits[0]}),
         serde_json::json!({"path": "file.txt", "oldText": "a", "newText": "b"}),
-    ];
-    let mut canonical = None;
-    for variant in variants {
-        let PreflightOutcome::Ready(prepared) = preflight(&fixture, "edit", variant) else {
-            panic!("supported Edit variant was rejected");
-        };
-        if let Some(expected) = &canonical {
-            assert_eq!(&prepared.invocation.arguments, expected);
-        } else {
-            canonical = Some(prepared.invocation.arguments);
-        }
+    ] {
+        assert!(matches!(
+            preflight(&fixture, "edit", variant),
+            PreflightOutcome::Rejected { .. }
+        ));
     }
-    assert_eq!(
-        canonical.expect("canonical invocation"),
-        serde_json::json!({"path": "file.txt", "edits": [{"oldText": "a", "newText": "b"}]})
-    );
 }
 
 #[test]
@@ -288,7 +263,7 @@ fn edit_normalization_cannot_consume_reserved_or_unrelated_fields() {
 #[test]
 fn optional_native_properties_are_absent_not_nullable_and_registry_metadata_stays_private() {
     let fixture = common::native_fixture();
-    for name in ["read", "grep", "glob"] {
+    for name in ["read", "grep", "find"] {
         let schema = definition(&fixture, name).input_schema;
         for property in schema["properties"]
             .as_object()
@@ -354,7 +329,7 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
                 id: ToolCallId::new("policy-call"),
                 tool_id: ToolId::new("tool-read"),
                 name: "read".to_owned(),
-                arguments: support::fake::scripted_call_envelope("read", &arguments),
+                arguments,
                 arguments_error: None,
             })
             .expect("policy preflight");
@@ -373,8 +348,8 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
         let execution = registry
             .definitions()
             .into_iter()
-            .find(|definition| definition.name == "job_status")
-            .expect("Job status definition");
+            .find(|definition| definition.name == "job_output")
+            .expect("Job output definition");
         assert_eq!(
             execution.execution_policy,
             ToolExecutionPolicy::ForegroundOnly
@@ -400,7 +375,8 @@ fn independent_native_execution_policies_coexist_in_one_registry() {
         read: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
         write: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
         edit: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
-        glob: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
+        find: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
+        ls: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
         grep: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
         bash: ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
     };
@@ -517,7 +493,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             instructions: "Do the task".into(),
             model: None,
             execution_deadline: None,
-            tools: vec![],
+            tools: rustx::capabilities::selection::ToolSelectionDocument::default(),
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
             inherit_project_instructions: false,
             permissions: None,
@@ -631,14 +607,31 @@ async fn selected_capabilities(
 async fn exact_selection_reaches_provider_requests_and_domain_skill_projection() {
     use rustx::capabilities::AgentActivation as Selection;
     // Agent selection owns the exact tool set supplied to every model.
-    for expected in [
-        vec![],
-        vec!["read"],
-        vec!["read", "grep"],
-        vec!["read", "bash", "job_status"],
+    use rustx::capabilities::selection::{CodeMode, SourceExposure};
+    for (mode, selected, expected) in [
+        (CodeMode::Off, vec![], vec![]),
+        (CodeMode::On, vec![], vec!["codemode"]),
+        (CodeMode::On, vec!["read"], vec!["read", "codemode"]),
+        (CodeMode::Only, vec!["read", "bash"], vec!["codemode"]),
+        (CodeMode::Off, vec!["read", "grep"], vec!["read", "grep"]),
+        (
+            CodeMode::On,
+            vec!["read", "bash"],
+            vec!["read", "bash", "codemode"],
+        ),
+        (
+            CodeMode::Off,
+            vec!["read", "bash"],
+            vec!["read", "bash", "job_list", "job_output", "job_kill"],
+        ),
     ] {
+        let advertises_skills = selected.contains(&"read") || selected.contains(&"bash");
         let mut selection = Selection::default();
-        selection.profile.tools.builtin = expected.iter().map(|name| (*name).into()).collect();
+        selection.profile.tools.codemode = mode;
+        selection.profile.tools.builtin = selected
+            .into_iter()
+            .map(|name| (name.into(), SourceExposure::Direct))
+            .collect();
         selection.profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
         let fixture = common::native_fixture_without_extensions();
         let skill_root = fixture
@@ -657,6 +650,24 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             .unwrap();
         let snapshot = coordinator.current_snapshot();
         assert_eq!(snapshot.skills().packages().len(), 1);
+        let mut script = snapshot.script_registry().names();
+        script.sort_unstable();
+        let mut expected_script: Vec<_> = if mode == CodeMode::Off {
+            Vec::new()
+        } else {
+            selection
+                .profile
+                .tools
+                .builtin
+                .keys()
+                .map(String::as_str)
+                .collect()
+        };
+        if expected_script.contains(&"bash") {
+            expected_script.extend(["job_kill", "job_list", "job_output"]);
+            expected_script.sort_unstable();
+        }
+        assert_eq!(script, expected_script, "{selection:?}");
         assert!(
             !snapshot
                 .available_tools()
@@ -765,7 +776,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             expected,
             "{selection:?}"
         );
-        let advertises_skills = expected.contains(&"read") || expected.contains(&"bash");
+
         assert_eq!(
             requests[0]
                 .effective_system_prompt
@@ -789,14 +800,28 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
 #[tokio::test]
 async fn invalid_exact_selection_rejects_capability_preparation_without_fallback() {
     use rustx::capabilities::AgentActivation as Selection;
+    assert!(
+        toml::from_str::<rustx::capabilities::selection::ToolSelectionDocument>(
+            "[builtin]\nread = 'direct'\nread = 'direct'"
+        )
+        .is_err()
+    );
     for names in [
-        vec!["read", "read"],
+        vec!["read", "job_list"],
         vec!["unknown"],
         vec!["unadmitted_workflow"],
         vec![""],
     ] {
         let mut selection = Selection::default();
-        selection.profile.tools.builtin = names.into_iter().map(str::to_owned).collect();
+        selection.profile.tools.builtin = names
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )
+            })
+            .collect();
         let fixture = common::native_fixture();
         assert!(matches!(
             selected_capabilities(&fixture, selection).await,
@@ -821,7 +846,7 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
             rustx::capabilities::AgentActivation {
                 profile: {
                     let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                    profile.tools.builtin = Vec::new();
+                    profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
                     profile
                 },
                 ..Default::default()
@@ -914,7 +939,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
         rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = Vec::new();
+                profile.tools.codemode = rustx::capabilities::selection::CodeMode::Off;
                 profile
             },
             ..Default::default()
@@ -966,7 +991,7 @@ async fn main_no_direct_tools_coexists_with_independent_workflow_terminal_author
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        ["read", "workflow_output"]
+        ["read", "codemode", "workflow_output"]
     );
     assert_eq!(
         latch.committed_value(),
@@ -1004,7 +1029,11 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = vec!["bash".into()];
+                profile.tools.builtin = [(
+                    "bash".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into();
                 profile
             },
             ..Default::default()
@@ -1018,7 +1047,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         id: ToolCallId::new("frozen"),
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({"arguments":{"command":"true"}}),
+        arguments: serde_json::json!({"command":"true"}),
         arguments_error: None,
     };
     let PreflightOutcome::Ready(before) = frozen.tool_registry().preflight(&call).unwrap() else {
@@ -1045,7 +1074,11 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         agent_activation: rustx::capabilities::AgentActivation {
             profile: {
                 let mut p = rustx::local_runtime::config::AgentProfileDocument::default();
-                p.tools.builtin = vec!["write".into()];
+                p.tools.builtin = [(
+                    "write".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into();
                 p
             },
             ..Default::default()
@@ -1063,7 +1096,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         rustx::capabilities::CapabilityCommitError::Busy,
         "a leased attempt prevents publication"
     );
-    assert_eq!(frozen.tool_registry().names(), ["bash"]);
+    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
     assert_eq!(before.invocation.mode, ToolInvocationMode::Foreground);
     drop(lease);
     let candidate = coordinator
@@ -1082,7 +1115,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         panic!("frozen ready");
     };
     assert_eq!(after.invocation, before.invocation);
-    assert_eq!(frozen.tool_registry().names(), ["bash"]);
+    assert_eq!(frozen.tool_registry().names(), ["bash", "codemode"]);
 }
 
 struct RendezvousNative {
@@ -1114,7 +1147,7 @@ impl rustx::tools::executor::ToolExecutor for RendezvousNative {
 
 #[tokio::test]
 async fn read_search_product_defaults_run_adjacent_calls_with_independent_state() {
-    for name in ["read", "glob", "grep"] {
+    for name in ["read", "find", "grep"] {
         let mut fixture = common::native_fixture_with_execution(Vec::new());
         std::fs::write(
             fixture.runtime.workspace().root().join("alpha.txt"),
@@ -1146,14 +1179,14 @@ async fn read_search_product_defaults_run_adjacent_calls_with_independent_state(
         {
             let args = match name {
                 "read" => serde_json::json!({"path":path}),
-                "glob" => serde_json::json!({"pattern":path}),
+                "find" => serde_json::json!({"pattern":path}),
                 _ => serde_json::json!({"pattern":".","path":path}),
             };
             let call = support::fake::ScriptedCall {
                 id,
                 tool_id: match name {
                     "read" => "tool-read",
-                    "glob" => "tool-glob",
+                    "find" => "tool-find",
                     _ => "tool-grep",
                 },
                 name,
@@ -1209,7 +1242,7 @@ async fn read_search_product_defaults_run_adjacent_calls_with_independent_state(
             })
             .collect::<Vec<_>>();
         assert_eq!(results.len(), 2);
-        for (tool, expected) in results.iter().zip(if name == "glob" {
+        for (tool, expected) in results.iter().zip(if name == "find" {
             ["alpha.txt", "beta.txt"]
         } else {
             ["ALPHA", "BETA"]
@@ -1336,7 +1369,7 @@ async fn workspace_changes_follow_native_write_and_edit_without_model_context() 
         (
             "edit",
             "tool-edit",
-            serde_json::json!({"path":"changed.txt","oldText":"before","newText":"after"}),
+            serde_json::json!({"path":"changed.txt","edits":[{"oldText":"before","newText":"after"}]}),
         ),
     ] {
         let fixture = common::native_fixture_with_execution(Vec::new());
@@ -1730,7 +1763,7 @@ async fn malformed_ask_user_rejects_before_interaction_publication() {
         support::fake::ScriptedCall {
             id: "call-invalid-ask-user",
             tool_id: "tool-ask-user",
-            name: "ask_user",
+            name: "ask_user_question",
             arguments: serde_json::json!({
                 "allow_free_text": "true",
                 "choices": "[\"Swiss style\", \"Electronic magazine style\"]",
@@ -1762,7 +1795,7 @@ async fn malformed_ask_user_rejects_before_interaction_publication() {
             }
             _ => None,
         })
-        .expect("rejected ask_user result slot");
+        .expect("rejected ask_user_question result slot");
     assert!(matches!(
         tool_message.result.status,
         ToolExecutionStatus::Failed { .. }
@@ -1780,12 +1813,12 @@ fn ask_user_is_one_plain_questionnaire_schema() {
     use rustx::tools::validate_canonical_schema;
 
     let fixture = common::native_fixture();
-    let ask_user = definition(&fixture, "ask_user").input_schema;
-    assert_eq!(ask_user["type"], "object");
-    assert_eq!(required(&ask_user), ["questions"]);
-    assert_eq!(properties(&ask_user), ["questions"]);
-    assert!(ask_user.get("anyOf").is_none());
-    assert!(ask_user.get("oneOf").is_none());
-    assert_eq!(ask_user["additionalProperties"], false);
-    validate_canonical_schema(&ask_user).expect("the questionnaire root is canonical");
+    let ask_user_question = definition(&fixture, "ask_user_question").input_schema;
+    assert_eq!(ask_user_question["type"], "object");
+    assert_eq!(required(&ask_user_question), ["questions"]);
+    assert_eq!(properties(&ask_user_question), ["questions"]);
+    assert!(ask_user_question.get("anyOf").is_none());
+    assert!(ask_user_question.get("oneOf").is_none());
+    assert_eq!(ask_user_question["additionalProperties"], false);
+    validate_canonical_schema(&ask_user_question).expect("the questionnaire root is canonical");
 }

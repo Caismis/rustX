@@ -17,7 +17,7 @@ mod schedule;
 
 #[tokio::test]
 async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_context() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, runtime) =
         todo_tool_runtime("conv_e676044a-be02-7f84-92a4-1d66bc24ce9e", &extensions);
     let create = ScriptedCall {
@@ -30,7 +30,7 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
         id: "block",
         tool_id: "native.update_goal",
         name: "update_goal",
-        arguments: serde_json::json!({"action": "blocked", "expected": {"id": "goal-1", "revision": 1}, "reason": "Need credentials"}),
+        arguments: serde_json::json!({"action": "blocked", "goal_id": "goal-1", "revision": 1, "blocked_reason": "Need credentials"}),
     };
     let model = fake_model(vec![
         tool_turn(&[create]),
@@ -55,7 +55,14 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
     assert_eq!(requests.len(), 4);
     for request in &requests {
         assert_eq!(request.tools, requests[0].tools);
-        assert_eq!(request.tools.len(), 3, "ordinary Tool selection is empty");
+        assert_eq!(
+            request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["get_goal", "create_goal", "update_goal", "codemode"]
+        );
     }
     let observed = |request: &rustx::model::ModelRequest| {
         request
@@ -108,7 +115,7 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
 /// and the preserved Goal is what a later reopen would resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_5970e081-a90a-73aa-b7cb-3639af4f1113", &extensions);
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let capability =
@@ -220,7 +227,7 @@ use super::{common, support};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
     for pausing in [true, false] {
-        let extensions = NativeAgentExtensions::none().and_goal();
+        let extensions = direct_goal();
         let (_dir, tools) =
             todo_tool_runtime("conv_401bc8ab-5b35-78af-a36a-7996717e35b4", &extensions);
         let seed = tools
@@ -304,7 +311,7 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_f99aedc7-a14e-7e14-9415-5dc73929b70c", &extensions);
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
@@ -356,7 +363,7 @@ async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() 
 /// and the ordinary Human turn that runs beside it charges no Goal budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budget() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_c2830545-37a2-79bf-b07a-d53ea15dd88e", &extensions);
     let seed = tools
         .goal()
@@ -368,8 +375,7 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
         })
         .unwrap()
         .unwrap();
-    // Paused is the only thing that stops continuation; there is no
-    // activation bit to clear.
+    // Pause disarms future automatic rounds while preserving the objective.
     tools
         .goal()
         .unwrap()
@@ -434,17 +440,16 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
 ///   independent start authority;
 /// - a Goal-disabled composition never executes stored Goal state, even
 ///   when its runtime is explicitly opened;
-/// - a composed runtime that is explicitly opened over the same stored Active
-///   Goal resumes it automatically at the first eligible idle boundary,
-///   through ordinary durable inbound and the one admission owner.
+/// - opening while disabled disarms pursuit durably. Re-enabling still
+///   requires explicit resume before ordinary admission can run.
 ///
 /// Opening/activating the runtime is the product act that makes the
 /// conversation live again. Nothing here scans, schedules or polls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened() {
-    let enabled = NativeAgentExtensions::none().and_goal();
+async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
+    let enabled = direct_goal();
     let (dir, initial) = todo_tool_runtime("conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831", &enabled);
-    let stored = initial
+    let mut stored = initial
         .goal()
         .unwrap()
         .write(rustx::goal::GoalWrite::Create {
@@ -496,9 +501,9 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
         let snapshot = checkpoint.snapshot;
         let cursor = checkpoint.cursor;
         assert_eq!(cursor.get(), 0);
-        // The Goal projection reports the conversation's durable Goal state
-        // authority, which survives composition changes. It carries phase and
-        // nothing else: there is no activation member to read.
+        if !composed_goal {
+            stored.activation = rustx::goal::GoalActivation::Disarmed;
+        }
         assert_eq!(
             snapshot.goal,
             Some(rustx::observation::goal::RuntimeClientGoalView::from_native(Some(&stored)))
@@ -518,9 +523,25 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
             Some(stored.clone())
         );
 
-        // The product act: explicitly open the runtime.
         composed.runtime.activate();
+        composed.runtime.admit_now_for_test();
+        assert!(
+            model.requests().is_empty(),
+            "enable cannot implicitly resume pursuit"
+        );
+        let resume = rustx::goal::GoalControl::Mutate {
+            expected: stored.reference.clone(),
+            mutation: rustx::goal::GoalMutation::Resume,
+        };
         if composed_goal {
+            let rearmed = composed
+                .runtime
+                .control_goal(resume)
+                .unwrap()
+                .current
+                .unwrap();
+            assert_eq!(rearmed.activation, rustx::goal::GoalActivation::Armed);
+            assert_eq!(rearmed.autonomous_rounds_consumed, 0);
             tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
                 .await
                 .unwrap()
@@ -538,7 +559,7 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
             assert_eq!(resumed.autonomous_rounds_consumed, 1);
             assert_eq!(resumed.objective, stored.objective);
         } else {
-            // A Goal-disabled composition owns no Goal capability at all.
+            assert!(composed.runtime.control_goal(resume).is_err());
             composed.runtime.admit_now_for_test();
             assert!(
                 model.requests().is_empty(),
@@ -549,7 +570,7 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
                 Some(rustx::goal::GoalView {
                     current: Some(stored.clone())
                 }),
-                "disabling the extension changes runtime capability, not stored state"
+                "the disabled runtime retains a disarmed Goal"
             );
         }
         assert_eq!(
@@ -606,14 +627,14 @@ use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
 };
 
-/// The one authored surface under test. Every composition in this suite is
-/// produced by parsing the real public document and freezing it, never by
-/// constructing an internal configuration value directly: the contract is
-/// the *public* extension surface.
 fn composition(document: serde_json::Value) -> NativeAgentExtensions {
     serde_json::from_value::<rustx::extensions::NativeAgentExtensionsDocument>(document)
         .expect("the closed extension document parses")
         .resolve()
+}
+
+fn direct_goal() -> NativeAgentExtensions {
+    composition(serde_json::json!({"goal":{"enabled": true, "exposure":"direct"}}))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1226,7 +1247,7 @@ fn todo_and_status(todo: bool, agent_status: bool) -> NativeAgentExtensions {
 async fn published_tools(
     extensions: &NativeAgentExtensions,
     mut policy: rustx::capabilities::AgentActivation,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let fixture = common::native_fixture_with_extensions(
         Vec::new(),
         rustx::tools::native::NativeToolPolicies::default(),
@@ -1260,119 +1281,104 @@ async fn published_tools(
         .into_iter()
         .map(|definition| definition.name)
         .collect();
-    (active, available)
+    let script = snapshot
+        .script_registry()
+        .names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (active, available, script)
 }
 
-/// Issue #259 regressions 1, 2 and 4.
-///
-/// The extension-provided `todo` Tool is composed by `plugins.todo`, and
-/// by nothing else:
-///
-/// ```text
-/// Todo on,  every ordinary default        -> todo present
-/// Todo on,  agent.tools.builtin naming only read -> todo present
-/// Todo on,  exact read-only selection          -> todo present
-/// Todo on,  empty ordinary Tool selection                    -> todo present
-/// Todo off, every ordinary default        -> todo absent
-/// Todo off, empty ordinary Tool selection                    -> no Tool at all
-/// ```
-///
-/// The last two rows are the documented refinement of #234's exact-selection
-/// contract: exact ordinary selection stays exact *within the ordinary
-/// plane*, and a truly Tool-free model request needs no ordinary Tools and no
-/// Tool-providing extension.
+#[tokio::test]
+async fn extension_exposure_and_code_mode_control_both_routes() {
+    use rustx::capabilities::selection::CodeMode;
+    for (mode, exposure, direct, script) in [
+        (
+            CodeMode::On,
+            "direct",
+            vec!["todo_write", "codemode"],
+            vec!["todo_write"],
+        ),
+        (
+            CodeMode::On,
+            "code_mode",
+            vec!["codemode"],
+            vec!["todo_write"],
+        ),
+        (
+            CodeMode::Only,
+            "direct",
+            vec!["codemode"],
+            vec!["todo_write"],
+        ),
+        (CodeMode::Off, "code_mode", vec![], vec![]),
+    ] {
+        let extensions =
+            composition(serde_json::json!({"todo":{"enabled":true,"exposure":exposure}}));
+        let mut policy = rustx::capabilities::AgentActivation::default();
+        policy.profile.tools.codemode = mode;
+        let (declarations, _, callable) = published_tools(&extensions, policy).await;
+        assert_eq!(declarations, direct, "{mode:?} {exposure}");
+        assert_eq!(callable, script, "{mode:?} {exposure}");
+    }
+    let goal = NativeAgentExtensions::none().and_goal();
+    let (declarations, _, callable) =
+        published_tools(&goal, rustx::capabilities::AgentActivation::default()).await;
+    assert_eq!(declarations, ["codemode"]);
+    assert_eq!(callable, ["get_goal", "create_goal", "update_goal"]);
+}
+
+/// Todo's direct route is independent of the ordinary builtin selection.
+/// A tool-free request also requires disabling Code Mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_tool() {
     use rustx::capabilities::AgentActivation as Selection;
+    use rustx::capabilities::selection::{CodeMode, SourceExposure};
 
     let enabled = todo_and_status(true, true);
     let disabled = todo_and_status(false, true);
 
-    for policy in [
-        Selection::default(),
-        Selection {
-            profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: vec!["read".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            ..Selection::default()
-        },
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = vec!["read".to_owned()];
-                profile
-            },
-            ..Selection::default()
-        },
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = Vec::new();
-                profile
-            },
-            ..Selection::default()
-        },
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = Vec::new();
-                profile
-            },
-            ..Selection::default()
-        },
+    for (mode, read) in [
+        (CodeMode::On, None),
+        (CodeMode::On, Some(SourceExposure::Direct)),
+        (CodeMode::On, Some(SourceExposure::CodeMode)),
+        (CodeMode::On, Some(SourceExposure::Disabled)),
+        (CodeMode::Off, None),
     ] {
-        let (active, available) = published_tools(&enabled, policy.clone()).await;
+        let mut policy = Selection::default();
+        policy.profile.tools.codemode = mode;
+        if let Some(exposure) = read {
+            policy.profile.tools.builtin.insert("read".into(), exposure);
+        }
+        let (active, available, _) = published_tools(&enabled, policy.clone()).await;
         assert!(
-            active.contains(&"todo".to_owned()),
+            active.contains(&"todo_write".to_owned()),
             "an enabled Todo extension publishes its Tool under {policy:?}"
         );
         assert!(
-            !available.contains(&"todo".to_owned()),
+            !available.contains(&"todo_write".to_owned()),
             "and it is never an ordinary available capability, which is what makes it \
              unnameable on every selection surface: {policy:?}"
         );
 
-        let (active, _) = published_tools(&disabled, policy.clone()).await;
+        let (active, _, _) = published_tools(&disabled, policy.clone()).await;
         assert!(
-            !active.contains(&"todo".to_owned()),
+            !active.contains(&"todo_write".to_owned()),
             "a composition without the Todo extension publishes no todo Tool under {policy:?}"
         );
     }
 
     // The exact shape of the two ends of the range.
-    let (empty_selection_with_todo, _) = published_tools(
-        &enabled,
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = Vec::new();
-                profile
-            },
-            ..Selection::default()
-        },
-    )
-    .await;
+    let mut empty = Selection::default();
+    empty.profile.tools.codemode = CodeMode::Off;
+    let (empty_selection_with_todo, _, _) = published_tools(&enabled, empty.clone()).await;
     assert_eq!(
         empty_selection_with_todo,
-        vec!["todo".to_owned()],
+        vec!["todo_write".to_owned()],
         "empty ordinary Tool selection selects zero ordinary capabilities and says nothing about an extension"
     );
-    let (nothing, _) = published_tools(
-        &todo_and_status(false, true),
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = Vec::new();
-                profile
-            },
-            ..Selection::default()
-        },
-    )
-    .await;
+    let (nothing, _, _) = published_tools(&disabled, empty).await;
     assert!(
         nothing.is_empty(),
         "a truly Tool-free request needs no ordinary Tools AND no Tool-providing extension"
@@ -1390,6 +1396,7 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
 #[test]
 fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
+    use rustx::capabilities::selection::SourceExposure;
 
     // Root configuration.
     let config = r#"agent_id = "agent-ext259"
@@ -1401,37 +1408,30 @@ model = "local/model-a"
 
 
 [agent.tools]
-builtin = ["read", "todo"]
+builtin = {read = 'direct', todo_write = 'direct'}
 "#;
     let error = rustx::local_runtime::CurrentRuntimeConfig::from_toml_slice(config.as_bytes())
         .expect_err("agent.tools.builtin may not name an extension Tool");
     let rendered = error.to_string();
     assert!(
-        rendered.contains("Plugin") && rendered.contains("plugins.todo"),
-        "the refusal names the owning plane and the way to compose it: {rendered}"
+        rendered.contains("Plugin")
+            && rendered.contains("todo_write")
+            && rendered.contains("tools.builtin"),
+        "the refusal identifies the extension tool and the invalid selection surface: {rendered}"
     );
 
-    // The CLI-facing ordinary activation policy, on all three of its lists.
-    for policy in [
-        Selection {
-            profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: vec!["todo".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            ..Selection::default()
-        },
-        Selection {
-            profile: {
-                let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = vec!["todo".to_owned()];
-                profile
-            },
-            ..Selection::default()
-        },
+    // Extension names are invalid even when their requested exposure is disabled.
+    for exposure in [
+        SourceExposure::Direct,
+        SourceExposure::CodeMode,
+        SourceExposure::Disabled,
     ] {
+        let mut policy = Selection::default();
+        policy
+            .profile
+            .tools
+            .builtin
+            .insert("todo_write".into(), exposure);
         let rendered = policy
             .validate()
             .expect_err("an extension Tool is not an ordinary selector");
@@ -1442,26 +1442,33 @@ builtin = ["read", "todo"]
     }
 
     // The one shared trusted selection vocabulary.
-    let document: rustx::capabilities::selection::ToolSelectionDocument =
-        serde_json::from_value(serde_json::json!({"builtin": ["read", "todo"]}))
-            .expect("the selection document parses");
+    let document: rustx::capabilities::selection::ToolSelectionDocument = serde_json::from_value(
+        serde_json::json!({"builtin": {"read": "direct", "todo_write": "direct"}}),
+    )
+    .expect("the selection document parses");
     let rendered = document
         .validate_spelling()
         .expect_err("tools.builtin may not name an extension Tool");
     assert!(
-        rendered.contains("Plugin") && rendered.contains("plugins.todo"),
+        rendered.contains("Plugin")
+            && rendered.contains("todo_write")
+            && rendered.contains("tools.builtin"),
         "the shared vocabulary refuses it too: {rendered}"
     );
 
     // And an ordinary Builtin name remains perfectly ordinary.
     let ordinary: rustx::capabilities::selection::ToolSelectionDocument =
-        serde_json::from_value(serde_json::json!({"builtin": ["read"]})).expect("parses");
+        serde_json::from_value(serde_json::json!({"builtin": {"read": "direct"}})).expect("parses");
     assert!(ordinary.validate_spelling().is_ok());
     assert!(
         Selection {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.builtin = vec!["read".to_owned()];
+                profile.tools.builtin = [(
+                    "read".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )]
+                .into();
                 profile
             },
             ..Selection::default()
@@ -1481,7 +1488,7 @@ builtin = ["read", "todo"]
 /// capability set a function of its own working state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
-    use rustx::tools::todo::TodoCreate;
+    use rustx::tools::todo::{TodoStatus, TodoTask};
 
     let fixture = common::native_fixture_with_extensions(
         Vec::new(),
@@ -1506,7 +1513,7 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
             .tool_registry()
             .definitions()
             .into_iter()
-            .find(|definition| definition.name == "todo")
+            .find(|definition| definition.name == "todo_write")
             .expect("an enabled Todo extension publishes its Tool")
             .clone()
     };
@@ -1518,7 +1525,7 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
             .runtime
             .todo_snapshot()
             .expect("Todo is composed")
-            .tasks
+            .todos
             .is_empty(),
         "the Tool exists over an empty list, which is the whole point"
     );
@@ -1527,31 +1534,17 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
     let todos = fixture.runtime.todos().expect("Todo is composed");
     for step in 0..3u8 {
         let batch = todos.open_batch().expect("one batch at a time");
-        let writer = batch.writer();
-        let snapshot = match step {
-            0 => {
-                writer
-                    .create(TodoCreate {
-                        subject: "Write the parser".to_owned(),
-                        ..TodoCreate::default()
-                    })
-                    .expect("create")
-                    .1
-            }
-            1 => {
-                writer
-                    .update(
-                        1,
-                        rustx::tools::todo::TodoChange {
-                            status: Some(rustx::tools::todo::TodoStatus::Completed),
-                            ..rustx::tools::todo::TodoChange::default()
-                        },
-                    )
-                    .expect("complete")
-                    .1
-            }
-            _ => writer.clear().expect("clear").1,
-        };
+        let snapshot = batch.test_writer().replace_direct(match step {
+            0 | 1 => vec![TodoTask {
+                content: "Write the parser".to_owned(),
+                status: if step == 0 {
+                    TodoStatus::Pending
+                } else {
+                    TodoStatus::Completed
+                },
+            }],
+            _ => Vec::new(),
+        });
         batch.settle(&[common::todo_result_message(
             &format!("mutation-{step}"),
             &snapshot,
@@ -1599,7 +1592,7 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semantics() {
-    use rustx::tools::todo::TodoCreate;
+    use rustx::tools::todo::{TodoStatus, TodoTask};
 
     let call = scripted("ext259-call", "ext259-tool", "worker");
     let script = vec![tool_turn(std::slice::from_ref(&call)), stop_turn()];
@@ -1618,20 +1611,17 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
         // list's real batch authority and its real canonical evidence.
         if let Some(todos) = fixture.runtime.todos() {
             let batch = todos.open_batch().expect("a fresh list opens one batch");
-            let (_, snapshot) = batch
-                .writer()
-                .create(TodoCreate {
-                    subject: "Write the parser".to_owned(),
-                    ..TodoCreate::default()
-                })
-                .expect("create");
+            let snapshot = batch.test_writer().replace_direct(vec![TodoTask {
+                content: "Write the parser".to_owned(),
+                status: TodoStatus::Pending,
+            }]);
             batch.settle(&[common::todo_result_message("seed", &snapshot)]);
             assert_eq!(
                 fixture
                     .runtime
                     .todo_snapshot()
                     .expect("Todo is composed")
-                    .tasks
+                    .todos
                     .len(),
                 1
             );
@@ -1658,7 +1648,7 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
             .registry
             .definitions()
             .iter()
-            .any(|definition| definition.name == "todo");
+            .any(|definition| definition.name == "todo_write");
         // The status half: the sections Agent Status actually admitted.
         let sections: Vec<String> = recorder
             .observations()
@@ -1675,7 +1665,7 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
         // The list survives the attempt untouched in every composition: this
         // attempt calls `worker`, not `todo`.
         assert_eq!(
-            fixture.runtime.todo_snapshot().map(|list| list.tasks.len()),
+            fixture.runtime.todo_snapshot().map(|list| list.todos.len()),
             Some(1),
             "current state remains independent of Plugin visibility"
         );
@@ -1747,7 +1737,7 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 /// mutations — so it commits no new `ToolResult` and emits no new event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it() {
-    use rustx::tools::todo::TodoCreate;
+    use rustx::tools::todo::{TodoStatus, TodoTask};
 
     let dir = tempfile::tempdir().expect("lab");
     let workspace = dir.path().join("workspace");
@@ -1786,13 +1776,10 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     let first = launch(true);
     let todos = first.todos().expect("launch 1 composes Todo");
     let batch = todos.open_batch().expect("one batch");
-    let (_, accepted) = batch
-        .writer()
-        .create(TodoCreate {
-            subject: "Write the parser".to_owned(),
-            ..TodoCreate::default()
-        })
-        .expect("create");
+    let accepted = batch.test_writer().replace_direct(vec![TodoTask {
+        content: "Write the parser".to_owned(),
+        status: TodoStatus::Pending,
+    }]);
     let evidence = common::todo_result_message("accepted", &accepted);
     // The canonical evidence is what makes the settlement truthful, so it is
     // committed to the Ledger, not merely handed to the batch.
@@ -1808,8 +1795,8 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
                             tool_id: rustx::runtime::identity::ToolId::new(
                                 rustx::tools::todo::TODO_TOOL_ID,
                             ),
-                            name: "todo".into(),
-                            arguments: serde_json::json!({}),
+                            name: "todo_write".into(),
+                            arguments: serde_json::json!({"todos": accepted.todos}),
                             arguments_error: None,
                         },
                     )],
@@ -1865,24 +1852,19 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         "and generates no duplicate events"
     );
     // The reconstructed list is a live authority, not a frozen copy: it opens
-    // batches and allocates ids from where the accepted snapshot left off.
+    // batches and accepts a new whole-list replacement.
     let batch = third
         .todos()
         .expect("composed")
         .open_batch()
         .expect("the reconstructed list opens a batch");
-    let (task, _) = batch
-        .writer()
-        .create(TodoCreate {
-            subject: "Write the tests".to_owned(),
-            ..TodoCreate::default()
-        })
-        .expect("create");
-    assert_eq!(
-        task.id, accepted.next_id,
-        "id allocation continues from the accepted snapshot rather than restarting"
-    );
-    batch.discard();
+    let replaced = batch.test_writer().replace_direct(vec![TodoTask {
+        content: "Write the tests".to_owned(),
+        status: TodoStatus::Pending,
+    }]);
+    assert_eq!(replaced.todos[0].content, "Write the tests");
+    drop(batch);
+    assert_eq!(third.todo_snapshot().expect("composed"), accepted);
 }
 
 /// CFG3 changes Plugin capability selection at publication while retaining state.
@@ -1898,7 +1880,7 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
         common::capability_lease(fixture.ordinary_registry.clone(), &fixture.runtime).await;
     let (lease, coordinator) = capability.into_lease_and_coordinator();
     let frozen = lease.snapshot().clone();
-    assert!(frozen.tool_registry().names().contains(&"todo"));
+    assert!(frozen.tool_registry().names().contains(&"todo_write"));
     drop(lease);
     for enabled in [false, true] {
         let mut activation = rustx::capabilities::AgentActivation::default();
@@ -1922,12 +1904,12 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
                 .current_snapshot()
                 .tool_registry()
                 .names()
-                .contains(&"todo"),
+                .contains(&"todo_write"),
             enabled
         );
         assert!(fixture.runtime.todos().is_some());
         assert!(
-            frozen.tool_registry().names().contains(&"todo"),
+            frozen.tool_registry().names().contains(&"todo_write"),
             "admitted snapshot stays frozen"
         );
     }
@@ -2222,7 +2204,7 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
         assert_eq!(
             plane.tool_names(),
             if composed {
-                vec!["todo".to_owned()]
+                vec!["todo_write".to_owned()]
             } else {
                 Vec::new()
             },
@@ -2243,7 +2225,7 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
                 .snapshot()
                 .tool_registry()
                 .names()
-                .contains(&"todo"),
+                .contains(&"todo_write"),
             composed,
             "the model's Tool set cannot disagree with the conversation's Todo state"
         );
@@ -2339,7 +2321,7 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
             .current_snapshot()
             .tool_registry()
             .names()
-            .contains(&"todo")
+            .contains(&"todo_write")
     );
 
     // And the coherent pairing of the same two facets constructs normally,
@@ -2408,7 +2390,7 @@ async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime()
         tool_runtime
             .extension_tool_plane()
             .tool_names()
-            .contains(&"todo".to_owned()),
+            .contains(&"todo_write".to_owned()),
         "and the configured extension plane names the Tool"
     );
     assert!(
@@ -2570,7 +2552,7 @@ async fn ext259_the_effective_projection_cannot_disagree_with_the_tool_plane() {
                 .tool_runtime()
                 .extension_tool_plane_for(&projected)
                 .tool_names()
-                .contains(&"todo".to_owned()),
+                .contains(&"todo_write".to_owned()),
             composed,
             "and the Tool Plane the same decision published"
         );
@@ -2586,13 +2568,15 @@ fn goal_create_call() -> ScriptedCall {
     }
 }
 
+fn goal_update_call(id: &'static str, revision: u64, action: &str) -> ScriptedCall {
+    let mut call = scripted(id, "native.update_goal", "update_goal");
+    call.arguments =
+        serde_json::json!({"action": action, "goal_id": "goal-1", "revision": revision});
+    call
+}
+
 fn goal_complete_call() -> ScriptedCall {
-    ScriptedCall {
-        id: "complete",
-        tool_id: "native.update_goal",
-        name: "update_goal",
-        arguments: serde_json::json!({"action":"complete", "expected":{"id":"goal-1","revision":1}}),
-    }
+    goal_update_call("complete", 1, "complete")
 }
 
 fn goal_inspection_tools() -> ToolRegistry {
@@ -2628,9 +2612,187 @@ fn assert_goal_tool_result(result: &AgentExecutionResult, id: &str, error: Optio
     }
 }
 
+/// Exercise the same foreground invocation boundary used by Code Mode. The
+/// outer executor has no grant of its own and can only borrow this Attempt's.
+#[tokio::test]
+async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() {
+    use crate::tools::deadline::{ForegroundPolicy, ToolProgressCapability};
+    use crate::tools::executor::{
+        ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
+    };
+    use crate::tools::invocation::{ProgrammaticInvocationScope, ProgrammaticResultContent};
+    use crate::tools::types::ToolExecutionStatus;
+
+    struct Program(Vec<ToolRegistration>);
+    impl ToolExecutor for Program {
+        fn progress_capability(&self) -> ToolProgressCapability {
+            ToolProgressCapability::None
+        }
+
+        fn start<'a>(
+            &'a self,
+            _: ToolInvocation,
+            context: ToolExecutionContext<'a>,
+        ) -> ToolExecutionHandle<'a> {
+            let cancellation = context.cancellation.clone();
+            ToolExecutionHandle::settled_by_operation(
+                Box::pin(async move {
+                    let program = ProgrammaticInvocationScope::new(
+                        &context,
+                        crate::tools::invocation::Review::ModeCleared,
+                    )
+                    .unwrap();
+                    let create = self
+                        .0
+                        .iter()
+                        .find(|r| r.definition.name == "create_goal")
+                        .unwrap();
+                    let result = program
+                        .invoke_leaf(
+                            &self.0,
+                            &create.definition,
+                            &goal_create_call().arguments,
+                            |_, _, _| Ok(()),
+                            &|reason| panic!("{reason}"),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(result.status, ToolExecutionStatus::Success);
+                    let ProgrammaticResultContent::Complete {
+                        structured_content: Some(value),
+                        ..
+                    } = result.output
+                    else {
+                        panic!("Goal must return a structured programmatic result");
+                    };
+                    assert_eq!(value["goal"]["revision"], 1);
+                    assert_eq!(value["activation"], "armed");
+                    crate::tools::invocation::terminal(result.status)
+                }),
+                cancellation,
+            )
+        }
+    }
+
+    let extensions = direct_goal();
+    let (_dir, tools) = todo_tool_runtime("conv_94b44ed3-fa18-702e-a837-d743f54abebc", &extensions);
+    let mut registry = ToolRegistry::new();
+    registry
+        .register_with_execution_metadata(
+            common::tool_policies(
+                "goal_program",
+                "goal-program",
+                ToolExecutionPolicy::ForegroundOnly,
+            ),
+            Arc::new(Program(
+                tools.extension_tool_plane().registrations().to_vec(),
+            )),
+            |args| Ok(args.clone()),
+            ForegroundPolicy::RuntimeComposite,
+        )
+        .unwrap();
+    let model = fake_model(vec![
+        tool_turn(&[scripted("program", "goal-program", "goal_program")]),
+        tool_turn(&[goal_complete_call()]),
+        tool_turn(&[goal_create_call()]),
+        stop_turn(),
+    ]);
+    let (result, _) = run_with_text(
+        &extensions,
+        &tools,
+        registry,
+        model,
+        "Keep working until deployment succeeds, then complete the Goal.",
+    )
+    .await;
+    assert_goal_tool_result(&result, "program", None);
+    assert_goal_tool_result(&result, "complete", None);
+    assert_goal_tool_result(
+        &result,
+        "create",
+        Some("unused current Human request authorization"),
+    );
+    let goal = tools.durable_store().load_goal().unwrap().unwrap();
+    assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+    assert_eq!(
+        goal.origin,
+        rustx::goal::GoalOrigin::HumanAttempt {
+            message_id: MessageId::new("ext256-inbound"),
+            attempt_id: AttemptId::new("ext256-attempt"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn goal_human_updates_use_exact_revisions_and_return_compact_state() {
+    let extensions = direct_goal();
+    let (_dir, tools) = todo_tool_runtime("conv_6b32134c-e9fd-75cb-923c-936555dcc7ea", &extensions);
+    let mut edit = goal_update_call("edit", 2, "edit");
+    edit.arguments["objective"] = serde_json::json!("Verify deployment");
+    let mut wrong_id = goal_update_call("wrong-id", 3, "complete");
+    wrong_id.arguments["goal_id"] = serde_json::json!("another-goal");
+    let model = fake_model(vec![
+        tool_turn(&[scripted("empty", "native.get_goal", "get_goal")]),
+        tool_turn(&[goal_create_call()]),
+        tool_turn(&[goal_update_call("pause", 1, "pause")]),
+        tool_turn(&[goal_update_call("paused", 2, "pause")]),
+        tool_turn(&[edit]),
+        tool_turn(&[goal_update_call("stale", 2, "resume")]),
+        tool_turn(&[wrong_id]),
+        tool_turn(&[goal_update_call("resume", 3, "resume")]),
+        tool_turn(&[goal_update_call("complete", 4, "complete")]),
+        tool_turn(&[goal_update_call("revive", 5, "resume")]),
+        stop_turn(),
+    ]);
+    let (result, _) = run_with_text(&extensions, &tools, ToolRegistry::new(), model,
+        "Keep working until deployment succeeds. Pause, edit the goal to Verify deployment, then resume it and mark it complete once verified.").await;
+    for id in [
+        "empty", "create", "pause", "paused", "edit", "resume", "complete",
+    ] {
+        assert_goal_tool_result(&result, id, None);
+    }
+    for id in ["stale", "wrong-id"] {
+        assert_goal_tool_result(&result, id, Some("Stale GoalRef"));
+    }
+    assert_goal_tool_result(&result, "revive", Some("Create a new Goal"));
+    let canonical = result.messages();
+    let value = |id: &str| {
+        canonical
+            .iter()
+            .find_map(|message| {
+                let MessageBlock::Tool(tool) = message else {
+                    return None;
+                };
+                if tool.tool_call_id.as_str() != id {
+                    return None;
+                }
+                let [rustx::tools::types::ToolResultContent::Json { value }] =
+                    tool.result.content.as_slice()
+                else {
+                    panic!("compact Goal output")
+                };
+                Some(value.clone())
+            })
+            .unwrap()
+    };
+    assert_eq!(value("empty"), serde_json::json!({"goal":null}));
+    assert_eq!(value("pause"), value("paused"));
+    assert_eq!(
+        value("edit"),
+        serde_json::json!({
+            "goal": {"id":"goal-1", "revision":3, "objective":"Verify deployment", "phase":"paused", "roundsStarted":0, "maxGoalRounds":10},
+            "activation":"disarmed",
+        })
+    );
+    assert_eq!(value("resume")["activation"], "armed");
+    let goal = tools.durable_store().load_goal().unwrap().unwrap();
+    assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+    assert_eq!(goal.reference.revision, 5);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_human_authorization_survives_read_and_test_steps_before_create() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_bdc47e57-43fd-7174-8d21-5ed2a01531bf", &extensions);
     let model = fake_model(vec![
         tool_turn(&[scripted("read", "goal-read", "read")]),
@@ -2666,7 +2828,7 @@ async fn goal84_successful_create_consumes_authorization_even_within_one_tool_ba
     // Prove consumption at the create commit, both across logical steps and
     // before the enclosing ToolResult batch has settled.
     for same_batch in [false, true] {
-        let extensions = NativeAgentExtensions::none().and_goal();
+        let extensions = direct_goal();
         let (_dir, tools) =
             todo_tool_runtime("conv_f5c4d9b8-98e1-7ed5-81f0-ad6d90829090", &extensions);
         let mut second = goal_create_call();
@@ -2711,7 +2873,7 @@ async fn goal84_successful_create_consumes_authorization_even_within_one_tool_ba
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_model_cannot_choose_or_increase_the_authorized_budget() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_7356b410-23c5-7fa9-b71f-7891e0a2410e", &extensions);
     let mut forged = goal_create_call();
     forged.id = "choose-budget";
@@ -2745,7 +2907,7 @@ async fn goal_model_cannot_choose_or_increase_the_authorized_budget() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_failed_create_retains_authorization_for_later_valid_create() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_bf715f40-23c5-7fa9-b71f-7891e0a2410e", &extensions);
     let mut invalid = goal_create_call();
     invalid.id = "invalid-create";
@@ -2782,7 +2944,7 @@ async fn goal84_failed_create_retains_authorization_for_later_valid_create() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuation_authority() {
     for already_adopted in [false, true] {
-        let extensions = NativeAgentExtensions::none().and_goal();
+        let extensions = direct_goal();
         let (_dir, tools) =
             todo_tool_runtime("conv_3006f1b9-cb5a-7f6f-ac57-889774a1100e", &extensions);
         let store = tools.durable_store();
@@ -2918,7 +3080,7 @@ async fn goal84_safe_boundary_runtime_input_preserves_human_authorization() {
 }
 
 async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_75f4ca52-06ba-77e2-99fe-3830abcc01cc", &extensions);
     let (release, wait) = support::fake::model_release();
     let mut first = tool_turn(&[scripted("read-a", "goal-read", "read")]);
@@ -3034,7 +3196,7 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
     use rustx::goal::{GoalControl, GoalMutation};
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_daf85bf4-ff53-7400-afbf-d4e4d8b4dc5b", &extensions);
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let capability =
@@ -3099,7 +3261,6 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
             objective: "Deliver verified".into(),
         }),
         Some(GoalMutation::Budget { rounds: 4 }),
-        Some(GoalMutation::Budget { rounds: 4 }),
         Some(GoalMutation::Resume),
     ] {
         let action = mutation.map_or_else(
@@ -3145,6 +3306,16 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         last_cursor = checkpoint.cursor;
         published.push((expected, last_cursor));
     }
+    let unchanged = inner
+        .goal_control(GoalControl::Mutate {
+            expected: expected_reference.clone().unwrap(),
+            mutation: GoalMutation::Resume,
+        })
+        .unwrap();
+    assert!(
+        matches!(unchanged, rustx::runtime_client::RuntimeClientResult::GoalMutation { reference } if reference == expected_reference)
+    );
+    assert_eq!(host.checkpoint().unwrap().cursor, last_cursor);
     assert!(
         inner
             .goal_control(GoalControl::Mutate {
@@ -3163,8 +3334,10 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         projected.current.as_ref().unwrap().phase,
         rustx::goal::GoalPhase::Active
     );
-    let wire = serde_json::to_string(&projected).unwrap();
-    assert!(!wire.contains("armed") && !wire.contains("disarm"));
+    assert_eq!(
+        projected.current.as_ref().unwrap().activation,
+        rustx::goal::GoalActivation::Armed
+    );
     let replay = attachment.subscribe_events(initial.cursor).unwrap();
     for expected in published {
         assert_eq!(goal_event(&replay).await, expected);
@@ -3176,7 +3349,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete() {
     for complete in [false, true] {
-        let extensions = NativeAgentExtensions::none().and_goal();
+        let extensions = direct_goal();
         let (_dir, tools) =
             todo_tool_runtime("conv_c5cf0c58-3ee4-79e6-a894-4f2daea7b44f", &extensions);
         let update = ScriptedCall {
@@ -3184,9 +3357,9 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             tool_id: "native.update_goal",
             name: "update_goal",
             arguments: if complete {
-                serde_json::json!({"action":"complete","expected":{"id":"goal-1","revision":1}})
+                serde_json::json!({"action":"complete","goal_id":"goal-1","revision":1})
             } else {
-                serde_json::json!({"action":"blocked","expected":{"id":"goal-1","revision":1},"reason":"Need access"})
+                serde_json::json!({"action":"blocked","goal_id":"goal-1","revision":1,"blocked_reason":"Need access"})
             },
         };
         let model = fake_model(vec![
@@ -3262,7 +3435,7 @@ fn goal_runtime(
     rustx::tools::runtime::ConversationToolRuntime,
     Option<rustx::goal::GoalSnapshot>,
 ) {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (dir, tools) = todo_tool_runtime(label, &extensions);
     let created = tools
         .goal()
@@ -3287,6 +3460,69 @@ fn goal_runtime(
             .unwrap(),
     };
     (dir, tools, Some(seeded))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn goal_round_can_only_report_status_for_its_exact_admission() {
+    use rustx::tools::types::ToolExecutionStatus;
+    for action in ["blocked", "complete"] {
+        let (_dir, tools, _) = goal_runtime("conv_4bdaf2f4-2404-7ab9-b384-ecd555f913fb", 2, None);
+        let mut edit = goal_update_call("edit", 2, "edit");
+        edit.arguments["objective"] = serde_json::json!("Replace the objective");
+        let mut status = goal_update_call("status", 2, action);
+        if action == "blocked" {
+            status.arguments["blocked_reason"] = serde_json::json!("Need registry access");
+        }
+        let model = fake_model(vec![
+            tool_turn(&[edit]),
+            tool_turn(&[goal_update_call("pause", 2, "pause")]),
+            tool_turn(&[goal_update_call("resume", 2, "resume")]),
+            tool_turn(&[goal_update_call("different-round", 1, "complete")]),
+            tool_turn(&[status]),
+            vec![FakeStep::ParkUntilCancelled],
+        ]);
+        let mut parked = model.parked();
+        let capability =
+            extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
+                .published()
+                .await;
+        let composed = conversation_runtime_over_model(&tools, capability, model).unwrap();
+        composed.runtime.activate();
+        tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
+            .await
+            .unwrap()
+            .unwrap();
+        let messages = tools.durable_store().load_canonical().unwrap();
+        let result = |id: &str| {
+            messages
+                .iter()
+                .find_map(|message| match message {
+                    MessageBlock::Tool(tool) if tool.tool_call_id.as_str() == id => {
+                        Some(&tool.result.status)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for id in ["edit", "pause", "resume", "different-round"] {
+            assert!(
+                matches!(result(id), ToolExecutionStatus::Failed { error } if error.contains("current Human request")),
+                "{id}"
+            );
+        }
+        assert_eq!(result("status"), &ToolExecutionStatus::Success);
+        let goal = tools.durable_store().load_goal().unwrap().unwrap();
+        assert_eq!(goal.reference.revision, 3);
+        assert_eq!(goal.autonomous_rounds_consumed, 1);
+        assert_eq!(goal.activation, rustx::goal::GoalActivation::Disarmed);
+        if action == "blocked" {
+            assert_eq!(goal.phase, rustx::goal::GoalPhase::Blocked);
+            assert_eq!(goal.blocked_reason.as_deref(), Some("Need registry access"));
+        } else {
+            assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+        }
+        composed.runtime.shutdown().await.unwrap();
+    }
 }
 
 /// Issue #351 requirements 10, 13 and 14: explicit interruption of an
@@ -3485,7 +3721,7 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_settlement() {
     let label = "conv_3a5e7d91-6b24-70ce-9d13-5c2f8b4a1e73";
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime(label, &extensions);
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
@@ -3763,7 +3999,7 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_a_round_durability_failure_fences_admission_without_changing_active() {
     let label = "conv_7fbe1140-a264-7cd5-b178-9a3d2f6e5c4b";
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
     let store = Arc::new(
@@ -3842,7 +4078,7 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
 /// identity behind a semantic Goal transition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_8a0cf251-b375-7de6-9289-ab4e3a7f6d5c", &extensions);
     let model = fake_model(vec![
         tool_turn(&[goal_create_call()]),
@@ -3917,7 +4153,7 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
 async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
     for inside in [false, true] {
         for update in [false, true] {
-            let extensions = NativeAgentExtensions::none().and_goal();
+            let extensions = direct_goal();
             let (_dir, tools) =
                 todo_tool_runtime("conv_098ec358-50f6-79ee-8405-fa8496732020", &extensions);
             if update {
@@ -3933,12 +4169,7 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                     .unwrap();
             }
             let call = if update {
-                ScriptedCall {
-                    id: "complete",
-                    tool_id: "native.update_goal",
-                    name: "update_goal",
-                    arguments: serde_json::json!({"action":"complete","expected":{"id":"goal-1","revision":1}}),
-                }
+                goal_complete_call()
             } else {
                 goal_create_call()
             };
@@ -4160,7 +4391,7 @@ async fn goal350_settlement_before_interrupt_leaves_active_unchanged() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal350_background_terminal_publication_wakes_next_continuation() {
-    let extensions = NativeAgentExtensions::none().and_goal();
+    let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_45000000-0000-7000-8000-000000000003", &extensions);
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
@@ -4237,8 +4468,7 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
     assert_eq!(committed.autonomous_round_budget, 200);
     assert_eq!(committed.autonomous_rounds_consumed, 1);
     drop(initial);
-    let tools =
-        extension_tool_runtime_at(dir.path(), label, &NativeAgentExtensions::none().and_goal());
+    let tools = extension_tool_runtime_at(dir.path(), label, &direct_goal());
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()

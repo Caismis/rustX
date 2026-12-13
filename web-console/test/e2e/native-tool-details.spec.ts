@@ -23,11 +23,11 @@ for (const locale of ['en', 'zh'] as const) test(`all native tools use the share
     await toggle.focus(); await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   }
-  const wait = tools.locator('[data-tool-call-id="job_wait"]');
+  const wait = tools.locator('[data-tool-call-id="job_output"]');
   await wait.getByRole('button', { expanded: false }).click();
   const copy = wait.getByRole('button', { name: locale === 'zh' ? '复制' : 'Copy', exact: true });
   await copy.click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(jobResult.result.content[0].value.combined.replace(/\n$/, '')); // Harness CodeBlock copies its displayed text.
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(jobResult.output.replace(/\n$/, '')); // Harness CodeBlock copies its displayed text.
   expect(await wait.locator('[data-tool-details]').evaluate(node => ({ font: getComputedStyle(node).fontSize, radius: getComputedStyle(node).borderRadius }))).toEqual({ font: '13px', radius: '16px' });
   await wait.screenshot({ path: `/tmp/rustx-native-job-wait-${locale}.png` });
   await wait.getByRole('button', { name: locale === 'zh' ? '查看' : 'Inspect', exact: true }).click();

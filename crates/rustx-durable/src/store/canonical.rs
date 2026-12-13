@@ -69,9 +69,47 @@ pub struct ToolCompletion {
     pub completed: RuntimeEventEnvelope,
 }
 
-/// Last executor outcome and the turn boundary carried by its canonical result batch.
+/// The latest committed Code Mode snapshot on the selected Session branch.
+#[derive(Debug, Default, PartialEq)]
+pub struct CodeModeStore {
+    /// Immutable Ledger entry from which these values were read.
+    pub position: Option<u64>,
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Retain snapshot JSON by one-based canonical ordinal. Ordinals survive
+/// destination identity remapping and let a subsequent fork cut earlier again.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CodeModeStoreHistory(pub(crate) std::collections::BTreeMap<usize, std::sync::Arc<str>>);
+
+pub(crate) fn store_owner(
+    message: &MessageBlock,
+) -> Option<&rustx_types::message::types::ToolCallOccurrenceRef> {
+    match message {
+        MessageBlock::Tool(tool)
+            if tool.tool_id.as_str() == rustx_types::tools::types::CODE_MODE_TOOL_ID
+                && matches!(
+                    tool.result.status,
+                    rustx_types::tools::types::ToolExecutionStatus::Success
+                ) =>
+        {
+            Some(&tool.occurrence)
+        }
+        _ => None,
+    }
+}
+
+/// One bounded snapshot for the entire atomic batch, attached to the last
+/// successful script that changed it. No value enters model-facing content.
+pub struct CodeModeStoreCommit {
+    pub owner: rustx_types::message::types::ToolCallOccurrenceRef,
+    pub snapshot: CodeModeStore,
+}
+
+/// Executor outcomes requiring atomic canonical publication and the turn boundary.
 pub struct ToolRoundHandover {
-    pub completion: Option<ToolCompletion>,
+    pub completions: Vec<ToolCompletion>,
+    pub code_mode_store: Option<CodeModeStoreCommit>,
     pub turn_completed: RuntimeEventEnvelope,
     pub next_turn: Option<RuntimeEventEnvelope>,
 }
@@ -159,6 +197,7 @@ pub struct CanonicalRawToolArguments {
 /// raw Tool argument bytes; compaction never manufactures canonical messages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
+    code_mode_history: CodeModeStoreHistory,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
     projections: Vec<crate::projection::ProjectionCheckpoint>,
     canonical: Vec<MessageBlock>,
@@ -170,6 +209,37 @@ pub struct LineageSeed {
 }
 
 impl LineageSeed {
+    /// Retain private snapshots only for successful scripts in this prefix.
+    ///
+    /// # Errors
+    /// Rejects a snapshot without a matching successful Code Mode result.
+    pub fn with_code_mode_history(
+        mut self,
+        history: &CodeModeStoreHistory,
+    ) -> Result<Self, ConversationStoreError> {
+        let mut retained = CodeModeStoreHistory::default();
+        for (&ordinal, json) in history.0.range(..=self.canonical.len()) {
+            if ordinal
+                .checked_sub(1)
+                .and_then(|index| self.canonical.get(index))
+                .and_then(store_owner)
+                .is_none()
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "Code Mode snapshot has no successful canonical result".into(),
+                ));
+            }
+            retained.0.insert(ordinal, json.clone());
+        }
+        self.code_mode_history = retained;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn code_mode_history(&self) -> &CodeModeStoreHistory {
+        &self.code_mode_history
+    }
+
     /// Validates exact original JSON against its immutable canonical Tool payload.
     /// # Errors
     /// Rejects an absent/repeated source, invalid UTF-8/JSON, or different arguments.
@@ -230,6 +300,7 @@ impl LineageSeed {
             })
             .collect();
         Self {
+            code_mode_history: CodeModeStoreHistory::default(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -324,6 +395,7 @@ impl LineageSeed {
             )));
         }
         Ok(Self {
+            code_mode_history: CodeModeStoreHistory::default(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -684,6 +756,9 @@ pub trait CanonicalStore: Send + Sync + 'static {
 
     /// The newest successful `todo` result in the whole Ledger, by its index.
     fn latest_todo_publication(&self) -> Result<Option<MessageBlock>, ConversationStoreError>;
+
+    /// Read the active branch's committed store, including compacted history.
+    fn code_mode_store(&self) -> Result<CodeModeStore, ConversationStoreError>;
 
     /// The attempt that committed one canonical Assistant with physical Tool
     /// calls, from the native Tool-call index verified against its exact

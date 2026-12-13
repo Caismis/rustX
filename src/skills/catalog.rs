@@ -10,7 +10,7 @@
 //! spelling. A Skill package is an ordinary directory whose `SKILL.md`
 //! references its own scripts, references, and assets relatively; the model
 //! resolves those references against the package directory and reaches them
-//! through the same native Read, Bash, Grep, and Glob semantics as any other
+//! through the same native Read, Bash, Grep, and Find semantics as any other
 //! file. A virtual namespace would be understood by Read alone and would make
 //! every Bash-executed Skill resource unreachable.
 //!
@@ -316,6 +316,8 @@ fn roots_from_entries<'a>(
 pub enum SkillReadTool {
     Read,
     Bash,
+    ScriptRead,
+    ScriptBash,
 }
 
 /// Progressive disclosure: advertise metadata and the exact instruction path.
@@ -328,6 +330,8 @@ pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool
     let tool = match reader {
         SkillReadTool::Read => "the read tool",
         SkillReadTool::Bash => "bash",
+        SkillReadTool::ScriptRead => "tools.read in codemode",
+        SkillReadTool::ScriptBash => "tools.bash in codemode",
     };
     let mut out = format!(
         "## Skills\n\nThe following skills provide specialized instructions for specific tasks.\nUse {tool} to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill file's parent directory and use that absolute path in tool commands.\n\n<available_skills>\n"

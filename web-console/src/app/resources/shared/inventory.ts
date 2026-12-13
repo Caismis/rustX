@@ -1,6 +1,6 @@
 import type {
   PluginProvenance, RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
-} from '../../../../../protocol/app-server/v90';
+} from '../../../../../protocol/app-server/v91';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { resourceCapability, toolSourceId, type ResourceCapability } from '../../settings/capability';
 import type { ExtensionFamily } from '../../settings/projection';
@@ -77,7 +77,8 @@ function selectedOf(resources: CapabilityInspection, family: ResourceFamily, nam
   if (family === 'agent') return main.agents.includes(name);
   if (family === 'workflow') return main.workflows.includes(name);
   const id = toolSourceId(family, name);
-  return main.tool_selection.some(selection => selection.origin !== 'builtin' && selection.source_id === id);
+  const sources = main.tool_selection.sources;
+  return !!sources && Object.hasOwn(sources, id) && sources[id].exposure !== 'disabled';
 }
 
 /** Every resource identity of one family, with each native fact kept apart.

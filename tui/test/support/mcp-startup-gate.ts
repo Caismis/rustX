@@ -94,7 +94,7 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     const script = fileURLToPath(new URL('./gated-mcp.py', import.meta.url));
     writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\ntype = "stdio"\ncommand = "python3"\nargs = [${JSON.stringify(script)}, "${address.port}", ${JSON.stringify(toolName)}]\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
+    writeFileSync(join(workspace, 'rustx.toml'), '[agent.tools]\ncodemode = "off"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = ["startup_echo"]\n');
   } catch (error) {
     await close(error);
     throw error;
@@ -118,24 +118,14 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
   };
 }
 
-/** Exact model-facing envelope; single-use MCP business schemas remain inline. */
 export const startupToolSchema = {
-  $id: 'urn:rustx:invocation',
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
   type: 'object',
-  additionalProperties: false,
   properties: {
-    arguments: {
-      type: 'object',
-      properties: { message: { type: 'string' } },
-      required: ['message'],
-    },
+    message: { type: 'string' },
     elevation_reason: {
-      type: ['string', 'null'],
-      maxLength: 512,
-      description:
-        'Optional reason requesting human escalation for this exact tool call under Plan or Automatic permission modes. Omit or leave null when no escalation is requested. At most 512 UTF-8 bytes when present. This is a reason only — never approval evidence — and it never reaches the tool\'s business executor.',
+      type: 'string',
+      description: 'Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval.',
     },
   },
-  required: ['arguments'],
+  required: ['message'],
 };

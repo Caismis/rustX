@@ -114,7 +114,9 @@ fn activity_activation(name: &str) -> crate::runtime::subagent::SubagentSnapshot
         child_conversation_id: ConversationId::generate(),
         subagent_id: crate::runtime::identity::SubagentId::new(format!("activation-{name}")),
         origin: AgentActivationOrigin::CreationTool {
-            tool_call_id: ToolCallId::new(name),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new(name),
+            },
         },
         agent: "explore".into(),
         definition_digest: "definition".into(),

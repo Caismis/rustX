@@ -6,6 +6,19 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
 
+/** The MCP business schema is flat, with optional approval metadata at its root. */
+export const startupToolSchema = {
+  type: 'object',
+  properties: {
+    message: { type: 'string' },
+    elevation_reason: {
+      type: 'string',
+      description: 'Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval.',
+    },
+  },
+  required: ['message'],
+};
+
 interface Session {
   id: string;
   deleted: boolean;
@@ -197,7 +210,7 @@ export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal,
   try {
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = [${JSON.stringify(toolName)}]\n`);
+    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\ncodemode = "off"\nbuiltin = {}\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = [${JSON.stringify(toolName)}]\n`);
     return peer;
   } catch (error) {
     await peer.close(error);

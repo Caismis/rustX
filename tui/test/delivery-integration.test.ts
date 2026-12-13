@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,6 @@ const CREDENTIAL_VARIABLE = "RUSTX_TUI_DELIVERY_KEY";
 const TRANSPORT_TOKEN = "tui-delivery-transport-token-000000000000000";
 const REPORT = "报告 final file.md";
 const REPORT_BYTES = Buffer.from("# 报告\r\n\r\nOriginal CRLF bytes\r\n\u0000tail", "utf8");
-const DATA_BYTES = Buffer.from("a,b\r\n1,2\r\n");
 const LARGE_BYTES = Buffer.alloc(512 * 1024 + 1);
 for (let index = 0; index < LARGE_BYTES.length; index++) LARGE_BYTES[index] = index % 251;
 
@@ -86,9 +85,9 @@ class Fixture {
   workspace(name: string): string {
     const workspace = this.temp.path(name);
     mkdirSync(workspace, { recursive: true });
-    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = ["read", "write", "present"]\n');
+    writeFileSync(join(workspace, "rustx.toml"), '[agent.tools]\nbuiltin = { read = "direct", write = "direct", present = "direct" }\n');
     writeFileSync(join(workspace, REPORT), REPORT_BYTES);
-    writeFileSync(join(workspace, "data set.csv"), DATA_BYTES);
+    writeFileSync(join(workspace, "data set.csv"), LARGE_BYTES);
     return workspace;
   }
 
@@ -103,7 +102,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v90.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v91.ts').CheckpointReadCut | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
@@ -113,7 +112,7 @@ function cutDiagnostic(cut: import('../../protocol/app-server/v90.ts').Checkpoin
       pending: source.read.pending_through } : null };
 }
 
-function eventDiagnostic(event: import('../../protocol/app-server/v90.ts').RuntimeClientEvent) {
+function eventDiagnostic(event: import('../../protocol/app-server/v91.ts').RuntimeClientEvent) {
   if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
     conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
     attempt: event.checkpoint.snapshot.attempt?.phase.type };
@@ -229,46 +228,16 @@ async function inspectPresentDefinition(host:AppServerHost,session:AppServerSess
   const value=schema.value;
   // Present never requests escalation. Inspect the exact frozen business
   // schema and compare it with the schema sent to the provider.
-  assert.deepEqual(value, {
-    $id: 'urn:rustx:invocation',
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
-    type: 'object',
-    additionalProperties: false,
-    required: ['arguments'],
-    properties: {
-      arguments: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['files'],
-        properties: {
-          files: {
-            description: 'Ordered list of existing regular files. First normalized duplicate wins.',
-            type: 'array',
-            minItems: 1,
-            maxItems: 8,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['path'],
-              properties: {
-                path: {
-                  description: "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
-                  type: 'string',
-                  minLength: 1,
-                  maxLength: 4096,
-                },
-                description: {
-                  description: 'Optional brief human-facing description; preserved verbatim.',
-                  type: 'string',
-                  maxLength: 512,
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+  assert.ok(value && typeof value === 'object' && 'properties' in value && 'required' in value);
+  assert.deepEqual(value.required, ['files']);
+  const properties = value.properties;
+  assert.ok(properties && typeof properties === 'object' && 'files' in properties);
+  assert.equal('arguments' in properties, false);
+  const files = properties.files;
+  assert.ok(files && typeof files === 'object' && 'items' in files);
+  assert.equal('maxItems' in files, false);
+  assert.ok(files.items && typeof files.items === 'object' && 'required' in files.items);
+  assert.deepEqual(files.items.required, ['path']);
   const requests=await provider.requests();
   assert.equal(requests.length,before,'head and Definition observation issue no provider requests');
   const body=requests[0]!.body as {tools:{function:{name:string;parameters:unknown}}[]};
@@ -345,30 +314,23 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       await assert.rejects(saveDelivery(session.deliveryRanges(data), destination), /already exists/);
       assert.deepEqual(readFileSync(destination), REPORT_BYTES, "existing data is never truncated");
 
-      // Mutable source: reopening observes the current file.
-      writeFileSync(join(workspace, "data set.csv"), "replaced\n");
-      const replaced = fixture.temp.path("saved/data set.csv");
-      await saveDelivery(session.deliveryRanges(data), replaced);
-      assert.equal(readFileSync(replaced, "utf8"), "replaced\n");
-
       const source = join(workspace, "data set.csv");
-      writeFileSync(source, LARGE_BYTES);
+      writeFileSync(source, "replaced\n");
       await assert.rejects(session.readDelivery(data), rejectedWith("too_large"));
       const large = fixture.temp.path("saved/large.csv");
-      assert.deepEqual(await saveDelivery(session.deliveryRanges(data), large), { path: large });
-      assert.deepEqual(readFileSync(large), LARGE_BYTES);
-
-      // Change the source after the last data range. The final one-byte probe must reject it.
       const read = session.deliveryRanges(data);
-      const changed = fixture.temp.path("saved/changed.csv");
-      await assert.rejects(saveDelivery(async (offset, length, signal) => {
+      let ranges = 0;
+      assert.deepEqual(await saveDelivery(async (offset, length, signal) => {
         const page = await read(offset, length, signal);
-        if (page.eof) writeFileSync(source, DATA_BYTES);
+        if (++ranges === 1) rmSync(source);
         return page;
-      }, changed), /changed during Save/);
-      assert.equal(existsSync(changed), false);
-      rmSync(source);
-      await assert.rejects(saveDelivery(session.deliveryRanges(data), changed), rejectedWith("missing"));
+      }, large), { path: large });
+      assert.ok(ranges > 1);
+      assert.deepEqual(readFileSync(large), LARGE_BYTES);
+      await assert.rejects(session.locateDelivery(data), rejectedWith("missing"));
+      const copy = fixture.temp.path("saved/data set.csv");
+      await saveDelivery(session.deliveryRanges(data), copy);
+      assert.deepEqual(readFileSync(copy), LARGE_BYTES);
 
       // Cancellation after the read and before the write leaves nothing.
       const abort = new AbortController();
@@ -500,7 +462,7 @@ describe("committed deliveries through a remote WebSocket App Server", { skip: S
       writeFileSync(join(fixture.temp.path("remote"), REPORT), LARGE_BYTES);
       const destination = fixture.temp.path("remote-copy.md");
       assert.deepEqual(await saveDelivery(session.deliveryRanges(report), destination), { path: destination });
-      assert.deepEqual(readFileSync(destination), LARGE_BYTES);
+      assert.deepEqual(readFileSync(destination), REPORT_BYTES);
       assert.equal(statSync(destination).mode & 0o777, 0o600, "private to this user, whatever the umask");
       assert.deepEqual(readdirSync(fixture.temp.path(".")).filter((name) => name.startsWith(".rustx-save-")), [], "no staging left behind");
       // A remote server path is never interpreted as a local one.

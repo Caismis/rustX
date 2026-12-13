@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::message::types::{AgentStatusGenerationMetadata, AgentStatusModuleId};
 use crate::tools::background::BackgroundExecutionSnapshot;
-use crate::tools::todo::{TodoStatus, TodoStatusPresentation, TodoStatusTask};
+use crate::tools::todo::{TodoStatusPresentation, TodoTask};
 use crate::tools::types::ToolProgress;
 
 /// The structured data of one accepted Agent Status section.
@@ -207,8 +207,6 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 }
                 lines.push("Background jobs:".to_owned());
                 for execution in executions {
-                    // The finite Job identity is directly actionable through
-                    // job_status, job_wait and job_cancel.
                     let mut line = format!(
                         "- {} {} | {} | {}",
                         "job",
@@ -236,11 +234,8 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                     lines.push(String::new());
                 }
                 lines.push(format!(
-                    "Todo: {} active ({} blocked, {} completed, {} deleted)",
-                    presentation.active_count,
-                    presentation.blocked_count,
-                    presentation.completed_count,
-                    presentation.deleted_count,
+                    "Todo: {} active ({} completed)",
+                    presentation.active_count, presentation.completed_count,
                 ));
                 if let Some(current) = &presentation.current {
                     lines.push(format_todo_task("Current", current));
@@ -264,17 +259,8 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
     rendered
 }
 
-fn format_todo_task(label: &str, task: &TodoStatusTask) -> String {
-    let blocked = if task.blocked { " | blocked" } else { "" };
-    let subject = if task.status == TodoStatus::InProgress {
-        task.active_form.as_deref().unwrap_or(&task.subject)
-    } else {
-        &task.subject
-    };
-    format!(
-        "- {label} #{} | {subject} | {}{blocked}",
-        task.id, task.status
-    )
+fn format_todo_task(label: &str, task: &TodoTask) -> String {
+    format!("- {label} | {} | {}", task.content, task.status)
 }
 
 /// Renders the already-admitted Agent Status generation.

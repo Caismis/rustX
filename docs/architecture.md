@@ -128,13 +128,11 @@ execution subscribers live below the typed shell boundary. See the
 
 ## Explicit Session-file delivery (#431)
 
-The normal native `present` Tool validates existing regular files and returns
-runtime-owned typed metadata. Successful canonical Tool commit is the sole
-delivery publication boundary. Session-file references preserve their original
-Conversation and filesystem root identity through history and lineage copies;
-managed ArtifactIds remain immutable ArtifactStore identities.
-See [the delivery and safe-preview contract](file-delivery.md) for authorization,
-descriptor containment, mutable history, bounds, and resource lifetimes.
+The native `present` tool prepares the complete set of regular files on the
+bound Client and commits a manifest of snapshots. Typed facts associate it
+with the actual invocation, including a script child. History and lineage
+copies retain the association. Replacing a source file cannot alter the
+committed bytes. See [delivery and safe preview](file-delivery.md).
 
 `app_server::delivery_access` is the one native owner of committed-delivery bytes
 and locations (#454). Two transport-authenticated callers enter it: the private
@@ -248,9 +246,8 @@ cut seeds its bounded view, and native authoritative observations update that co
 and publish `goal_changed` through the single cursor/replay owner. Journal Written
 and RoundAdmitted facts commit atomically with Goal state and ordinary round
 acceptance; those two are the complete bounded fact vocabulary. Journal facts
-never reconstruct Goal state. Durable `GoalPhase` is the one Goal lifecycle
-authority, so no projected view can describe an Active Goal that is not actually
-authorized to continue. See the [integration and drain
+never reconstruct Goal state. The durable snapshot records phase and activation.
+Only an armed Active Goal can advance at an eligible boundary. See the [integration and drain
 contracts](goal-extension.md#execution-facts-and-drain-ownership).
 
 
@@ -1100,7 +1097,7 @@ The pre-tool seam is total and typed: every `AttemptLifecycle` carries one
 `PreToolPolicy`, while a runtime-created attempt receives one concrete native
 binding to its owning `InteractionCoordinator`. The binding is not a
 replaceable production rendezvous strategy, and no public generic interaction
-trait exists. The only Tool Plane consumer is native `ask_user`, which gets a
+trait exists. The only Tool Plane consumer is native `ask_user_question`, which gets a
 crate-private `QuestionnaireRequester` containing the attempt identity, the
 owner-observing `ExecutionCancellation` capability, and that coordinator. A standalone
 inert execution has no interaction provider and therefore fails an `Ask`
@@ -1112,7 +1109,7 @@ Automatic Auxiliary review — see `docs/permission-modes.md`. There is no
 per-tool `ToolApprovalPolicy`, custom permission language, or routing layer.
 `PreToolPolicy` runs only after registry identity resolution, reserved metadata
 stripping, tool-owned semantic normalization, and business-argument
-validation, and after the Assistant `ToolCall` is canonical. For `ask_user`,
+validation, and after the Assistant `ToolCall` is canonical. For `ask_user_question`,
 preflight validates one ordinary typed questionnaire object and rejects
 malformed, unknown, duplicate, reserved, or out-of-bounds values before a
 `PreparedInvocation` can be returned. It never parses JSON stored in strings or
@@ -1121,13 +1118,13 @@ cannot rediscover model-argument validity. The policy cannot resolve a tool,
 dispatch it, or alter the prepared invocation.
 
 Questionnaire is a separate bounded interaction kind, not an approval
-variant. The native `ask_user` Tool uses the ordinary Tool Plane path with
+variant. The native `ask_user_question` Tool uses the ordinary Tool Plane path with
 fixed foreground-only ownership; permission follows the Issue #544 matrix
 (Allow in every mode). One invocation is one coordinator interaction, even
 when it contains several related questions:
 
 ```text
-Assistant ToolCall(ask_user)
+Assistant ToolCall(ask_user_question)
   -> registry preflight and one immutable QuestionnaireSpecification
   -> ordinary executor
   -> one InteractionCoordinator Questionnaire publication
@@ -1138,73 +1135,30 @@ Assistant ToolCall(ask_user)
   -> model continuation
 ```
 
-The model-facing contract is one ordinary root object with only the required
-`questions` array. It accepts 1–4 questions, each with a required non-empty
-`question` (at most 4096 Unicode scalar values), short `header` (at most 16),
-2–4 authored `{label, description, preview?}` options, and an optional
-`multi_select` boolean defaulting to false. Labels are bounded to 60 scalar
-values, descriptions to 1024, previews to 8192, and custom answers to 4096:
+A model supplies a nonempty array of questions, each with a unique ID. For
+example, the first question offers choices and the second accepts free text.
 
 ```json
-{
-  "questions": [
-    {
-      "question": "Which visual direction should I use?",
-      "header": "Visual style",
-      "options": [
-        {
-          "label": "Swiss / Klein blue (Recommended)",
-          "description": "Information-first typography with strong hierarchy and blue highlights.",
-          "preview": "Optional Markdown preview"
-        },
-        {
-          "label": "Electronic magazine",
-          "description": "Serif typography, warmer colors, and a more editorial composition."
-        }
-      ],
-      "multi_select": false
-    }
-  ]
-}
+{"questions":[{"id":"format","question":"Which format?","options":[{"label":"CSV"},{"label":"JSON"}]},{"id":"name","question":"What should the file be called?"}]}
 ```
 
-Custom text is always available as a client-owned row **for `ask_user`**,
-because every question it authors declares `allow_custom` (see the typed
-vocabulary below); the model never sends `allow_free_text` and never authors an
-`Other` sentinel. Related blocking
-questions belong in one call. A client response carries only question indices
-and typed decisions. Submitted answers may be partial; accepted answers are
-normalized into question order and canonical option order. Previews are
-rendered for single-select questions. With no interaction-capable client,
-`ask_user` returns an explicit failed ToolResult. A user decline is a successful
-result `{ "cancelled": true, "answers": [] }`, while attempt cancellation
-remains `ToolExecutionStatus::Cancelled`; neither response can replace the
-original Tool arguments.
+One coordinator request arbitrates all responding clients. Its runtime ID is
+independent of the question IDs. The tool maps accepted answers back to these
+IDs and returns selected labels and optional custom text. A skipped question
+has an empty selection and no custom text. Cancellation invalidates the request.
+An unavailable provider fails explicitly. A script can await this interaction.
+Human approval of that script supplies no answers.
 
-The compiled model-facing schema keeps string lengths, array bounds, required
-fields, defaults and closed objects, but does not use regex patterns to guide
-text generation. Descriptions explain unique question text, unique option
-labels and the runtime-owned custom-answer choice. The native normalizer owns
-deserialization and native option cardinality; the shared Questionnaire
-validator remains the authority for text and choice semantics, including the
-wider MCP choice vocabulary.
-
-A preflight rejection creates one ordinary canonical failed Tool Result and
-never starts the executor or publishes an interaction. Validation diagnostics
-use zero-based field paths, identify both indexes for conflicts, and give a
-correction without echoing authored values. The next model request receives the
-committed result; `ToolExecutionResult::model_facing_projection()` renders its
-failed status even when tool-owned content is empty. Chat Completions,
-Responses and Anthropic adapters translate that shared projection through
-their existing tool-result surfaces. This path adds no retry policy or
-provider-specific validation.
+Preflight validates the entire request before the executor can publish an
+interaction. A rejection produces an ordinary failed result. The next model
+request receives the shared failure projection through its provider adapter.
 
 ##### The typed question vocabulary (Issue #242)
 
-Those model-facing arguments are **`ask_user`'s** authoring surface, not the
+Those model-facing arguments are **`ask_user_question`'s** authoring surface, not the
 interaction contract. The runtime-owned contract is a small, finite,
 provider-independent vocabulary in which every question declares the exact
-shape of a legal answer, and `ask_user` is one point in it:
+shape of a legal answer, and `ask_user_question` is one point in it:
 
 ```text
 QuestionSpecification { question, header, answer }
@@ -1216,11 +1170,8 @@ QuestionSpecification { question, header, answer }
    length,    range       range          false     allow_custom   bounds +
    format                                                        allow_custom
 
-native ask_user, multi_select: false -> SingleChoice { options,
-                                          allow_custom: true }
-native ask_user, multi_select: true  -> MultiChoice  { options,
-                                          1..=options.len(),
-                                          allow_custom: true }
+native ask_user_question, no options -> Text
+                         choices    -> SingleChoice or MultiChoice with custom input
 ```
 
 Two properties follow, and both are load-bearing:
@@ -1685,8 +1636,8 @@ the same canonical phase vocabulary, with its registry owning the detached
 runner frontier.
 
 Foreground execution liveness is owned by the same generic lifecycle, never
-by executors (Issue #204). One admitted foreground call runs under the
-attempt-frozen `ToolExecutionDeadlinePolicy`: a hard deadline on total
+by executors (Issue #204). For calls subject to the generic policy, the
+Attempt freezes `ToolExecutionDeadlinePolicy`, including a hard deadline on total
 execution lifetime and an optional idle-liveness window, both measured from
 the call's executor-start frontier (the one clock read when the lifecycle
 admits the invocation to its executor). The idle window additionally
@@ -1737,27 +1688,13 @@ ordered `ToolExecutionStarted`, the retained progress facts,
 `ToolExecutionCompleted` last; the journal is observational evidence and the
 canonical ToolResult remains the only outcome authority.
 
-A foreground Bash call starts one process privately and waits for the
-foreground budget. When `timeout` is omitted, the budget is 120 seconds or
-the configured hard deadline, whichever is shorter. An explicit `timeout`,
-capped at 600 seconds, sets the handoff budget.
-A command that finishes within the budget returns a normal foreground result
-without a job listing or a terminal inbound. A command still running at the
-budget can be adopted into the conversation-owned registry, at which point
-the call returns a launch receipt. Explicit background launches and promoted
-calls both return a JSON object with `job_id`, `state`, `tool`, `output_path`,
-and `note`. A promotion adds `promoted_after_seconds` and includes
-`output_so_far` and `output_so_far_truncated` when a preview is available.
-The receipt names `job_status`, `job_wait`, and `job_cancel`, and identifies
-`output_path` for live output via `read` or `grep`. Completion arrives
-automatically in the conversation.
-
-Until the ownership commit, the foreground
-invocation owns cancellation and collects the real terminal output if the
-handoff is refused. After commit, the job owns the same process. Progress
-reported before transfer stays on the foreground path. Goal admission can
-run alongside private Bash. If a Goal still holds the idle claim when Bash
-tries to promote, the same process stays in the foreground until it settles.
+Bash requires reachable Job controls and an execution owner before startup.
+The foreground wait defaults to 120 seconds. An explicit `timeout` replaces
+that wait. `run_in_background: true` requests immediate transfer. A terminal
+result or cancellation that wins before transfer remains foreground-owned.
+A successful transfer moves the same live process and output to the registry.
+The receipt identifies the Job and the reason for transfer. Only the new owner
+can settle it. See [Job handoff and supervision](jobs-and-agents.md).
 
 The real `ConversationRuntime::shutdown()` path is covered by a deterministic
 regression: it observes the Runtime Client pending event, linearizes
@@ -1869,7 +1806,8 @@ restrictions remain typed admission rules.
 
 Todo and Goal current state belongs to the Conversation, not configuration.
 Turning a Plugin off removes its model-facing capability and live presentation;
-it does not rewrite canonical historical results or erase its domain state.
+it preserves canonical history. Goal disable also disarms pursuit. Scheduler
+disable withdraws management access while the ProductRoot service keeps running.
 The native `effective_plugins` projection reports the published composition;
 historical-only inspection does not invent current configuration.
 
@@ -1971,15 +1909,8 @@ tools/locator.rs           runtime-owned read locator authority for advertised
                            canonicalization, same-root canonical-target
                            authority, no symlink escape or cross-root
                            authority transfer
-tools/managed_output.rs    ManagedToolOutput: the conversation-owned managed
-                           tool-output store: lazy foreground result spills
-                           (`r-<16 hex>.txt`, random short names,
-                           `create_new`) for the native Bash path —
-                           foreground MCP results stay preview-only until an
-                           Execution Client save binding exists — and the
-                           dispatch-allocated background live-output channel
-                           (`e-<16 hex>.output`); owns model-mutation
-                           rejection for its runtime-owned namespace
+tools/managed_output.rs    Managed output ownership, Client publication and
+                           retention diagnostics for previews and live logs
 tools/artifacts.rs         ArtifactStore: conversation-owned opaque monotonic
                            artifact ids with streaming spooling (genuine
                            semantic artifacts only — never textual overflow)
@@ -2010,22 +1941,15 @@ runtime/subagent/          SubagentRegistry (durable child Agent identities
                            task as sole process owner, cancel/escalation,
                            exactly-once terminal publication), the bounded
                            framed control IPC, and process supervision
-tools/todo.rs              ConversationTodoList: the conversation-owned task
-                           list (id allocation, status machine, blocked_by
-                           graph validation), staged per ToolResult batch
-                           and rebuilt at construction from the newest
-                           snapshot the conversation's own canonical
-                           `todo` results committed. It also owns the
-                           bounded read-only TodoStatusPresentation and its
-                           fingerprint — the whole interface the Todo
-                           extension offers another extension
+tools/todo.rs              ConversationTodoList: complete ordered replacements,
+                           staged per batch and rebuilt from committed snapshots
 tools/runtime.rs           ConversationToolRuntime: the per-conversation
                            bundle of workspace, artifacts, environment,
                            background registry, and — when the Todo Agent
                            Extension is composed — task list, handed to
                            AgentExecution
 tools/native/             the native tool plane: one module per native
-                           capability (read/, write/, edit/, glob/, grep/,
+                           capability (read/, write/, edit/, find/, ls/, grep/,
                            bash/, execution/), each owning its name,
                            description, typed input contract, generated
                            schema, executor, and private helpers;
@@ -2756,7 +2680,7 @@ The three policy axes are independent:
 - [`ToolExecutionPolicy`] (`ForegroundOnly` / `BackgroundOnly`) sets default
   ownership. Foreground work is attempt-owned and physically cancellable.
   Background work is conversation-owned after accepted dispatch. Bash can
-  request background ownership through `arguments.run_in_background`.
+  request background ownership through `run_in_background`.
 - Tool-level Sequential/Parallel authoring is removed (Issue #544). Independent
   authorized calls may start concurrently; ToolResults still commit in original
   call order. Domain owners (Todo, Goal, …) retain their own barriers.
@@ -2764,35 +2688,38 @@ The three policy axes are independent:
   execution-permission control plane. Per-tool Never/Always approval axes are
   gone; see `docs/permission-modes.md`.
 
-The canonical input schema is tool-owned and never mutated. Every ordinary
-model Tool call uses one strict invocation envelope:
+##### Direct calls and Code Mode
+
+Each admitted business tool has one registry identity, original schema,
+executor and domain owner. The selected Profile determines access. Exposure
+and `codemode` determine which definitions go to the model and which appear
+in the script directory. Connection timing follows source demand independently.
+See [routes and preparation](tool-source-selection.md).
 
 ```json
-{
-  "arguments": {"command": "git status"},
-  "elevation_reason": null
-}
+{"command":"git status","elevation_reason":"Inspect the working tree"}
 ```
 
-`arguments` contains the tool's input. Tools that can require approval expose
-optional outer `elevation_reason` metadata. Human approval grants authority.
-Preflight rejects flat calls and unknown envelope fields, normalizes business
-input, and validates it against the captured canonical validator before
-resolving Bash's dispatch argument. Executors receive the validated business
-object with runtime-owned dispatch fields consumed. Business properties may be
-named `elevation_reason`, `arguments`, or `__rustx_*`. The runtime reserves
-these names only in the envelope where applicable.
+The provider sees a flat schema. Preflight extracts root `elevation_reason`
+once and validates the remaining object against the original schema, including
+compositions, local references, closed objects and property counts. Nested
+names and a business `arguments` field keep their meaning. A third-party root
+collision requires a schema change by its author. Provider adapters own any
+strict JSON or nullability conversion.
 
-The compiler closes the business schema over its original resource identities
-using the validator's reference resolver. Each resource retains its dialect
-and dynamic scope; legacy reference siblings, recursive references, finite
-root values, property-name assertions, compositions and literal business data
-retain their original meaning. Runtime metadata is never inserted into those
-business schemas. For valid metadata, the compilation contract is:
+For `codemode`, [approval](permission-modes.md#code-mode-approval) covers the
+entire input before execution. The Agent Loop owns the outer call. Each child
+uses `ToolInvocationId::Programmatic {attempt_id,parent,child_sequence}`.
+The host checks access, explicit resource restrictions, bindings, and domain
+authority for that occurrence. A child cannot initiate a second mode review.
+Only the outer model call and result enter canonical history. Typed effect
+records preserve child identity and order.
 
-```text
-canonical(B) ⇔ compiled({arguments: B, ...runtime_metadata})
-```
+Worker reservation is independent of ordinary child execution capacity. A
+failed reservation returns `CapacityUnavailable` before startup. The host closes
+admission, cancels outstanding owned calls, and joins those calls and the
+worker before terminal publication. A rejected promise alone cannot establish
+settlement. Transferred Jobs and Activations have their own lifetimes.
 
 Schema compilation never reads host files or network resources. The native
 resource owner supplies the complete document, including any captured resource
@@ -2810,7 +2737,7 @@ The `workflow_output` terminal protocol is separate from ordinary capabilities
 and retains its explicitly declared completion schema.
 
 Provider adapters translate compiled `ModelToolDefinition` values verbatim;
-they never decode runtime metadata. Trace keeps the original proposal envelope,
+they never decode runtime metadata. Trace keeps the original proposal,
 while client tool displays read its business object. Approval and Workflow
 native invocation facts already carry business arguments and do not cross this
 model-call decoding boundary.
@@ -2847,21 +2774,9 @@ identity and its execution records are stable and can never be replaced
 or reset by a configuration change. The runtime owns the canonical
 `Workspace` boundary (canonicalized root), the `ArtifactStore` (opaque
 monotonic `artifact_N` ids, streaming spooling of genuine semantic
-artifacts), and the `ManagedToolOutput` store (auxiliary runtime-owned
-textual output storage addressed by absolute path, never a semantic
-artifact: `<temp>/rx-<16 hex>/r-<16 hex>.txt` lazy spill files of oversized
-foreground textual tool output on the native Bash path — foreground MCP
-results stay preview-only with a typed `Unavailable` continuation until an
-Execution Client save binding exists — and
-`<temp>/rx-<16 hex>/e-<16 hex>.output`
-live-output files allocated at the background dispatch commit point and
-reused by the terminal settlement message). The
-artifact root and the workspace root must be disjoint filesystem regions:
-equal roots, nested roots, and symlink-resolved overlap are rejected at
-construction, so runtime-private output files are not included in the default
-cwd-based Glob/Grep traversal. An explicit absolute path still resolves
-under the ordinary native file-tool contract: Write/Edit treat it as a
-Client path subject to the Client's file-tool authorization. Global User
+artifacts), and managed tool output. The bound Execution Client publishes
+complete output paths. Artifact storage stays separate from the Workspace.
+An absolute path names a Client file subject to Client authorization. Global User
 Skill files have Client-visible paths after eager bind synchronization;
 the Host remains their authoring authority.
 The explicit `ToolEnvironment` and the authoritative
@@ -2871,9 +2786,9 @@ state machine (`Starting -> Running -> Cancelling -> terminal`), a
 two-stage dispatch with an explicit ownership commit linearization
 point, a cancel-vs-completion linearization rule, bounded latest progress
 snapshots, and exactly-once terminal inbound mailbox publication
-(`background-exec_N-terminal`). `job_list`, `job_status`, `job_wait` and
-`job_cancel` are finite Job controls. Status is immediate; wait targets one
-immutable Job's physical settlement through a watch. A terminal Job is final.
+(`background-exec_N-terminal`). `job_list` enumerates supervised Jobs.
+`job_output` reads or waits for one snapshot. `job_kill` requests a confirmed
+stop. Terminal Jobs remain final.
 
 `SubagentRegistry` separately owns durable AgentId, child ConversationId, parent
 lineage, frozen profile/resources/workspace and zero or one current activation.
@@ -2881,82 +2796,20 @@ lineage, frozen profile/resources/workspace and zero or one current activation.
 reserves a fresh activation of Inactive; Stopping rejects transiently. The child
 must request admission closure before sealing its guidance inbox. The same owner
 mutex decides send versus closure, and already-admitted FIFO input precedes seal
-grant. `wait_agent` captures one activation and `interrupt_agent` ends only that
-activation. The Agent remains resumable. See [Jobs and Agents](jobs-and-agents.md)
-for linearization, canonical history, Event Journal and replay contracts.
+grant. A targeted `wait_agent` captures one Activation. Without an ID the
+wait observes inbox activity. `interrupt_agent` ends only the captured
+Activation. The Agent remains resumable. See [Jobs and Agents](jobs-and-agents.md)
+for ownership, canonical history, Event Journal and replay contracts.
 
-The bundle also owns the conversation's `ConversationTodoList` — when the
-frozen composition includes the **Todo Agent Extension** (Issue #259). That is
-the extension's state half: composing Todo composes the list here, the `todo`
-Tool in the Tool Plane, the bounded status presentation Agent Status may
-consume, and the Runtime Client projection, all together. A composition without
-it has no list at all, reads no Todo history, and publishes no `todo` Tool,
-while every canonical `todo` fact the conversation already holds stays exactly
-where it is.
-
-The list is deliberately *not* a second persistence path. Every settled `todo` call publishes the complete
-post-call snapshot as the structured content of its own canonical tool
-result, so the durable record of the list is ordinary conversation
-history; `ConversationToolRuntime` construction rebuilds the list by
-taking the newest such snapshot from the canonical Ledger, and a rejected
-call publishes nothing because it mutated nothing. A list therefore
-survives a process restart, a Session resume, and a compaction exactly as
-far as the conversation history that carries it does — and survives a
-Session fork and tree branch because that lineage retains the
-canonical history and the Surface operations that project it, not only
-the current projection (see *A lineage copy is a copy of the conversation,
-not of its Surface* in `docs/invariants.md`, and `durable::LineageSeed`).
-
-That is only true while the in-memory list cannot run ahead of the
-Ledger, so a `todo` call writes *staged* state owned by a `TodoBatch`
-the Agent Loop opens before the batch runs. Settling installs what that
-batch's own canonical results published — not whatever is staged — so a
-stage nothing committed can be discarded but never promoted, and a batch
-always starts from the committed authority rather than inheriting one.
-Later calls of one batch read what earlier ones staged; dropping the
-token, which is what every non-commit exit does, discards them.
-
-The batch is the *only* mutation authority, and it is exclusive. A second
-`open_batch` is refused while one is open, because silently replacing the
-running batch would leave it committing results and then settling a list
-it no longer owned. Mutations are made through the `TodoWriter` that
-batch hands its own invocations — the `todo` executor holds no list and
-receives the writer per invocation, the way `ask_user` receives its
-Questionnaire requester — so a dispatch outside the Agent Loop is refused
-as an ordinary failed ToolResult rather than staging a list some other
-batch would publish, and one batch's stage is unreadable to every other.
-Settlement reports only what the batch meant — the list became what its
-committed results published, or it did not move — because a live batch *is*
-the open batch, so "the list was taken away" is not an outcome a caller has
-to branch on.
-
-None of that authority is exported. The list, the batch, the writer, and
-the context seam that binds a writer to an invocation are crate-private,
-because settling a batch asserts that canonical history already carries
-the list being installed and only the loop that commits the batch can
-assert it. The published surface is the derived list —
-`ConversationToolRuntime::todo_snapshot` and
-`RuntimeClientSnapshot.todos` — plus the rules for reading a list out of
-canonical history (`published_snapshot`, `TodoSnapshot::validate`).
-
-Every mutation is also checked against the rule a rebuild applies before
-it is staged, so the authority cannot publish a list it could not read
-back, and a rebuild that finds the newest committed result unusable fails
-construction rather than adopting an older, already superseded list.
-
-The runtime runs the same derivation over the whole Ledger and carries
-the result in `RuntimeClientSnapshot.todos`, so a reference client
-reconstructs the list from the runtime's own projection plus the
-committed results it observes live — never by scanning the bounded
-transcript page it happens to hold, and without any client-side task
-state. The tool is fixed foreground-only and stays an exclusive batch barrier
-(Issue #544): one list cannot be mutated by a detached execution, and two
-concurrent mutations would publish racing snapshots. Permission allows Todo
-mutations in every mode. A subagent child composes its own list
-over its own conversation and its own Ledger, when its frozen extension set
-includes Todo — so parent/child and child/child isolation is structural rather
-than a check, and a child that composes no Todo extension has neither a list
-nor a `todo` registration at all.
+The Todo extension gives each Conversation an independent ordered list.
+`todo_write` replaces it in one operation. The batch stages each accepted
+snapshot so later calls can read it. Agent Loop commits the typed snapshots
+with the outer result, including when a script throws after a successful child.
+A child promise alone does not establish durability. The newest committed
+snapshot on the selected branch supplies current state after resume or
+compaction. The client and Agent Status read that projection. Disabling Todo
+hides it without erasing the snapshots. Script-local `store` changes, by
+contrast, require a successful outer execution and native commit.
 
 The dispatch ownership commit is the background linearization point: the
 registry synchronization boundary is acquired first and the final
@@ -2996,11 +2849,11 @@ renderer shows retained active executions in allocation order with an
 `omitted_count` when necessary. Time, Background, and Todo are compile-time-
 owned contributors; there is no extension provider registration seam.
 
-The native tool plane implements Read, Write, Edit, Glob, Grep, and Bash as
+The native tool plane implements Read, Write, Edit, Find, Ls, Grep, and Bash as
 ordinary registrations under the concrete bounded `NativeToolPolicies`
 configuration. Each tool has a foreground or background ownership default.
 Native registrations default to foreground ownership, and model-issued Bash
-calls can select background execution through `arguments.run_in_background`.
+calls can select background execution through `run_in_background`.
 Job and Agent control Tools retain fixed foreground ownership.
 
 One native capability owns one module boundary. A native tool module owns
@@ -3013,89 +2866,13 @@ no plugin loading, no registration macros, no generic tool factory.
 
 ##### Model-facing ordinary native tool contracts
 
-The model-facing schemas of the ordinary native tools follow
-established Pi coding-agent conventions rather than rustX-specific
-parameter vocabulary, so a model trained around modern coding agents
-recognizes the surface immediately:
-
-```text
-read   { path, offset?, limit? }              offset is 1-based (default 1),
-                                              zero normalizes to one; no page default
-write  { path, content }                      creates missing parent directories
-edit   { path, edits: [{ oldText, newText }] }
-glob   { pattern, path?, limit? }              omitted path = execution cwd
-grep   { pattern, path?, glob?, ignoreCase?, literal?, context?, limit? }
-bash   { command, description?, timeout?, run_in_background? }  timeout is in seconds
-read_image { path }                          static PNG, effective Image input required
-```
-
-For Read, Write, Edit, Grep, and Glob, a relative model path is interpreted
-against and lexically normalized from the authoritative execution cwd
-(`Workspace::root()` in the current runtime). `.` and `..` are resolved
-before filesystem access, but a relative path cannot traverse above that
-cwd, even if it would later return. An absolute path can name a location
-outside the workspace in the admitted Client's filesystem. `read_image`
-remains workspace-scoped. Every physical file-tool operation crosses the
-Session's Client boundary. Write and Edit bind a ticketed Client-side mutation
-claim — the logical path plus the `PreparedMutation` owner — *before*
-permission classification, and the executor consumes exactly one commit or
-abort decision. The Client permits reading its official User Skill tree but
-denies file-tool writes there and to an ancestor of that tree. `Workspace`
-remains the runtime/Bash cwd authority. `tools/locator.rs` resolves
-runtime-advertised managed-output paths for reads, while `ManagedToolOutput`
-owns their model-mutation rejection. The Client opens components relative to
-retained descriptors without following symlinks, whether the selected root is
-the workspace or the Client filesystem root.
-
-Adopting those conventions is a *schema* decision only. It does not import
-Pi's runtime, subprocess model, permission system, ignore behavior, result
-ordering, or remote-operations abstractions: execution semantics stay
-explicitly rustX-owned, and where a rustX contract and an external
-implementation disagree, the rustX contract wins.
-
-Three consequences are load-bearing:
-- **Edit is an atomic multi-edit against one original file snapshot.** One
-  invocation reads one snapshot, resolves *every* `oldText` against that
-  same snapshot (never against the result of an earlier edit in the same
-  call), prefers exact matching, and uses a NFKC-based fuzzy fallback only
-  when exact matching fails. Fuzzy matching removes per-line trailing
-  whitespace and normalizes smart quotes, dashes, and special spaces. Each
-  effective oldText must be unique using non-overlapping occurrence
-  counting; intersecting, nested, and coinciding ranges are rejected before
-  one atomic commit. BOM and the original LF/CRLF/CR line-ending style are
-  restored, and any validation failure leaves the file unchanged.
-- **Glob and Grep share one search substrate on the Execution Client.**
-  `crates/execution-client/src/search.rs` owns
-  the single file-universe policy both observe, enumerated
-  descriptor-relative below the Client's retained workspace or filesystem
-  root. A single file is a legal Grep root, hidden files are visible,
-  ignore files (`.gitignore`, `.ignore`, git global excludes,
-  `.git/info/exclude`) deliberately *not* applied, symlinks never followed
-  (so neither a directory symlink recursion nor a file symlink target can
-  enter the universe, and a symlinked root is refused), normalized
-  root-relative paths, and deterministic
-  lexical enumeration. A caller filter — Glob's `pattern`, Grep's optional
-  `glob` — only ever narrows that shared set. The `globset`,
-  `grep-regex`, and `grep-searcher` crates are implementation dependencies
-  of that substrate and of the Grep engine; no `rg` executable is ever
-  spawned, none of those crates' defaults are part of the tool contract, and
-  `grep-searcher` never owns directory traversal.
-- **Bash converts its unit at the tool boundary.** The model-facing
-  `timeout` is measured in seconds and is converted to the internal
-  `Duration` in the Bash input contract. Nothing below that boundary — the
-  executor, the supervisor, process-group lifecycle, cancellation, timeout
-  settlement, descendant termination, output capture — changes, and no unit
-  conversion spreads into the process plane.
-
-Deterministic ordering and bounded output remain rustX-owned semantics in
-all cases. Read returns a contiguous complete-line head of at most 2000
-lines/50KB and reports the exact continuation offset. Grep and Glob return
-plain text, use a complete-line 50KB head, and report either the requested
-match/result limit or the byte limit with actionable guidance. Grep shortens
-individual lines to 500 Unicode characters and says how to use Read for the
-full line. These tool-owned projections remain below the global 64KB runtime
-safety boundary; the global limiter is not changed and remains the last
-resort for Bash, MCP, and other result types.
+The [29-tool reference](tool-reference.md) lists inputs, result types, and
+source revisions. The Execution Client resolves paths, reads text, documents
+and images, and owns native search and file mutations. `find` and `grep` use
+in-process traversal and ignore rules. `ls` lists one directory. A search
+limit selects results before the output owner clips lines for display.
+`write` and `edit` serialize on the actual file. Every edit in a batch must
+match one original snapshot before a single write can begin.
 
 Job and Agent controls are thin domain-specific Tool adapters with ordinary
 foreground invocation settlement. They own no registries or lifecycle decisions.
@@ -3150,19 +2927,11 @@ model JSON
 Required fields, type correctness, and schema constraints belong to the
 input contract, while workspace permission, filesystem existence, pattern
 compilation, and process lifecycle rules remain execution concerns.
-Outputs are deliberately untyped: the canonical `ToolExecutionResult` stays
-the only tool result contract, so the agent loop never learns tool-specific
-result types. Within it, ownership is explicit: `content` is tool-owned
-(`ToolResultContent::Json` is arbitrary tool-owned structured data — rustX
-reserves no ordinary JSON field names and no generic runtime code infers
-semantics from property names such as `full_output`, `partial_output`, or
-`note`), `artifacts` holds immutable managed Artifact references,
-`deliveries` holds explicitly declared mutable Session-file references in their
-original native filesystem scope, and
-`managed_output` is the rustX-owned typed continuation metadata of managed
-textual output (absolute read-only locator plus typed complete/partial
-state). A failing result is passed back to the model as correction evidence:
-the typed status remains authoritative, while
+`ToolExecutionResult` separates business content, typed effects and projection
+metadata. Third-party JSON field names alone have no runtime authority.
+`artifacts` references immutable managed data. `deliveries` records committed
+snapshots. `managed_output` records retention and continuation details.
+The typed status determines the outcome.
 `ToolExecutionResult::model_facing_projection` combines tool-owned content,
 runtime status feedback, and managed-output continuation into one
 provider-independent representation. That complete projection — including
@@ -3171,35 +2940,19 @@ structurally retained continuation and bounded diagnostics — never exceeds
 wire formats. The generic background terminal publication consumes the same
 projection, and tool-owned JSON remains ordinary tool-owned content.
 
-Bash treats one invocation as one complete lifecycle:
-spawn one per-invocation supervisor, capture stdout/stderr/combined, let
-the supervisor own the invocation's process group to its kernel-mediated
-terminal state, and settle only when the shell's terminal status is
-known, the owned group's terminal report arrived, AND the output capture
-is settled — shell-parent exit is not by itself the Bash settlement
-boundary, so a descendant that remains in the owned group after the shell
-exits (holding the pipes or having redirected them away) can never escape
-the timeout/cancellation contract. The child runs with an explicit
-`env_clear()`-based environment, per-stream incremental UTF-8 decoding
-before multiplexing (every advertised output path holds valid text for
-Read/Grep), bounded head/tail previews per stream, and mode-dependent
-output storage in the conversation's managed tool-output store: foreground
-output spills lazily into `r-<16 hex>.txt` only once the preview
-bound is crossed, while a background execution streams into its
-dispatch-allocated live-output file `e-<16 hex>.output` from the first
-byte on (the absolute path is runtime-owned typed continuation metadata —
-`ToolExecutionResult::managed_output` — which the canonical model-facing
-projection presents exactly once; the result's `artifacts` stay empty — text
-overflow is not an artifact),
-`TERM -> 2-second grace -> KILL` cancellation driven by the supervisor,
-typed result semantics (zero exit success, non-zero exit failed with the
-code preserved, an explicit executor kill timeout as `TimedOut`, cancellation as `Cancelled`),
-explicit spill-capture failures (a spill that cannot be allocated or
-written fails the invocation explicitly rather than silently losing full
-output), and explicit process-control failures (supervisor setup, shell
-spawning, waiting/reaping, signaling, and IPC failures settle as `Failed`,
-never as a silent `Success`, `Cancelled`, or `TimedOut`) — never a silent
-success that lost the retained output.
+Each Bash invocation starts one supervisor. It owns the process group and
+captures stdout, stderr, and their combined stream. The invocation settles
+once the shell status is known, the supervisor has reported group termination,
+and capture has settled. Descendants that outlive the shell remain supervised,
+even if they redirect their output.
+
+The child starts with an explicit environment built after `env_clear()`.
+Capture decodes each stream incrementally before multiplexing it. The bound
+Client owns the log. It follows the same process across [Job handoff](jobs-and-agents.md#job-boundaries).
+A foreground wait expiring transfers ownership. Cancellation uses `TERM`, a
+two-second grace period, then `KILL` if needed. Process-control failures and
+incomplete output carry explicit diagnostics. A nonzero exit retains its exit
+code. A signal can leave the code null.
 
 ##### Tool Plane result normalization and output ownership
 
@@ -3215,50 +2968,17 @@ packages are served through that same MCP adapter, so they inherit the MCP
 translation; model providers only translate
 the already-decided canonical projection.
 
-The limits have deliberately different meanings:
+The tool result has three consumers. Direct calls render concise model content.
+Scripts receive the business value. Typed details supply client views and
+canonical effects. A script controls what it emits to the model. Normalization
+preserves nonzero exits and MCP error results so scripts can inspect them.
 
-- `FOREGROUND_TOOL_RESULT_PREVIEW_BYTES` (currently 16 KiB) is the shared
-  foreground projection threshold;
-- `MAX_MODEL_TOOL_RESULT_BYTES` (currently 64 KiB) is the absolute
-  canonical/model-facing safety bound for every complete
-  `ToolExecutionResult::model_facing_projection`, including tool-owned
-  content, runtime status feedback, and managed continuation;
-- managed output is auxiliary storage for the complete logical text (or an
-  explicitly partial prefix after a storage failure), not canonical history
-  and not a semantic artifact/File result.
-
-In foreground mode, a complete deterministic representation at or below the
-shared preview threshold remains a direct result and creates no file. The
-overflow contract is adapter-specific today because no remote save binding
-exists yet:
-
-- **Native Bash foreground** retains its standalone lazy spill: crossing the
-  threshold allocates exactly one `r-<16 hex>.txt`, streams the complete
-  representation there, and publishes a bounded preview plus typed `Complete`
-  continuation. An allocation failure publishes `Unavailable`; a write/read
-  failure retains the locator as `Partial`.
-- **Foreground MCP results** are preview-only: there is no eligible
-  Execution Client save binding, so crossing the threshold keeps only the
-  bounded preview and publishes a typed `Unavailable` continuation with an
-  explicit "not saved" diagnostic — no spill is allocated, no locator is
-  invented, and no Read/Grep promise is made. The remote `is_error`
-  success/failure verdict is never rewritten by the absent optional save.
-
-In both cases result size alone never changes semantic success to failure.
-MCP content blocks are budgeted collectively, so the canonical preview is
-always valid UTF-8 rather than malformed truncated JSON. The upstream `rmcp`
-`CallToolResult` is already fully materialized when it reaches the adapter;
-bounding the HTTP receive itself remains issue #578.
-
-In background mode, `prepare_dispatch` allocates exactly one
-`e-<16 hex>.output` before the accepted result advertises it. Bash streams
-into it while running; MCP writes its complete final logical
-representation to it at result normalization/settlement. The accepted and
-terminal locators are therefore identical, no secondary `results/` spill is
-created, and terminal publication keeps the locator and fixed Read/Grep
-guidance structurally while bounding the canonical body by
-`MAX_MODEL_TOOL_RESULT_BYTES`. Failed retention is `Partial`, never false
-`Complete`.
+The output owner captures the complete selected result before display clipping.
+It publishes an absolute path only after the bound Execution Client confirms
+storage. This includes large MCP results, search rows, Job logs, and script
+output. Partial retention or an unavailable Client yields an explicit diagnostic
+with the available preview. Losing a file cannot authorize replay. A Job keeps
+its output across handoff and settlement. See [output paths and limits](tool-reference.md#output-paths-and-limits).
 
 The background write/settlement linearization is also explicit: the origin
 owns its sink until its executor future returns, the runner invokes registry
@@ -4560,7 +4280,7 @@ rustX ToolInvocation A ──── approval evaluated once, before ToolExecutor
     |                 v                               |
     |        one runtime-owned Questionnaire          |
     |        (the same InteractionCoordinator that    |
-    |         serves native ask_user)                 |
+    |         serves native ask_user_question)                 |
     |                 |                               |
     +--> tools/call round N+1 ----------------------->+
 ```
@@ -4579,7 +4299,7 @@ any of them.
 
 **Interaction authority is one narrow crate-private seam, now shared.** The
 MCP adapter is rustX-owned code and consumes the same
-`QuestionnaireRequester` that native `ask_user` does:
+`QuestionnaireRequester` that native `ask_user_question` does:
 
 ```text
                 InteractionCoordinator        (the only human-interaction owner)
@@ -4587,7 +4307,7 @@ MCP adapter is rustX-owned code and consumes the same
                         |
               QuestionnaireRequester          (crate-private, attempt-bound,
                    |          |                publish-and-await only)
-              ask_user     MCP MRTR
+              ask_user_question     MCP MRTR
 ```
 
 It carries the attempt identity, a read-only cancellation view, and the
@@ -4611,7 +4331,7 @@ it does not implement, and legacy connections see no request `_meta`
 capabilities at all.
 
 That is also the honest answer for background work. rustX has no background
-human-interaction domain: `ask_user` is foreground-only and an interaction is
+human-interaction domain: `ask_user_question` is foreground-only and an interaction is
 owned by a live attempt, whose identity a detached execution does not have.
 Rather than invent a background waiter, attribute an interaction to an
 already-terminal attempt, or widen the interaction protocol for a domain that
@@ -4695,7 +4415,7 @@ a human typed something the declared answer shape refuses
 `InteractionRequester` is built from the registry-resolved invocation and this
 runtime's own `McpServerId`, so a Runtime Client renders
 `Requested by MCP server: <id>` / `Tool: <name>` from canonical facts. A
-native `ask_user` prompt carries `ToolOrigin::Builtin` and is never labelled
+native `ask_user_question` prompt carries `ToolOrigin::Builtin` and is never labelled
 as MCP. The routed source (primary or subagent) remains a separate field.
 
 **`requestState` stays protocol-owned.** It is retained on the executor's
@@ -4714,7 +4434,7 @@ initial call as round 1, matching the convention rmcp's own
 result arrives — before translation and before publication — so a server that
 never terminates cannot even create pending interaction state on its way to
 being refused. Every payload is bounded too: at most four input requests per
-round, at most four derived questions (the shared `ask_user` bound), 8 KiB of
+round, at most four derived questions (the MCP bound), 8 KiB of
 `requestState`, 64 KiB of input requests, 16 KiB of `inputResponses`. There is
 no configuration switch and no generic limits framework.
 
@@ -5057,19 +4777,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v94. Full Model catalog views
+The current internal envelope is Runtime Client v95. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v90 records first-submission intent
+source state; App Server v91 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v90, the only external product control protocol, and
+console speak App Server v91, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -5363,7 +5083,7 @@ Runtime Client is a projection/control/attachment adapter over it.
   root control attachment makes the root human surface available to live
   children; detaching after publication leaves the originating waiter
   pending, and reconnect rebuilds presentation from live authoritative state.
-  This route does not grant ask_user: only a frozen subagent definition that
+  This route does not grant ask_user_question: only a frozen subagent definition that
   explicitly selects that capability receives it. Process recovery never
   recreates a waiter or treats historical approval as execution authority.
 - **The Runtime Client host binds before activation.** A conversation
@@ -6368,7 +6088,7 @@ may be non-idempotent.
 Workflow child composition uses the existing capability projection,
 `ExecutionPermissionMode` / `ApprovalMode`, and `InteractionCoordinator`.
 Full Access can affect permission only for already-authorized capabilities; it
-cannot widen the selected profile. `ask_user` remains an ordinary admitted capability and
+cannot widen the selected profile. `ask_user_question` remains an ordinary admitted capability and
 WorkflowRuntime never manufactures it or calls the TUI. Workflow Agents run in
 the invoking Session's workspace binding; a Workflow owns no workspace resource.
 The native `WorkflowFileDocument` composes `WorkflowDefinition` with bounded
@@ -7295,7 +7015,7 @@ plain JSON value committed with its terminal. See
 See [Workflow human review and its exact frontiers](workflow-programs.md#human-questions-and-business-review-wf-04).
 Workflow owns Review progression and local values; the conversation's existing
 InteractionCoordinator owns requests, waiters, validation and durable settlement.
-Review takes no filesystem lease. Native Tool(ask_user) uses the existing requester, now bound to
+Review takes no filesystem lease. Native Tool(ask_user_question) uses the existing requester, now bound to
 the invocation driver's cancellation scope. Approval remains permission for a
 prepared invocation; FullAccess changes only that permission gate.
 
@@ -7623,22 +7343,14 @@ reservation; Runtime does not depend on Session upload policy.
 
 ## Native Scheduler temporal admissions
 
-The App Server process owns one supervised wake loop over conversation-owned
-schedule definitions. The manager's finite StorageOnly registry flight lets cold
-nodes accept work without composing Agents or occupying runtime residency. Hot
-writes retain the existing operation lease and lifecycle/publication guards.
-The existing inbox transaction participant commits scheduled ordinary inbound,
-trigger receipt, schedule advancement, and generation atomically. Execution and
-canonical adoption stay with ConversationRuntime.
-
-The native surface supports one-shots, fixed-rate intervals and pinned five-field
-Cron with explicit IANA zones. Reconciliation uses bounded cancellable probes,
-per-conversation dirty hints and generation fencing. Command receipts persist
-Human-request budgets independently of display history. Scheduled Workflow
-ownership, live model grants, protocol/UI controls and supported-host performance
-acceptance remain in the issue #85 implementation sequence. See
-[Scheduler](scheduler.md) for the implemented ownership, capacity, recovery, and
-drain contract.
+The ProductRoot Scheduler owns RRULE definitions, pins, reserved Sessions,
+and dispatch claims for one user. An edit and a due dispatch compete at the
+conditional claim commit. The winner fixes the occurrence, target, and payload.
+Target admission is a separate transaction. Recovery consults the same receipt
+before retrying admission. It never repeats business work to repair an
+acknowledgement. ConversationRuntime owns ordinary prompt processing. The
+Workflow owner binds a pinned definition to each resolved Session and claims
+its start. See [Scheduler](scheduler.md).
 
 ## External auxiliary consumers
 
@@ -7674,11 +7386,9 @@ See [Model contracts and examples](workflow-programs.md#direct-model-nodes-issue
 
 ## Scheduler product projection
 
-App Server v90 provides a bounded, read-only task catalog over the existing
-Session catalog and exact-node schedule readers. Keyset traversal, instruction
-search and unavailable-source reporting stay native; the browser does not walk
-Session trees or load runtimes to discover tasks. A coalesced native watch hint
-invalidates product reads independently of the Scheduler driver's wake handle.
+The task page and conversation controls read the authenticated user's Scheduler
+store. The product can inspect schedules without activating their target
+Sessions. Native changes invalidate the client view.
 The task page, conversation clock, Session marks and Workbench details share a
 client-lifetime query projection. Commands retain native IDs, revision checks and
 uncertain-outcome ownership across disposable views. UI drafts do not grant
@@ -7764,7 +7474,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v90 carries references to Workflow documents.
+App Server v91 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7973,8 +7683,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 - `rustx-text-edit` is the pure multi-edit algorithm — BOM and line-
   ending preservation, exact-then-NFKC-fuzzy anchors resolved in the
   original snapshot, disjoint/overlap/no-change semantics, and the
-  typed `EditFailure` bounds (128 replacements, 64 KiB request,
-  capped fuzzy provenance). The Client's `PrepareEdit` scans exact
+  typed `EditFailure` diagnostics. The Client’s edit preparation scans exact
   anchors in bounded windows and streams the result into an anonymous
   file. The root Edit tool renders its typed refusals.
 - `rustx-document-reader` is the physical structured-document decoder —
@@ -8005,11 +7714,9 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   management queries, a single writer permit awaited on the async side
   under `PAGE_REQUEST_TIMEOUT` with biased cancellation, and the
   synchronous exchange run to settlement on a blocking worker. The
-  native `read_image` tool routes through the same scope and admission:
-  its bytes are assembled from at most four pinned-stamp `ReadRange`
-  exchanges under the 256 KiB inline image bound, with the PNG
-  constraint and the `with_active`-gated artifact commit kept on the
-  Agent side — there is no whole-image wire operation. A
+  image branch of `read` uses the same admission and pinned source identity.
+  The Client transports chunks. The Agent owns normalization and the managed
+  image commit. A
   Session without an admitted Client —
   standalone or launch-test composition binds none — is an honest
   `Session execution unavailable`, never a Server-local filesystem

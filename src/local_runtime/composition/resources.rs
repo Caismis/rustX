@@ -197,13 +197,7 @@ pub(in crate::local_runtime) fn admitted_source_demand(
     workflows: &WorkflowCatalog,
     python: crate::runtime::resources::ManagedPythonCatalog,
 ) -> crate::capabilities::source::ToolSourceDemand {
-    let mut sources: BTreeSet<_> = config
-        .agent
-        .tools
-        .selectors()
-        .iter()
-        .filter_map(|selector| selector.preparation_source().cloned())
-        .collect();
+    let mut sources: BTreeSet<_> = config.agent.tools.preparation_sources().cloned().collect();
     let mut live_mcp = workflow_source_demand(config, agents, workflows);
     live_mcp.extend(config.hooks.iter().filter_map(|rule| {
         let crate::runtime::hooks::HookHandler::McpTool { server, .. } = &rule.handler else {
@@ -235,7 +229,7 @@ pub(in crate::local_runtime) fn delegated_skill_selections(
         if config.agent.workflows.contains(id) {
             for node in entry.source.agent_nodes() {
                 if let Some(definition) = agents.get(&node.profile) {
-                    selected.push(definition.profile().skills.clone());
+                    selected.push(node.selection.effective_profile(definition).skills);
                 }
             }
         }
@@ -266,10 +260,10 @@ fn workflow_source_demand(
         for node in program.agent_nodes() {
             if let Some(profile) = agents.get(&node.profile) {
                 sources.extend(
-                    profile
-                        .tools()
-                        .iter()
-                        .filter_map(|selector| selector.preparation_source().cloned()),
+                    node.selection
+                        .effective_tools(profile)
+                        .preparation_sources()
+                        .cloned(),
                 );
             }
         }
@@ -404,7 +398,10 @@ pub(super) fn validate_workflow_tool_name_collisions(
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::capabilities::{ToolSourceId, selection::AgentToolSelection};
+    use crate::capabilities::{
+        ToolSourceId,
+        selection::{SourcePolicyDocument, ToolSelectionDocument},
+    };
     use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
     use crate::runtime::workflow::WorkflowCatalog;
 
@@ -473,6 +470,7 @@ mod tests {
             crate::capabilities::selection::SourcePolicyDocument {
                 exposure: crate::capabilities::selection::SourceExposure::Disabled,
                 selection: crate::capabilities::selection::SourceToolSelection::All,
+                tool_exposure: std::collections::BTreeMap::new(),
             },
         );
         // Independent Workflow Tool authority still demands github. The Agent
@@ -549,10 +547,7 @@ mod tests {
             tool_contract_digest: Some("a".repeat(64)),
         });
         assert!(demand(&config).live_mcp.contains(&source));
-        assert_eq!(
-            config.agent.tools.selectors(),
-            [] as [AgentToolSelection; 0]
-        );
+        assert!(config.agent.tools.is_empty());
         for (key, value) in [
             ("command", json!("replacement")),
             ("args", json!(["other"])),
@@ -584,7 +579,10 @@ mod tests {
                     instructions: "Test instructions".into(),
                     model: None,
                     execution_deadline: None,
-                    tools: vec![AgentToolSelection::All { source_id: source }],
+                    tools: ToolSelectionDocument {
+                        sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
+                        ..Default::default()
+                    },
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: false,
                     extensions: crate::extensions::NativeAgentExtensions::none(),

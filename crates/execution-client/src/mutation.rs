@@ -11,7 +11,7 @@
 //! stage, and a `CommitWrite` crossing that publishes but then fails is
 //! reported as `CommitUnknown`, never as a pre-commit denial.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -311,20 +311,46 @@ impl Arbitration {
     }
 }
 
-/// Planned payload capacity shared by the write owners on one machine pair.
+/// All execution contexts on one machine pair share the same reservations.
+/// A retained directory and relative tail identify even a missing target.
+/// An existing leaf also conflicts with other names of the same inode.
+struct MutationKey {
+    parent: String,
+    tail: PathBuf,
+    original: Option<String>,
+}
+
+impl MutationKey {
+    fn conflicts(&self, other: &Self) -> bool {
+        (self.parent == other.parent && missing_tails_overlap(&self.tail, &other.tail))
+            || (self.original.is_some() && self.original == other.original)
+    }
+}
+
+#[derive(Default)]
+struct Reservations {
+    bytes: usize,
+    targets: Vec<std::sync::Arc<MutationKey>>,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct WriteBudget(std::sync::Arc<Mutex<usize>>);
+pub(super) struct WriteBudget(std::sync::Arc<Mutex<Reservations>>);
 
 impl WriteBudget {
-    fn reserve(&self, bytes: usize) -> Option<WriteReservation> {
-        let mut planned = self.0.lock().expect("machine write budget");
-        if *planned + bytes > 4 * MAX_WRITE_BYTES {
+    fn reserve(&self, bytes: usize, key: MutationKey) -> Option<WriteReservation> {
+        let mut live = self.0.lock().expect("machine write budget");
+        if live.bytes + bytes > 4 * MAX_WRITE_BYTES
+            || live.targets.iter().any(|other| key.conflicts(other))
+        {
             return None;
         }
-        *planned += bytes;
+        let key = std::sync::Arc::new(key);
+        live.bytes += bytes;
+        live.targets.push(key.clone());
         Some(WriteReservation {
             budget: self.clone(),
             bytes,
+            key,
         })
     }
 }
@@ -332,11 +358,15 @@ impl WriteBudget {
 struct WriteReservation {
     budget: WriteBudget,
     bytes: usize,
+    key: std::sync::Arc<MutationKey>,
 }
 
 impl Drop for WriteReservation {
     fn drop(&mut self) {
-        *self.budget.0.lock().expect("machine write budget") -= self.bytes;
+        let mut live = self.budget.0.lock().expect("machine write budget");
+        live.bytes -= self.bytes;
+        live.targets
+            .retain(|key| !std::sync::Arc::ptr_eq(key, &self.key));
     }
 }
 
@@ -738,7 +768,7 @@ fn separated_from_unreadable_collection(
 }
 
 /// The reservation covers an inline write's declared total or the single
-/// transfer buffer required to publish an anonymous edit result.
+/// transfer buffer required to publish an anonymous stage.
 struct Preparation {
     target: WriteTarget,
     payload: Payload,
@@ -747,13 +777,90 @@ struct Preparation {
 
 enum Payload {
     Inline(Vec<u8>),
-    Edit {
+    /// A declared write length or a replacement list awaiting `FinishEdit`.
+    Upload {
+        file: std::fs::File,
+        total: Option<u64>,
+        received: u64,
+    },
+    Staged {
         file: std::fs::File,
         stamp: FileMetadata,
     },
 }
 
 impl Payload {
+    fn upload(total: Option<u64>) -> io::Result<Self> {
+        Ok(Self::Upload {
+            file: tempfile::tempfile()?,
+            total,
+            received: 0,
+        })
+    }
+
+    fn append(&mut self, offset: u64, chunk: &[u8], reserved: usize) -> Result<(), ReadError> {
+        let invalid = ReadError::Invalid;
+        if chunk.is_empty() {
+            return Err(invalid);
+        }
+        match self {
+            Self::Inline(bytes)
+                if offset == bytes.len() as u64 && bytes.len() + chunk.len() <= reserved =>
+            {
+                bytes.extend_from_slice(chunk);
+            }
+            Self::Upload {
+                file,
+                total,
+                received,
+            } if offset == *received => {
+                let end = offset.checked_add(chunk.len() as u64).ok_or(invalid)?;
+                if total.is_some_and(|size| end > size) {
+                    return Err(invalid);
+                }
+                let physical = |source: io::Error| crate::read_error(&source);
+                file.write_all(chunk).map_err(physical)?;
+                *received = end;
+                if *total == Some(end) {
+                    file.sync_data().map_err(physical)?;
+                    file.rewind().map_err(physical)?;
+                    let stamp = FileMetadata::of(file).map_err(physical)?;
+                    if stamp.size != end {
+                        return Err(ReadError::Unavailable);
+                    }
+                    *self = Self::Staged {
+                        file: file.try_clone().map_err(physical)?,
+                        stamp,
+                    };
+                }
+            }
+            _ => return Err(invalid),
+        }
+        Ok(())
+    }
+
+    fn edit(
+        target: &WriteTarget,
+        replacements: &[TextReplacement],
+        arbitration: &Arbitration,
+    ) -> Result<Self, StreamError> {
+        let mut file = tempfile::tempfile()?;
+        let stamp = target.with_original(|mut source, size| {
+            let published =
+                rustx_text_edit::apply(&mut source, size, replacements, &mut file, || {
+                    arbitration.check_grant()
+                })?;
+            file.sync_data()?;
+            arbitration.check_grant()?;
+            let stamp = FileMetadata::of(&file)?;
+            if stamp.size != published {
+                return Err(StreamError::Io(io::Error::other("incomplete edit stage")));
+            }
+            Ok(stamp)
+        })?;
+        Ok(Self::Staged { file, stamp })
+    }
+
     fn stage(
         self,
         output: &mut std::fs::File,
@@ -761,9 +868,10 @@ impl Payload {
     ) -> io::Result<()> {
         match self {
             Self::Inline(bytes) => output.write_all(&bytes),
-            Self::Edit { mut file, stamp } => {
+            Self::Upload { .. } => Err(io::Error::other("unfinished mutation upload")),
+            Self::Staged { mut file, stamp } => {
                 if FileMetadata::of(&file)? != stamp {
-                    return Err(io::Error::other("prepared edit changed"));
+                    return Err(io::Error::other("prepared mutation changed"));
                 }
                 let mut buffer = vec![0; MAX_RAW_CHUNK_BYTES];
                 let mut remaining = stamp.size;
@@ -777,7 +885,9 @@ impl Payload {
                     remaining -= count as u64;
                 }
                 if FileMetadata::of(&file)? != stamp {
-                    return Err(io::Error::other("prepared edit changed during transfer"));
+                    return Err(io::Error::other(
+                        "prepared mutation changed during transfer",
+                    ));
                 }
                 Ok(())
             }
@@ -818,7 +928,7 @@ impl Writes {
     }
 
     /// Retains the named target under `expectation` — the shared first
-    /// phase of `PrepareWrite`, `BeginWrite`, and `PrepareEdit`. The
+    /// phase of inline and streamed writes and edits. The
     /// deepest existing ancestor is retained and the still-missing
     /// interior names are carried for the commit's staged subtree;
     /// nothing physical is created.
@@ -827,7 +937,7 @@ impl Writes {
         root: &PackageDirectory,
         relative_path: &Path,
         expectation: &WriteExpectation,
-    ) -> Result<WriteTarget, ReadError> {
+    ) -> Result<(WriteTarget, MutationKey), ReadError> {
         // A write names one file leaf; unlike the query operations an
         // empty path is invalid — the workspace root is never a target.
         use std::os::unix::ffi::OsStrExt;
@@ -875,15 +985,25 @@ impl Writes {
             WriteExpectation::Absent => Expectation::Absent,
             WriteExpectation::Revision(revision) => Expectation::Revision(revision),
         };
-        WriteTarget::prepare(parent, leaf, missing, expected)
-            .map_err(|source| crate::read_error(&source))
+        let stat =
+            rustix::fs::fstat(parent.descriptor()).map_err(|err| crate::read_error(&err.into()))?;
+        let mut tail = missing.iter().collect::<PathBuf>();
+        tail.push(leaf);
+        let target = WriteTarget::prepare(parent, leaf, missing, expected)
+            .map_err(|source| crate::read_error(&source))?;
+        let key = MutationKey {
+            parent: format!("{}:{}", stat.st_dev, stat.st_ino),
+            tail,
+            original: target.original().map(|metadata| metadata.identity.clone()),
+        };
+        Ok((target, key))
     }
 
     /// Acquire the slot and byte budget before any edit scan or stage.
     /// Failed builds release the reservation without spending a ticket.
     fn admit(
         &mut self,
-        target: WriteTarget,
+        (target, key): (WriteTarget, MutationKey),
         resident: usize,
         build: impl FnOnce(&WriteTarget) -> Result<Payload, StreamError>,
     ) -> ClientReply {
@@ -892,14 +1012,12 @@ impl Writes {
         {
             return error(ReadError::Busy);
         }
-        let Some(reservation) = self.budget.reserve(resident) else {
+        let Some(reservation) = self.budget.reserve(resident, key) else {
             return error(ReadError::Busy);
         };
         let payload = match build(&target) {
             Ok(payload) => payload,
-            Err(StreamError::InvalidUtf8) => return error(ReadError::InvalidUtf8),
-            Err(StreamError::Refused(reason)) => return ClientReply::EditRefused { reason },
-            Err(StreamError::Io(source)) => return error(crate::read_error(&source)),
+            Err(source) => return edit_error(source),
         };
         let Some(ticket) = self.next_ticket() else {
             return error(ReadError::Unavailable);
@@ -908,8 +1026,10 @@ impl Writes {
             .original()
             .map(|metadata| crate::stamp(metadata).stamp);
         let reply = match &payload {
-            Payload::Inline(_) => ClientReply::WritePrepared { ticket, original },
-            Payload::Edit { stamp, .. } => ClientReply::EditPrepared {
+            Payload::Inline(_) | Payload::Upload { .. } => {
+                ClientReply::WritePrepared { ticket, original }
+            }
+            Payload::Staged { stamp, .. } => ClientReply::EditPrepared {
                 ticket,
                 original: original.expect("edits require a retained original"),
                 published_size: DecimalU64::new(stamp.size),
@@ -958,10 +1078,8 @@ impl Writes {
         self.admit(target, bytes.len(), |_| Ok(Payload::Inline(bytes)))
     }
 
-    /// Handles a `BeginWrite`: retains the target and opens a ticket whose
-    /// planned payload — `total` bytes, at most [`MAX_WRITE_BYTES`] —
-    /// then accumulates through `WriteChunk` exchanges at deterministic
-    /// absolute offsets.
+    /// Retain short writes in memory. Larger writes spool to an anonymous
+    /// descriptor and reserve only the buffer needed for publication.
     pub(super) fn begin(
         &mut self,
         root: &PackageDirectory,
@@ -969,17 +1087,23 @@ impl Writes {
         expectation: &WriteExpectation,
         total: DecimalU64,
     ) -> ClientReply {
-        let Ok(expected) = usize::try_from(total.get()) else {
-            return error(ReadError::Invalid);
-        };
-        if expected == 0 || expected > MAX_WRITE_BYTES {
+        let expected = total.get();
+        if expected == 0 {
             return error(ReadError::Invalid);
         }
         let target = match self.retain(root, relative_path, expectation) {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
-        self.admit(target, expected, |_| Ok(Payload::Inline(Vec::new())))
+        if let Ok(bytes) = usize::try_from(expected)
+            && bytes <= MAX_WRITE_BYTES
+        {
+            self.admit(target, bytes, |_| Ok(Payload::Inline(Vec::new())))
+        } else {
+            self.admit(target, MAX_RAW_CHUNK_BYTES, |_| {
+                Ok(Payload::upload(Some(expected))?)
+            })
+        }
     }
 
     /// Handles a `WriteChunk`: appends the decoded bytes at the ticket's
@@ -1005,16 +1129,33 @@ impl Writes {
         let Some(preparation) = self.prepared.get_mut(&ticket.get()) else {
             return error(ReadError::Invalid);
         };
-        let Payload::Inline(bytes) = &mut preparation.payload else {
-            return error(ReadError::Invalid);
-        };
-        if offset.get() != bytes.len() as u64
-            || bytes.len() + chunk.len() > preparation.reservation.bytes
+        if let Err(kind) =
+            preparation
+                .payload
+                .append(offset.get(), &chunk, preparation.reservation.bytes)
         {
-            return error(ReadError::Invalid);
+            if kind != ReadError::Invalid {
+                self.abort(ticket);
+            }
+            return error(kind);
         }
-        bytes.extend_from_slice(&chunk);
         ClientReply::WriteChunkReceived { ticket, offset }
+    }
+
+    fn retain_edit(
+        &self,
+        root: &PackageDirectory,
+        relative_path: &Path,
+        expectation: &WriteExpectation,
+    ) -> Result<(WriteTarget, MutationKey), ReadError> {
+        if matches!(expectation, WriteExpectation::Absent) {
+            return Err(ReadError::Invalid);
+        }
+        let retained = self.retain(root, relative_path, expectation)?;
+        if retained.0.original().is_none() {
+            return Err(ReadError::NotFound);
+        }
+        Ok(retained)
     }
 
     /// Scan and replay the retained descriptor into an anonymous temporary
@@ -1026,39 +1167,81 @@ impl Writes {
         expectation: &WriteExpectation,
         replacements: &[TextReplacement],
     ) -> ClientReply {
-        if matches!(expectation, WriteExpectation::Absent)
-            || rustx_execution_protocol::validate_edit_request(replacements).is_err()
-        {
+        if rustx_execution_protocol::validate_edit_request(replacements).is_err() {
             return error(ReadError::Invalid);
         }
-        let target = match self.retain(root, relative_path, expectation) {
+        let target = match self.retain_edit(root, relative_path, expectation) {
             Ok(target) => target,
             Err(kind) => return error(kind),
         };
-        // An edit always names an existing original: `Current` on an
-        // absent leaf is a not-found, and a leaf below a missing subtree
-        // can never exist.
-        if target.original().is_none() {
-            return error(ReadError::NotFound);
-        }
         let arbitration = self.arbitration.clone();
         self.admit(target, MAX_RAW_CHUNK_BYTES, |target| {
-            let mut file = tempfile::tempfile()?;
-            let stamp = target.with_original(|mut source, size| {
-                let published =
-                    rustx_text_edit::apply(&mut source, size, replacements, &mut file, || {
-                        arbitration.check_grant()
-                    })?;
-                file.sync_data()?;
-                arbitration.check_grant()?;
-                let stamp = FileMetadata::of(&file)?;
-                if stamp.size != published {
-                    return Err(StreamError::Io(io::Error::other("incomplete edit stage")));
-                }
-                Ok(stamp)
-            })?;
-            Ok(Payload::Edit { file, stamp })
+            Payload::edit(target, replacements, &arbitration)
         })
+    }
+
+    pub(super) fn begin_edit(
+        &mut self,
+        root: &PackageDirectory,
+        relative_path: &Path,
+        expectation: &WriteExpectation,
+    ) -> ClientReply {
+        let target = match self.retain_edit(root, relative_path, expectation) {
+            Ok(target) => target,
+            Err(kind) => return error(kind),
+        };
+        self.admit(target, MAX_RAW_CHUNK_BYTES, |_| Ok(Payload::upload(None)?))
+    }
+
+    pub(super) fn finish_edit(&mut self, ticket: DecimalU64, total: DecimalU64) -> ClientReply {
+        let Some(preparation) = self.prepared.get_mut(&ticket.get()) else {
+            return error(ReadError::Invalid);
+        };
+        let Payload::Upload {
+            file,
+            total: None,
+            received,
+        } = &mut preparation.payload
+        else {
+            return error(ReadError::Invalid);
+        };
+        if total.get() != *received {
+            return error(ReadError::Invalid);
+        }
+        let result = (|| {
+            file.rewind()?;
+            let edits: Vec<TextReplacement> = serde_json::from_reader(io::BufReader::new(file))
+                .map_err(|err| {
+                    io::Error::new(
+                        err.io_error_kind().unwrap_or(io::ErrorKind::InvalidInput),
+                        err,
+                    )
+                })?;
+            Payload::edit(&preparation.target, &edits, &self.arbitration)
+        })();
+        match result {
+            Ok(Payload::Staged { file, stamp }) => {
+                let published_size = DecimalU64::new(stamp.size);
+                preparation.payload = Payload::Staged { file, stamp };
+                let original = crate::stamp(
+                    preparation
+                        .target
+                        .original()
+                        .expect("retained edit original"),
+                )
+                .stamp;
+                ClientReply::EditPrepared {
+                    ticket,
+                    original,
+                    published_size,
+                }
+            }
+            Ok(_) => unreachable!("edit produces a complete stage"),
+            Err(source) => {
+                self.abort(ticket);
+                edit_error(source)
+            }
+        }
     }
 
     /// Handles a `CommitWrite` for the exact live ticket: the retained
@@ -1079,8 +1262,8 @@ impl Writes {
         let Some(preparation) = self.prepared.get(&ticket.get()) else {
             return error(ReadError::Invalid);
         };
-        if let Payload::Inline(bytes) = &preparation.payload
-            && bytes.len() != preparation.reservation.bytes
+        if matches!(&preparation.payload, Payload::Upload { .. })
+            || matches!(&preparation.payload, Payload::Inline(bytes) if bytes.len() != preparation.reservation.bytes)
         {
             return error(ReadError::Invalid);
         }
@@ -1215,6 +1398,14 @@ fn write_failure(ticket: DecimalU64, source: &std::io::Error) -> ClientReply {
     match source.get_ref() {
         Some(kind) if kind.is::<CommitUnknown>() => ClientReply::CommitUnknown { ticket },
         _ => error(crate::read_error(source)),
+    }
+}
+
+fn edit_error(source: StreamError) -> ClientReply {
+    match source {
+        StreamError::InvalidUtf8 => error(ReadError::InvalidUtf8),
+        StreamError::Refused(reason) => ClientReply::EditRefused { reason },
+        StreamError::Io(source) => error(crate::read_error(&source)),
     }
 }
 
@@ -2050,6 +2241,167 @@ mod tests {
     }
 
     #[test]
+    fn writes_and_edits_reserve_the_same_target_across_contexts_and_aliases() {
+        let (dir, root) = fixture();
+        let base = dir.path().canonicalize().unwrap();
+        fs::write(base.join("file"), b"before").unwrap();
+        fs::hard_link(base.join("file"), base.join("alias")).unwrap();
+        let budget = WriteBudget::default();
+        let context = || {
+            Writes::with_budget(
+                std::sync::Arc::new(Arbitration::new()),
+                None,
+                budget.clone(),
+            )
+        };
+        let (mut first, mut second) = (context(), context());
+        let ClientReply::WritePrepared { ticket, .. } = first.prepare(
+            &root,
+            Path::new("file"),
+            &WriteExpectation::Current,
+            &encode(b"staged"),
+        ) else {
+            panic!("expected a prepared write")
+        };
+        let edits = [TextReplacement {
+            old_text: "before".into(),
+            new_text: "after".into(),
+        }];
+        for path in [base.join("file"), base.join("alias")] {
+            assert_eq!(
+                second.prepare_edit(&root, &path, &WriteExpectation::Current, &edits),
+                error(ReadError::Busy)
+            );
+        }
+        assert_eq!(
+            first.arbitration.cancel(ticket),
+            CancelDisposition::CancelledBeforeCommit
+        );
+        assert_eq!(
+            second.prepare_edit(
+                &root,
+                &base.join("file"),
+                &WriteExpectation::Current,
+                &edits
+            ),
+            error(ReadError::Busy)
+        );
+        assert_eq!(first.commit(ticket), ClientReply::WriteCancelled { ticket });
+        assert_eq!(fs::read(base.join("file")).unwrap(), b"before");
+        let ClientReply::EditPrepared { ticket, .. } = second.prepare_edit(
+            &root,
+            &base.join("file"),
+            &WriteExpectation::Current,
+            &edits,
+        ) else {
+            panic!("expected a prepared edit")
+        };
+        assert_eq!(
+            first.prepare(
+                &root,
+                Path::new("file"),
+                &WriteExpectation::Current,
+                &encode(b"staged")
+            ),
+            error(ReadError::Busy)
+        );
+        assert!(matches!(second.commit(ticket), ClientReply::Written { .. }));
+        assert_eq!(
+            second.arbitration.cancel(ticket),
+            CancelDisposition::Unknown
+        );
+        assert_eq!(fs::read(base.join("file")).unwrap(), b"after");
+        assert!(budget.0.lock().unwrap().targets.is_empty());
+
+        let missing = Path::new("new/dir/file");
+        assert!(matches!(
+            first.prepare(&root, missing, &WriteExpectation::Absent, ""),
+            ClientReply::WritePrepared { .. }
+        ));
+        assert_eq!(
+            second.prepare(&root, &base.join(missing), &WriteExpectation::Absent, ""),
+            error(ReadError::Busy)
+        );
+        drop(first);
+        assert!(budget.0.lock().unwrap().targets.is_empty());
+    }
+
+    #[test]
+    fn an_edit_upload_is_never_committable_before_a_valid_finish() {
+        let (dir, root) = fixture();
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
+        let path = Path::new("file");
+        fs::write(dir.path().join(path), b"before").unwrap();
+        let ClientReply::WritePrepared { ticket, .. } =
+            writes.begin_edit(&root, path, &WriteExpectation::Current)
+        else {
+            panic!("expected an edit upload")
+        };
+        let edits = [TextReplacement {
+            old_text: "before".into(),
+            new_text: "after".into(),
+        }];
+        let request = serde_json::to_vec(&edits).unwrap();
+        let total = DecimalU64::new(request.len() as u64);
+        let zero = DecimalU64::new(0);
+        assert_eq!(
+            writes.chunk(ticket, total, &encode(&request)),
+            error(ReadError::Invalid)
+        );
+        assert_eq!(
+            writes.chunk(ticket, zero, &encode(&request)),
+            ClientReply::WriteChunkReceived {
+                ticket,
+                offset: zero
+            }
+        );
+        assert_eq!(writes.finish_edit(ticket, zero), error(ReadError::Invalid));
+        assert_eq!(writes.commit(ticket), error(ReadError::Invalid));
+        assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"before");
+        assert!(
+            matches!(writes.finish_edit(ticket, total), ClientReply::EditPrepared { ticket: echoed, .. } if ticket == echoed)
+        );
+        assert_eq!(writes.finish_edit(ticket, total), error(ReadError::Invalid));
+        assert_eq!(
+            writes.chunk(ticket, total, &encode(b"x")),
+            error(ReadError::Invalid)
+        );
+        assert!(matches!(writes.commit(ticket), ClientReply::Written { .. }));
+        assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"after");
+    }
+
+    #[test]
+    fn failed_edit_uploads_release_the_original_and_never_publish() {
+        let (dir, root) = fixture();
+        let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
+        let path = Path::new("file");
+        fs::write(dir.path().join(path), b"before").unwrap();
+        for request in ["[", "[]", r#"[{"old-text":"missing","new-text":"after"}]"#] {
+            let ClientReply::WritePrepared { ticket, .. } =
+                writes.begin_edit(&root, path, &WriteExpectation::Current)
+            else {
+                panic!("expected an edit upload")
+            };
+            let offset = DecimalU64::new(0);
+            assert_eq!(
+                writes.chunk(ticket, offset, &encode(request.as_bytes())),
+                ClientReply::WriteChunkReceived { ticket, offset }
+            );
+            assert!(matches!(
+                writes.finish_edit(ticket, DecimalU64::new(request.len() as u64)),
+                ClientReply::Error {
+                    kind: ReadError::Invalid
+                } | ClientReply::EditRefused { .. }
+            ));
+            assert_eq!(writes.payload_bytes, 0);
+            assert!(writes.budget.0.lock().unwrap().targets.is_empty());
+            assert_eq!(writes.commit(ticket), error(ReadError::Invalid));
+            assert_eq!(writes.abort(ticket), ClientReply::WriteAborted { ticket });
+            assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"before");
+        }
+    }
+
+    #[test]
     fn edit_tickets_reserve_one_buffer_and_release_on_every_terminal_path() {
         let (dir, root) = fixture();
         let arbitration = std::sync::Arc::new(Arbitration::new());
@@ -2088,7 +2440,7 @@ mod tests {
             };
             assert_eq!(published_size.get(), size - 1);
             assert_eq!(writes.payload_bytes, MAX_RAW_CHUNK_BYTES);
-            assert_eq!(*writes.budget.0.lock().unwrap(), MAX_RAW_CHUNK_BYTES);
+            assert_eq!(writes.budget.0.lock().unwrap().bytes, MAX_RAW_CHUNK_BYTES);
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
             assert_eq!(
                 writes.chunk(ticket, DecimalU64::new(0), &encode(b"foreign")),
@@ -2114,7 +2466,8 @@ mod tests {
                 }
                 "short stage" | "restamped stage" => {
                     use std::os::unix::fs::PermissionsExt as _;
-                    let Payload::Edit { file, .. } = &writes.prepared[&ticket.get()].payload else {
+                    let Payload::Staged { file, .. } = &writes.prepared[&ticket.get()].payload
+                    else {
                         panic!()
                     };
                     if outcome == "short stage" {
@@ -2148,7 +2501,7 @@ mod tests {
             assert_eq!(stage_names(dir.path()).len(), 0);
             assert!(writes.prepared.is_empty());
             assert_eq!(writes.payload_bytes, 0);
-            assert_eq!(*writes.budget.0.lock().unwrap(), 0);
+            assert_eq!(writes.budget.0.lock().unwrap().bytes, 0);
         }
     }
 

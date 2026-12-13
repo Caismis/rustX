@@ -1,6 +1,9 @@
 //! Subagent child composition regressions: frozen resource replay, selected
 //! capability materialization, preparation cancellation and parent loss.
 
+use crate::capabilities::selection::{
+    CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
 use crate::durable::CanonicalStore;
 use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
@@ -144,7 +147,7 @@ fn spec_with_extensions(
     // so the allocation path is exercised on an accepted root.
     crate::runtime::local_storage::ProductRoot::create(root).unwrap();
     std::fs::create_dir_all(root.join("sessions/ses_01900000-0000-7000-8000-000000000001/conversations/conv_c89c766b-0004-76cb-8baf-0d5b1a677c1e/incarnation-test")).unwrap();
-    SubagentChildSpec {
+    let mut child = SubagentChildSpec {
         session_id: crate::runtime::identity::SessionId::new(
             "ses_01900000-0000-7000-8000-000000000001",
         ),
@@ -161,25 +164,7 @@ fn spec_with_extensions(
             generation: crate::runtime::identity::RuntimeResourceRevision::new(1),
             skill_roots: Vec::new(),
 
-            selection: crate::runtime::agent_profile::FrozenAgentSelection {
-                tools: tools
-                    .iter()
-                    .map(|tool| match tool {
-                        ResolvedSubagentTool::Builtin { name, .. } => {
-                            crate::capabilities::selection::AgentToolSelection::Builtin {
-                                name: name.clone(),
-                            }
-                        }
-                        ResolvedSubagentTool::Source {
-                            source_id, name, ..
-                        } => crate::capabilities::selection::AgentToolSelection::Source {
-                            source_id: source_id.clone(),
-                            name: name.clone(),
-                        },
-                    })
-                    .collect(),
-                ..Default::default()
-            },
+            selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
             agent: SubagentName::parse("explore").expect("canonical name"),
             definition_digest: serde_json::from_value::<
                 crate::runtime::subagent::NamedAgentDefinitionDigest,
@@ -206,7 +191,110 @@ fn spec_with_extensions(
         workspace: root.join("workspace"),
         incarnation: "incarnation-test".to_owned(),
         terminal: crate::runtime::subagent::ipc::ChildTerminalMode::Normal,
+    };
+    freeze_selection(&mut child, CodeMode::Off);
+    child
+}
+
+/// Resolve the fixture through the same child-scope projection that a parent
+/// freezes before handing off its finite definitions and source identities.
+fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode) {
+    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
+    use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
+    let resolved = &mut child.resolved;
+    let mut profile = crate::local_runtime::config::builtin_root_profile()
+        .lower()
+        .unwrap();
+    profile.extensions = resolved.extensions.clone();
+    profile.tools.codemode = mode;
+    let mut exact = std::collections::BTreeMap::<_, Vec<String>>::new();
+    for tool in &resolved.tools {
+        match tool {
+            ResolvedSubagentTool::Builtin { name, .. } => {
+                profile
+                    .tools
+                    .builtin
+                    .insert(name.clone(), SourceExposure::Direct);
+            }
+            ResolvedSubagentTool::Source {
+                source_id,
+                definition,
+                ..
+            } => {
+                exact
+                    .entry(source_id.clone())
+                    .or_default()
+                    .push(definition.source_local_name().to_owned());
+            }
+        }
     }
+    for (source, names) in exact {
+        profile.tools.sources.insert(
+            source,
+            SourcePolicyDocument::direct(SourceToolSelection::exact(names).unwrap()),
+        );
+    }
+    for source in &resolved.resource_sources {
+        profile
+            .tools
+            .sources
+            .insert(source.clone(), SourcePolicyDocument::DIRECT_ALL);
+    }
+    let catalog =
+        AvailableToolCatalog::metadata(resolved.tools.iter().map(|tool| tool.definition().clone()))
+            .with_resource_sources(resolved.resource_sources.clone());
+    let availability = profile
+        .tools
+        .sources
+        .keys()
+        .map(|source| (source.clone(), CapabilitySourceState::Ready))
+        .collect();
+    resolved.selection = resolve_agent_profile(
+        &profile,
+        &AgentProfileAuthority {
+            tools: &catalog,
+            availability: &availability,
+            skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+            workflows: &std::collections::BTreeSet::new(),
+            scope: AgentScope::OneShotChild,
+        },
+    )
+    .frozen_selection();
+}
+
+#[tokio::test]
+async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursion() {
+    let dir = lab();
+    let mut child = spec_with_extensions(
+        dir.path(),
+        vec![builtin("bash")],
+        Vec::new(),
+        Vec::new(),
+        crate::extensions::NativeAgentExtensions::with_todo(),
+    );
+    freeze_selection(&mut child, CodeMode::Only);
+    let core = LocalConversationCore::compose_subagent_child(
+        &child,
+        &dependencies(),
+        &ChildPreparation::detached(),
+    )
+    .await
+    .unwrap();
+    let snapshot = core.capability().current_snapshot();
+    assert_eq!(
+        snapshot.tool_registry().names(),
+        [crate::tools::code_mode::NAME]
+    );
+    let mut script = snapshot.script_registry().names();
+    script.sort_unstable();
+    assert_eq!(
+        script,
+        ["bash", "job_kill", "job_list", "job_output", "todo_write"]
+    );
+    assert_eq!(
+        snapshot.tool_routes(),
+        Some(&child.resolved.selection.routes)
+    );
 }
 
 /// The production child binding installs its existing turn permit gate
@@ -303,7 +391,7 @@ async fn child_binding_gates_historical_guidance_before_activation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // one coherent three-owner isolation proof
 async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
-    use crate::tools::todo::TodoCreate;
+    use crate::tools::todo::{TodoStatus, TodoTask};
 
     let dir = lab();
     let parent_dir = tempfile::tempdir().expect("parent lab");
@@ -368,12 +456,12 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
             .expect("a Todo-enabled child composes a list")
     };
     assert_eq!(
-        parent.todo_snapshot().expect("parent list").tasks,
+        parent.todo_snapshot().expect("parent list").todos,
         [] as [crate::tools::todo::TodoTask; 0]
     );
     for child in &children {
         assert!(
-            lists(child).tasks.is_empty(),
+            lists(child).todos.is_empty(),
             "a child's list is its own conversation's, never its parent's"
         );
     }
@@ -383,13 +471,10 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     // does when its ToolResult batch becomes canonical.
     let write = |todos: &crate::tools::todo::ConversationTodoList, subject: &str| {
         let batch = todos.open_batch().expect("a fresh list opens one batch");
-        let writer = batch.writer();
-        let (_, snapshot) = writer
-            .create(TodoCreate {
-                subject: subject.to_owned(),
-                ..TodoCreate::default()
-            })
-            .expect("create");
+        let snapshot = batch.test_writer().replace_direct(vec![TodoTask {
+            content: subject.to_owned(),
+            status: TodoStatus::Pending,
+        }]);
         batch.settle(&[todo_result_message(subject, &snapshot)]);
     };
     write(parent.todos().expect("parent list"), "parent task");
@@ -407,9 +492,9 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     // show three; an aliased pair would show each other's.
     let subjects = |snapshot: &crate::tools::todo::TodoSnapshot| {
         snapshot
-            .tasks
+            .todos
             .iter()
-            .map(|task| task.subject.clone())
+            .map(|task| task.content.clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -425,11 +510,9 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         );
     }
 
-    // And the two children really are two owners: the ids they allocated
-    // are independent sequences over independent lists, not one sequence
-    // over one list.
-    for child in &children {
-        assert_eq!(lists(child).tasks[0].id, 1);
+    write(parent.todos().expect("parent list"), "new parent task");
+    for (index, child) in children.iter().enumerate() {
+        assert_eq!(subjects(&lists(child)), vec![format!("child {index} task")]);
     }
 }
 
@@ -449,9 +532,11 @@ fn todo_result_message(
         result: crate::tools::types::ToolExecutionResult {
             deliveries: Vec::new(),
             status: crate::tools::types::ToolExecutionStatus::Success,
-            content: vec![crate::tools::types::ToolResultContent::Json {
-                value: serde_json::to_value(snapshot).expect("a Todo snapshot serializes"),
+            todo_effects: vec![crate::tools::todo::TodoEffect {
+                child: None,
+                snapshot: snapshot.clone().into(),
             }],
+            content: Vec::new(),
             duration_ms: 0,
             exit_code: None,
             artifacts: Vec::new(),
@@ -573,9 +658,7 @@ enabled = true
             },
             background: EffectiveBackgroundStatus { enabled: false },
         }),
-        // The R1 role document authors no `todo` member, so the closed
-        // document's own default composes it — and it crosses the child
-        // boundary frozen, exactly like every other member (Issue #259).
+        // The role explicitly enabled Todo before the child boundary.
         todo: Some(crate::runtime_client::settings::EffectiveTodoExtension {}),
     };
 
@@ -835,8 +918,6 @@ async fn a_child_performs_no_project_instruction_or_skill_discovery() {
     );
     assert_eq!(
         core.capability().current_snapshot().tool_registry().names(),
-        // The frozen ordinary selection is `read`; `todo` is the second
-        // contribution — the child's frozen Todo extension (Issue #259).
         vec!["read"],
         "the child's active set is exactly its authorized ordinary selection plus its \
              frozen extension Tools"
@@ -878,6 +959,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
 
     drop(normal);
     let mut workflow_spec = spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new());
+    freeze_selection(&mut workflow_spec, CodeMode::Only);
     workflow_spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
         output_schema: Some(serde_json::json!({"type": "object"})),
     };
@@ -893,6 +975,12 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
         Some("frozen child instructions"),
         "a Workflow-owned child keeps its structured terminal protocol, unamended"
     );
+    let snapshot = workflow.capability().current_snapshot();
+    assert_eq!(
+        snapshot.tool_registry().names(),
+        [crate::tools::code_mode::NAME]
+    );
+    assert_eq!(snapshot.script_registry().names(), ["read"]);
     assert!(
         workflow
             .workflow_terminal()
@@ -1423,11 +1511,6 @@ async fn a_child_materializes_exactly_the_selected_mcp_tool() {
     names.sort_unstable();
     assert_eq!(
         names,
-        // `todo` is here because the fixture's frozen extension set
-        // composes the Todo extension, and extension-provided Tools are a
-        // second, independent contribution to the model Tool set
-        // (Issue #259). It is deliberately *not* part of the frozen
-        // ordinary selection: no `tools.builtin` entry names it.
         vec!["alpha_echo", "read"],
         "the child Tool Plane is exactly the frozen ordinary selection plus its \
              frozen extension Tools: the fixture also publishes alpha_mutate and \

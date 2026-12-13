@@ -9,7 +9,7 @@ export interface ToolDetailItem {
  subtitle?: string;
  description?: string;
  badge?: { label: string; tone: 'neutral' | 'info' | 'success' | 'warning' | 'error' };
- status?: { value: 'pending' | 'in_progress' | 'completed' | 'deleted'; label: string };
+ status?: { value: 'pending' | 'in_progress' | 'completed'; label: string };
  fields?: readonly { label: string; value: string }[];
  code?: string;
  agentId?: string;
@@ -29,10 +29,10 @@ export function ToolDetails({ model, onOpenAgent }: { model: ToolDetailsModel; o
  return <div className="mt-[4px] mr-0 mb-[4px] ml-[4px] [border:0.5px_solid_var(--dsw-alias-border-l1)] rounded-[var(--dsw-radius-lg)] bg-[var(--dsw-alias-markdown-code-block)] [color:var(--dsw-alias-label-secondary)] [font:var(--dsw-font-xs-13)] overflow-hidden" data-tool-details>
  {model.caption && <div className="px-[14px] pt-[10px] pb-[6px] [color:var(--dsw-alias-label-caption)] text-[12px]">{model.caption}</div>}
  {model.items.length === 0 ? <p className="m-0 px-[14px] py-[10px]">{model.empty}</p> : <ul className="list-none m-0 p-0 max-h-[320px] overflow-y-auto">
- {model.items.map((item, index) => <li key={index} className="m-0 px-[14px] py-[10px] [&+li]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]" data-deleted={item.status?.value === 'deleted' || undefined}>
+ {model.items.map((item, index) => <li key={index} className="m-0 px-[14px] py-[10px] [&+li]:[border-top:0.5px_solid_var(--dsw-alias-border-l2)]">
  <div className="flex items-baseline gap-[8px] flex-wrap">
- {item.status && <span className="flex-none self-start inline-flex items-center justify-center w-[14px] h-[18px] text-[16px] leading-[18px]" role="img" aria-label={item.status.label}>{item.status.value === 'completed' ? <IconCheckOutline16 size={14}/> : item.status.value === 'in_progress' ? <IconPlayOutline16 size={14}/> : item.status.value === 'deleted' ? '−' : <span className="box-border w-[10px] h-[10px] [border:1px_solid_var(--dsw-alias-label-tertiary)] rounded-[2px]"/>}</span>}
- {item.agentId && onOpenAgent ? <button type="button" className={clsx('min-w-0 whitespace-pre-wrap wrap-anywhere p-0 border-0 bg-transparent [color:inherit] text-start cursor-pointer hover:underline focus-visible:[outline:var(--dsw-focus-ring-width)_solid_var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-[3px]', item.status ? '[flex:1_1_12em]' : 'flex-1', item.status?.value === 'deleted' && '[color:var(--dsw-alias-label-tertiary)] line-through')} onClick={() => onOpenAgent(item.agentId!)}>{item.title}</button> : <span className={clsx('min-w-0 whitespace-pre-wrap wrap-anywhere', item.status ? '[flex:1_1_12em]' : 'flex-1', item.status?.value === 'deleted' && '[color:var(--dsw-alias-label-tertiary)] line-through')}>{item.title}</span>}
+ {item.status && <span className="flex-none self-start inline-flex items-center justify-center w-[14px] h-[18px] text-[16px] leading-[18px]" role="img" aria-label={item.status.label}>{item.status.value === 'completed' ? <IconCheckOutline16 size={14}/> : item.status.value === 'in_progress' ? <IconPlayOutline16 size={14}/> : <span className="box-border w-[10px] h-[10px] [border:1px_solid_var(--dsw-alias-label-tertiary)] rounded-[2px]"/>}</span>}
+ {item.agentId && onOpenAgent ? <button type="button" className={clsx('min-w-0 whitespace-pre-wrap wrap-anywhere p-0 border-0 bg-transparent [color:inherit] text-start cursor-pointer hover:underline focus-visible:[outline:var(--dsw-focus-ring-width)_solid_var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-[3px]', item.status ? '[flex:1_1_12em]' : 'flex-1')} onClick={() => onOpenAgent(item.agentId!)}>{item.title}</button> : <span className={clsx('min-w-0 whitespace-pre-wrap wrap-anywhere', item.status ? '[flex:1_1_12em]' : 'flex-1')}>{item.title}</span>}
  {item.badge && <span className="flex-none inline-flex items-center gap-[5px] [color:var(--dsw-alias-label-caption)] text-[12px] before:content-[''] before:w-[5px] before:h-[5px] before:rounded-full before:bg-current data-[tone=info]:[color:var(--dsw-alias-state-business-primary)] data-[tone=success]:[color:var(--dsw-alias-state-success-primary)] data-[tone=warning]:[color:var(--dsw-alias-state-warn-primary)] data-[tone=error]:[color:var(--dsw-alias-state-error-primary)]" data-tone={item.badge.tone}>{item.badge.label}</span>}
  {item.status && <span className="ml-auto [color:var(--dsw-alias-label-caption)] text-[12px] whitespace-nowrap">{item.status.label}</span>}
  </div>

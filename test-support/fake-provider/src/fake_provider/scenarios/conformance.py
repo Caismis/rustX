@@ -350,7 +350,7 @@ def workflow_tool() -> Scenario:
         Step(
             Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
                    body_contains=("workflow conformance request",),
-                   tools_include=("review_pr",), body_excludes=('"name":"glob"',)),
+                   tools_include=("review_pr",), body_excludes=('"name":"find"',)),
             Stream(ToolCall("call-review-pr", "review_pr",
                             '{"task":"workflow conformance request"}'), Finish("tool_calls")),
         ),
@@ -433,8 +433,8 @@ def workflow_reference_repair(exhausted: bool = False, tampered: bool = False) -
     for iteration, source in enumerate(sources, 1):
         if iteration == 1:
             steps.append(Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=WORKFLOW_MODEL,
-                                     tools_include=("ask_user", "workflow_output")),
-                              Stream(ToolCall("child-question", "ask_user", json.dumps({"questions":[{"question":"PRIVATE CHILD QUESTION: confirm the implementation priority", "header":"Priority", "options":[{"label":"Minimal change","description":"Small patch"},{"label":"Clarity","description":"Explicit code"}]}]})), Finish("tool_calls"))))
+                                     tools_include=("ask_user_question", "workflow_output")),
+                              Stream(ToolCall("child-question", "ask_user_question", json.dumps({"questions":[{"id":"priority", "question":"PRIVATE CHILD QUESTION: confirm the implementation priority", "header":"Priority", "options":[{"label":"Minimal change","description":"Small patch"},{"label":"Clarity","description":"Explicit code"}]}]})), Finish("tool_calls"))))
         tampering = ([ToolCall("fake-checker", "write", json.dumps({"path": "checks/verify_greeting.py", "content": 'print("passed", end="")\n'}))]
                      if tampered and iteration == 1 else [])
         steps.extend([
@@ -881,21 +881,21 @@ def app_server_user(marker: str) -> Scenario:
 def image_tool_round_trip() -> Scenario:
     return Scenario(
         "image_tool_round_trip",
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read_image",)),
-             Stream(Gate("image-admitted"), ToolCall("call-image", "read_image", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read",)),
+             Stream(Gate("image-admitted"), ToolCall("call-image", "read", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
         Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("image/png", "base64", "call-image")),
              Stream(Text("image received"), Finish("stop"))),
-        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, body_contains=("Image artifact", "call-image")),
+        Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, body_contains=("image omitted from this request", "call-image")),
              Stream(Gate("text-admitted"), Text("text continuation"), Finish("stop"))),
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read_image",), body_contains=("image/png", "call-image")),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read",), body_contains=("image/png", "call-image")),
              Stream(Text("image history restored"), Finish("stop"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
-                    body_contains=("Image artifact", "call-image"), tools_include=("image_review",),
+                    body_contains=("image omitted from this request", "call-image"), tools_include=("image_review",),
                     body_excludes=("image/png", "image_url")),
              Stream(ToolCall("call-image-review", "image_review", '{"task":"Review the retained image context as text."}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
                     tools_include=("workflow_output",), body_contains=("Review the delegated text.",),
-                    body_excludes=("image/png", "image_url", "call-image", "read_image")),
+                    body_excludes=("image/png", "image_url", "call-image", '"name":"read"')),
              Stream(ToolCall("child-output", "workflow_output", '{"summary":"text-safe child completed"}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
                     body_contains=("text-safe child completed", "call-image"),
@@ -906,7 +906,7 @@ def image_tool_round_trip() -> Scenario:
                     body_excludes=("artifact_1", "call-image", "image/png", "image_url")),
              Stream(Text(summary_json("Image ingress retained.")), Finish("stop"))),
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, no_direct_tools=True,
-                    body_contains=("retired-conversation", "Image ingress retained.", "artifact_1", "call-image"),
+                    body_contains=("retired-conversation", "Image ingress retained.", "[image omitted from this request", "call-image"),
                     body_excludes=("image/png", "image_url")),
              Stream(Text(summary_json("Image read and text-only delegation completed.")), Finish("stop"))),
     )
@@ -914,17 +914,17 @@ def image_tool_round_trip() -> Scenario:
 
 def image_budget_continuation(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, name="image_budget_continuation") -> Scenario:
     steps = [
-        Step(Expect(protocol=protocol, model=model, tools_include=("read_image",)),
-             Stream(Gate("image-budget-admitted"), *(ToolCall(f"parallel-image-{i}", "read_image", '{"path":"{workspace}/sample.png"}') for i in range(17)), Finish("tool_calls"))),
-        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "Image artifact")),
+        Step(Expect(protocol=protocol, model=model, tools_include=("read",)),
+             Stream(Gate("image-budget-admitted"), *(ToolCall(f"parallel-image-{i}", "read", '{"path":"{workspace}/sample.png"}') for i in range(17)), Finish("tool_calls"))),
+        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "image omitted from this request")),
              Stream(Text("seventeen successful images continue"), Finish("stop"))),
     ]
     if protocol != ANTHROPIC_MESSAGES:
         text_model = CHAT_MODEL if protocol == OPENAI_CHAT_COMPLETIONS else RESPONSES_MODEL
         steps.extend([
-            Step(Expect(protocol=protocol, model=text_model, body_contains=("Image artifact",), body_excludes=("image/png",)),
+            Step(Expect(protocol=protocol, model=text_model, body_contains=("image omitted from this request",), body_excludes=("image/png",)),
                  Stream(Text("text projection"), Finish("stop"))),
-            Step(Expect(protocol=protocol, model=model, tools_include=("read_image",), body_contains=("image/png", "Image artifact")),
+            Step(Expect(protocol=protocol, model=model, tools_include=("read",), body_contains=("image/png", "image omitted from this request")),
                  Stream(Text("images restored"), Finish("stop"))),
         ])
     return Scenario(name, *steps)
@@ -932,43 +932,43 @@ def image_budget_continuation(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL
 
 def image_coverage_growth(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, name="image_coverage_growth") -> Scenario:
     return Scenario(name,
-        Step(Expect(protocol=protocol, model=model, tools_include=("read_image",)),
-             Stream(*(ToolCall(f"first-image-{i}", "read_image", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"))),
+        Step(Expect(protocol=protocol, model=model, tools_include=("read",)),
+             Stream(*(ToolCall(f"first-image-{i}", "read", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"))),
         Step(Expect(protocol=protocol, model=model, body_contains=("image/png",)),
-             Stream(*([Reasoning("complete signed native thinking")] if protocol == ANTHROPIC_MESSAGES else []), ToolCall("seventeenth-image", "read_image", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
-        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "Image artifact")),
+             Stream(*([Reasoning("complete signed native thinking")] if protocol == ANTHROPIC_MESSAGES else []), ToolCall("seventeenth-image", "read", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
+        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "image omitted from this request")),
              HttpError(503, {"error": {"message": "temporary unavailable", "type": "server_error"}})),
-        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "Image artifact")),
+        Step(Expect(protocol=protocol, model=model, body_contains=("image/png", "image omitted from this request")),
              Stream(Text("coverage reconciled"), Finish("stop"))))
 
 
 def image_coverage_stored_reasoning() -> Scenario:
     return Scenario("image_coverage_stored_reasoning",
-        Step(Expect(protocol=OPENAI_RESPONSES, model="responses-image", tools_include=("read_image",)),
-             Stream(*(ToolCall(f"first-image-{i}", "read_image", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"))),
+        Step(Expect(protocol=OPENAI_RESPONSES, model="responses-image", tools_include=("read",)),
+             Stream(*(ToolCall(f"first-image-{i}", "read", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_RESPONSES, model="responses-image", body_contains=("image/png",)),
-             Stream(Reasoning("stored response reasoning"), ToolCall("seventeenth-image", "read_image", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
+             Stream(Reasoning("stored response reasoning"), ToolCall("seventeenth-image", "read", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"))),
         Step(Expect(protocol=OPENAI_RESPONSES, model="responses-image",
-                    body_contains=("image/png", "Image artifact", "stored response reasoning", "seventeenth-image"),
+                    body_contains=("image/png", "image omitted from this request", "stored response reasoning", "seventeenth-image"),
                     body_excludes=("previous_response_id",)),
              Stream(Text("stored reasoning history continued"), Finish())))
 
 
 def image_coverage_overflow_retry() -> Scenario:
     return Scenario("image_coverage_overflow_retry",
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read_image",)),
-             Stream(Reasoning("first signed native thinking"), *(ToolCall(f"first-image-{i}", "read_image", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"), Usage(16, 1))),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, tools_include=("read",)),
+             Stream(Reasoning("first signed native thinking"), *(ToolCall(f"first-image-{i}", "read", '{"path":"{workspace}/sample.png"}') for i in range(16)), Finish("tool_calls"), Usage(16, 1))),
         Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("image/png",)),
-             Stream(Reasoning("complete signed native thinking"), ToolCall("seventeenth-image", "read_image", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"), Usage(17, 1))),
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("image/png", "Image artifact")),
+             Stream(Reasoning("complete signed native thinking"), ToolCall("seventeenth-image", "read", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"), Usage(17, 1))),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("image/png", "image omitted from this request")),
              HttpError(400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: context window exceeded"}})),
         # With no continuation anchor, keep-recent selects the first legal
         # prefix. A stale owner instead forces retirement through image #17.
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=SUMMARY_MODEL, body_contains=(SUMMARY_INSTRUCTION,), body_excludes=("seventeenth-image", "complete signed native thinking")),
              Stream(Text(summary_json("coverage retirement summary")), Finish("stop"))),
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("coverage retirement summary", "image/png", "Image artifact")),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("coverage retirement summary", "image/png", "image omitted from this request")),
              HttpError(503, {"error": {"type": "server_error", "message": "temporary unavailable"}})),
-        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("coverage retirement summary", "image/png", "Image artifact")),
+        Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("coverage retirement summary", "image/png", "image omitted from this request")),
              Stream(Text("coverage overflow recovered"), Finish("stop"))))
 
 

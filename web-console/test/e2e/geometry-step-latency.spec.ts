@@ -35,7 +35,7 @@ test('approximately 200 MB STEP first model, original geometry and interaction b
       }
     }
     await expect.poll(()=>page.evaluate(()=>(window as any).geometryLatency.pending)).toBe(0);
-    interactions.push(...await page.evaluate(()=>(window as any).geometryLatency.samples.slice(priorFineSamples) as number[]));
+    interactions.push(...await page.evaluate(start => (window as any).geometryLatency.samples.slice(start) as number[], priorFineSamples));
     await page.getByRole('button',{name:'View angle',exact:true}).click();
     await page.getByRole('menuitem',{name:'Reset view',exact:true}).click();
     await expect(canvas).toHaveAttribute('data-geometry-quality','complete');

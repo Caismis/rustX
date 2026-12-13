@@ -1,30 +1,14 @@
 //! The native tool plane: runtime-intrinsic and native tools implemented as
 //! normal [`ToolDefinition`] + [`ToolExecutor`] registrations.
 //!
-//! Read, Write, Edit, Glob, Grep, and Bash are all ordinary registrations;
-//! their executor implementations and foreground/background ownership are
-//! independent. Each ordinary tool is configured with its own
-//! [`ToolInvocationPolicy`] (`ForegroundOnly` or `BackgroundOnly`) through
-//! the concrete bounded [`NativeToolPolicies`] table. Permission is decided by
-//! Issue #544's closed modes and resource overrides, not by a per-tool
-//! never/always authoring axis. Tool-level Sequential/Parallel authoring is
-//! removed; independent authorized calls may start concurrently.
+//! [`NativeToolPolicies`] fixes execution ownership for ordinary tools.
+//! The permission mode and resource overrides determine whether a call runs.
+//! Bash can transfer its process to a Job when the foreground wait expires
+//! or the caller requests `run_in_background`.
 //!
-//! The only intentionally fixed ownership policies belong to Job/Agent
-//! controls (foreground-only) and `ask_user` (foreground-only, because it is
-//! the native Questionnaire capability itself).
-//!
-//! # `todo` is not here
-//!
-//! The `todo` Tool is **not** an ordinary native capability and is
-//! deliberately absent from every composition below. It is contributed by the
-//! closed Todo Plugin ([`ExtensionToolPlane`](crate::extensions::ExtensionToolPlane)).
-//! Ordinary Tool whitelists cannot enable or disable that Plugin; its profile
-//! must explicitly enable it. Root and named Plugins default off. The Tool's
-//! implementation lives here, while composition belongs to the Plugin owner.
-//!
-//! Native tools default to foreground ownership. Bash callers can request
-//! conversation ownership with `run_in_background`.
+//! [`ExtensionToolPlane`](crate::extensions::ExtensionToolPlane) contributes
+//! `todo_write` when the profile enables Todo. The ordinary builtin selection
+//! cannot enable the Plugin.
 //!
 //! # Module ownership
 //!
@@ -56,8 +40,9 @@ pub(crate) use bash::{
     BashCaptureOwner, BashOutputLocator, PreparedBash, operation_at as bash_operation_at,
 };
 mod edit;
-mod glob;
+mod find;
 mod goal;
+mod ls;
 mod schedule;
 pub(crate) use schedule::NAMES as SCHEDULE_TOOL_NAMES;
 #[cfg(target_os = "linux")]
@@ -73,12 +58,11 @@ mod present;
 mod read;
 #[cfg(test)]
 pub(crate) use read::read_hooks;
-mod read_image;
 mod registration;
 pub(crate) use registration::input_schema;
-// The shared Server-side projection of a physical-search failure — Glob
+// The shared Server-side projection of a physical-search failure for Find, Ls
 // and Grep render the Client's wire codes onto the same diagnostics.
-mod search_failure;
+mod search;
 pub(crate) mod subagent;
 pub(crate) mod support;
 mod todo;
@@ -131,17 +115,7 @@ pub(crate) fn is_domain_control(name: &str) -> bool {
         || SCHEDULE_TOOL_NAMES.contains(&name)
 }
 
-/// The one Root composition decision of the Agent control group over one
-/// admitted named-Agent catalog.
-///
-/// ```text
-/// empty admitted catalog                      -> no group
-/// nonempty catalog + SubagentRegistry          -> all five
-/// nonempty catalog without SubagentRegistry    -> composition error
-/// ```
-///
-/// Child runtimes never reach this function: their plane is
-/// [`register_subagent_child_tools`], which has no Agent controls at all.
+/// Freeze per-Agent permission overrides without changing the default for other targets.
 pub(super) fn freeze_named_agent_permissions(
     registration: NativeToolRegistration,
     catalog: &crate::runtime::subagent::AgentCatalog,
@@ -179,11 +153,7 @@ fn agent_control_registrations(
     Ok(registrations)
 }
 
-/// Canonical native metadata without constructing any execution resource.
-///
-/// The Agent control group follows the same rule as the executable
-/// composition: present exactly when `admitted_agents` is nonempty.
-/// The structured result a native Tool declares; the others return text.
+/// Model-facing structured output schema, when the tool declares one.
 pub(crate) fn output_schema(name: &str) -> Option<serde_json::Value> {
     (name == "bash").then(bash::output_schema)
 }
@@ -198,11 +168,11 @@ pub(crate) fn definitions(
     let mut definitions = vec![
         ask_user::definition(),
         read::definition(policies.read),
-        read_image::definition(),
         present::definition(),
         write::definition(policies.write),
         edit::definition(policies.edit),
-        glob::definition(policies.glob),
+        find::definition(policies.find),
+        ls::definition(policies.ls),
         grep::definition(policies.grep),
         bash::definition(policies.bash),
     ];
@@ -250,16 +220,7 @@ pub struct NativeToolResources {
     pub subagent_catalog: crate::runtime::subagent::AgentCatalog,
 }
 
-/// The concrete, bounded per-tool policy configuration of the six ordinary
-/// configurable native tools. `ask_user`, domain controls, and `todo` own
-/// fixed policies and are not configurable through this table.
-///
-/// Execution ownership belongs to the registered tool definition, not to the
-/// native tool plane as a whole: each ordinary native tool independently
-/// selects its foreground/background policy. Permission is owned by the
-/// Issue #544 mode matrix. This deliberately models only the six known M5
-/// tools — no generic policy maps, plugin configuration frameworks, strategy
-/// traits, factories, or global configuration registries.
+/// Execution policies for file, search and Bash tools. Domain controls have fixed policies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeToolPolicies {
     /// The policy of the native Read tool.
@@ -268,8 +229,10 @@ pub struct NativeToolPolicies {
     pub write: ToolInvocationPolicy,
     /// The policy of the native Edit tool.
     pub edit: ToolInvocationPolicy,
-    /// The policy of the native Glob tool.
-    pub glob: ToolInvocationPolicy,
+    /// The policy of the native Find tool.
+    pub find: ToolInvocationPolicy,
+    /// The policy of the native Ls tool.
+    pub ls: ToolInvocationPolicy,
     /// The policy of the native Grep tool.
     pub grep: ToolInvocationPolicy,
     /// The policy of the native Bash tool.
@@ -283,7 +246,8 @@ impl Default for NativeToolPolicies {
             read: ToolInvocationPolicy::new(ForegroundOnly),
             write: ToolInvocationPolicy::new(ForegroundOnly),
             edit: ToolInvocationPolicy::new(ForegroundOnly),
-            glob: ToolInvocationPolicy::new(ForegroundOnly),
+            find: ToolInvocationPolicy::new(ForegroundOnly),
+            ls: ToolInvocationPolicy::new(ForegroundOnly),
             grep: ToolInvocationPolicy::new(ForegroundOnly),
             bash: ToolInvocationPolicy::new(ForegroundOnly),
         }
@@ -298,7 +262,8 @@ impl NativeToolPolicies {
             read: policy,
             write: policy,
             edit: policy,
-            glob: policy,
+            find: policy,
+            ls: policy,
             grep: policy,
             bash: policy,
         }
@@ -308,13 +273,7 @@ impl NativeToolPolicies {
 /// Registers every native tool with the registry under its configured
 /// per-tool policy.
 ///
-/// Each ordinary native tool definition receives exactly its own policy:
-/// `read` from `policies.read`, `write` from `policies.write`, `edit` from
-/// `policies.edit`, `glob` from `policies.glob`, `grep` from
-/// `policies.grep`, and `bash` from `policies.bash`. Job/Agent controls
-/// are intentionally outside this configurable set and stay fixed to
-/// foreground-only ownership, which the registry enforces regardless of the
-/// configured policies.
+/// Job and Agent controls always run in the foreground.
 ///
 /// # Errors
 ///
@@ -391,11 +350,11 @@ pub(crate) fn native_tool_registrations(
     let mut registrations = vec![
         ask_user::registration(),
         read::registration(policies.read),
-        read_image::registration(),
         present::registration(),
         write::registration(policies.write),
         edit::registration(policies.edit),
-        glob::registration(policies.glob),
+        find::registration(policies.find),
+        ls::registration(policies.ls),
         grep::registration(policies.grep),
         bash::registration(policies.bash),
     ];
@@ -411,48 +370,30 @@ pub(crate) fn native_tool_registrations(
     Ok(registrations)
 }
 
-/// The one explicit native-name -> implementation composition of the
-/// subagent child plane (Issue #144).
-///
-/// It is a bounded `match` over the native capabilities a child may run —
-/// deliberately not a factory, plugin loader, strategy registry, or
-/// reflective lookup. Two capabilities are structurally absent from it and
-/// therefore unregistrable in a child however a definition was written:
-/// `subagent` and Agent controls (recursive delegation), and Job controls (a child holds no
-/// conversation-owned detached execution plane of its own). `ask_user` is
-/// intentionally present: its questionnaire is routed through the child
-/// conversation's coordinator to the root Runtime Client surface.
-///
-/// The requested `policy` is the parent-frozen one, so the returned
-/// registration's definition is built from the frozen policy rather than
-/// from a default table.
-///
-/// `todo` is a third structural absence, and for a different reason than the
-/// other two: it is not an ordinary capability at all. A child composes it by
-/// composing the Todo extension its invoking generation froze into
-/// `ResolvedSubagentSpec::extensions`, never by a frozen Builtin selection —
-/// which is why a definition naming it is rejected long before this point.
+/// Materialize a selected child Builtin under its frozen policy. The child
+/// composes Todo through its extension and Job controls through its Session
+/// supervisor. Recursive delegation is unavailable.
 fn subagent_child_registration(
     name: &str,
     policy: ToolInvocationPolicy,
 ) -> Option<NativeToolRegistration> {
     Some(match name {
         "read" => read::registration(policy),
-        "read_image" => read_image::registration(),
         "present" => present::registration(),
         "write" => write::registration(policy),
         "edit" => edit::registration(policy),
-        "glob" => glob::registration(policy),
+        "find" => find::registration(policy),
+        "ls" => ls::registration(policy),
         "grep" => grep::registration(policy),
         "bash" => bash::registration(policy),
-        "ask_user" => ask_user::registration(),
+        "ask_user_question" => ask_user::registration(),
         _ => return None,
     })
 }
 
-/// The extension-provided `todo` Tool registration (Issue #259).
+/// The extension-provided `todo_write` Tool registration (Issue #259).
 ///
-/// This is the *only* construction site of the `todo` Tool in the runtime,
+/// This is the *only* construction site of the `todo_write` Tool in the runtime,
 /// and its one caller is
 /// [`ExtensionToolPlane`](crate::extensions::ExtensionToolPlane).
 /// Ordinary native composition, subagent child materialization, and every
@@ -462,7 +403,7 @@ pub(crate) fn todo_tool_registration() -> crate::tools::executor::ToolRegistrati
         definition,
         executor,
         normalizer,
-        // The `todo` Tool is an ordinary foreground leaf, which is exactly
+        // The `todo_write` Tool is an ordinary foreground leaf, which is exactly
         // what `ToolRegistration::plain` composes. Asserting it here keeps a
         // later policy change from silently crossing this seam.
         foreground: crate::tools::deadline::ForegroundPolicy::Leaf,
@@ -476,7 +417,6 @@ pub(crate) fn todo_tool_registration() -> crate::tools::executor::ToolRegistrati
     registration
 }
 
-/// The canonical model-facing name of the extension-provided `todo` Tool.
 pub(crate) const TODO_TOOL_NAME: &str = todo::NAME;
 
 /// The canonical [`ToolDefinition`] the Todo extension publishes (Issue #259).
@@ -506,35 +446,8 @@ pub(crate) fn subagent_child_definition(
     subagent_child_registration(name, policy).map(|registration| registration.definition)
 }
 
-/// Registers exactly the Builtin capability set one named subagent
-/// definition resolved to (Issue #144).
-///
-/// # The definition is the contract, not the name
-///
-/// `frozen` is the sequence of exact [`ToolDefinition`]s the invoking
-/// generation admitted and the parent resolution froze. Each one is
-/// registered **verbatim**: its identity, description, input schema, replay
-/// policy, origin, and execution-ownership axis are the ones the parent
-/// authorized, never a locally rebuilt default. A generation that admits
-/// `grep` as background-only must give the child that `grep` — quietly
-/// substituting a foreground-only `grep` would hand the child different
-/// ownership semantics under the same name.
-///
-/// Materialization is therefore checked, not assumed: the child plane
-/// reconstructs the native implementation for the frozen name under the
-/// frozen policy and compares the reconstructed definition against the
-/// frozen one. A mismatch — a capability this build implements differently,
-/// or a fixed-policy tool whose frozen policy disagrees — fails closed
-/// rather than registering something the parent did not authorize.
-///
-/// The set is deny-by-construction in both directions:
-///
-/// - the `subagent` intrinsic is never registrable here, so recursive
-///   delegation is structurally absent even if a definition somehow named
-///   it (definition admission already rejects that selector);
-/// - `ask_user` is available only when the frozen child definition selects it;
-///   the child interaction route does not add it implicitly;
-/// - the child's active set equals its frozen authorized set exactly.
+/// Register the exact [`ToolDefinition`]s admitted for the child. A different
+/// implementation, schema or execution policy invalidates the frozen grant.
 ///
 /// # Errors
 ///
@@ -631,7 +544,7 @@ mod tests {
                 instructions: "instructions".into(),
                 model: None,
                 execution_deadline: None,
-                tools: Vec::new(),
+                tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: true,
                 permissions,
@@ -641,6 +554,45 @@ mod tests {
             std::path::PathBuf::from(format!("/w/{name}.md")),
         )
         .expect("definition")
+    }
+
+    #[test]
+    fn fixed_tool_contracts_match_the_model_catalog() {
+        let catalog = AgentCatalog::new([named_agent("reader", None)]).unwrap();
+        let tools = super::definitions(super::NativeToolPolicies::default(), &catalog)
+            .into_iter()
+            .map(|(definition, _)| definition)
+            .chain(
+                super::goal_tool_registrations()
+                    .into_iter()
+                    .map(|registration| registration.definition),
+            )
+            .chain(crate::tools::mcp::test_resource_contracts())
+            .chain([
+                super::todo_tool_definition(),
+                crate::tools::code_mode::registration().definition,
+            ]);
+        let mut schemas = std::collections::BTreeMap::new();
+        for tool in tools {
+            let supports = crate::runtime::permission::supports_elevation(&tool);
+            let model = crate::tools::schema::compile_model_definition(&tool, supports).unwrap();
+            assert!(
+                crate::tools::schema::validate_business_arguments(
+                    &tool.input_schema,
+                    &serde_json::json!({ "arguments": {} })
+                )
+                .is_err(),
+                "{} accepted the obsolete envelope",
+                tool.name
+            );
+            assert!(schemas.insert(tool.name, model.input_schema).is_none());
+        }
+        assert_eq!(schemas.len(), 29);
+        let actual = serde_json::to_string_pretty(&schemas).unwrap() + "\n";
+        assert_eq!(
+            actual,
+            include_str!("../../../tests/fixtures/tool-schemas.json")
+        );
     }
 
     /// A sole authored Allow must stay target-keyed so an omitted sibling keeps
@@ -734,10 +686,10 @@ mod tests {
         let mut registry = ToolRegistry::new();
         register_subagent_child_tools(
             &mut registry,
-            &frozen(&["read", "glob", "grep"], ToolInvocationPolicy::default()),
+            &frozen(&["read", "find", "grep"], ToolInvocationPolicy::default()),
         )
         .expect("selected tools register");
-        assert_eq!(registry.names(), vec!["read", "glob", "grep"]);
+        assert_eq!(registry.names(), vec!["read", "find", "grep"]);
         assert_eq!(registry.len(), 3);
 
         assert!(
@@ -757,7 +709,7 @@ mod tests {
     }
 
     /// Recursive delegation and parent-owned Agent controls are structurally unregistrable
-    /// in a child, independently of definition admission. `ask_user` is a
+    /// in a child, independently of definition admission. `ask_user_question` is a
     /// valid explicit child capability because its coordinator route is
     /// installed by child composition.
     #[test]
@@ -784,21 +736,24 @@ mod tests {
                 "{name} must not be registrable in a subagent child"
             );
         }
-        assert!(subagent_child_definition("ask_user", ToolInvocationPolicy::default()).is_some());
+        assert!(
+            subagent_child_definition("ask_user_question", ToolInvocationPolicy::default())
+                .is_some()
+        );
         let mut route_only_registry = ToolRegistry::new();
         register_subagent_child_tools(&mut route_only_registry, &[])
             .expect("an empty frozen capability selection is valid");
         assert!(
-            !route_only_registry.names().contains(&"ask_user"),
-            "the interaction route does not grant ask_user implicitly"
+            !route_only_registry.names().contains(&"ask_user_question"),
+            "the interaction route does not grant ask_user_question implicitly"
         );
         let mut registry = ToolRegistry::new();
         register_subagent_child_tools(
             &mut registry,
-            &frozen(&["ask_user"], ToolInvocationPolicy::default()),
+            &frozen(&["ask_user_question"], ToolInvocationPolicy::default()),
         )
-        .expect("explicit ask_user selection is registrable in a child");
-        assert_eq!(registry.names(), vec!["ask_user"]);
+        .expect("explicit ask_user_question selection is registrable in a child");
+        assert_eq!(registry.names(), vec!["ask_user_question"]);
     }
 
     /// Issue #144 blocker 2: the child registers the **exact** parent-frozen
@@ -853,13 +808,13 @@ mod tests {
         assert_eq!(registry.len(), 0);
     }
 
-    /// `ask_user` owns a fixed policy; a frozen definition that disagrees
+    /// `ask_user_question` owns a fixed policy; a frozen definition that disagrees
     /// with it is refused instead of being quietly rewritten.
     #[test]
     fn a_fixed_policy_tool_refuses_a_conflicting_frozen_policy() {
         let mut conflicting =
-            subagent_child_definition("ask_user", ToolInvocationPolicy::default())
-                .expect("ask_user exists");
+            subagent_child_definition("ask_user_question", ToolInvocationPolicy::default())
+                .expect("ask_user_question exists");
         conflicting.execution_policy = ToolExecutionPolicy::BackgroundOnly;
         let mut registry = ToolRegistry::new();
         assert!(
@@ -868,7 +823,7 @@ mod tests {
         );
     }
 
-    /// Issue #259: `todo` is structurally unregistrable as a child *ordinary*
+    /// Issue #259: `todo_write` is structurally unregistrable as a child *ordinary*
     /// capability. The child composes it — when its frozen extension set says
     /// so — through the extension plane, and a frozen Builtin selection
     /// naming it fails closed instead of materializing a second activation
@@ -876,11 +831,11 @@ mod tests {
     #[test]
     fn ext259_todo_is_not_an_ordinary_child_capability() {
         assert!(
-            subagent_child_definition("todo", ToolInvocationPolicy::default()).is_none(),
+            subagent_child_definition("todo_write", ToolInvocationPolicy::default()).is_none(),
             "todo has no ordinary child-plane implementation at all"
         );
         let definition = ToolDefinition {
-            name: "todo".to_owned(),
+            name: "todo_write".to_owned(),
             ..subagent_child_definition("read", ToolInvocationPolicy::default())
                 .expect("read exists")
         };

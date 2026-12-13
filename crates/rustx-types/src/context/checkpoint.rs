@@ -709,6 +709,7 @@ mod tests {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 truncation: None,
                 managed_output: None,

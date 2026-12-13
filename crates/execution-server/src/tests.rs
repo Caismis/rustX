@@ -752,11 +752,11 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 14);
+    assert_eq!(PROTOCOL_VERSION, 15);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
-    old.version = 13;
+    old.version = PROTOCOL_VERSION - 1;
     let (mut data_peer, data_stream) = UnixStream::pair().unwrap();
     write_record(&mut data_peer, &PeerHello::Data(old.clone())).unwrap();
     write_record(
@@ -3046,6 +3046,71 @@ fn a_conditional_edit_prepares_authorizes_and_commits() {
         )
         .unwrap();
     assert_eq!(published.size.get(), 5);
+    answer.join().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Live);
+}
+
+#[test]
+fn cancelled_edit_transfer_aborts_the_ticket_without_retrying_a_frame() {
+    let (binding, hello) = edit_rig();
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let answer = thread::spawn(move || {
+        let ticket = DecimalU64::new(1);
+        let request: ClientRequest = read_request(&mut peer).unwrap();
+        assert!(matches!(request, ClientRequest::BeginEdit { .. }));
+        write_record(
+            &mut peer,
+            &ClientReply::WritePrepared {
+                ticket,
+                original: Some(write_stamp(&"a".repeat(64))),
+            },
+        )
+        .unwrap();
+        let ClientRequest::WriteChunk {
+            ticket: sent,
+            offset,
+            data_base64,
+        } = read_request(&mut peer).unwrap()
+        else {
+            panic!("expected the first chunk");
+        };
+        assert_eq!(sent, ticket);
+        assert_eq!(offset.get(), 0);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&data_base64)
+                .unwrap()
+                .len(),
+            MAX_RAW_CHUNK_BYTES
+        );
+        write_record(
+            &mut peer,
+            &ClientReply::WriteChunkReceived { ticket, offset },
+        )
+        .unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
+        assert_eq!(request, ClientRequest::AbortWrite { ticket });
+        write_record(&mut peer, &ClientReply::WriteAborted { ticket }).unwrap();
+    });
+    let sent = std::cell::Cell::new(0);
+    let error = connection
+        .prepare_edit(
+            Path::new("file"),
+            &WriteExpectation::Current,
+            &[replacement("old", &"x".repeat(MAX_RAW_CHUNK_BYTES * 3))],
+            Some(Instant::now() + PAGE_REQUEST_TIMEOUT),
+            &|| {
+                if sent.get() == 2 {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            &|| sent.set(sent.get() + 1),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(sent.get(), 2);
     answer.join().unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }

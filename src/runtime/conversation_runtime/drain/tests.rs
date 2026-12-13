@@ -140,7 +140,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
         .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: crate::scripted_suites::common::fixture_origin("approval"),
     };
     let tool = FakeTool::new(definition.clone(), success_result("must not run"));
     let tool_calls = tool.calls();
@@ -170,9 +170,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
                 id: call_id,
                 tool_id: definition.id,
                 name: definition.name,
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({"text": "hi"}),
-                ),
+                arguments: serde_json::json!({"text": "hi"}),
                 arguments_error: None,
             },
         }),
@@ -1935,7 +1933,9 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
                     task: "unproven child with abandoned publication".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("unproven-abandoned-create"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("unproven-abandoned-create"),
+                        },
                     },
                     terminal: SubagentTerminalMode::Normal,
                     approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -2048,7 +2048,9 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
                     task: "Exercise failed physical settlement".into(),
                     context: None,
                     origin: AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("unproven-create"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("unproven-create"),
+                        },
                     },
                     terminal: SubagentTerminalMode::Normal,
                     approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -2339,7 +2341,7 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
 async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
     use crate::agent::execution::test_sync::ToolStartPause;
     use crate::tools::executor::ToolRegistry;
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
 
     let definition = |id: &str, name: &str| ToolDefinition {
         id: crate::runtime::identity::ToolId::new(id),
@@ -2348,7 +2350,7 @@ async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
         input_schema: serde_json::json!({"type": "object"}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: crate::scripted_suites::common::fixture_origin(name),
     };
     let (tool_a, started_a, _release_a) = GatedBackgroundExecutor::new();
     let (tool_b, started_b, _release_b) = GatedBackgroundExecutor::new();
@@ -2833,7 +2835,9 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
             task: "initial".into(),
             context: None,
             origin: AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("initial"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("initial"),
+                },
             },
             terminal: SubagentTerminalMode::Normal,
             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -2904,7 +2908,10 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
                     &agent,
                     "reserved input",
                     AgentActivationOrigin::ClientControl,
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new(),
+                    ),
                     CancellationSignal::new(),
                 )
                 .await
@@ -2994,7 +3001,10 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
         &first.child_agent_id,
         "after reopen",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     );
     let (accepted, ()) = tokio::join!(send, async {
@@ -3002,9 +3012,14 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
             read_parent_frame(&mut peer).await.unwrap(),
             Some(ParentFrame::Delegate(_))
         ));
-        write_child_frame(&mut peer, &ChildFrame::DelegateAccepted)
-            .await
-            .unwrap();
+        write_child_frame(
+            &mut peer,
+            &ChildFrame::DelegateAccepted(crate::runtime::identity::MessageId::new(
+                "delegated-message",
+            )),
+        )
+        .await
+        .unwrap();
     });
     let accepted = accepted.unwrap();
     assert_ne!(accepted.activation_id, reserved);

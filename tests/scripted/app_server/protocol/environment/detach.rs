@@ -1,6 +1,9 @@
 //! UI transport detach while the real Client's data and control lanes are busy.
 use super::*;
 use crate::app_server::transport::websocket;
+use crate::local_runtime::session_runtime_manager::{
+    ChildExecutionRelay, ChildExecutionSettlement, SessionExecutionScope,
+};
 use futures_util::{SinkExt as _, StreamExt as _};
 use rustx_execution_protocol::machine::MachineRequest;
 use rustx_execution_protocol::process::{
@@ -1355,16 +1358,6 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         use crate::runtime::inbound::ConversationInboundMailbox;
         use crate::tools::background::{BackgroundResources, ConversationBackgroundRegistry};
 
-        let prepared = crate::tools::native::PreparedBash::register(
-            &invocation,
-            &workspace,
-            conversation,
-            &environment,
-            &cancellation,
-        )
-        .await
-        .unwrap();
-        let capture_owner = prepared.capture_owner().clone();
         let registry = ConversationBackgroundRegistry::new(
             conversation.clone(),
             BackgroundResources {
@@ -1376,6 +1369,23 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                 event_sink: None,
             },
         );
+        registry
+            .bind_job_owner(
+                crate::runtime::identity::AgentId::new("shell-owner"),
+                Vec::new,
+            )
+            .unwrap();
+        registry.ensure_job_admission().unwrap();
+        let prepared = crate::tools::native::PreparedBash::register(
+            &invocation,
+            &registry.resources().workspace,
+            conversation,
+            &environment,
+            &cancellation,
+        )
+        .await
+        .unwrap();
+        let capture_owner = prepared.capture_owner().clone();
         let mut stage = registry
             .stage_private_bash(
                 &invocation,
@@ -2293,22 +2303,49 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     bounded(control).await.unwrap();
 }
 
-#[allow(clippy::too_many_lines)] // Keep delegated ticket and capture ownership in the same wire scenario.
-pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
-    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
+async fn child_relay(
+    fixture: &Fixture,
+    workspace: &Path,
+    tool: &str,
+) -> (SessionExecutionScope, ChildExecutionSettlement) {
     use crate::runtime::subagent::ResolvedSubagentTool;
     use crate::tools::types::ToolInvocationPolicy;
-    use rustx_execution_protocol::process::{
-        OperationId, ProcessProgram, ProcessSpec, ProcessStdin,
-    };
 
+    let session = &fixture.sessions[0];
+    let conversation = &session.active_conversation_id;
+    let definition =
+        crate::tools::native::subagent_child_definition(tool, ToolInvocationPolicy::default())
+            .unwrap();
+    let relay = ChildExecutionRelay::create(
+        &fixture.manager.execution_scope(&session.id),
+        workspace,
+        conversation,
+        &[ResolvedSubagentTool::Builtin {
+            tool_id: definition.id.clone(),
+            name: definition.name.clone(),
+            definition,
+        }],
+        None,
+    )
+    .unwrap();
+    let (parent, child_startup) = UnixStream::pair().unwrap();
+    relay.transfer(&parent).await.unwrap();
+    let scope = relay
+        .grant()
+        .open(&session.id, workspace, &child_startup)
+        .await
+        .unwrap();
+    (scope, relay.start().unwrap())
+}
+
+pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
     let fixture = Fixture::with_session_count(None, 1).await;
     let ProxiedClient {
         data: (mut client_data, mut server_data),
         control,
         endpoint,
         mut child,
-        _scratch: scratch,
+        _scratch,
     } = proxied_client(&fixture).await;
     let (context_closed, closed) = oneshot::channel();
     let (deliver_close, close_parked) = oneshot::channel();
@@ -2317,9 +2354,7 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
             if let MachineRequest::Session { request, .. } = &wire {
                 assert!(!matches!(
                     request,
-                    ClientRequest::AbortWrite { .. }
-                        | ClientRequest::CommitWrite { .. }
-                        | ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
+                    ClientRequest::AbortWrite { .. } | ClientRequest::CommitWrite { .. }
                 ));
             }
             send(&mut client_data, &wire).await.unwrap();
@@ -2339,34 +2374,7 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
     let control = tokio::spawn(async move {
         let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
     });
-    let session = &fixture.sessions[0];
-    let conversation = &session.active_conversation_id;
-    let tools = ["write", "bash"].map(|name| {
-        let definition =
-            crate::tools::native::subagent_child_definition(name, ToolInvocationPolicy::default())
-                .unwrap();
-        ResolvedSubagentTool::Builtin {
-            tool_id: definition.id.clone(),
-            name: definition.name.clone(),
-            definition,
-        }
-    });
-    let relay = ChildExecutionRelay::create(
-        &fixture.manager.execution_scope(&session.id),
-        endpoint.workspace(),
-        conversation,
-        &tools,
-        None,
-    )
-    .unwrap();
-    let grant = relay.grant();
-    let (parent_startup, child_startup) = UnixStream::pair().unwrap();
-    relay.transfer(&parent_startup).await.unwrap();
-    let scope = grant
-        .open(&session.id, endpoint.workspace(), &child_startup)
-        .await
-        .unwrap();
-    let reaped = relay.start().unwrap();
+    let (scope, reaped) = child_relay(&fixture, endpoint.workspace(), "write").await;
     let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
     let _ticket = scope
         .prepare_write(
@@ -2376,55 +2384,10 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
         )
         .await
         .unwrap();
-    let process = scope.endpoint().unwrap();
-    let operation = OperationId::new();
-    let key = process.process_key(operation).unwrap();
-    let spec = ProcessSpec {
-        cwd: std::path::PathBuf::new(),
-        program: ProcessProgram::Shell {
-            command: "touch child-started".into(),
-            conversation: conversation.as_str().into(),
-            live_output: true,
-        },
-        env: std::collections::BTreeMap::new(),
-        timeout_ms: 5000,
-        pty: None,
-        stdin: ProcessStdin::Closed,
-        capture: false,
-        output_cap: 0,
-    };
-    let registered = tokio::task::spawn_blocking({
-        let key = key.clone();
-        move || {
-            process.agent_process(
-                &ProcessRequest::RegisterAgentBash {
-                    key,
-                    fingerprint: spec.fingerprint(),
-                    spec,
-                },
-                std::time::Instant::now() + std::time::Duration::from_secs(5),
-                || Ok(()),
-            )
-        }
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(registered, ProcessReply::Registered { key });
-    let name = format!("{:032x}.output", operation.as_u128());
-    let capture = std::fs::read_dir(scratch.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join(&name))
-        .find(|path| path.is_file())
-        .expect("physical child-owned capture");
 
     let host = fixture.host.clone();
     let drain = tokio::spawn(async move { host.drain().await });
     bounded(closed).await.unwrap();
-    assert!(
-        !capture.exists(),
-        "the Client closed the context and removed the child capture before replying"
-    );
     let cleanup = tokio::spawn(reaped.after_child_reaped());
     bounded(endpoint.settlement_joined.notified()).await;
     assert!(!cleanup.is_finished());
@@ -2435,7 +2398,6 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
     bounded(data).await.unwrap();
     bounded(control).await.unwrap();
     assert!(!endpoint.workspace().join("child-unpublished").exists());
-    assert!(!endpoint.workspace().join("child-started").exists());
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2454,10 +2416,7 @@ fn with_unproven_process_snapshot(
         let mut trace = Vec::new();
         while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
             if let ClientRequest::Process(process) = &request {
-                if matches!(
-                    process,
-                    ProcessRequest::Register { .. } | ProcessRequest::RegisterAgentBash { .. }
-                ) {
+                if matches!(process, ProcessRequest::Register { .. }) {
                     selected.get_or_insert_with(|| process.key().clone());
                 }
                 if selected.as_ref() == Some(process.key()) {
@@ -2491,11 +2450,7 @@ fn with_unproven_process_snapshot(
     })
 }
 
-#[allow(clippy::too_many_lines)] // Both cleanup orders use the same real Client and relay fixture.
-async fn unproven_child_settlement(journal_released: bool) {
-    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
-    use crate::runtime::subagent::ResolvedSubagentTool;
-    use crate::tools::types::ToolInvocationPolicy;
+pub(crate) async fn child_process_registration_is_denied_before_physical_dispatch() {
     use rustx_execution_protocol::process::{
         OperationId, ProcessProgram, ProcessSpec, ProcessStdin,
     };
@@ -2503,50 +2458,38 @@ async fn unproven_child_settlement(journal_released: bool) {
 
     let fixture = Fixture::with_session_count(None, 1).await;
     let ProxiedClient {
-        data,
+        data: (mut client_data, mut server_data),
         control: (mut client_control, mut server_control),
         endpoint,
         mut child,
         _scratch,
     } = proxied_client(&fixture).await;
-    let data = with_unproven_process_snapshot(data);
+    let data = tokio::spawn(async move {
+        let mut trace = Vec::new();
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
+            if let ClientRequest::Process(process) = request {
+                trace.push(process);
+            }
+            send(&mut client_data, &wire).await.unwrap();
+            let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
+            send(&mut server_data, &reply).await.unwrap();
+        }
+        let _ = client_data.shutdown().await;
+        trace
+    });
     let control = tokio::spawn(async move {
         let _ = tokio::io::copy_bidirectional(&mut client_control, &mut server_control).await;
     });
 
-    let session = &fixture.sessions[0];
-    let conversation = &session.active_conversation_id;
-    let definition =
-        crate::tools::native::subagent_child_definition("bash", ToolInvocationPolicy::default())
-            .unwrap();
-    let relay = ChildExecutionRelay::create(
-        &fixture.manager.execution_scope(&session.id),
-        endpoint.workspace(),
-        conversation,
-        &[ResolvedSubagentTool::Builtin {
-            tool_id: definition.id.clone(),
-            name: definition.name.clone(),
-            definition,
-        }],
-        None,
-    )
-    .unwrap();
-    let (parent, child_startup) = UnixStream::pair().unwrap();
-    relay.transfer(&parent).await.unwrap();
-    let scope = relay
-        .grant()
-        .open(&session.id, endpoint.workspace(), &child_startup)
-        .await
-        .unwrap();
-    let owner = relay.start().unwrap();
+    let (scope, cleanup) = child_relay(&fixture, endpoint.workspace(), "bash").await;
     let process = scope.endpoint().unwrap();
     let key = process.process_key(OperationId::new()).unwrap();
-    let spec = ProcessSpec {
+    let shell = ProcessSpec {
         cwd: std::path::PathBuf::new(),
         program: ProcessProgram::Shell {
-            command: "printf settled; exit 0".into(),
-            conversation: conversation.as_str().into(),
-            live_output: false,
+            command: "exit 0".into(),
+            conversation: fixture.sessions[0].active_conversation_id.as_str().into(),
+            live_output: true,
         },
         env: std::collections::BTreeMap::new(),
         timeout_ms: 5_000,
@@ -2555,96 +2498,62 @@ async fn unproven_child_settlement(journal_released: bool) {
         capture: false,
         output_cap: 0,
     };
-    let state = bounded(tokio::task::spawn_blocking(move || {
+    let argv = ProcessSpec {
+        program: ProcessProgram::Argv(vec!["/bin/true".into()]),
+        ..shell.clone()
+    };
+    let key = bounded(tokio::task::spawn_blocking(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let exchange = |request| {
-            process
-                .agent_process(&request, deadline, || Ok(()))
-                .unwrap()
-        };
-        assert_eq!(
-            exchange(ProcessRequest::RegisterAgentBash {
+        for request in [
+            ProcessRequest::RegisterAgentBash {
                 key: key.clone(),
-                fingerprint: spec.fingerprint(),
-                spec,
-            }),
-            ProcessReply::Registered { key: key.clone() },
-        );
-        let mut reply = exchange(ProcessRequest::Start { key: key.clone() });
-        loop {
-            if let ProcessReply::State {
-                state: OperationState::Settled(snapshot),
-                ..
-            } = reply
-            {
-                assert_eq!(snapshot.disposition, SettledDisposition::Unknown);
-                assert!(!snapshot.physical_settlement_proven);
-                if journal_released {
-                    assert_eq!(
-                        exchange(ProcessRequest::ReleaseOutput {
-                            key: key.clone(),
-                            final_sequence: snapshot.final_sequence,
-                        }),
-                        ProcessReply::OutputReleased { key: key.clone() },
-                    );
-                }
-                break;
-            }
-            assert!(matches!(
-                reply,
-                ProcessReply::State {
-                    state: OperationState::Starting
-                        | OperationState::Running
-                        | OperationState::Exited { .. },
-                    ..
-                }
-            ));
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-            reply = exchange(ProcessRequest::Query { key: key.clone() });
+                fingerprint: shell.fingerprint(),
+                spec: shell,
+            },
+            ProcessRequest::Register {
+                key: key.clone(),
+                fingerprint: argv.fingerprint(),
+                spec: argv,
+            },
+            ProcessRequest::Start { key: key.clone() },
+        ] {
+            let denied = process
+                .agent_process(&request, deadline, || Ok(()))
+                .unwrap_err();
+            assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
         }
+        let control = process.control().unwrap();
+        let denied = control.cancel_process(&key).unwrap_err();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        key
     }))
-    .await;
-    state.unwrap();
-
+    .await
+    .unwrap();
     assert!(
         !scope.delegated_work().unwrap().seal_unused(),
-        "dispatch crossed the child's no-work boundary"
+        "the child dispatched to the relay"
     );
-    bounded(crate::runtime::subagent::process::assert_unproven_relay_retains_child_root(owner))
-        .await;
-    assert!(
-        endpoint.control().is_none(),
-        "unconfirmed Open binding retires"
-    );
-    assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
-    let trace = bounded(data).await.unwrap();
-    let releases: Vec<_> = trace
-        .iter()
-        .enumerate()
-        .filter_map(|(index, step)| (*step == SettlementExchange::ReleaseOutput).then_some(index))
-        .collect();
-    let [released_at] = releases[..] else {
-        panic!("expected exactly one acknowledged journal release, got {trace:?}");
-    };
-    if journal_released {
-        assert_eq!(trace[released_at + 1..], [SettlementExchange::Query]);
-    } else {
-        assert_eq!(trace.last(), Some(&SettlementExchange::ReleaseOutput));
-        assert_eq!(trace.get(released_at - 1), Some(&SettlementExchange::Query));
-    }
-    bounded(child.wait()).await.unwrap();
-    bounded(control).await.unwrap();
-}
+    bounded(cleanup.after_child_reaped()).await.unwrap();
 
-pub(crate) async fn child_cleanup_requires_physical_settlement_before_and_after_journal_release() {
-    unproven_child_settlement(false).await;
-    unproven_child_settlement(true).await;
+    // Only the parent's probe may reach the Client. Neither registration nor
+    // cancellation may have left an operation or a tombstone on this binding.
+    let query = ProcessRequest::Query { key: key.clone() };
+    let observed = bounded(tokio::task::spawn_blocking({
+        let query = query.clone();
+        move || endpoint.process(&query)
+    }))
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(observed, ProcessReply::Unknown { key });
+    assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
+    assert_eq!(bounded(data).await.unwrap(), [query]);
+    assert!(bounded(child.wait()).await.unwrap().success());
+    bounded(control).await.unwrap();
 }
 
 #[derive(Clone, Copy)]
 enum WithheldDelegatedReply {
-    Register,
     PrepareWrite,
     MalformedPrepare,
     CommitWrite,
@@ -2656,9 +2565,6 @@ impl WithheldDelegatedReply {
         matches!(
             (self, request),
             (
-                Self::Register,
-                ClientRequest::Process(ProcessRequest::RegisterAgentBash { .. })
-            ) | (
                 Self::PrepareWrite | Self::MalformedPrepare,
                 ClientRequest::PrepareWrite { .. }
             ) | (
@@ -2671,30 +2577,19 @@ impl WithheldDelegatedReply {
 
 #[allow(clippy::too_many_lines)] // The same physical Client stays parked across receipt loss and child cleanup.
 async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
-    use crate::local_runtime::session_runtime_manager::ChildExecutionRelay;
-    use crate::runtime::subagent::ResolvedSubagentTool;
-    use crate::tools::types::ToolInvocationPolicy;
-    use rustx_execution_protocol::process::{
-        OperationId, ProcessProgram, ProcessSpec, ProcessStdin,
-    };
-
     let fixture = Fixture::with_session_count(None, 1).await;
     let ProxiedClient {
         data: (mut client_data, mut server_data),
         control: (mut client_control, mut server_control),
         endpoint,
         mut child,
-        _scratch: scratch,
+        _scratch,
     } = proxied_client(&fixture).await;
     let (received, receipt) = oneshot::channel();
     let (inject_fault, hold_reply) = oneshot::channel();
     let (release_data, hold_data) = oneshot::channel();
     let data = tokio::spawn(async move {
         while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
-            assert!(!matches!(
-                request,
-                ClientRequest::Process(ProcessRequest::Start { .. })
-            ));
             send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if fault.selects(&request) {
@@ -2762,113 +2657,39 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
         }
         hold_control.await.unwrap();
     });
-    let session = &fixture.sessions[0];
-    let conversation = &session.active_conversation_id;
-    let tools = ["bash", "write"].map(|name| {
-        let definition =
-            crate::tools::native::subagent_child_definition(name, ToolInvocationPolicy::default())
-                .unwrap();
-        ResolvedSubagentTool::Builtin {
-            tool_id: definition.id.clone(),
-            name: definition.name.clone(),
-            definition,
-        }
-    });
-    let relay = ChildExecutionRelay::create(
-        &fixture.manager.execution_scope(&session.id),
-        endpoint.workspace(),
-        conversation,
-        &tools,
-        None,
-    )
-    .unwrap();
-    let (parent, child_startup) = UnixStream::pair().unwrap();
-    relay.transfer(&parent).await.unwrap();
-    let scope = relay
-        .grant()
-        .open(&session.id, endpoint.workspace(), &child_startup)
-        .await
-        .unwrap();
-    let cleanup = relay.start().unwrap();
+    let (scope, cleanup) = child_relay(&fixture, endpoint.workspace(), "write").await;
     let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
-    let operation = OperationId::new();
     let workspace_file = endpoint.workspace().join("child-owned");
-    let exchange = tokio::spawn({
+    let mut exchange = tokio::spawn({
         let scope = scope.clone();
-        let conversation = conversation.as_str().to_owned();
         async move {
-            if matches!(fault, WithheldDelegatedReply::Register) {
-                let process = scope.endpoint().unwrap();
-                let key = process.process_key(operation).unwrap();
-                let spec = ProcessSpec {
-                    cwd: std::path::PathBuf::new(),
-                    program: ProcessProgram::Shell {
-                        command: "touch unexpected-start".into(),
-                        conversation,
-                        live_output: true,
-                    },
-                    env: std::collections::BTreeMap::new(),
-                    timeout_ms: 5_000,
-                    pty: None,
-                    stdin: ProcessStdin::Closed,
-                    capture: false,
-                    output_cap: 0,
-                };
-                tokio::task::spawn_blocking(move || {
-                    process
-                        .agent_process(
-                            &ProcessRequest::RegisterAgentBash {
-                                key,
-                                fingerprint: spec.fingerprint(),
-                                spec,
-                            },
-                            std::time::Instant::now() + std::time::Duration::from_secs(5),
-                            || Ok(()),
-                        )
-                        .map(drop)
-                })
+            let prepared = scope
+                .prepare_write(
+                    std::path::Path::new("child-owned"),
+                    b"published once".to_vec(),
+                    &cancellation,
+                )
+                .await?;
+            scope
+                .commit_prepared(&prepared, &cancellation)
                 .await
-                .unwrap()
-            } else {
-                let prepared = scope
-                    .prepare_write(
-                        std::path::Path::new("child-owned"),
-                        b"published once".to_vec(),
-                        &cancellation,
-                    )
-                    .await?;
-                scope
-                    .commit_prepared(&prepared, &cancellation)
-                    .await
-                    .map(drop)
-            }
+                .map(drop)
         }
     });
 
-    let capture = match (fault, bounded(receipt).await.unwrap()) {
-        (
-            WithheldDelegatedReply::Register,
-            ClientReply::Process(ProcessReply::Registered { key }),
-        ) => {
-            assert_eq!(key.operation, operation);
-            let name = format!("{:032x}.output", operation.as_u128());
-            Some(
-                std::fs::read_dir(scratch.path())
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path().join(&name))
-                    .find(|path| path.is_file())
-                    .expect(
-                        "physical allocation exists while registration acknowledgement is held",
-                    ),
-            )
+    let reply = bounded(async {
+        tokio::select! {
+            reply = receipt => reply.unwrap(),
+            early = &mut exchange => panic!("delegated write finished before the Client receipt: {early:?}"),
         }
+    }).await;
+    match (fault, reply) {
         (
             WithheldDelegatedReply::PrepareWrite | WithheldDelegatedReply::MalformedPrepare,
             ClientReply::WritePrepared { ticket, .. },
         ) => {
             assert_ne!(ticket.get(), 0);
             assert!(!workspace_file.exists());
-            None
         }
         (
             WithheldDelegatedReply::CommitWrite | WithheldDelegatedReply::CommitUnknown,
@@ -2876,10 +2697,9 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
         ) => {
             assert_eq!(metadata.size.get(), 14);
             assert_eq!(std::fs::read(&workspace_file).unwrap(), b"published once");
-            None
         }
         (_, reply) => panic!("unexpected receipt: {reply:?}"),
-    };
+    }
     inject_fault.send(()).unwrap();
     let error = bounded(exchange).await.unwrap().unwrap_err();
     if matches!(
@@ -2897,10 +2717,6 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
         .await;
     assert!(child.try_wait().unwrap().is_none());
     assert!(endpoint.control().is_none());
-    assert!(!endpoint.workspace().join("unexpected-start").exists());
-    if let Some(path) = &capture {
-        assert!(path.is_file(), "Client cleanup is still gated");
-    }
     fixture.host.begin_drain_by(Instant::now());
     let failures = bounded(fixture.host.drain()).await;
     assert!(
@@ -2914,14 +2730,10 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
     bounded(data).await.unwrap();
     bounded(control).await.unwrap();
     bounded(child.wait()).await.unwrap();
-    if let Some(path) = capture {
-        assert!(!path.exists());
-    }
 }
 
 pub(crate) async fn lost_delegated_resource_receipts_keep_physical_cleanup_unconfirmed() {
     for fault in [
-        WithheldDelegatedReply::Register,
         WithheldDelegatedReply::PrepareWrite,
         WithheldDelegatedReply::MalformedPrepare,
         WithheldDelegatedReply::CommitWrite,

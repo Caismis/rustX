@@ -139,6 +139,7 @@ impl ToolExecutor for ControlledExecutor {
                         biased;
                         () = context.cancellation.cancelled() => {
                             return ToolExecutionResult {
+                                todo_effects: Vec::new(),
                                 deliveries: Vec::new(),
                                 status: ToolExecutionStatus::Cancelled {
                                     reason: CancellationReason::UserRequested,
@@ -226,6 +227,7 @@ fn background_fixture_with_sink(conversation_id: &str, with_sink: bool) -> Backg
 
 fn success() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: Vec::new(),
@@ -240,6 +242,7 @@ fn success() -> ToolExecutionResult {
 
 fn cancelled() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
@@ -414,27 +417,15 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
         accepted.get("execution_id").is_none(),
         "the result uses its domain-specific Job ID"
     );
-    assert_eq!(accepted["state"], "starting");
-    assert_eq!(accepted["tool"], "bash");
-    // Issue #86: the accepted result advertises the stable read-only
-    // live-output locator, allocated at dispatch time.
-    let output_path = accepted["output_path"].as_str().expect("output_path");
+    assert_eq!(accepted["status"], "starting");
+    assert_eq!(accepted["background_reason"], "requested");
+    let output_path = accepted["full_output_path"].as_str().unwrap();
     assert!(std::path::Path::new(output_path).is_absolute());
     assert!(output_path.ends_with(".output"), "{output_path}");
     assert!(std::path::Path::new(output_path).exists());
-    let note = accepted["note"].as_str().expect("note");
-    assert!(
-        note.contains("read or grep"),
-        "the continuation guidance travels with the locator"
-    );
-    assert!(
-        note.contains("when produced"),
-        "the wording is precise: only streaming executors append live output: {note}"
-    );
-    assert!(
-        !note.contains("is being written"),
-        "no blanket streaming promise for non-streaming executors: {note}"
-    );
+    let note = accepted["note"].as_str().unwrap();
+    assert!(note.contains("job_output("));
+    assert!(note.contains("job_kill("));
 }
 
 /// Natural completion before cancel: completion wins, and a later cancel is
@@ -1037,8 +1028,16 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
 /// and support idempotent physically settled cancellation through the
 /// conversation background registry.
 #[tokio::test]
-async fn job_tools_status_and_cancel() {
+async fn job_tools_output_and_kill() {
     let fixture = common::native_fixture();
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("registry-owner"),
+            Vec::new,
+        )
+        .unwrap();
     // Dispatch one parking detached Tool execution through the Job owner's
     // registry.
     let (executor, mut started, _release) = ControlledExecutor::parking(success());
@@ -1060,7 +1059,7 @@ async fn job_tools_status_and_cancel() {
 
     let status = common::run_tool(
         &fixture,
-        "job_status",
+        "job_output",
         serde_json::json!({"job_id": execution_id.as_str()}),
     )
     .await;
@@ -1069,13 +1068,13 @@ async fn job_tools_status_and_cancel() {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
-    assert_eq!(snapshot["job_id"], execution_id.as_str());
-    assert_eq!(snapshot["tool"], "bash");
-    assert_eq!(snapshot["state"], "running");
+    assert_eq!(snapshot["job"]["id"], execution_id.as_str());
+    assert_eq!(snapshot["job"]["kind"], "bash");
+    assert_eq!(snapshot["job"]["status"], "running");
 
     let cancelled = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": execution_id.as_str()}),
     )
     .await;
@@ -1084,11 +1083,12 @@ async fn job_tools_status_and_cancel() {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
-    assert_eq!(snapshot["state"], "cancelled");
+    assert_eq!(snapshot["job"]["status"], "cancelled");
+    assert_eq!(snapshot["outcome"], "stopped");
     // Repeated cancel is idempotent.
     let again = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": execution_id.as_str()}),
     )
     .await;
@@ -1102,7 +1102,7 @@ async fn job_tools_status_and_cancel() {
     assert_eq!(settled.state, BackgroundLifecycle::Cancelled);
     let terminal = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": execution_id.as_str()}),
     )
     .await;
@@ -1110,8 +1110,9 @@ async fn job_tools_status_and_cancel() {
         ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
+    assert_eq!(snapshot["outcome"], "already_finished");
     assert_eq!(
-        snapshot["state"], "cancelled",
+        snapshot["job"]["status"], "cancelled",
         "cancel of a terminal is a no-op"
     );
 }
@@ -1121,16 +1122,24 @@ async fn job_tools_status_and_cancel() {
 #[tokio::test]
 async fn job_unknown_and_foreign_ids_fail_normally() {
     let fixture = common::native_fixture();
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("registry-owner"),
+            Vec::new,
+        )
+        .unwrap();
     let unknown = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": "exec_00000000-0000-7000-8000-000000000999"}),
     )
     .await;
     assert!(matches!(unknown.status, ToolExecutionStatus::Failed { .. }));
     let foreign = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": "exec_00000000-0000-7000-8000-000000000001"}),
     )
     .await;
@@ -1142,13 +1151,19 @@ async fn job_unknown_and_foreign_ids_fail_normally() {
 #[test]
 fn job_control_is_never_background_dispatchable() {
     let fixture = common::native_fixture();
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("registry-owner"),
+            Vec::new,
+        )
+        .unwrap();
     let call = ToolCall {
         id: ToolCallId::new("call-x"),
-        tool_id: ToolId::new("tool-job_status"),
-        name: "job_status".to_owned(),
-        arguments: common::tool_call_envelope(
-            serde_json::json!({"run_in_background": true, "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
-        ),
+        tool_id: ToolId::new("tool-job_output"),
+        name: "job_output".to_owned(),
+        arguments: serde_json::json!({"run_in_background": true, "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
         arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");

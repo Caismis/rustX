@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v90';
+import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v91';
+import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { InboundMessage } from '../src/app/agent/InboundMessage';
 import { backgroundNotice } from '../src/bindings/jobs';
@@ -12,13 +13,13 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { Server } from './fixture';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
-const receipt = { job_id: 'job-one', state: 'starting', tool: 'bash', output_path: '/workspace/output.txt', note: 'Native execution continuation instructions' };
+const receipt = { job_id: 'job-one', status: 'starting', background_reason: 'requested', full_output_path: '/workspace/output.txt', note: 'Native execution continuation instructions' };
 function tool(value: unknown = receipt, name = 'bash', id = 'tool-bash'): ForegroundToolExecution {
   return { committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'assistant' }, block_index: 0 }, assembly_complete: true, message_id: 'assistant', block_index: 0, call_id: 'call-one', name, tool_id: id,
-    state: { type: 'settled', arguments: '{"arguments":{"command":"sleep 5","run_in_background":true}}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: value as never }] } } };
+    state: { type: 'settled', arguments: '{"command":"sleep 5","run_in_background":true}', result: { status: { type: 'success' }, duration_ms: '0', content: [{ type: 'json', value: value as never }] } } };
 }
 
-it('renders a successful background launch as a static command receipt, without process-exit facts', () => {
+it('renders a successful background launch with its recorded Job identity, without process-exit facts', () => {
   const launch = tool();
   expect(toolCard(launch)).toMatchObject({ background: true, jobId: 'job-one', state: 'success' });
   const ui = render(<Tool tool={launch}/>);
@@ -30,12 +31,53 @@ it('renders a successful background launch as a static command receipt, without 
   expect(ui.container.textContent).toContain('sleep 5');
   expect(ui.container.textContent).not.toContain(receipt.note);
   expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
-  expect(ui.container.textContent).not.toContain('Job · job-one');
+  expect(ui.container.textContent).toContain('Job · job-one');
+});
+
+it('keeps ordered, progressively disclosed Bash Job controls after a script fails', async () => {
+  const server = new Server();
+  try {
+    await server.attached('A');
+    const job = { id: receipt.job_id, owner_agent_id: 'root', kind: 'bash', label: 'sleep 5', started_at: null };
+    server.handlers.set('job/output', () => ({ type: 'job_output', result: {
+      job: { ...job, status: 'running' }, output: 'still working', truncated: false, timed_out: false,
+    } }));
+    server.handlers.set('job/kill', () => ({ type: 'job_kill', result: { job: { ...job, status: 'cancelled' }, outcome: 'stopped' } }));
+    const launch = tool();
+    if (launch.state.type !== 'settled') throw Error('Expected a launch receipt');
+    const script: ForegroundToolExecution = { ...launch, tool_id: 'tool-codemode', name: 'codemode',
+      state: { type: 'settled', arguments: JSON.stringify({ code: 'await tools.bash({ command: "sleep 5", run_in_background: true })' }),
+        result: { status: { type: 'failed', error: 'Script failed' }, duration_ms: '9', content: [{ type: 'text', text: 'Partial output' }] } },
+      code_mode: { total: 21, children: [
+        ...Array.from({ length: 20 }, (_, index) => ({ sequence: 21 - index, tool_id: 'tool-read', name: 'read',
+          arguments: JSON.stringify({ path: 'notes.txt' }), state: { type: 'running' as const } })),
+        { sequence: 1, tool_id: 'tool-bash', name: 'bash', arguments: launch.state.arguments,
+          state: { type: 'settled', status: launch.state.result.status }, result: launch.state.result },
+      ] },
+    };
+    const source = { client: server.client, target: server.target('A'), cut: () => undefined, owned: () => true };
+    const ui = render(<JournalSourceProvider source={source}><Tool tool={script}/></JournalSourceProvider>);
+    const order = () => Array.from(ui.container.querySelectorAll<HTMLElement>('[data-code-mode-child]'), item => Number(item.dataset.codeModeChild));
+    expect(ui.container.textContent).toContain('Partial output');
+    expect(order()).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    fireEvent.click(ui.getByRole('button', { name: 'Show 1 more' }));
+    expect(order().at(-1)).toBe(21);
+    fireEvent.click(ui.getByRole('button', { name: /^bash/, expanded: false }));
+    fireEvent.click(ui.getByRole('button', { name: 'Load task details' }));
+    expect(await ui.findByText('still working')).toBeTruthy();
+    expect((await server.waitFor('job/output', 1)).params).toMatchObject({ target: source.target, job_id: job.id, wait: false });
+    fireEvent.click(ui.getByRole('button', { name: 'Stop task job-one' }));
+    expect(server.requests.some(row => row.request.method === 'job/kill')).toBe(false);
+    fireEvent.click(ui.getByRole('button', { name: 'Confirm stop' }));
+    expect(await ui.findByText('Job stopped')).toBeTruthy();
+    expect((await server.waitFor('job/kill', 1)).params).toMatchObject({ target: source.target, job_id: job.id });
+    expect(ui.queryByRole('button', { name: 'Stop task job-one' })).toBeNull();
+  } finally { server.client.disconnect(); }
 });
 
 it('shows output at promotion without claiming that Bash exited', () => {
-  const launch = tool({ ...receipt, state: 'running', promoted_after_seconds: 120, output_so_far: 'first line\nsecond line\n', output_so_far_truncated: true });
-  launch.state.arguments = '{"arguments":{"command":"sleep 5"}}';
+  const launch = tool({ ...receipt, status: 'running', background_reason: 'foreground_timeout', output: 'first line\nsecond line\n', truncated: true });
+  launch.state.arguments = '{"command":"sleep 5"}';
   const ui = render(<Tool tool={launch}/>);
   expect(ui.getByLabelText('Tool status').textContent).toBe('Moved to background');
   fireEvent.click(ui.getByRole('button', { expanded: false }));
@@ -71,8 +113,8 @@ it('keeps a refused or failed launch on the ordinary diagnostic path', () => {
   expect(ui.container.querySelector('[data-background]')).toBeNull();
 });
 
-it('shows recorded Job failure independently of a successful status/wait/cancel Tool receipt', () => {
-  const ui = render(<Tool tool={tool({ job_id: 'job-one', tool: 'bash', state: 'failed', result: { content: [{ type: 'text', text: 'Command failed' }] } }, 'job_wait', 'tool-job_wait')}/>);
+it('shows recorded Job failure independently of a successful job_output Tool receipt', () => {
+  const ui = render(<Tool tool={tool({ job: { id: 'job-one', kind: 'bash', status: 'failed' }, output: 'Command failed' }, 'job_output', 'tool-job_output')}/>);
   expect(ui.container.textContent).toContain('failed');
   fireEvent.click(ui.getByRole('button', { expanded: false }));
   expect(ui.getByText('Command failed')).toBeTruthy();

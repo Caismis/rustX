@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v90';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v91';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -42,7 +42,7 @@ function projection(revision: string, application?: ConfigurationApplication | n
   return source;
 }
 const userApplication = (version: string) => ({ ...cfg3SourceApplication({ kind: 'user' }), version });
-const toolsMutation: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } };
+const toolsMutation: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: { read: 'direct' } } };
 const toolsIdentity = JSON.stringify({ kind: 'config', mutation: { unit: 'native_tools', authored: null } });
 
 interface Scripted {

@@ -19,7 +19,7 @@ export interface QuestionnaireOverlayOptions {
   /**
    * The canonical identity of the tool that asked. It is projected by the
    * runtime, never inferred here, so an MCP-originated prompt can name its
-   * server and a native `ask_user` prompt is never labelled as MCP.
+   * server and a native `ask_user_question` prompt is never labelled as MCP.
    */
   requester?: InteractionRequester;
   /** The frame title when no tool asked: a Workflow Human Input names its node. */
@@ -326,6 +326,7 @@ export class QuestionnaireOverlay implements PopupContent {
     const guidance = this.#guidance(question);
     const intro = [
       "",
+      ...(question.id ? [fitLine(role.meta(`Question · ${JSON.stringify(question.id)}`), width)] : []),
       ...questionLines.map((line) => fitLine(line, width)),
       ...(guidance === undefined ? [] : [fitLine(role.meta(guidance), width)]),
     ];

@@ -69,7 +69,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
 /// Version 92 removes the itemized historical projection detail read.
 /// Version 93 carries model retry recovery and Code Mode child observations.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 94;
+/// Version 95 exposes supervised Jobs, Goal activation and whole-list Todo replacements.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 95;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -356,6 +357,23 @@ pub enum RuntimeClientRequest {
         /// The complete desired session model configuration.
         config: Box<SessionModelConfig>,
     },
+    SupervisedJobs {
+        id: RequestId,
+        #[serde(default)]
+        offset: usize,
+    },
+    JobOutput {
+        id: RequestId,
+        job_id: ToolExecutionId,
+        #[serde(default)]
+        wait: bool,
+        timeout_ms: Option<u64>,
+    },
+    JobKill {
+        id: RequestId,
+        job_id: ToolExecutionId,
+        reason: Option<String>,
+    },
     JobStatus {
         id: RequestId,
         job_id: ToolExecutionId,
@@ -488,6 +506,9 @@ impl RuntimeClientRequest {
             | Self::ModelCatalogGet { id, .. }
             | Self::ModelGet { id, .. }
             | Self::ModelSet { id, .. }
+            | Self::SupervisedJobs { id, .. }
+            | Self::JobOutput { id, .. }
+            | Self::JobKill { id, .. }
             | Self::JobStatus { id, .. }
             | Self::JobList { id, .. }
             | Self::JobWait { id, .. }
@@ -537,6 +558,9 @@ impl RuntimeClientRequest {
             Self::ModelCatalogGet { .. } => "model_catalog_get",
             Self::ModelGet { .. } => "model_get",
             Self::ModelSet { .. } => "model_set",
+            Self::SupervisedJobs { .. } => "supervised_jobs",
+            Self::JobOutput { .. } => "job_output",
+            Self::JobKill { .. } => "job_kill",
             Self::JobStatus { .. } => "job_status",
             Self::JobList { .. } => "job_list",
             Self::JobWait { .. } => "job_wait",
@@ -600,6 +624,8 @@ impl RuntimeClientRequest {
                 | Self::AgentTraceLocateTool { .. }
                 | Self::CompactContext { .. }
                 | Self::InteractionRespond { .. }
+                | Self::JobOutput { .. }
+                | Self::JobKill { .. }
                 | Self::JobWait { .. }
                 | Self::JobCancel { .. }
                 | Self::AgentSendMessage { .. }
@@ -624,6 +650,7 @@ impl RuntimeClientRequest {
                 | Self::CompactContext { .. }
                 | Self::InteractionRespond { .. }
                 | Self::ModelSet { .. }
+                | Self::JobKill { .. }
                 | Self::JobCancel { .. }
                 | Self::AgentSendMessage { .. }
                 | Self::AgentInterrupt { .. }
@@ -780,6 +807,16 @@ pub enum RuntimeClientResult {
     /// This finite receipt confirms commitment. Read the current model through
     /// its bounded domain; an admitted attempt retains its frozen model.
     ModelSet,
+    SupervisedJobs {
+        jobs: Vec<crate::tools::background::JobSnapshot>,
+        next_offset: Option<usize>,
+    },
+    JobOutput {
+        result: Box<crate::tools::background::JobOutput>,
+    },
+    JobKill {
+        result: Box<crate::tools::background::JobKill>,
+    },
     JobPage {
         page: super::snapshot::RuntimeClientJobPage,
     },
@@ -894,6 +931,11 @@ pub enum RuntimeClientError {
     UnknownBackgroundExecution {
         /// The referenced execution identity.
         execution_id: ToolExecutionId,
+    },
+    /// The owner still holds the Job and could not confirm physical settlement.
+    JobSettlementUnconfirmed {
+        job_id: ToolExecutionId,
+        message: String,
     },
     /// The captured Job owner exhausted terminal publication and cannot make
     /// further lifecycle progress. Its candidate is not a durable terminal.
@@ -1200,7 +1242,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 94);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 95);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

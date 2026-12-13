@@ -288,7 +288,7 @@ describe("presentation projection", () => {
           interaction_id: "interaction-1",
           subject: {
             type: "questionnaire",
-            requester: { tool_id: "tool-ask-user", tool_name: "ask_user", origin: "builtin" },
+            requester: { tool_id: "tool-ask-user", tool_name: "ask_user_question", origin: "builtin" },
             invocation_id: { caller: "agent", call_id: "questionnaire-call" },
             questionnaire: {
               questions: [
@@ -1007,15 +1007,11 @@ describe("presentation projection", () => {
       sections: [
         todoSection({
           current: {
-            id: "7",
-            subject: "Review the boundary",
-            active_form: "Reviewing the boundary",
-            status: "in_progress" as const,
-            blocked: false,
+            content: "Reviewing the boundary",
+            status: "in_progress",
           },
           active_count: 1,
           completed_count: 3,
-          deleted_count: 1,
         }),
       ],
       rendered: "## Todo\n- Review the boundary",
@@ -1331,23 +1327,21 @@ describe("presentation projection", () => {
 
 it("goal351 folds every durable Goal phase change at its stream cursor", () => {
   const goal: import("../src/protocol/app-server.ts").RuntimeClientGoalSnapshot = {
-    reference: { id: "goal-1", revision: "1" }, objective: "Deliver", phase: "active",
+    reference: { id: "goal-1", revision: "1" }, objective: "Deliver", phase: "active", activation: "armed",
     blocked_reason: null, autonomous_round_budget: 2, autonomous_rounds_consumed: 0,
     origin: { kind: "runtime_control" }, last_round_message_id: null,
     objective_deferred:false,blocked_reason_deferred:false,last_round_message_id_deferred:false,fields:[],
   };
-  const paused = { ...goal, reference: { id: "goal-1", revision: "2" }, phase: "paused" as const };
+  const paused = { ...goal, reference: { id: "goal-1", revision: "2" }, phase: "paused" as const, activation: "disarmed" as const };
   const seed = snapshot({ goal: { current: null } });
   const initialState = replaceFromSnapshot(seed, runtimeCursor(0));
   const created = fold(initialState, [{ type: "goal_changed", view: { current: goal } }]);
   const stopped = fold(created, [{ type: "goal_changed", view: { current: paused } }]);
   assert.equal(initialState.goal?.current, null);
-  // Issue #351: every folded Goal change is a durable phase/revision change.
-  // The view has no activation member, so no cut can describe an Active Goal
-  // that is not actually active.
   assert.equal(created.goal?.current?.phase, "active");
+  assert.equal(created.goal?.current?.activation, "armed");
   assert.equal(stopped.goal?.current?.phase, "paused");
-  assert.ok(!Object.hasOwn(stopped.goal!, "armed"));
+  assert.equal(stopped.goal?.current?.activation, "disarmed");
   assert.ok(stopped.cursor > created.cursor);
   assert.deepEqual(replaceFromSnapshot(snapshot({ goal: stopped.goal }), stopped.cursor).goal, stopped.goal);
 });
@@ -1360,7 +1354,7 @@ it('T14 T19 canonical Tool result commitment is separate from execution-terminal
     {type:'attempt_started',attempt_id:'a1',execution_settings:null,model:attemptModel('alpha/model-a')},
     {type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'},
     {type:'tool_call_started',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool'}},
-    {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:{arguments:{}}},arguments_json:'{"arguments":{}}'},
+    {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:{}},arguments_json:'{}'},
     {type:'tool_execution_started',attempt_id:'a1',tool_call_id:'call',tool_id:'tool',occurrence},
   ]);
   const committed=fold(started,[{result_deferred:false,type:'tool_result_committed',attempt_id:'a1',occurrence,result,result_metadata_ref:null}]);
@@ -1375,7 +1369,7 @@ it('T14 T19 canonical Tool result commitment is separate from execution-terminal
 it('T14 T17 native Trace read-domain head remains in the locally Applied checkpoint', () => {
   const initial = snapshot();
   const state = replaceFromSnapshot(checkpointSnapshot(checkpoint(initial)), '0');
-  const trace: import('../../protocol/app-server/v90.ts').TracePage = {records: [{
+  const trace: import('../../protocol/app-server/v91.ts').TracePage = {records: [{
     id: 'request:J1', position: 'native-trace-1', kind: 'request', state: 'running', fields: [], collections: [],
     location: {attempt_id: 'attempt-1', step_id: 'turn-1'}, timing: {started_at: '2026-01-01T00:00:00Z'},
     calls: [], attachments: [], has_detail: true, truncated: false,

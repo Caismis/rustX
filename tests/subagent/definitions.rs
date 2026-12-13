@@ -188,7 +188,7 @@ impl Lab {
         }
         let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
         crate::launch_fixture::write_roles(&self.workspace(), &mut subagents);
-        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": builtin_tools}, "skills": "all", "agents": root_agents}});
+        let document = serde_json::json!({"agent_id": "agent-issue144", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "tools": {"derived": {"agents": "direct"}, "builtin": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}, "skills": "all", "agents": root_agents}});
         std::fs::write(
             self.root().join("rustx.toml"),
             format!(
@@ -266,11 +266,50 @@ fn explore(builtin: &[&str]) -> serde_json::Value {
             "explore": {
                 "description": "Read-only repository exploration.",
 
-                "tools": {"builtin": builtin},
+                "tools": {"builtin": builtin.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()},
             }
         },
         "agents": ["explore"]
     })
+}
+
+#[tokio::test]
+async fn profile_edits_and_removal_affect_only_new_admissions() {
+    let lab = Lab::new();
+    let admit = |resources: &RuntimeResourceSnapshot| {
+        resolve(
+            resources,
+            &agent("explore"),
+            &inherited_model(),
+            &model_registry(),
+        )
+    };
+    lab.write_config(&explore(&["read"]));
+    let first = lab.compose().await;
+    let initial = first.runtime().runtime_resources();
+    let retained = admit(&initial).unwrap();
+    assert_eq!(retained.tool_names(), ["read"]);
+    lab.write_config(&explore(&["ls"]));
+    let mut paths = lab.paths();
+    paths.runtime_root = lab.root().join("edited-runtime");
+    let edited = paths.compose(&dependencies()).await.unwrap();
+    let next = edited.runtime().runtime_resources();
+    let fresh = admit(&next).unwrap();
+    assert_eq!(fresh.tool_names(), ["ls"]);
+    assert_ne!(fresh.profile_digest(), retained.profile_digest());
+    lab.write_config(&serde_json::json!({"max_concurrent": 4, "roles": {}}));
+    assert!(!lab.subagent_file("explore", "instructions.md").exists());
+    paths.runtime_root = lab.root().join("removed-runtime");
+    let removed = paths.compose(&dependencies()).await.unwrap();
+    assert!(matches!(
+        admit(&removed.runtime().runtime_resources()),
+        Err(SubagentResolutionError::UnknownAgent { .. })
+    ));
+    assert_eq!(admit(&initial).unwrap(), retained);
+    assert_eq!(admit(&next).unwrap(), fresh);
+    removed.shutdown().await.unwrap();
+    edited.shutdown().await.unwrap();
+    first.shutdown().await.unwrap();
 }
 
 fn digest_of(resources: &RuntimeResourceSnapshot, name: &str) -> NamedAgentDefinitionDigest {
@@ -302,7 +341,7 @@ async fn only_named_catalog_definitions_are_admitted() {
             "explore": {
                 "description": "Read-only repository exploration.",
 
-                "tools": {"builtin": ["read", "grep"]},
+                "tools": {"builtin": {"read": "direct", "grep": "direct"}},
             }
         }
     }));
@@ -359,7 +398,7 @@ async fn only_named_catalog_definitions_are_admitted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_parent() {
     let lab = Lab::new();
-    lab.write_config_with_tools(&explore(&["grep", "glob"]), &["read"]);
+    lab.write_config_with_tools(&explore(&["grep", "find"]), &["read"]);
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
@@ -380,11 +419,9 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
         .collect::<Vec<_>>();
     assert_eq!(
         active,
-        // `todo` is the parent's extension-provided Tool, which ordinary
-        // `agent.tools.builtin` narrowing does not reach (Issue #259). The
-        // five Agent controls are composed together because the Root admits
-        // an Agent (Issue #462).
+        // Only the Agent group opts into direct calls. Jobs stay script-only.
         [
+            "codemode",
             "interrupt_agent",
             "list_agents",
             "read",
@@ -397,11 +434,11 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
         "the parent's active ordinary projection is deliberately narrow"
     );
     assert!(
-        !available.iter().any(|name| name == "todo"),
+        !available.iter().any(|name| name == "todo_write"),
         "and the extension Tool is not an ordinary available capability, which is why \
          no selection surface can name it"
     );
-    assert!(available.contains(&"grep".to_owned()) && available.contains(&"glob".to_owned()));
+    assert!(available.contains(&"grep".to_owned()) && available.contains(&"find".to_owned()));
 
     let resolved = resolve(
         &resources,
@@ -412,7 +449,7 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
     .expect("an inactive-but-available capability is legal for a named child");
     let mut names = resolved.tool_names();
     names.sort_unstable();
-    assert_eq!(names, vec!["glob", "grep"]);
+    assert_eq!(names, vec!["find", "grep"]);
     assert!(
         !names.contains(&"read"),
         "a definition narrows authority; it never inherits the parent's active set"
@@ -423,18 +460,11 @@ async fn a_child_may_select_a_capability_that_is_available_but_inactive_for_the_
 /// resource-generation preparation deterministically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn statically_invalid_child_references_fail_admission_closed() {
+    let lab = Lab::new();
+    lab.write_config(&explore(&["not_a_builtin"]));
+    let error = lab.paths().try_resolve().unwrap_err();
+    assert!(error.contains("not_a_builtin"), "{error}");
     for (subagents, expected) in [
-        (
-            serde_json::json!({
-                "max_concurrent": 4,
-                "roles": {"explore": {
-                    "description": "d",
-
-                    "tools": {"builtin": ["not_a_builtin"]},
-                }}
-            }),
-            "builtin:not_a_builtin",
-        ),
         (
             serde_json::json!({
                 "max_concurrent": 4,
@@ -508,7 +538,7 @@ async fn statically_invalid_child_references_fail_admission_closed() {
 }
 
 /// Recursive and execution capability selections are rejected at definition
-/// admission, while `ask_user` is a valid explicit child capability.
+/// admission, while `ask_user_question` is a valid explicit child capability.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recursive_and_execution_selections_are_rejected_at_admission() {
     {
@@ -526,11 +556,11 @@ async fn recursive_and_execution_selections_are_rejected_at_admission() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_explicit_ask_user_selection_is_admitted_for_a_child() {
     let lab = Lab::new();
-    lab.write_config(&explore(&["ask_user"]));
+    lab.write_config(&explore(&["ask_user_question"]));
     (lab.paths())
         .compose(&dependencies())
         .await
-        .expect("ask_user is a routed child capability when explicitly selected");
+        .expect("ask_user_question is a routed child capability when explicitly selected");
 }
 
 /// A source selected only by a named Agent remains inert until child preparation.
@@ -539,7 +569,7 @@ async fn a_named_agent_only_source_remains_unprepared_until_child_admission() {
     let lab = Lab::new();
     let mut document = serde_json::json!({"agent_id": "agent-issue144", "mcp_servers": {
             "offline": {"type": "stdio", "command": "missing-rustx-issue144-mcp"}
-        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}, "agents": ["explore"]}});
+        }, "subagents": {"max_concurrent": 4, "roles": {"explore": {"description": "Read-only repository exploration.", "tools": {"sources": {"offline": {"exposure":"direct","selection":["get_issue"]}}}}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -796,7 +826,9 @@ fn the_committed_identity_survives_a_durable_round_trip() {
                 subagent_id.as_str(),
             ),
             origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-sub"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-sub"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:d1".to_owned(),
@@ -854,7 +886,9 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         child_agent_id: AgentId::new("agent-child"),
         child_conversation_id: ConversationId::new("conv_57d68983-5497-771e-8aaa-5f1356061697"),
         origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
-            tool_call_id: ToolCallId::new("call-1"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-1"),
+            },
         },
         agent: "explore".to_owned(),
         definition_digest: "sha256:d1".to_owned(),
@@ -1089,7 +1123,7 @@ async fn a_product_default_builtin_policy_survives_child_materialization_exactly
 
     let lab = Lab::new();
     // Bash keeps its ForegroundOnly default without config overlays.
-    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}}});
+    let mut document = serde_json::json!({"agent_id": "agent-issue144", "subagents": explore(&["bash"]), "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}}});
     document["agent"]["agents"] = document["subagents"]
         .as_object_mut()
         .unwrap()
@@ -1165,7 +1199,7 @@ async fn an_unavailable_source_cannot_hide_a_later_invalid_selector() {
                         // selector order, so the unavailable source is
                         // inspected first.
                         "sources": {"offline": {"exposure":"direct","selection":["get_issue"]}, "python:ghost": {"exposure":"direct","selection":["duplicate", "duplicate"]}},
-                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": ["read"]}, "agents": ["explore"]}});
+                    }}}}, "agent": {"model": {"model": "local/model-a"}, "tools": {"builtin": {"read": "direct"}}, "agents": ["explore"]}});
     if let Some(mcp) = document.as_object_mut().unwrap().remove("mcp_servers") {
         crate::launch_fixture::write_mcp(&lab.workspace(), &mcp);
     }
@@ -1332,7 +1366,7 @@ fn write_config_with_root_extensions(
     }
     let root_agents = subagents.as_object_mut().unwrap().remove("agents").unwrap();
     crate::launch_fixture::write_roles(&lab.workspace(), &mut subagents);
-    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "plugins": root_extensions.clone(), "tools": {"builtin": ["read"]}, "agents": root_agents}});
+    let document = serde_json::json!({"agent_id": "agent-issue256", "subagents": subagents, "agent": {"model": {"model": "local/model-a"}, "plugins": root_extensions.clone(), "tools": {"builtin": {"read": "direct"}}, "agents": root_agents}});
     std::fs::write(
         lab.root().join("rustx.toml"),
         format!(
@@ -1371,12 +1405,12 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
         &serde_json::json!({"roles": {
             "explore": {
                 "description": "Declares its own composition.",
-                "tools": {"builtin": ["read"]},
+                "tools": {"builtin": {"read": "direct"}},
                 "plugins": {"agent_status": {"enabled": true, "time": {"enabled": false}}},
             },
             "research": {
                 "description": "Declares no composition at all.",
-                "tools": {"builtin": ["read"]},
+                "tools": {"builtin": {"read": "direct"}},
             },
         }}),
         &serde_json::json!({"agent_status": {
@@ -1468,17 +1502,17 @@ async fn ext256_extension_settings_are_part_of_a_role_identity() {
     lab.write_config(&serde_json::json!({"roles": {
         "explore": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": ["read"]},
+            "tools": {"builtin": {"read": "direct"}},
             "plugins": {"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}},
         },
         "research": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": ["read"]},
+            "tools": {"builtin": {"read": "direct"}},
             "plugins": {"agent_status": {"enabled": false}, "todo": {"enabled": false}},
         },
         "pinned": {
             "description": "Same in every respect but its extensions.",
-            "tools": {"builtin": ["read"]},
+            "tools": {"builtin": {"read": "direct"}},
             "plugins": {"agent_status": {"enabled": true, "time": {"timezone": "America/New_York"}}},
         },
     }}));

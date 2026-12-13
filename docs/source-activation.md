@@ -21,10 +21,10 @@ profile captured at its admission. Workflow Tool nodes and authorized MCP hooks
 prepare their own exact targets. See [Tool source policies](tool-source-selection.md).
 
 First Send owns the startup wait for required MCP preparation. Direct MCP can
-reuse qualified declarations, and a catalog miss needs live discovery. MCP
-Code Mode binds its catalog on first use. The All Resources helpers can negotiate
-their own source on demand. Managed Python uses the same policy shape and retains
-its package preparation step.
+reuse qualified declarations, and a catalog miss needs live discovery. Direct
+MCP overrides require preparation even in `only`. Purely script-only MCP binds
+on an explicit namespace query or call. All Resources helpers can negotiate the
+selected source on demand. Managed Python retains package preparation.
 
 The existing source lifecycle owner performs materialization and settlement. Failed
 required preparation rejects admission or the entire reload candidate. No alternate

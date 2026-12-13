@@ -12,7 +12,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::selection::ToolSelectionDocument;
-use crate::extensions::{NativeAgentExtensions, NativeAgentExtensionsDocument};
+use crate::extensions::{
+    GoalExtensionDocument, NativeAgentExtensions, NativeAgentExtensionsDocument,
+    SchedulerExtensionDocument,
+};
 use crate::model::deadline::{
     DEFAULT_RESPONSE_START_TIMEOUT, DEFAULT_STREAM_IDLE_TIMEOUT, ModelTimeoutPolicy,
 };
@@ -117,8 +120,6 @@ macro_rules! agent_profile_document {
         #[serde(deny_unknown_fields)]
         pub struct $name {
             $($fields)*
-            #[serde(default)]
-            pub workflows: Vec<WorkflowId>,
             /// The bounded model-facing routing description. Empty defaults stay omitted
             /// in native source projections and complete-resource serialization.
             #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -148,12 +149,6 @@ macro_rules! agent_profile_document {
             /// The project-instruction policy of this agent.
             #[serde(default)]
             pub agents_md: AgentProjectInstructionsDocument,
-            /// Closed native Extension composition. Omission selects none. Root
-            /// product defaults are an explicit lower-priority authoring layer,
-            /// independent of this complete document's semantics.
-            #[serde(default)]
-            #[serde(rename = "plugins")]
-            pub extensions: NativeAgentExtensionsDocument,
             /// Source-default three-mode permission object (Issue #544).
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
@@ -164,7 +159,7 @@ macro_rules! agent_profile_document {
                 use crate::runtime::subagent::catalog::{
                     MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
                 };
-                self.tools.validate_spelling()?;
+                let workflows = self.validate_scope()?;
                 if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
                     || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
                 {
@@ -175,10 +170,10 @@ macro_rules! agent_profile_document {
                     instructions: self.instructions.clone(),
                     model: self.model.clone(),
                     execution_deadline: self.execution_deadline()?,
-                    tools: self.tools.selectors(),
+                    tools: self.tools.clone(),
                     skills: self.skills.clone().unwrap_or_else($default_skills),
                     extensions: self.extensions.resolve(),
-                    workflows: self.workflows.iter().cloned().collect(),
+                    workflows: workflows.iter().cloned().collect(),
                     inherit_project_instructions: self.agents_md.inherit,
                     permissions: self.permissions,
                 })
@@ -203,6 +198,10 @@ agent_profile_document!(
     AgentProfileDocument, || crate::runtime::agent_profile::AgentSkillSelection::All, {
         #[serde(default)]
         pub agents: Vec<SubagentName>,
+        #[serde(default)]
+        pub workflows: Vec<WorkflowId>,
+        #[serde(default, rename = "plugins")]
+        pub extensions: NativeAgentExtensionsDocument,
     }
 );
 
@@ -215,10 +214,36 @@ agent_profile_document!(
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 128))]
         pub icon: Option<String>,
+        #[serde(default, rename = "plugins", deserialize_with = "deserialize_child_plugins")]
+        #[schemars(with = "crate::extensions::ChildPlugins")]
+        pub extensions: NativeAgentExtensionsDocument,
     }
 );
 
+fn deserialize_child_plugins<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<NativeAgentExtensionsDocument, D::Error> {
+    crate::extensions::ChildPlugins::deserialize(deserializer).map(Into::into)
+}
+
+impl AgentProfileDocument {
+    fn validate_scope(&self) -> Result<&[WorkflowId], String> {
+        self.tools.validate_spelling()?;
+        Ok(&self.workflows)
+    }
+}
+
 impl NamedAgentProfileDocument {
+    fn validate_scope(&self) -> Result<&[WorkflowId], String> {
+        self.tools.validate_child()?;
+        if self.extensions.goal != GoalExtensionDocument::default()
+            || self.extensions.scheduler != SchedulerExtensionDocument::default()
+        {
+            return Err("Goal and Scheduler require the Root Agent".into());
+        }
+        Ok(&[])
+    }
+
     pub(crate) fn validate_presentation(&self) -> Result<(), String> {
         if self
             .icon
@@ -528,19 +553,6 @@ impl CurrentRuntimeConfig {
             )(invalid(
                 "root scope cannot declare a child lifecycle deadline".into(),
             )));
-        }
-        self.agent
-            .tools
-            .validate_spelling()
-            .map_err(|detail| at("agent.tools", "invalid Tool selection")(invalid(detail)))?;
-        for name in &self.agent.tools.builtin {
-            if crate::capabilities::selection::classify_builtin_selection(name)
-                == crate::capabilities::selection::BuiltinSelectionClass::Unknown
-            {
-                return Err(at("agent.tools.builtin", "unknown Native Tool")(invalid(
-                    format!("unknown Native Tool {name:?}"),
-                )));
-            }
         }
         self.agent
             .execution_deadline()

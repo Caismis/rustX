@@ -1,0 +1,852 @@
+{
+  "ask_user_question": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "questions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "Unique question ID echoed in the answer.",
+              "type": "string",
+              "minLength": 1
+            },
+            "question": {
+              "description": "The question to show the user.",
+              "type": "string",
+              "minLength": 1
+            },
+            "header": {
+              "description": "Optional short heading.",
+              "type": "string"
+            },
+            "options": {
+              "description": "Optional choices with distinct labels. Omit for free text. Custom input is always available.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "description": "Nonempty label unique within this question.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "description": "Optional explanation of this choice.",
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "label"
+                ]
+              }
+            },
+            "multi_select": {
+              "description": "Allow multiple selections. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "question"
+          ]
+        },
+        "description": "Questions to ask together before continuing.",
+        "minItems": 1
+      }
+    },
+    "required": [
+      "questions"
+    ]
+  },
+  "bash": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "description": "One non-empty command for /bin/bash -c.",
+        "minLength": 1
+      },
+      "description": {
+        "type": "string",
+        "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "timeout": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Positive seconds to wait in the foreground before the same process becomes a Job.\nDefaults to 120. Ignored for immediate background launches."
+      },
+      "run_in_background": {
+        "type": "boolean",
+        "description": "Start a Job immediately. Defaults to false. Completion is delivered automatically.",
+        "default": false
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "command"
+    ]
+  },
+  "codemode": {
+    "type": "object",
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "code"
+    ],
+    "additionalProperties": false
+  },
+  "create_goal": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "objective": {
+        "type": "string"
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "objective"
+    ]
+  },
+  "edit": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+      },
+      "edits": {
+        "type": "array",
+        "items": {
+          "description": "One text replacement of an [`EditInput`].",
+          "type": "object",
+          "properties": {
+            "oldText": {
+              "description": "The source text to replace. Exact matching is preferred; when exact\nmatching fails, the executor applies its documented NFKC-based fuzzy\nnormalization without guessing between ambiguous candidates.",
+              "type": "string",
+              "minLength": 1
+            },
+            "newText": {
+              "description": "The replacement text — validated here, planned and applied by the\nadmitted Execution Client from the invocation arguments.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "oldText",
+            "newText"
+          ]
+        },
+        "description": "Replacements matched against one original file snapshot and committed\ntogether as one change.",
+        "minItems": 1
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "path",
+      "edits"
+    ]
+  },
+  "find": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "pattern": {
+        "type": "string",
+        "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
+      },
+      "path": {
+        "type": "string",
+        "description": "Directory to search on the Client. Defaults to the execution cwd."
+      },
+      "limit": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Maximum number of matching entries. Defaults to 1000.",
+        "default": 1000
+      }
+    },
+    "required": [
+      "pattern"
+    ]
+  },
+  "get_goal": {
+    "type": "object",
+    "additionalProperties": false
+  },
+  "grep": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "pattern": {
+        "type": "string",
+        "description": "Search pattern, interpreted as a regular expression by default."
+      },
+      "path": {
+        "type": "string",
+        "description": "Directory or file on the Client. Defaults to the execution cwd."
+      },
+      "glob": {
+        "type": "string",
+        "description": "Filter files by basename at any depth or by a root-relative slash pattern."
+      },
+      "ignoreCase": {
+        "type": "boolean",
+        "description": "Ignore case when matching the pattern. Defaults to false.",
+        "default": false
+      },
+      "literal": {
+        "type": "boolean",
+        "description": "Treat the pattern as literal text. Defaults to false.",
+        "default": false
+      },
+      "context": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+        "default": 0
+      },
+      "limit": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+        "default": 100
+      }
+    },
+    "required": [
+      "pattern"
+    ]
+  },
+  "interrupt_agent": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string",
+        "description": "Identifies an Agent independently of its finite activations.\nFor a continuable child, this is the durable Agent-domain identity of\nits child Conversation and remains unchanged across resume."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "agent_id"
+    ]
+  },
+  "job_kill": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "job_id": {
+        "type": "string",
+        "pattern": "^exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "reason": {
+        "type": "string",
+        "description": "Logged reason for stopping this Job. Permission requests use `elevation_reason`."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "job_id"
+    ]
+  },
+  "job_list": {
+    "type": "object",
+    "additionalProperties": false
+  },
+  "job_output": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "job_id": {
+        "type": "string",
+        "pattern": "^exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "wait": {
+        "type": "boolean",
+        "description": "Wait for terminal publication. Defaults to an immediate snapshot.",
+        "default": false
+      },
+      "timeout_ms": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Positive observation budget in milliseconds, used only when waiting.",
+        "default": 30000
+      }
+    },
+    "required": [
+      "job_id"
+    ]
+  },
+  "list_agents": {
+    "type": "object",
+    "additionalProperties": false
+  },
+  "list_mcp_resource_templates": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "server": {
+        "type": "string",
+        "description": "The exact configured MCP server name.",
+        "minLength": 1
+      },
+      "cursor": {
+        "type": "string",
+        "description": "Opaque nextCursor returned by this server for the same operation."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "server"
+    ]
+  },
+  "list_mcp_resources": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "server": {
+        "type": "string",
+        "description": "The exact configured MCP server name.",
+        "minLength": 1
+      },
+      "cursor": {
+        "type": "string",
+        "description": "Opaque nextCursor returned by this server for the same operation."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "server"
+    ]
+  },
+  "ls": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Directory to list on the Client. Defaults to the execution cwd."
+      },
+      "limit": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Maximum number of entries. Defaults to 500.",
+        "default": 500
+      }
+    }
+  },
+  "present": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "files": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "description": {
+              "description": "Optional brief human-facing description; preserved verbatim.",
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ]
+        },
+        "description": "Ordered list of existing regular files. First normalized duplicate wins.",
+        "minItems": 1
+      }
+    },
+    "required": [
+      "files"
+    ]
+  },
+  "read": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+        "minLength": 1
+      },
+      "offset": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
+      },
+      "limit": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Maximum number of logical lines to select before preview limits apply."
+      }
+    },
+    "required": [
+      "path"
+    ]
+  },
+  "read_mcp_resource": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "server": {
+        "type": "string",
+        "description": "The exact configured MCP server name.",
+        "minLength": 1
+      },
+      "uri": {
+        "type": "string",
+        "description": "A listed URI or an expanded resource template, interpreted only by the server.",
+        "minLength": 1
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "server",
+      "uri"
+    ]
+  },
+  "schedule_create": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "title": {
+        "type": "string"
+      },
+      "rrule": {
+        "type": "string"
+      },
+      "target": {
+        "type": "string",
+        "enum": [
+          "this_session",
+          "new_once",
+          "new"
+        ]
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "workflow_id": {
+        "type": "string",
+        "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML."
+      },
+      "workflow_arguments": true,
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "title",
+      "rrule",
+      "target"
+    ]
+  },
+  "schedule_edit": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Opaque within the authenticated `ProductRoot`."
+      },
+      "revision": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "update",
+          "delete"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "rrule": {
+        "type": "string"
+      },
+      "target": {
+        "type": "string",
+        "enum": [
+          "this_session",
+          "new_once",
+          "new"
+        ]
+      },
+      "active": {
+        "type": "boolean"
+      },
+      "prompt": {
+        "type": "string"
+      },
+      "workflow_id": {
+        "type": "string",
+        "description": "The configured workflow identity.\n\nThis is both the catalog key and the eventual model-facing Tool name. It\nis deliberately not repeated inside YAML."
+      },
+      "workflow_arguments": true,
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "id",
+      "revision",
+      "action"
+    ]
+  },
+  "schedule_list": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "active": {
+        "type": "boolean"
+      },
+      "limit": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1,
+        "default": 100
+      },
+      "offset": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "default": 0
+      }
+    }
+  },
+  "schedule_view": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Opaque within the authenticated `ProductRoot`."
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "send_message": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string",
+        "description": "Identifies an Agent independently of its finite activations.\nFor a continuable child, this is the durable Agent-domain identity of\nits child Conversation and remains unchanged across resume."
+      },
+      "message": {
+        "type": "string"
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "agent_id",
+      "message"
+    ]
+  },
+  "subagent": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "type": "string",
+        "description": "Name of an admitted Named Agent Profile."
+      },
+      "prompt": {
+        "type": "string",
+        "description": "Complete task and context for the child."
+      },
+      "description": {
+        "type": "string",
+        "description": "Optional concise label for this Agent in lists and tool rows."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "agent",
+      "prompt"
+    ]
+  },
+  "todo_write": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "todos": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "content": {
+              "description": "Nonempty and unique in the list after trimming.",
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "content",
+            "status"
+          ]
+        },
+        "description": "The entire new list in display order. An empty list clears it."
+      }
+    },
+    "required": [
+      "todos"
+    ]
+  },
+  "update_goal": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "objective": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "const": "edit"
+          },
+          "elevation_reason": {}
+        },
+        "required": [
+          "action",
+          "goal_id",
+          "revision",
+          "objective"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "const": "pause"
+          },
+          "elevation_reason": {}
+        },
+        "required": [
+          "action",
+          "goal_id",
+          "revision"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "const": "resume"
+          },
+          "elevation_reason": {}
+        },
+        "required": [
+          "action",
+          "goal_id",
+          "revision"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "const": "complete"
+          },
+          "elevation_reason": {}
+        },
+        "required": [
+          "action",
+          "goal_id",
+          "revision"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "blocked_reason": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "const": "blocked"
+          },
+          "elevation_reason": {}
+        },
+        "required": [
+          "action",
+          "goal_id",
+          "revision",
+          "blocked_reason"
+        ]
+      }
+    ],
+    "type": "object",
+    "properties": {
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    }
+  },
+  "wait_agent": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "string",
+        "description": "Omit to wait for an inbox message, a completion notice or user input."
+      },
+      "timeout_ms": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Positive milliseconds. Defaults to 30000. Expiry only releases this wait."
+      }
+    }
+  },
+  "write": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
+      },
+      "content": {
+        "type": "string",
+        "description": "The complete new UTF-8 content of the file."
+      },
+      "elevation_reason": {
+        "type": "string",
+        "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."
+      }
+    },
+    "required": [
+      "path",
+      "content"
+    ]
+  }
+}

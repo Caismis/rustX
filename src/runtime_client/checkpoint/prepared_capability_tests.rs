@@ -119,13 +119,8 @@ fn prepared_capability_preserves_large_initial_items_and_exact_rejection_frontie
 fn native_snapshot() -> std::sync::Arc<crate::capabilities::CapabilitySnapshot> {
     use crate::scripted_suites::support::fake::{FakeTool, success_result};
     let mut registry = crate::tools::executor::ToolRegistry::new();
-    for id in ["tool-original", "tool-read-image"] {
-        let mut item = tool();
-        item.id = crate::runtime::identity::ToolId::new(id);
-        item.name = id.into();
-        let definition = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
-        FakeTool::new(definition, success_result("original")).register(&mut registry);
-    }
+    let definition = serde_json::from_value(serde_json::to_value(tool()).unwrap()).unwrap();
+    FakeTool::new(definition, success_result("original")).register(&mut registry);
     let definitions = registry.definitions();
     std::sync::Arc::new(crate::capabilities::CapabilitySnapshot::new(
         crate::runtime::identity::ConversationId::new("conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b"),
@@ -146,42 +141,21 @@ fn native_snapshot() -> std::sync::Arc<crate::capabilities::CapabilitySnapshot> 
 }
 
 #[test]
-fn prepared_capability_same_revision_model_and_availability_keep_exact_source_owners() {
+fn prepared_capability_same_revision_availability_changes_keep_exact_source_owners() {
     use crate::capabilities::{CapabilityAvailability, CapabilitySourceState, ToolSourceId};
     let snapshot = native_snapshot();
-    let source = CapabilityReadSource::new(snapshot.clone(), CapabilityAvailability::new(), None);
+    let source = CapabilityReadSource::new(snapshot.clone(), CapabilityAvailability::new());
     source.prepare();
     let original = source.prepared_head();
     assert!(original.same_owner(&source.prepared_head()));
-    let mut image_model = crate::model::catalog::ModelCapabilities::text_only();
-    image_model
-        .input_modalities
-        .insert(crate::model::catalog::Modality::Image);
-    let changed = source.with_model(Some(image_model));
-    changed.prepare();
-    let image = changed.prepared_head();
-    assert_eq!(changed.revision(), source.revision());
-    assert!(!original.same_owner(&image));
-    assert!(
-        !source
-            .header()
-            .tools
-            .iter()
-            .any(|tool| tool.id.as_str() == "tool-read-image")
-    );
-    assert!(
-        changed
-            .header()
-            .tools
-            .iter()
-            .any(|tool| tool.id.as_str() == "tool-read-image")
-    );
+    assert_eq!(source.header().tools, source.header().configured_tools);
     let availability = CapabilityAvailability::from([(
         ToolSourceId::ManagedPython("original-package".into()),
         CapabilitySourceState::Ready,
     )]);
-    let changed_availability = CapabilityReadSource::new(snapshot, availability, None);
+    let changed_availability = CapabilityReadSource::new(snapshot, availability);
     changed_availability.prepare();
+    assert_eq!(changed_availability.revision(), source.revision());
     assert!(!original.same_owner(&changed_availability.prepared_head()));
     assert_eq!(
         source.header().sources,
@@ -190,7 +164,6 @@ fn prepared_capability_same_revision_model_and_availability_keep_exact_source_ow
     assert_eq!(changed_availability.header().sources.len(), 1);
     for (head, header) in [
         (original, source.header()),
-        (image, changed.header()),
         (
             changed_availability.prepared_head(),
             changed_availability.header(),

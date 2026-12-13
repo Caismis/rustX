@@ -483,6 +483,54 @@ impl SessionCatalog {
             .and_then(|session| session.workspace_id)
     }
 
+    pub(crate) fn schedule_settings(
+        &self,
+        id: &SessionId,
+    ) -> Result<(SessionPersistentState, Option<uuid::Uuid>), SessionError> {
+        let (_, settings) = self.lineage(id, None)?;
+        Ok((settings, self.workspace_id(id)))
+    }
+
+    pub(crate) fn schedule_target_retired(&self, id: &SessionId) -> bool {
+        self.document.deletions.contains_key(id) || self.document.retired.sessions.contains(id)
+    }
+
+    /// The catalog publication is the creation receipt. Selecting a branch
+    /// later must never redirect a retry of the same scheduled creation.
+    pub(crate) fn scheduled_root_binding(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<crate::scheduler::ScheduleBinding>, SessionError> {
+        if self.schedule_target_retired(id) {
+            return Err(SessionError::Catalog {
+                detail: format!("scheduled Session {id} was deleted"),
+            });
+        }
+        let Some(session) = self.document.sessions.get(id) else {
+            return Ok(None);
+        };
+        let root = session
+            .nodes
+            .values()
+            .find(|node| node.parent.is_none())
+            .ok_or_else(|| SessionError::Catalog {
+                detail: format!("Session {id} has no root node"),
+            })?;
+        // A lost response can also hide a post-rename durability error. Never
+        // acknowledge the receipt to the scheduler until the rename is durable.
+        self.confirm_catalog_durability().map_err(|error| {
+            SessionError::from(CatalogCommitError::CommittedButDurabilityUncertain {
+                path: self.path.clone(),
+                detail: error.to_string(),
+            })
+        })?;
+        Ok(Some(crate::scheduler::ScheduleBinding {
+            session_id: id.clone(),
+            node_id: root.id.clone(),
+            conversation_id: root.conversation_id.clone(),
+        }))
+    }
+
     pub(crate) fn is_published(&self) -> bool {
         self.published.is_some()
     }

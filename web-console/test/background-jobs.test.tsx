@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientJob } from '../../protocol/app-server/v90';
+import type { RuntimeClientJob } from '../../protocol/app-server/v91';
 import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { SessionPanel } from '../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../src/app/agent/SessionPanelToggle';
@@ -289,7 +289,7 @@ it('offers one command panel at a time, and keeps a pending stop across hiding t
     server.snapshots.set('A', { ...snapshot(), jobs });
     await server.attached('A');
     server.held.add('job/cancel');
-    server.handlers.set('job/output', () => ({ type: 'job_output', text: '', truncated: false }));
+    server.handlers.set('job/output', () => ({ type: 'job_output', result: { job: { id: 'one', owner_agent_id: 'root', kind: 'bash', label: 'one', status: 'running', started_at: null }, output: '', truncated: false, timed_out: false } }));
     server.handlers.set('job/cancel', () => ({ type: 'job_cancellation_accepted', job_id: 'one' }));
     renderPanel(server, 'A', true);
     fireEvent.click(toggleButton());
@@ -379,7 +379,7 @@ it('streams live job output with gap/error notices and reveals hover card and ma
     let call = 0;
     server.handlers.set('job/output', () => {
       call += 1;
-      if (call === 1) return { type: 'job_output', text: 'streamed-line\n', truncated: true };
+      if (call === 1) return { type: 'job_output', result: { job: { id: 'stream', owner_agent_id: 'root', kind: 'bash', label: 'stream', status: 'running', started_at: null }, output: 'streamed-line\n', truncated: true, timed_out: false } };
       throw new RpcFailure({ code: -32000, message: 'stream interrupted' });
     });
     const job = running('stream');

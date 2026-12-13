@@ -92,7 +92,7 @@ fn config_json(
                 "time": {"enabled": true, "timezone": timezone},
                 "background": {"enabled": true}
             }
-        }, "tools": {"builtin": builtin_tools}}}))
+        }, "tools": {"builtin": builtin_tools.iter().map(|&name| (name, "direct")).collect::<std::collections::BTreeMap<_, _>>()}}}))
     .unwrap();
     format!("{profile}\n{MODELS}")
 }
@@ -296,13 +296,16 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     // Issue #259 regression 1/4: the ordinary selection is empty and stays
     // empty — and the extension-provided `todo` Tool is still active, because
     // ordinary Tool selection is not the authority that composes it.
-    assert_eq!(snapshot.tool_registry().names(), vec!["todo"]);
+    assert_eq!(
+        snapshot.tool_registry().names(),
+        vec!["todo_write", "codemode"]
+    );
     assert!(
         !snapshot
             .available_tools()
             .definitions()
             .iter()
-            .any(|tool| tool.name == "todo"),
+            .any(|tool| tool.name == "todo_write"),
         "and it is not an ordinary available capability, so no selector can name it"
     );
     assert!(
@@ -367,13 +370,13 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["todo"]
+        vec!["todo_write", "codemode"]
     );
     assert_ne!(
         available_tools,
         [] as [rustx::observation::capability_source::RuntimeClientTool; 0]
     );
-    assert!(!available_tools.iter().any(|tool| tool.name == "todo"));
+    assert!(!available_tools.iter().any(|tool| tool.name == "todo_write"));
     // Accept durable user work before creating an independent Session.
     let submitted = resumed_endpoint
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -565,11 +568,7 @@ fn projected_extensions(
 /// A composition with the given Agent Status contributors and the Todo
 /// extension composed.
 ///
-/// Todo is composed in every fixture below because none of them authors a
-/// `todo` member, and an unauthored member takes the closed document's own
-/// default — which since Issue #259 composes Todo. That is exactly the point
-/// of the migration: the default is owned by extension composition, not by
-/// `agent.tools.builtin`, whose fixtures here select only `read`.
+/// Each fixture explicitly enables Todo independently of the builtin selection.
 fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> EffectivePlugins {
     EffectivePlugins {
         goal: None,
@@ -586,7 +585,7 @@ fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> Ef
     }
 }
 
-/// The composition with no Agent Status, and Todo composed by default.
+/// The composition with no Agent Status, and Todo explicitly enabled.
 ///
 /// The two members are independent axes: switching Agent Status off says
 /// nothing about Todo, and this value is what proves it on the wire.
@@ -638,7 +637,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
                 "enabled": true,
                 "time": {"enabled": true, "timezone": "Asia/Shanghai"},
                 "background": {"enabled": false}
-            }}, "tools": {"builtin": ["read"]}}}))
+            }}, "tools": {"builtin": {"read": "direct"}}}}))
         .unwrap(),
     )
     .expect("config v1");
@@ -688,7 +687,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     // The deliberate divergence with the prospective configuration surface.
     std::fs::write(
         &config_path,
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "plugins": {"todo": {"enabled": true}, "agent_status": {"enabled": false}}, "tools": {"builtin": ["read"]}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-ext256", "agent": {"model": {"model": "local/model-a"}, "plugins": {"todo": {"enabled": true}, "agent_status": {"enabled": false}}, "tools": {"builtin": {"read": "direct"}}}}))
         .unwrap(),
     )
     .expect("config v2");

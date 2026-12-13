@@ -156,9 +156,8 @@ mod tests {
         let oldest = crate::runtime::ArtifactId::new("artifact_1");
         assert!(!resolved.contains_key(&oldest));
         let placeholder = serde_json::to_string(&projected[0]).unwrap();
-        assert!(
-            placeholder.contains(oldest.as_str()) && placeholder.contains("image count budget")
-        );
+        assert!(placeholder.contains("[image omitted from this request: image count budget]"));
+        assert!(!placeholder.contains(oldest.as_str()));
         assert!(
             anchor
                 .covered_prefix_model_input(&projected.clone().into(), "", &[])
@@ -172,11 +171,9 @@ mod tests {
             .unwrap()
             .is_empty()
         );
-        assert!(
-            serde_json::to_string(&text)
-                .unwrap()
-                .contains("route does not support image input")
-        );
+        let text_only = serde_json::to_string(&text).unwrap();
+        assert!(text_only.contains("route does not support image input"));
+        assert!(!text_only.contains(oldest.as_str()));
         let database = root.path().join("conversation.sqlite");
         let store = SqliteConversationStore::open(conversation.clone(), &database).unwrap();
         for message in &canonical {

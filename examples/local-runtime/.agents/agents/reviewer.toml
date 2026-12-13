@@ -7,7 +7,7 @@ model = "example/demo-model"
 
 
 [tools]
-builtin = ["read"]
+builtin = { read = "direct" }
 
 
 [agents_md]

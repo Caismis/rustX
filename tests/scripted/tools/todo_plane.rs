@@ -1,515 +1,260 @@
-//! Deterministic coverage of the native `todo` tool and the conversation's
-//! task list.
-//!
-//! The tool is registered like any other native capability, so these tests
-//! drive it through the ordinary registry preflight and executor boundary.
-//! Three properties matter and are covered here:
-//!
-//! - every settled call publishes the complete post-call list, which is what
-//!   makes the list rebuildable without a second persistence path;
-//! - a rejected call is an ordinary failed tool result that leaves the list
-//!   exactly as it was;
-//! - a tool runtime constructed over existing conversation history opens on
-//!   the list that history last committed.
-//!
-//! # Why this suite is in-crate
-//!
-//! Driving the executor directly means standing in for the Agent Loop, and
-//! the loop's part of a `todo` call is the batch that owns the mutation.
-//! That batch is crate-private on purpose — settling one asserts that the
-//! Ledger already carries the list being installed — so the fixture that
-//! opens one, [`support::todo::TodoPlane`], is reachable only from here.
-//! What the suite *asserts* is published API: the tool's replies, and the
-//! committed list through `ConversationToolRuntime::todo_snapshot`.
+//! Native whole-list replacement and the batch authority shared with Code Mode.
 
 use super::super::{common, support::todo::TodoPlane};
-use rustx::durable::CanonicalStore;
-
-use rustx::tools::todo::{TodoSnapshot, TodoStatus};
-use rustx::tools::types::{
-    ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolOrigin, ToolResultContent,
+use rustx::message::types::{ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef};
+use rustx::runtime::identity::{AttemptId, MessageId, ToolId};
+use rustx::runtime::types::CancellationReason;
+use rustx::tools::todo::{
+    ConversationTodoList, TODO_TOOL_ID, TodoMutationError, TodoRebuildError, TodoSnapshot,
+    TodoSnapshotError, TodoStatus, TodoTask, last_snapshot, published_snapshot,
 };
-
-fn summary(result: &ToolExecutionResult) -> String {
-    result
-        .content
-        .iter()
-        .find_map(|content| match content {
-            ToolResultContent::Text(text) => Some(text.text.clone()),
-            _ => None,
-        })
-        .expect("a settled todo result summarizes what it did")
-}
-
-fn published(result: &ToolExecutionResult) -> TodoSnapshot {
-    let value = result
-        .content
-        .iter()
-        .find_map(|content| match content {
-            ToolResultContent::Json { value } => Some(value.clone()),
-            _ => None,
-        })
-        .expect("a settled todo result publishes the whole list");
-    serde_json::from_value(value).expect("the published list is a snapshot")
-}
-
-fn error(result: &ToolExecutionResult) -> String {
-    match &result.status {
-        ToolExecutionStatus::Failed { error } => error.clone(),
-        status => panic!("expected a rejected call, got {status:?}"),
-    }
-}
-
-async fn create(plane: &TodoPlane, subject: &str) -> ToolExecutionResult {
-    plane
-        .run(serde_json::json!({ "action": "create", "subject": subject }))
-        .await
-}
+use rustx::tools::types::{
+    ToolCancellationPhase, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocationId, ToolOrigin,
+    ToolResultContent,
+};
+use serde_json::json;
 
 #[test]
-fn todo_is_registered_as_a_fixed_policy_builtin() {
-    let plane = TodoPlane::open();
-    let definition = plane
-        .fixture
-        .registry
-        .definitions()
-        .into_iter()
-        .find(|definition| definition.name == "todo")
-        .expect("todo is registered");
-    assert_eq!(definition.id.as_str(), rustx::tools::todo::TODO_TOOL_ID);
+fn todo_write_accepts_only_a_complete_list_of_content_and_status() {
+    let definition = rustx::tools::native::todo_tool_definition();
+    assert_eq!(definition.name, "todo_write");
+    assert_eq!(definition.id.as_str(), TODO_TOOL_ID);
     assert_eq!(definition.origin, ToolOrigin::Builtin);
     assert_eq!(
         definition.execution_policy,
-        ToolExecutionPolicy::ForegroundOnly,
-        "one list cannot be mutated by a detached execution"
+        ToolExecutionPolicy::ForegroundOnly
     );
-
-    assert_eq!(definition.input_schema["type"], "object");
-    assert_eq!(definition.input_schema["additionalProperties"], false);
-    assert_eq!(
-        definition.input_schema["required"],
-        serde_json::json!(["action"]),
-        "only the action is universally required; per-action requirements are semantic"
-    );
+    let schema = &definition.input_schema;
+    assert_eq!(schema["required"], json!(["todos"]));
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+    for arguments in [
+        json!({"action":"create", "subject":"Old"}),
+        json!({"todos":[], "action":"clear"}),
+        json!({"todos":[{"content":"Task"}]}),
+        json!({"todos":[{"content":"Task", "status":"deleted"}]}),
+        json!({"todos":[{"content":"Task", "status":"pending", "id":1}]}),
+    ] {
+        assert!(rustx::tools::validate_business_arguments(schema, &arguments).is_err());
+    }
 }
 
 #[tokio::test]
-async fn every_settled_call_publishes_the_complete_list() {
-    let plane = TodoPlane::open();
-    let created = create(&plane, "Write the parser").await;
-    assert_eq!(created.status, ToolExecutionStatus::Success);
-    assert_eq!(summary(&created), "Created #1: Write the parser (pending)");
-    let snapshot = published(&created);
-    assert_eq!(snapshot.next_id, 2);
-    assert_eq!(snapshot.tasks.len(), 1);
-    assert_eq!(snapshot.tasks[0].status, TodoStatus::Pending);
-
-    let started = plane
-        .run(serde_json::json!({
-            "action": "update",
-            "id": 1,
-            "status": "in_progress",
-            "active_form": "writing the parser",
-        }))
+async fn writes_replace_in_order_and_only_counts_reach_the_model() {
+    let mut plane = TodoPlane::open();
+    let result = plane
+        .run(json!({"todos":[
+            {"content":"  Parse  ","status":"in_progress"},
+            {"content":"Test","status":"in_progress"},
+            {"content":"Document","status":"pending"},
+            {"content":"Plan","status":"completed"}
+        ]}))
         .await;
-    assert_eq!(summary(&started), "Updated #1 (pending → in_progress)");
-
-    let repeated = plane
-        .run(serde_json::json!({ "action": "update", "id": 1, "status": "in_progress" }))
-        .await;
+    assert_eq!(result.status, ToolExecutionStatus::Success);
     assert_eq!(
-        summary(&repeated),
-        "No change: #1 already matches the requested values (status: in_progress)",
-        "a model that repeats an update is told it changed nothing"
+        result.model_facing_projection().as_text(),
+        "1 pending, 2 in progress, 1 completed"
     );
-
-    create(&plane, "Write the tests").await;
-    let listed = plane.run(serde_json::json!({ "action": "list" })).await;
+    assert_eq!(result.todo_effects.len(), 1);
+    let effect = &result.todo_effects[0];
+    assert!(effect.child.is_none());
     assert_eq!(
-        summary(&listed),
-        "[in_progress] #1 Write the parser (writing the parser)\n[pending] #2 Write the tests"
-    );
-}
-
-#[tokio::test]
-async fn a_rejected_call_leaves_the_list_untouched() {
-    let plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
-    let before = plane.working();
-
-    let unknown = plane
-        .run(serde_json::json!({ "action": "update", "id": 9, "status": "completed" }))
-        .await;
-    assert_eq!(error(&unknown), "#9 not found");
-    assert!(
-        unknown.content.is_empty(),
-        "a rejected call publishes no list, because no mutation happened"
-    );
-
-    let empty_update = plane
-        .run(serde_json::json!({ "action": "update", "id": 1 }))
-        .await;
-    assert!(
-        error(&empty_update).starts_with("update requires at least one mutable field"),
-        "{}",
-        error(&empty_update)
-    );
-
-    let blank = plane
-        .run(serde_json::json!({ "action": "create", "subject": "   " }))
-        .await;
-    assert_eq!(error(&blank), "subject required for create");
-
-    // An argument outside the contract never reaches the executor at all:
-    // the registry rejects it against the generated schema first.
-    let outcome = plane
-        .fixture
-        .registry
-        .preflight(&rustx::tools::types::ToolCall {
-            id: rustx::runtime::identity::ToolCallId::new("call-unknown-field"),
-            tool_id: rustx::runtime::identity::ToolId::new(rustx::tools::todo::TODO_TOOL_ID),
-            name: "todo".to_owned(),
-            arguments: common::tool_call_envelope(serde_json::json!({
-                "action": "create",
-                "subject": "Ship",
-                "priority": "high",
-            })),
-            arguments_error: None,
+        serde_json::to_value(&effect.snapshot).unwrap(),
+        json!({
+            "todos":[
+                {"content":"Parse","status":"in_progress"},
+                {"content":"Test","status":"in_progress"},
+                {"content":"Document","status":"pending"},
+                {"content":"Plan","status":"completed"}
+            ],
+            "counts":{"pending":1,"inProgress":2,"completed":1}
         })
-        .expect("identity resolves");
-    let rustx::tools::executor::PreflightOutcome::Rejected { error, .. } = outcome else {
-        panic!("an undeclared argument is rejected before dispatch");
-    };
-    assert!(error.contains("priority"), "{error}");
-
-    assert_eq!(plane.working(), before);
-}
-
-#[tokio::test]
-async fn dependencies_are_reported_in_both_directions() {
-    let plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
-    create(&plane, "Write the tests").await;
-    plane
-        .run(serde_json::json!({ "action": "update", "id": 2, "add_blocked_by": [1] }))
-        .await;
-
-    let blocked = plane
-        .run(serde_json::json!({ "action": "get", "id": 2 }))
-        .await;
-    assert_eq!(
-        summary(&blocked),
-        "[pending] #2 Write the tests ⛓ #1\nblocked_by: #1"
     );
+    let status = effect.snapshot.status_presentation();
+    assert_eq!(status.current.unwrap().content, "Parse");
+    assert_eq!(status.tasks[0].content, "Test");
+    assert_eq!(status.tasks[1].content, "Document");
+    assert_eq!(plane.working(), *effect.snapshot);
+    assert_eq!(plane.committed(), TodoSnapshot::empty());
 
-    let blocking = plane
-        .run(serde_json::json!({ "action": "get", "id": 1 }))
+    let new = plane
+        .run(json!({"todos":[{"content":"Ship","status":"pending"}]}))
         .await;
-    assert_eq!(
-        summary(&blocking),
-        "[pending] #1 Write the parser\nblocks: #2",
-        "the reverse edge is derived, never stored"
-    );
-
-    let cycle = plane
-        .run(serde_json::json!({ "action": "update", "id": 1, "add_blocked_by": [2] }))
-        .await;
-    assert_eq!(
-        error(&cycle),
-        "the requested dependency would create a cycle in the blocked_by graph"
-    );
-}
-
-#[tokio::test]
-async fn tombstones_are_hidden_from_the_list_but_never_removed() {
-    let plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
-    create(&plane, "Write the tests").await;
-    let deleted = plane
-        .run(serde_json::json!({ "action": "delete", "id": 1 }))
-        .await;
-    assert_eq!(summary(&deleted), "Deleted #1: Write the parser");
-    assert_eq!(
-        published(&deleted).tasks.len(),
-        2,
-        "a tombstone stays in the published list"
-    );
-
-    let listed = plane.run(serde_json::json!({ "action": "list" })).await;
-    assert_eq!(summary(&listed), "[pending] #2 Write the tests");
-
-    let with_deleted = plane
-        .run(serde_json::json!({ "action": "list", "include_deleted": true }))
-        .await;
-    assert_eq!(
-        summary(&with_deleted),
-        "[deleted] #1 Write the parser\n[pending] #2 Write the tests"
-    );
-
-    let cleared = plane.run(serde_json::json!({ "action": "clear" })).await;
-    assert_eq!(summary(&cleared), "Cleared 2 tasks");
-    assert_eq!(published(&cleared), TodoSnapshot::empty());
-    let empty = plane.run(serde_json::json!({ "action": "list" })).await;
-    assert_eq!(summary(&empty), "No tasks");
-}
-
-/// Task text is drawn by a terminal client, so the tool is where model
-/// output stops being arbitrary bytes: a control character is rejected at
-/// the input contract, before any list state is touched.
-#[tokio::test]
-async fn text_a_terminal_row_cannot_hold_is_rejected_before_anything_is_written() {
-    let plane = TodoPlane::open();
-    let spoofed = plane
-        .run(serde_json::json!({ "action": "create", "subject": "safe\nspoofed" }))
-        .await;
-    assert_eq!(
-        error(&spoofed),
-        "subject may not contain the control character U+000A, and it is one line",
-    );
-    assert_eq!(
-        plane.working(),
-        TodoSnapshot::empty(),
-        "a rejected call writes nothing at all"
-    );
-
-    for (field, value) in [
-        ("subject", "\u{1b}[31mred"),
-        ("active_form", "writing\tfast"),
-        ("owner", "me\r"),
-        ("subject", "ship\u{202e}suofegnad"),
-        // U+061C ARABIC LETTER MARK: a bidi control that is `Cf` rather than
-        // a control character, so every rule written as `is_control` lets it
-        // through while it reverses reading order like its neighbours.
-        ("subject", "ship\u{61c}dangerous"),
-        ("active_form", "shipping\u{61c}now"),
-        ("owner", "me\u{61c}"),
-    ] {
-        let rejected = plane
-            .run(serde_json::json!({ "action": "create", "subject": "Ship", field: value }))
-            .await;
-        assert!(
-            error(&rejected).starts_with(&format!("{field} may not contain the control character")),
-            "{field}: {}",
-            error(&rejected)
-        );
-    }
-
-    // The one long-form field keeps its line breaks, and nothing else.
-    let described = plane
-        .run(serde_json::json!({
-            "action": "create",
-            "subject": "Ship",
-            "description": "first\nsecond",
-        }))
-        .await;
-    assert_eq!(described.status, ToolExecutionStatus::Success);
-}
-
-/// The tool mutates only provisional state: the conversation's authority
-/// moves where the Agent Loop commits the batch, never inside an executor.
-/// A registry-driven call — this fixture, or any caller holding the public
-/// executor — therefore publishes a snapshot without ever moving the list a
-/// restart would rebuild, and abandoning the batch takes that snapshot with
-/// it.
-#[tokio::test]
-async fn an_executor_driven_call_publishes_a_list_without_moving_the_authority() {
-    let mut plane = TodoPlane::open();
-    let created = create(&plane, "Write the parser").await;
-    assert_eq!(published(&created).tasks.len(), 1);
-    assert_eq!(
-        plane.committed(),
-        TodoSnapshot::empty(),
-        "nothing canonical was published, so the authority did not move"
-    );
-    assert!(plane.has_staged());
-
-    plane.abandon();
-    assert!(!plane.has_staged());
+    assert_eq!(new.todo_effects[0].snapshot.todos.len(), 1);
+    assert_eq!(plane.working().todos[0].content, "Ship");
+    let cleared = plane.run(json!({"todos":[]})).await;
+    assert_eq!(*cleared.todo_effects[0].snapshot, TodoSnapshot::empty());
     assert_eq!(plane.working(), TodoSnapshot::empty());
-}
-
-/// A `todo` call that belongs to no batch writes nothing.
-///
-/// The authority is the batch that publishes the mutation, so a dispatch
-/// with no batch behind it is refused rather than served from whatever
-/// provisional state happens to exist. That is what keeps a call driven
-/// beside the Agent Loop out of the snapshot the loop is about to commit.
-#[tokio::test]
-async fn a_call_that_belongs_to_no_batch_is_refused() {
-    let mut plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
+    assert!(plane.has_staged());
     plane.abandon();
-
-    for action in [
-        serde_json::json!({ "action": "create", "subject": "Written outside a batch" }),
-        serde_json::json!({ "action": "update", "id": 1, "status": "completed" }),
-        serde_json::json!({ "action": "list" }),
-        serde_json::json!({ "action": "clear" }),
-    ] {
-        let refused = plane.run(action.clone()).await;
-        assert!(
-            error(&refused).starts_with("the task list is not open for this call"),
-            "{action}: {}",
-            error(&refused)
-        );
-    }
-    assert_eq!(
-        plane.committed(),
-        TodoSnapshot::empty(),
-        "a refused call moves neither the authority nor a stage"
-    );
     assert!(!plane.has_staged());
+    let refused = plane.run(json!({"todos":[]})).await;
+    assert!(matches!(refused.status, ToolExecutionStatus::Failed { .. }));
+    assert_eq!(refused.todo_effects.len(), 0);
 }
 
-/// A subject that survives an `update` is a subject a rebuild accepts.
-///
-/// Blanking one out passed the schema's `minLength` — whitespace is
-/// characters — and the control-character rule, so the call settled and
-/// published a snapshot the next restart refused to read back.
 #[tokio::test]
-async fn a_subject_cannot_be_blanked_out_by_an_update() {
+async fn invalid_replacements_leave_the_whole_previous_list_untouched() {
     let plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
-    let blanked = plane
-        .run(serde_json::json!({ "action": "update", "id": 1, "subject": "   " }))
+    let accepted = plane
+        .run(json!({"todos":[{"content":"Keep","status":"pending"}]}))
         .await;
-    assert_eq!(error(&blanked), "a task subject cannot be blank");
-    assert_eq!(
-        plane.working().task(1).expect("kept").subject,
-        "Write the parser",
-        "a rejected update leaves the task exactly as it was"
-    );
-
-    let trimmed = plane
-        .run(serde_json::json!({ "action": "update", "id": 1, "subject": "  Write the lexer  " }))
-        .await;
-    assert_eq!(summary(&trimmed), "Updated #1");
-    published(&trimmed)
-        .validate()
-        .expect("every published list is one a rebuild can adopt");
-}
-
-/// Metadata is nested and both halves of it are rendered: `get` prints
-/// `metadata.<key>: <value>`, so a key reaches a terminal exactly as
-/// literally as a subject does.
-#[tokio::test]
-async fn metadata_keys_and_values_obey_the_same_text_rule() {
-    let plane = TodoPlane::open();
-    for metadata in [
-        serde_json::json!({ "own\u{1b}]0;owned\u{7}er": "me" }),
-        serde_json::json!({ "owner": "me\u{202e}dangerous" }),
-        serde_json::json!({ "owner": { "nested": "line\nbreak" } }),
-        serde_json::json!({ "owner": ["fine", "tab\there"] }),
-        // The same U+061C, in each of the three places metadata nests: a
-        // key, a value, and a string inside a nested value.
-        serde_json::json!({ "own\u{61c}er": "me" }),
-        serde_json::json!({ "owner": "me\u{61c}reversed" }),
-        serde_json::json!({ "owner": { "nested": "me\u{61c}reversed" } }),
-        serde_json::json!({ "owner": ["fine", "me\u{61c}reversed"] }),
-    ] {
+    let before = &accepted.todo_effects[0].snapshot;
+    for invalid in ["  ", "\u{3000}First  ", "unsafe\u{001b}label", "a\u{202e}b"] {
         let rejected = plane
-            .run(serde_json::json!({ "action": "create", "subject": "Ship", "metadata": metadata }))
+            .run(json!({"todos":[
+                {"content":"First","status":"pending"},
+                {"content":invalid,"status":"completed"}
+            ]}))
             .await;
+        assert!(matches!(
+            rejected.status,
+            ToolExecutionStatus::Failed { .. }
+        ));
+        assert_eq!(rejected.todo_effects.len(), 0);
+        assert_eq!(&plane.working(), before.as_ref());
+    }
+}
+
+fn task(content: &str) -> Vec<TodoTask> {
+    vec![TodoTask {
+        content: content.into(),
+        status: TodoStatus::Pending,
+    }]
+}
+
+fn child(parent: &ToolCallOccurrenceRef, child_sequence: u32) -> ToolInvocationId {
+    ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("attempt-todo"),
+        parent: parent.clone(),
+        child_sequence,
+    }
+}
+
+#[test]
+fn failed_outer_call_keeps_only_successful_children_in_admission_order() {
+    let fixture = common::native_fixture();
+    let list = fixture.runtime.todos().unwrap();
+    for status in [
+        ToolExecutionStatus::Failed {
+            error: "script threw".into(),
+        },
+        ToolExecutionStatus::Cancelled {
+            reason: CancellationReason::UserRequested,
+            phase: ToolCancellationPhase::DuringExecution,
+        },
+        ToolExecutionStatus::TimedOut,
+    ] {
+        let mut message = common::todo_result_message("outer", &TodoSnapshot::empty());
+        let MessageBlock::Tool(tool) = &mut message else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
+        let batch = list.open_batch().unwrap();
+        let writer = batch.writer(tool.occurrence.clone());
+        let first = child(&tool.occurrence, 1);
+        let fourth = child(&tool.occurrence, 4);
+        let accepted = writer.replace(&fourth, task("last")).unwrap();
+        writer.replace(&first, task("first")).unwrap();
+        assert_eq!(writer.replace(&fourth, task("last")).unwrap(), accepted);
+        assert_eq!(
+            writer.replace(&fourth, task("changed")),
+            Err(TodoMutationError::DuplicateInvocation)
+        );
         assert!(
-            error(&rejected).starts_with("metadata may not contain the control character"),
-            "{}",
-            error(&rejected)
+            writer
+                .replace(&child(&tool.occurrence, 5), task(" "))
+                .is_err()
+        );
+        let other =
+            ToolCallOccurrenceRef::new(MessageId::new("assistant"), ContentBlockIndex::new(1));
+        assert_eq!(
+            writer.replace(&child(&other, 6), task("wrong")),
+            Err(TodoMutationError::WrongOccurrence)
+        );
+        let result = std::sync::Arc::make_mut(&mut tool.result);
+        result.status = status;
+        result.content = vec![ToolResultContent::Json {
+            value: json!({"todos":[]}),
+        }];
+        writer.finish(result);
+        assert_eq!(
+            result
+                .todo_effects
+                .iter()
+                .map(|effect| effect.child.as_ref().unwrap().child_sequence)
+                .collect::<Vec<_>>(),
+            [1, 4]
+        );
+        assert_eq!(
+            writer.replace(&child(&tool.occurrence, 7), task("late")),
+            Err(TodoMutationError::BatchClosed)
+        );
+        let restored: MessageBlock =
+            serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
+        batch.settle([&restored]);
+        assert_eq!(list.committed(), *accepted.snapshot);
+        let rebuilt =
+            ConversationTodoList::rebuilt(fixture.runtime.conversation_id().clone(), &[restored])
+                .unwrap();
+        assert_eq!(rebuilt.committed(), list.committed());
+        let MessageBlock::Tool(tool) = &mut message else {
+            unreachable!()
+        };
+        std::sync::Arc::make_mut(&mut tool.result)
+            .todo_effects
+            .reverse();
+        assert_eq!(
+            published_snapshot(&message),
+            Some(Err(TodoRebuildError::InvalidOrder))
         );
     }
-    assert_eq!(
-        plane.working(),
-        TodoSnapshot::empty(),
-        "no rejected call wrote anything"
-    );
-
-    let accepted = plane
-        .run(serde_json::json!({
-            "action": "create",
-            "subject": "Ship",
-            "metadata": { "owner": "me", "size": 3 },
-        }))
-        .await;
-    assert_eq!(accepted.status, ToolExecutionStatus::Success);
 }
 
-/// A new tool runtime over existing conversation history opens on the list
-/// that history last committed — the property that makes the list survive a
-/// restart, a resume, and a compaction without any storage of its own.
-#[tokio::test]
-async fn a_new_tool_runtime_rebuilds_the_list_from_conversation_history() {
-    use rustx::durable::{ConversationStoreBinding, SqliteConversationStore};
-    use rustx::message::types::{MessageBlock, ToolMessageBlock};
-    use rustx::runtime::identity::{ConversationId, MessageId, ToolCallId, ToolId};
-    use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
-
-    let plane = TodoPlane::open();
-    create(&plane, "Write the parser").await;
-    let committed = plane
-        .run(serde_json::json!({ "action": "update", "id": 1, "status": "in_progress" }))
-        .await;
-
-    // The canonical record of the two calls, exactly as the runtime commits
-    // them: the second result carries the whole list, so it alone decides
-    // what a later runtime opens on.
-    let history = vec![
-        rustx::message::types::MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                aborted: false,
-                id: rustx::runtime::identity::MessageId::new("assistant"),
-                content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
-                    rustx::tools::types::ToolCall {
-                        id: rustx::runtime::identity::ToolCallId::new("call-todo"),
-                        tool_id: rustx::runtime::identity::ToolId::new(
-                            rustx::tools::todo::TODO_TOOL_ID,
-                        ),
-                        name: "todo".into(),
-                        arguments: common::tool_call_envelope(serde_json::json!({})),
-                        arguments_error: None,
-                    },
-                )],
-            },
-        ),
-        MessageBlock::Tool(ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
-                rustx::runtime::identity::MessageId::new("assistant"),
-                rustx::message::types::ContentBlockIndex::new(0),
-            ),
-            id: MessageId::new("message-todo"),
-            tool_call_id: ToolCallId::new("call-todo"),
-            tool_id: ToolId::new(rustx::tools::todo::TODO_TOOL_ID),
-            result: committed.clone().into(),
-        }),
-    ];
-
-    let dir = tempfile::tempdir().expect("temporary conversation");
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    std::fs::create_dir_all(dir.path().join("artifacts")).expect("artifacts");
-    let conversation_id = ConversationId::new("conv_e146bb2f-d1c6-7a68-86b0-47f89b0c2dd5");
-    let store = std::sync::Arc::new(
-        SqliteConversationStore::open(
-            conversation_id.clone(),
-            &dir.path().join("artifacts/conversation.sqlite"),
-        )
-        .expect("durable store"),
-    );
-    store.initialize(&history).expect("history");
-
-    let resumed = ConversationToolRuntime::from_config(
-        conversation_id,
-        ConversationRuntimeConfig {
-            extensions: rustx::extensions::NativeAgentExtensions::with_todo(),
-            durable_binding: Some(ConversationStoreBinding::new(store)),
-            ..ConversationRuntimeConfig::new(&workspace, dir.path().join("artifacts"))
-        },
-    )
-    .expect("tool runtime");
-
+#[test]
+fn an_empty_or_invalid_latest_publication_never_revives_an_older_list() {
+    let initial = TodoSnapshot::new(task("old")).unwrap();
+    let first = common::todo_result_message("first", &initial);
+    let cleared = common::todo_result_message("clear", &TodoSnapshot::empty());
     assert_eq!(
-        resumed
-            .todo_snapshot()
-            .expect("the fixture composes the Todo extension"),
-        published(&committed),
-        "the resumed conversation opens on the list its history last committed"
+        last_snapshot(&[first.clone(), cleared]),
+        Some(Ok(TodoSnapshot::empty()))
     );
+
+    let mut broken = initial;
+    broken.counts.pending = 0;
+    let corrupt = common::todo_result_message("corrupt", &broken);
+    assert_eq!(
+        last_snapshot(&[first, corrupt]),
+        Some(Err(TodoRebuildError::Invalid(TodoSnapshotError::Counts)))
+    );
+}
+
+#[test]
+fn json_text_and_abandoned_batches_cannot_publish_or_resurrect_a_list() {
+    let fixture = common::native_fixture();
+    let list = fixture.runtime.todos().unwrap();
+    let batch = list.open_batch().unwrap();
+    let writer = batch.test_writer();
+    let snapshot = writer.replace_direct(task("stranded"));
+    let mut message = common::todo_result_message("rejected", &snapshot);
+    let MessageBlock::Tool(tool) = &mut message else {
+        unreachable!()
+    };
+    let result = std::sync::Arc::make_mut(&mut tool.result);
+    result.todo_effects.clear();
+    result.content.push(ToolResultContent::Json {
+        value: serde_json::to_value(&snapshot).unwrap(),
+    });
+    assert!(published_snapshot(&message).is_none());
+    drop(batch);
+    let next = list.open_batch().unwrap();
+    let id = ToolInvocationId::Agent {
+        call_id: rustx::runtime::identity::ToolCallId::new("replay"),
+    };
+    assert_eq!(
+        writer.replace(&id, task("late")),
+        Err(TodoMutationError::BatchClosed)
+    );
+    next.settle([&message]);
+    assert_eq!(list.committed(), TodoSnapshot::empty());
 }

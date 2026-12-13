@@ -5,17 +5,14 @@ use super::{
     RegistryState, ResolvedSubagentSpec, SubagentExecutionProfile, SubagentId, SubagentLifecycle,
     SubagentObservation, SubagentRecord, SubagentRegistry, SubagentSnapshot, SubagentStartError,
     SubagentStartOutcome, SubagentStartSpec, SubagentSteerError, SubagentTerminalMode,
-    SubagentTerminalState,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+mod wait;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::hash::BuildHasher;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
+pub(crate) use wait::AgentWaitEvent;
 
-/// Maximum number of durable Agent identities materialized in one page.
+/// Default bound for internal diagnostic reads.
 pub const MAX_AGENT_LIST_LIMIT: usize = 64;
 
 /// Immutable Agent-lifetime executable authority. The entire value is captured
@@ -41,56 +38,6 @@ pub(super) struct AgentRecord {
     pub conversation_id: ConversationId,
     pub latest_activation: SubagentId,
     pub resuming: Option<ResumeReservation>,
-    pub code_catalogs: std::collections::BTreeMap<
-        crate::capabilities::ToolSourceId,
-        super::super::catalog_binding::BoundCatalog,
-    >,
-}
-
-impl SubagentRegistry {
-    pub(super) fn child_code_catalog(
-        &self,
-        activation: &SubagentId,
-        request: super::super::catalog_binding::CatalogRequest,
-    ) -> super::super::catalog_binding::CatalogReply {
-        use super::super::catalog_binding::CatalogReply;
-        use crate::capabilities::selection::AgentToolSelection;
-
-        let catalog = (|| {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let record = &state.records[*state
-                .index
-                .get(activation)
-                .ok_or("unknown child activation")?];
-            if !record.lifecycle.is_active()
-                || record.cancel_reason.is_some()
-                || record.publication_abandoned
-            {
-                return Err("child activation cannot bind a catalog");
-            }
-            let agent_id = record.child_agent_id.clone();
-            let agent = state
-                .agents
-                .get_mut(&agent_id)
-                .ok_or("unknown Named Agent")?;
-            if &agent.latest_activation != activation || !agent.authority.resolved.selection.tools.iter().any(|selector| {
-                matches!(selector, AgentToolSelection::CodeMode { source_id, .. } if source_id == &request.source)
-            }) {
-                return Err("source is outside the Named Agent's active Code Mode grant");
-            }
-            if let Some(candidate) = request.candidate {
-                agent
-                    .code_catalogs
-                    .entry(request.source.clone())
-                    .or_insert(candidate);
-            }
-            Ok(agent.code_catalogs.get(&request.source).cloned())
-        })();
-        CatalogReply {
-            request_id: request.request_id,
-            catalog: catalog.map_err(str::to_owned),
-        }
-    }
 }
 
 impl AgentRecord {
@@ -111,6 +58,12 @@ impl AgentRecord {
     /// publication or a failed admission.
     fn unavailable(&self, activation: &SubagentRecord, awaiting_physical_proof: bool) -> bool {
         (self.resuming.is_none() && activation.lifecycle.is_terminal() && awaiting_physical_proof)
+            || activation.lifecycle == SubagentLifecycle::Disconnected
+            || (activation.lifecycle == SubagentLifecycle::Running
+                && activation
+                    .control
+                    .as_ref()
+                    .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed))
             || activation.publication_abandoned
             || (activation.lifecycle.is_terminal() && !activation.physical_settlement_proven)
             || self.resuming.as_ref().is_some_and(|reservation| {
@@ -192,6 +145,7 @@ pub struct AgentSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentMessageAccepted {
     pub agent_id: AgentId,
+    pub message_id: crate::runtime::identity::MessageId,
     pub activation_id: SubagentId,
     pub resumed: bool,
 }
@@ -199,12 +153,9 @@ pub struct AgentMessageAccepted {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentListing {
     pub agents: Vec<(AgentSnapshot, SubagentSnapshot)>,
-    /// Number of identities visible when the first page was read.
+    /// Number of identities visible at this read.
     pub matched: usize,
-    pub next_cursor: Option<String>,
 }
-
-const INVALID_CURSOR: &str = "invalid or expired list_agents cursor; omit cursor to refresh";
 
 impl RegistryState {
     /// Called once per durable identity, both at admission and on replay.
@@ -215,26 +166,6 @@ impl RegistryState {
         self.observation_layouts.insert(id.clone(), Arc::default());
         self.agent_creation_order
             .insert((Reverse(sequence), id.clone()));
-    }
-
-    // The immutable ordinal represents the exact AgentId without embedding an
-    // arbitrary length identifier. This registry-local checksum detects stale
-    // or edited positions. It grants no authority over another conversation.
-    fn agent_cursor(
-        &self,
-        parent: &ConversationId,
-        matched: usize,
-        watermark: u64,
-        (Reverse(sequence), id): &(Reverse<u64>, AgentId),
-    ) -> String {
-        let ordinal = self.agent_observation_index[id];
-        let check = self
-            .agent_cursor_key
-            .hash_one((parent, matched, watermark, sequence, id));
-        URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&(matched, watermark, sequence, ordinal, check))
-                .expect("integer cursor fields serialize"),
-        )
     }
 }
 
@@ -256,7 +187,7 @@ pub enum AgentControlError {
     #[error("{0}")]
     Start(SubagentStartError),
     #[error(
-        "Agent is unavailable: physical settlement, canonical publication, or activation admission requires explicit repair"
+        "Agent is unavailable: control, physical settlement, publication, or admission requires repair"
     )]
     Settlement,
     #[error("input delivery did not start; no input was delivered")]
@@ -443,96 +374,51 @@ impl SubagentRegistry {
             .then_some(record.started_at)
     }
 
-    /// Unpadded base64 of a JSON array of five decimal u64s plus punctuation.
-    pub(crate) const MAX_AGENT_CURSOR_LEN: usize = ((5_usize * 20 + 6) * 4).div_ceil(3);
-
-    /// First page of durable identities. A zero limit requests the count alone.
+    /// Snapshot durable identities and their latest activations under one lock.
+    /// A zero limit requests the count alone.
     ///
     /// # Panics
     /// Panics if an Agent has no latest activation in the registry.
     #[must_use]
     pub fn list_agents(&self, limit: usize) -> AgentListing {
-        self.list_agents_page(limit, None)
-            .expect("the first page has no cursor to validate")
-    }
-
-    /// Read latest activation facts under one lock for a fixed membership.
-    /// Durable commits finish off-lock and can reach the registry out of
-    /// sequence. Both the creation watermark and the append-only membership
-    /// prefix stay fixed, even if an older commit becomes visible later.
-    ///
-    /// # Errors
-    /// Rejects an invalid, foreign or expired continuation, or a zero-sized
-    /// continuation that would make no progress.
-    ///
-    /// # Panics
-    /// Panics if an Agent has no latest activation in the registry.
-    pub fn list_agents_page(
-        &self,
-        limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<AgentListing, &'static str> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let parent = &self.config.conversation_id;
-        let total = state.agent_observation_order.len();
-        let (matched, watermark, start) = if let Some(cursor) = cursor {
-            if limit == 0 {
-                return Err("list_agents continuation requires a positive limit");
-            }
-            if cursor.len() > Self::MAX_AGENT_CURSOR_LEN {
-                return Err(INVALID_CURSOR);
-            }
-            let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| INVALID_CURSOR)?;
-            let (matched, watermark, sequence, ordinal, _): (usize, u64, u64, usize, u64) =
-                serde_json::from_slice(&bytes).map_err(|_| INVALID_CURSOR)?;
-            if matched > total || ordinal >= matched || sequence > watermark {
-                return Err(INVALID_CURSOR);
-            }
-            let key = (
-                Reverse(sequence),
-                state.agent_observation_order[ordinal].clone(),
-            );
-            if state.agent_cursor(parent, matched, watermark, &key) != cursor {
-                return Err(INVALID_CURSOR);
-            }
-            (matched, watermark, Excluded(key))
-        } else {
-            let watermark = state
-                .agent_creation_order
-                .first()
-                .map_or(0, |(Reverse(seq), _)| *seq);
-            (total, watermark, Unbounded)
-        };
-        let mut remaining = state
+        let agents = state
             .agent_creation_order
-            .range((start, Unbounded))
-            .filter(|(_, id)| state.agent_observation_index[id] < matched);
-        let mut last = None;
-        let agents = remaining
-            .by_ref()
-            .take(limit.min(MAX_AGENT_LIST_LIMIT))
-            .map(|key| {
-                last = Some(key);
-                let agent = Self::agent_snapshot_locked(&state, &key.1)
+            .iter()
+            .take(limit)
+            .map(|(_, id)| {
+                let agent = Self::agent_snapshot_locked(&state, id)
                     .expect("Agent owns its latest activation");
                 let activation = state.records[state.index[&agent.latest_activation]].snapshot();
                 (agent, activation)
             })
             .collect();
-        let next_cursor = last
-            .filter(|_| remaining.next().is_some())
-            .map(|key| state.agent_cursor(parent, matched, watermark, key));
-        Ok(AgentListing {
+        AgentListing {
             agents,
-            matched,
-            next_cursor,
-        })
+            matched: state.agents.len(),
+        }
+    }
+
+    /// Jobs belong to the child Conversation across activations. Use its
+    /// authenticated, atomically maintained set of unpublished executions.
+    pub(crate) fn agent_background_job_ids(
+        &self,
+        activation: &SubagentId,
+    ) -> Result<Vec<crate::runtime::identity::ToolExecutionId>, AgentControlError> {
+        use crate::durable::JournalStore;
+        let store = self
+            .transcript_store(activation)
+            .map_err(|_| AgentControlError::Settlement)?;
+        let frontier = store
+            .recovery_frontier()
+            .map_err(|_| AgentControlError::Settlement)?;
+        Ok(frontier.background.into_keys().collect())
     }
 
     async fn wait_for_input_acceptance(
         &self,
         activation: &SubagentId,
-    ) -> Result<(), AgentControlError> {
+    ) -> Result<crate::runtime::identity::MessageId, AgentControlError> {
         let mut changes = self.state_version.subscribe();
         loop {
             changes.borrow_and_update();
@@ -542,8 +428,8 @@ impl SubagentRegistry {
                     .index
                     .get(activation)
                     .ok_or(AgentControlError::Settlement)?];
-                if record.delegate_delivery == super::DelegateDelivery::Accepted {
-                    return Ok(());
+                if let super::DelegateDelivery::Accepted(message_id) = &record.delegate_delivery {
+                    return Ok(message_id.clone());
                 }
                 if record.lifecycle.is_terminal() || record.publication_abandoned {
                     return Err(
@@ -593,8 +479,10 @@ impl SubagentRegistry {
                 admission: Some(admission),
             });
         }
+        // Reconciled crash interruptions have no confirmed result to wait for.
+        let waitable_result = !interrupt && activation.lifecycle != SubagentLifecycle::Interrupted;
         Ok(CapturedAgentActivation {
-            id: (!activation.lifecycle.is_terminal() || !activation.physical_settlement_proven)
+            id: (activation.lifecycle.is_active() || waitable_result)
                 .then(|| agent.latest_activation.clone()),
             admission: None,
         })
@@ -604,8 +492,8 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
         interrupt: bool,
+        captured: Result<CapturedAgentActivation, AgentControlError>,
     ) -> futures_util::future::BoxFuture<'static, Result<AgentWaitResult, AgentControlError>> {
-        let captured = self.capture_agent_activation(id, interrupt);
         let wait = captured.as_ref().ok().and_then(|captured| {
             captured
                 .id
@@ -651,7 +539,11 @@ impl SubagentRegistry {
             } else {
                 None
             };
-            if target.is_some() && !outcome.as_ref().is_some_and(SubagentSnapshot::is_settled) {
+            if target.is_some()
+                && !outcome.as_ref().is_some_and(|snapshot| {
+                    snapshot.is_settled() && snapshot.state != super::SubagentState::Interrupted
+                })
+            {
                 return Err(AgentControlError::Settlement);
             }
             Ok(AgentWaitResult {
@@ -662,7 +554,7 @@ impl SubagentRegistry {
         })
     }
 
-    /// Wait for exactly the reserved/current activation; Inactive is immediate.
+    /// Wait for the reserved/current activation or return the last settled result immediately.
     /// A captured reservation that rolls back returns its ID with no execution outcome.
     ///
     /// # Errors
@@ -671,7 +563,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> futures_util::future::BoxFuture<'static, Result<AgentWaitResult, AgentControlError>> {
-        self.settle_captured_agent(id, false)
+        self.settle_captured_agent(id, false, self.capture_agent_activation(id, false))
     }
 
     /// Cancel the exact admission generation or committed activation, then settle it.
@@ -682,7 +574,8 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> Result<AgentWaitResult, AgentControlError> {
-        self.settle_captured_agent(id, true).await
+        self.settle_captured_agent(id, true, self.capture_agent_activation(id, true))
+            .await
     }
 
     /// Commit intent for the exact reserved or current activation; physical settlement remains separate.
@@ -724,10 +617,10 @@ impl SubagentRegistry {
         id: &AgentId,
         message: &str,
         origin: super::AgentActivationOrigin,
-        approval_mode: crate::runtime::types::ApprovalMode,
+        permissions: super::super::ActivationPermissions,
         cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
-        self.send_message_with_attachments(id, message, &[], origin, approval_mode, cancellation)
+        self.send_message_with_attachments(id, message, &[], origin, permissions, cancellation)
             .await
     }
     /// Refuse a known unresolved owner before acquiring any new mutation authority.
@@ -758,9 +651,7 @@ impl SubagentRegistry {
         message: &str,
         attachments: &[crate::message::content::UploadedFileRef],
         origin: super::AgentActivationOrigin,
-        // Caller's frozen mode for a new Activation; delivery to a running
-        // Activation keeps that Activation's existing mode.
-        approval_mode: crate::runtime::types::ApprovalMode,
+        permissions: super::super::ActivationPermissions,
         caller_cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
         enum Decision {
@@ -862,7 +753,7 @@ impl SubagentRegistry {
                                     context: None,
                                     origin: origin.clone(),
                                     terminal: SubagentTerminalMode::Normal,
-                                    approval_mode,
+                                    approval_mode: permissions.approval_mode,
                                 },
                             };
                             let (completion, _) =
@@ -932,8 +823,8 @@ impl SubagentRegistry {
                     hook.park().await;
                 }
 
-                match outcome {
-                    Ok(super::super::ipc::ChildGuidanceOutcome::Accepted) => {}
+                let message_id = match outcome {
+                    Ok(super::super::ipc::ChildGuidanceOutcome::Accepted(message_id)) => message_id,
                     Ok(super::super::ipc::ChildGuidanceOutcome::Refused(refusal)) => {
                         return Err(AgentControlError::Message(
                             SubagentSteerError::ChildRefused {
@@ -953,9 +844,10 @@ impl SubagentRegistry {
                             },
                         );
                     }
-                }
+                };
                 Ok(AgentMessageAccepted {
                     agent_id: id.clone(),
+                    message_id,
                     activation_id,
                     resumed: false,
                 })
@@ -1091,7 +983,7 @@ impl SubagentRegistry {
                         }
                         drop(ownership);
                         let prepared = registry
-                            .prepare_inner(&spec, &cancellation, Some(&identity))
+                            .prepare_inner(&spec, &cancellation, Some((&identity, &permissions)))
                             .await?;
                         #[cfg(test)]
                         if let Some(gates) = test_gates.as_mut() {
@@ -1257,11 +1149,12 @@ impl SubagentRegistry {
                         error => AgentControlError::Start(error),
                     })? {
                         SubagentStartOutcome::Accepted(accepted) => {
-                            registry
+                            let message_id = registry
                                 .wait_for_input_acceptance(&accepted.subagent_id)
                                 .await?;
                             Ok(AgentMessageAccepted {
                                 agent_id: identity.agent_id,
+                                message_id,
                                 activation_id: accepted.subagent_id,
                                 resumed: true,
                             })
@@ -1457,7 +1350,6 @@ impl SubagentRegistry {
                                 conversation_id: child_conversation_id.clone(),
                                 latest_activation: subagent_id.clone(),
                                 resuming: None,
-                                code_catalogs: std::collections::BTreeMap::new(),
                             },
                         );
                     }
@@ -1544,12 +1436,8 @@ impl SubagentRegistry {
                     if let Some(&index) = state.index.get(&subagent_id) {
                         state.records[index].physical_settlement_proven =
                             physical_settlement_proven;
-                        state.records[index].lifecycle = match terminal {
-                            SubagentTerminalState::Succeeded => SubagentLifecycle::Succeeded,
-                            SubagentTerminalState::Failed => SubagentLifecycle::Failed,
-                            SubagentTerminalState::Cancelled => SubagentLifecycle::Cancelled,
-                            SubagentTerminalState::Interrupted => SubagentLifecycle::Interrupted,
-                        };
+                        state.records[index].lifecycle =
+                            SubagentLifecycle::from_terminal(terminal, physical_settlement_proven);
                         if !physical_settlement_proven {
                             // Only native proof for this exact activation
                             // releases the Agent; see AgentRecord::unavailable.

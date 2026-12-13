@@ -97,10 +97,9 @@ fn check_native_ownership(
     store: &SqliteConversationStore,
     check: impl Fn() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let summary = store.schedule_summary().map_err(invalid)?;
     check()?;
     let starts = store.scheduled_workflow_pending(256).map_err(invalid)?;
-    if summary.enabled > 0 || !starts.is_empty() {
+    if !starts.is_empty() {
         let ids = starts
             .iter()
             .take(4)
@@ -108,8 +107,7 @@ fn check_native_ownership(
             .collect::<Vec<_>>()
             .join(", ");
         return Err(invalid(format!(
-            "{} enabled schedules and {} Accepted/Claimed Workflow starts block Session deletion; starts [{}]. Disable future schedules, then inspect/cancel/reconcile each native start",
-            summary.enabled,
+            "{} Accepted/Claimed Workflow starts block Session deletion; starts [{}]. Inspect/cancel/reconcile each native start",
             starts.len(),
             ids
         )));

@@ -11,16 +11,12 @@ use super::{ConversationStore, MessageId};
 pub(super) fn source_value<T>(value: T) -> Arc<super::super::domain::SourceValue<T>> {
     Arc::new(super::super::domain::SourceValue::new(Arc::new(value)))
 }
-pub(super) fn prepare_display_sources(
-    observation: &mut ConversationObservation,
-    model_capabilities: &mut Option<crate::model::catalog::ModelCapabilities>,
-    capability_source: &mut Option<crate::observation::capability_source::CapabilityReadSource>,
-) {
+pub(super) fn prepare_display_sources(observation: &ConversationObservation) {
     match observation {
         ConversationObservation::Published { observation, .. }
         | ConversationObservation::CollectionProof { observation, .. }
         | ConversationObservation::ToolOccurrenceProof { observation, .. } => {
-            prepare_display_sources(observation, model_capabilities, capability_source);
+            prepare_display_sources(observation);
         }
         ConversationObservation::ObservationBatch(values)
         | ConversationObservation::JournalBatch {
@@ -28,14 +24,10 @@ pub(super) fn prepare_display_sources(
             ..
         } => {
             for value in values {
-                prepare_display_sources(value, model_capabilities, capability_source);
+                prepare_display_sources(value);
             }
         }
-        ConversationObservation::Capability { source } => {
-            *source = source.with_model(model_capabilities.clone());
-            source.prepare();
-            *capability_source = Some(source.clone());
-        }
+        ConversationObservation::Capability { source } => source.prepare(),
         ConversationObservation::Resources {
             model,
             capability,
@@ -43,22 +35,10 @@ pub(super) fn prepare_display_sources(
             ..
         } => {
             model.prepare();
-            *model_capabilities = model.capabilities().cloned();
             capability.prepare();
-            *capability_source = Some(capability.clone());
             display.prepare();
         }
-        ConversationObservation::SessionModelChanged { model, capability } => {
-            model.prepare();
-            *model_capabilities = model.capabilities().cloned();
-            *capability = capability_source
-                .as_ref()
-                .map(|source| source.with_model(model_capabilities.clone()));
-            if let Some(source) = capability.as_ref() {
-                source.prepare();
-            }
-            capability_source.clone_from(capability);
-        }
+        ConversationObservation::SessionModelChanged { model } => model.prepare(),
         ConversationObservation::AttemptAdmitted { model, .. } => model.prepare(),
         ConversationObservation::Workflow(cuts) => {
             for source in cuts {
@@ -144,19 +124,10 @@ pub(super) fn observation_domain_sources(
             "attempt.model".into(),
             DomainSource::AttemptModel(source_value(model.clone())),
         )],
-        ConversationObservation::SessionModelChanged { model, capability } => {
-            let mut sources = vec![pair(
-                "model".into(),
-                DomainSource::Model(source_value(model.clone())),
-            )];
-            if let Some(capability) = capability {
-                sources.push(pair(
-                    "capabilities".into(),
-                    DomainSource::Capability(source_value(capability.clone())),
-                ));
-            }
-            sources
-        }
+        ConversationObservation::SessionModelChanged { model } => vec![pair(
+            "model".into(),
+            DomainSource::Model(source_value(model.clone())),
+        )],
         ConversationObservation::Capability { source } => vec![pair(
             "capabilities".into(),
             DomainSource::Capability(source_value(source.clone())),

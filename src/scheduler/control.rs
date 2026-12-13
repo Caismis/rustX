@@ -1,13 +1,11 @@
-//! Native request-local model authority over the durable schedule records.
-//! No model argument can establish a binding or a Human request identity.
+//! The native Session owner supplies both the `ProductRoot` and live Human provenance.
 use super::{
-    ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority, ScheduleCommandResult, ScheduleId,
-    ScheduleSnapshot,
+    ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority, ScheduleCommandResult,
+    ScheduleContext, ScheduleId, ScheduleList, SchedulePreparation, ScheduleValue, SchedulerStore,
 };
 use crate::durable::{ConversationStore, SqliteConversationStore};
-use crate::runtime::identity::{AttemptId, ConversationId, MessageId};
+use crate::runtime::identity::{AttemptId, MessageId};
 use crate::runtime::inbound::ConversationInboundMailbox;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,14 +15,14 @@ pub(crate) struct ScheduleHumanGrant {
 }
 
 struct BoundControl {
-    binding: ScheduleBinding,
-    dirty: Arc<Mutex<BTreeMap<ConversationId, ScheduleBinding>>>,
+    context: ScheduleContext,
+    store: Arc<SchedulerStore>,
     changed: Arc<tokio::sync::Notify>,
     catalog_changed: tokio::sync::watch::Sender<()>,
 }
 
 struct ControlInner {
-    store: Arc<SqliteConversationStore>,
+    conversation: Arc<SqliteConversationStore>,
     mailbox: ConversationInboundMailbox,
     clock: Arc<dyn crate::runtime::types::RuntimeClock>,
     bound: OnceLock<BoundControl>,
@@ -36,12 +34,12 @@ pub(crate) struct ScheduleControl(Arc<ControlInner>);
 
 impl ScheduleControl {
     pub(crate) fn new(
-        store: Arc<SqliteConversationStore>,
+        conversation: Arc<SqliteConversationStore>,
         mailbox: ConversationInboundMailbox,
         clock: Arc<dyn crate::runtime::types::RuntimeClock>,
     ) -> Self {
         Self(Arc::new(ControlInner {
-            store,
+            conversation,
             mailbox,
             clock,
             bound: OnceLock::new(),
@@ -50,19 +48,19 @@ impl ScheduleControl {
 
     pub(crate) fn bind(
         &self,
-        binding: ScheduleBinding,
-        dirty: Arc<Mutex<BTreeMap<ConversationId, ScheduleBinding>>>,
+        context: ScheduleContext,
+        store: Arc<SchedulerStore>,
         changed: Arc<tokio::sync::Notify>,
         catalog_changed: tokio::sync::watch::Sender<()>,
     ) -> Result<(), String> {
-        if self.0.store.conversation_id() != &binding.conversation_id {
+        if self.0.conversation.conversation_id() != &context.binding.conversation_id {
             return Err("Schedule control binding belongs to another conversation".into());
         }
         self.0
             .bound
             .set(BoundControl {
-                binding,
-                dirty,
+                context,
+                store,
                 changed,
                 catalog_changed,
             })
@@ -70,7 +68,7 @@ impl ScheduleControl {
     }
 
     pub(crate) fn binding(&self) -> Option<&ScheduleBinding> {
-        self.0.bound.get().map(|bound| &bound.binding)
+        self.0.bound.get().map(|bound| &bound.context.binding)
     }
 
     fn bound(&self) -> Result<&BoundControl, String> {
@@ -80,16 +78,19 @@ impl ScheduleControl {
             .ok_or_else(|| "Schedule control requires a native root Session binding".into())
     }
 
-    pub(crate) fn get(&self, id: &ScheduleId) -> Result<Option<ScheduleSnapshot>, String> {
-        self.bound()?;
-        self.0.store.schedule_get(id).map_err(|e| e.to_string())
+    pub(crate) fn get(&self, id: &ScheduleId) -> Result<Option<ScheduleValue>, String> {
+        self.bound()?.store.get(id).map_err(|e| e.to_string())
     }
 
-    pub(crate) fn list(&self, after: u64, limit: u32) -> Result<Vec<ScheduleSnapshot>, String> {
-        self.bound()?;
-        self.0
+    pub(crate) fn list(
+        &self,
+        active: Option<bool>,
+        offset: u64,
+        limit: u32,
+    ) -> Result<ScheduleList, String> {
+        self.bound()?
             .store
-            .schedule_list(after, limit)
+            .list(active, offset, limit, None, None)
             .map_err(|e| e.to_string())
     }
 
@@ -101,8 +102,7 @@ impl ScheduleControl {
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<ScheduleCommandResult, String> {
         let bound = self.bound()?;
-        // The execution owns this lock. A newer native Human handoff cannot
-        // replace the request while an older command crosses its commit gate.
+        // A newer Human handoff cannot replace the request during this commit.
         let grant = grant.lock().expect("Schedule request grant");
         let grant = grant
             .as_ref()
@@ -111,47 +111,35 @@ impl ScheduleControl {
             message_id: grant.message_id.clone(),
             original_attempt_id: grant.original_attempt_id.clone(),
         };
-        if let Some(receipt) = self
-            .0
+        let prepared = match bound
             .store
-            .schedule_command_receipt(&bound.binding, command, &authority)
+            .prepare(&bound.context.binding, command, &authority)
             .map_err(|e| e.to_string())?
         {
-            return Ok(receipt);
-        }
-        let prepared = match &command.mutation {
-            super::ScheduleMutation::CreateWorkflow {
-                workflow_id,
-                arguments,
-                ..
-            }
-            | super::ScheduleMutation::UpdateWorkflow {
-                workflow_id,
-                arguments,
-                ..
-            } => Some(
+            SchedulePreparation::Return(result) => return Ok(result),
+            SchedulePreparation::Resolve { id, arguments } => Some(
                 preparation
                     .ok_or("native Workflow preparation is unavailable")?
-                    .prepare_schedule_workflow(bound.binding.clone(), workflow_id, arguments)?,
+                    .prepare_schedule_workflow(bound.context.binding.clone(), &id, &arguments)?,
             ),
-            _ => None,
+            SchedulePreparation::Revalidate { pinned, arguments } => Some(
+                crate::runtime::workflow::scheduled::reprepare_arguments(&pinned, &arguments)?,
+            ),
+            SchedulePreparation::Ready => None,
         };
         let result = self
             .0
             .mailbox
             .with_running_commit(|| {
-                if cancellation.is_cancelled() {
-                    return Err("Schedule mutation cancelled before commit".to_owned());
-                }
-                self.0
+                bound
                     .store
-                    .schedule_model_command(
-                        &bound.binding,
+                    .command(
+                        &bound.context,
                         command,
                         self.0.clock.as_ref(),
                         &authority,
                         prepared.as_ref(),
-                        cancellation,
+                        Some(cancellation),
                     )
                     .map_err(|e| e.to_string())
             })
@@ -160,10 +148,6 @@ impl ScheduleControl {
             result,
             ScheduleCommandResult::Applied { .. } | ScheduleCommandResult::Deleted { .. }
         ) {
-            let mut dirty = bound.dirty.lock().expect("Scheduler dirty set");
-            if dirty.len() < 1024 || dirty.contains_key(&bound.binding.conversation_id) {
-                dirty.insert(bound.binding.conversation_id.clone(), bound.binding.clone());
-            }
             bound.changed.notify_one();
             bound.catalog_changed.send_modify(|()| {});
         }
@@ -175,6 +159,5 @@ impl ScheduleControl {
 #[derive(Clone)]
 pub(crate) struct ScheduleToolContext<'a> {
     pub control: ScheduleControl,
-    pub command_id: String,
     pub grant: &'a Mutex<Option<ScheduleHumanGrant>>,
 }

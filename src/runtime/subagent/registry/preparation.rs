@@ -73,6 +73,7 @@ pub use rustx_types::runtime::subagent::AgentActivationOrigin;
 /// succeeded, but nothing is published or owned yet.
 #[derive(Debug)]
 pub struct PreparedSubagent {
+    pub(crate) report_reader: crate::capabilities::selection::SourceExposure,
     pub(super) authority: agents::DurableAgentAuthority,
     /// The Session execution binding this child runs in, frozen before the
     /// ownership commit and retained by a durable Agent for every activation.
@@ -295,8 +296,12 @@ impl SubagentRegistry {
         &self,
         spec: &SubagentStartSpec,
         preparation_cancellation: &CancellationSignal,
-        resume: Option<&agents::ResumeIdentity>,
+        reactivation: Option<(
+            &agents::ResumeIdentity,
+            &super::super::ActivationPermissions,
+        )>,
     ) -> Result<PreparedSubagent, SubagentStartError> {
+        let (resume, permissions) = reactivation.unzip();
         if preparation_cancellation.is_cancelled() {
             return Err(SubagentStartError::Cancelled);
         }
@@ -495,7 +500,7 @@ impl SubagentRegistry {
                     stage(runtime_root),
                 );
             }
-            let child_spec = self.config.spawn.child_spec(
+            let mut child_spec = self.config.spawn.child_spec(
                 &subagent_id,
                 &child_conversation_id,
                 &child_agent_id,
@@ -507,12 +512,15 @@ impl SubagentRegistry {
                 &workspace,
                 &spec.admission.terminal,
             );
+            if let Some(permissions) = permissions {
+                permissions.apply(&mut child_spec.resolved);
+            }
             let staged = super::super::process::spawn_staged(
                 &self.config.spawn,
                 &child_spec,
                 runtime_root,
                 preparation_cancellation,
-                self.execution_scope.clone(),
+                Some(self),
             )
             .await?;
             crate::runtime::process_death::reach("after:subagent_staged");
@@ -538,6 +546,10 @@ impl SubagentRegistry {
             }
         };
         Ok(PreparedSubagent {
+            report_reader: permissions.map_or(
+                crate::capabilities::selection::SourceExposure::Disabled,
+                |p| p.report_reader,
+            ),
             authority: spec.authority.clone(),
             workspace,
             subagent_id,

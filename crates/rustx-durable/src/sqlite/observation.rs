@@ -163,7 +163,7 @@ fn identity(connection: &Connection) -> Result<ConversationId, ConversationStore
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     ConversationId::parse(id).map_err(storage)
 }
-fn message_locator(
+pub(super) fn message_locator(
     message_id: &rustx_types::runtime::identity::MessageId,
     position: u64,
 ) -> rustx_types::observation::content::CanonicalContentLocator {

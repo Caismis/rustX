@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CanonicalContentLocator, ContentBinding, ForegroundToolExecution } from '../../../../protocol/app-server/v90';
+import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v91';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode';
-import type { CheckpointPage } from '../../../../protocol/app-server/v90';
+import type { TraceFieldReader } from '../../client/trace';
+import { readTraceBlocks } from '../../client/trace-content';
 import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
@@ -20,15 +21,54 @@ export async function readToolOccurrence(source: Source, locator: CanonicalConte
     || !['assembled', 'running', 'settled'].includes(tool.state?.type) || typeof tool.state.arguments !== 'string') throw Error('Original Tool descriptor is unavailable.');
   if (locator.type === 'by_ledger_position' && canonicalLocatorKey(tool.occurrence.locator) !== canonicalLocatorKey(locator)
     || locator.type === 'by_message_id' && tool.message_id != null && tool.message_id !== locator.message_id) throw Error('Original Tool occurrence changed.');
-  return { tool, content: item.content };
+  return { tool, content: item.content, page };
 }
 
 export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
   const domain = codeModeDomain(tool.occurrence);
   const cut = source.cut();
   const fixed = { ...source, cut: () => cut };
-  return (offset: number, limit: number, current: () => boolean) =>
-    readMessageObservation(fixed, domain, offset, limit, current, source.historyFrozen === true);
+  const frozen = source.historyFrozen === true;
+  const history = 'historyCut' in fixed ? fixed.historyCut : frozen ? fixed.history?.source_cut : undefined;
+  const historical = history && !('target' in fixed && fixed.agentId);
+  const value: TraceFieldReader['value'] = async (cut, field, offset, current) => {
+    const selection = { ...field, offset, max_bytes: 65536 };
+    if (historical) {
+      return (await fixed.client.request({ method: 'session/historyValueRead', params: {
+        session_id: 'target' in fixed ? fixed.target.session_id : fixed.sessionId, node_id: 'nodeId' in fixed ? fixed.nodeId : null,
+        cut: entryReadCut(history), ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk;
+    }
+    return 'target' in fixed
+      ? (await fixed.client.request({ method: 'conversation/checkpointValueRead', params: { target: fixed.target, agent_id: fixed.agentId ?? null, cut, ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk
+      : (await fixed.client.request({ method: 'session/traceValueRead', params: { session_id: fixed.sessionId, node_id: fixed.nodeId ?? null, cut, ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk;
+  };
+  const content: TraceFieldReader['content'] = async (cut, content_ref, offset, current) => {
+    if ('target' in fixed && !historical) return fixed.client.reads.readContent(fixed.target, fixed.agentId, content_ref, offset, current);
+    const params = { session_id: 'target' in fixed ? fixed.target.session_id : fixed.sessionId, node_id: 'nodeId' in fixed ? fixed.nodeId : null,
+      content_ref, offset, max_bytes: 65536 };
+    return historical
+      ? (await fixed.client.request({ method: 'session/historyContentRead', params: { ...params, cut: entryReadCut(history) } }, 'content_chunk', undefined, current)).chunk
+      : (await fixed.client.request({ method: 'session/traceContentRead', params: { ...params, cut } }, 'content_chunk', undefined, current)).chunk;
+  };
+  const occurrence = async (open: boolean, current: () => boolean) => {
+    const { tool: original, page } = await readToolOccurrence(fixed, tool.occurrence.locator, tool.block_index, current, frozen);
+    if (!open || !original.committed_result_deferred || !original.committed_result) return original;
+    // The single-occurrence page names the committed result's own block collection.
+    const blocks = await readTraceBlocks({ value, content,
+      page: (_cut, domain, offset, owns) => readMessageObservation(fixed, domain, offset, 32, owns, frozen),
+    }, page.read_cut, page.collections ?? [], current);
+    if (!blocks) return original;
+    const result = blocks.map((block): ToolResultContent => {
+      if (block.type === 'text') return { type: 'text', text: block.text.text };
+      if (block.type === 'json') return { type: 'json', value: block.value.value as Record<string, unknown> };
+      if (block.type === 'image') return { type: 'image', artifact_id: block.artifact.artifact_id, alt: block.alt };
+      if (block.type === 'file') return { type: 'file', artifact_id: block.artifact.artifact_id, name: block.artifact.name, mime_type: block.artifact.mime_type };
+      throw Error('Unexpected Code Mode result block.');
+    });
+    return { ...original, committed_result: { ...original.committed_result, content: result }, committed_result_deferred: false };
+  };
+  return { value, occurrence, page: (offset: number, limit: number, current: () => boolean) =>
+    readMessageObservation(fixed, domain, offset, limit, current, frozen) };
 }
 
 async function readMessageObservation(source: Source, domain: string, offset: number, limit: number, current: () => boolean, frozen: boolean): Promise<CheckpointPage> {

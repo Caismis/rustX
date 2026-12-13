@@ -2,7 +2,7 @@
 #![cfg(unix)]
 use super::{
     app_server::{
-        assert_only_client_binding, bounded, isolated_server_pair, server_program,
+        assert_only_client_binding, bounded, bundled_program, isolated_server_pair, server_program,
         stage_client_capture_storage, terminate,
     },
     app_server_readiness::websocket_startup,
@@ -46,7 +46,7 @@ fn server_command(root: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command 
 }
 
 async fn start(root: &Path) -> (Child, String, tokio::task::JoinHandle<()>) {
-    let mut command = server_command(root, server_program());
+    let mut command = server_command(root, bundled_program());
     command
         .arg("--local-session-root")
         .arg(root.join("workspace"));
@@ -79,7 +79,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
             // admits Host tools without Ask so the fixture reaches the
             // SIGKILL / OutcomeUnknown boundary.
             "approval_mode":"full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin":[]}},
+            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin": {}}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();
@@ -164,7 +164,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         std::fs::write(root.path().join("token"), "trusted-host-test").unwrap();
         std::fs::write(root.path().join("rustx.toml"), toml::to_string_pretty(&json!({
             "approval_mode": "full_access",
-            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin":[]}},
+            "agent":{"model":{"model":"emulator/chat-model"},"tools":{"builtin": {}}},
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();

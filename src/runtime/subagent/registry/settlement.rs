@@ -2,7 +2,7 @@
 //! durable terminal publication (with bounded retry and abandonment) ->
 //! capacity release.
 
-use super::super::SubagentTerminalState;
+use super::super::SubagentTerminalState as TerminalState;
 use super::super::bound_utf8;
 use super::super::ipc::{ChildResultStatus, ResultFrame};
 use super::super::process::PhysicalOutcome;
@@ -17,7 +17,6 @@ use super::SubagentRecord;
 use super::SubagentRegistry;
 use super::SubagentTerminalMode;
 use super::TerminalCandidate;
-use super::TerminalState;
 use super::observation::publish_committed_snapshot;
 use super::observation::publish_snapshot;
 use crate::events::types::SubagentOwnershipKind;
@@ -105,6 +104,18 @@ fn validate_workflow_candidate(
     }
 }
 
+fn validate_workflow_text_size(answer: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({"text": answer}))
+        .map_err(|error| error.to_string())?
+        .len();
+    if bytes > crate::runtime::workflow::MAX_VALUE_BYTES {
+        return Err(format!(
+            "Workflow text result requires {bytes} bytes and exceeds its value budget"
+        ));
+    }
+    Ok(())
+}
+
 /// Builds the bounded content blocks of a terminal publication.
 ///
 /// Success carries the exact answer or an exact UTF-8 prefix. Its adjacent
@@ -116,7 +127,7 @@ fn terminal_blocks(
 ) -> Vec<crate::message::types::UserContentBlock> {
     let text = match candidate.state {
         TerminalState::Succeeded => candidate.content.clone().unwrap_or_default(),
-        TerminalState::Failed => format!(
+        TerminalState::Failed | TerminalState::TimedOut | TerminalState::LimitExceeded => format!(
             "Subagent {} (agent {}) failed: {}.",
             record.subagent_id,
             record.agent,
@@ -172,16 +183,6 @@ fn success_terminal_notice(
     })
 }
 
-/// Maps the registry's terminal vocabulary onto the durable event's.
-const fn candidate_state(candidate: &TerminalCandidate) -> SubagentTerminalState {
-    match candidate.state {
-        TerminalState::Succeeded => SubagentTerminalState::Succeeded,
-        TerminalState::Failed => SubagentTerminalState::Failed,
-        TerminalState::Cancelled => SubagentTerminalState::Cancelled,
-        TerminalState::Interrupted => SubagentTerminalState::Interrupted,
-    }
-}
-
 /// Stops the record-owned deadline task after its cancellation/terminal winner
 /// has been selected under the registry mutex.
 pub(super) fn abort_deadline_task(task: Option<tokio::task::JoinHandle<()>>) {
@@ -205,10 +206,11 @@ const fn reason_text(reason: CancellationReason) -> &'static str {
 impl SubagentRegistry {
     /// Resolve a reference only through the owned activation. Workflow text
     /// must fit the complete node value, including its JSON envelope.
-    fn prepare_report(
+    async fn prepare_report(
         &self,
         activation: &SubagentId,
         frame: &mut ResultFrame,
+        reader: crate::capabilities::selection::SourceExposure,
     ) -> Result<Option<ChildReport>, String> {
         let (workflow, structured) = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -265,14 +267,7 @@ impl SubagentRegistry {
             _ => return Err("invalid inline answer or missing canonical report".into()),
         };
         if workflow {
-            let bytes = serde_json::to_vec(&serde_json::json!({"text": &answer}))
-                .map_err(|error| error.to_string())?
-                .len();
-            if bytes > crate::runtime::workflow::MAX_VALUE_BYTES {
-                return Err(format!(
-                    "Workflow text result requires {bytes} bytes and exceeds its value budget"
-                ));
-            }
+            validate_workflow_text_size(&answer)?;
             frame.content = Some(answer);
             return Ok(None);
         }
@@ -280,7 +275,7 @@ impl SubagentRegistry {
             frame.content = Some(answer);
             return Ok(Some(ChildReport {
                 source,
-                artifact_id: None,
+                archive: None,
             }));
         }
         let store = crate::tools::ArtifactStore::new(
@@ -288,7 +283,25 @@ impl SubagentRegistry {
             self.agent_artifact_root(),
         )
         .map_err(|error| error.to_string())?;
-        let report = report::seal(&store, source, &answer)?;
+        let artifact_id = report::seal(&store, &answer)?;
+        let client_path = match &self.execution_scope {
+            Some(scope) => crate::tools::managed_import::Writer::publish_report(
+                scope,
+                &self.config.conversation_id,
+                &answer,
+            )
+            .await
+            .ok(),
+            None => None,
+        };
+        let report = ChildReport {
+            source,
+            archive: Some(rustx_types::runtime::subagent::ReportArchive {
+                artifact_id,
+                client_path,
+                reader,
+            }),
+        };
         frame.content = Some(answer[..answer.floor_char_boundary(REPORT_INLINE_BYTES)].to_owned());
         Ok(Some(report))
     }
@@ -304,10 +317,11 @@ impl SubagentRegistry {
     /// outcome. The durable compound transaction makes the publication
     /// exactly-once.
     #[allow(clippy::too_many_lines)] // one coherent physical-to-durable settlement pipeline
-    pub(super) fn settle_from_driver(
+    pub(super) async fn settle_from_driver(
         &self,
         subagent_id: &SubagentId,
         settlement: PhysicalSettlement,
+        reader: crate::capabilities::selection::SourceExposure,
     ) {
         // Child death is the end of interaction actionability even when the
         // parent mailbox has already entered a degraded/draining state and
@@ -347,7 +361,7 @@ impl SubagentRegistry {
             && let PhysicalOutcome::Completed(frame) = &mut outcome
             && frame.status == ChildResultStatus::Succeeded
         {
-            match self.prepare_report(subagent_id, frame) {
+            match self.prepare_report(subagent_id, frame, reader).await {
                 Ok(report) => delivery = report,
                 Err(error) => {
                     frame.status = ChildResultStatus::Failed;
@@ -429,23 +443,31 @@ impl SubagentRegistry {
                                 timestamp,
                             }
                         }
-                        (_, false, super::super::ipc::ChildResultStatus::Failed) => {
-                            TerminalCandidate {
-                                physical_settlement_proven: false,
-                                state: TerminalState::Failed,
-                                content: None,
-                                report: None,
-                                workflow_value: None,
-                                diagnostic: Some(bound_utf8(
-                                    frame
-                                        .diagnostic
-                                        .unwrap_or_else(|| "the child attempt failed".to_owned()),
-                                    MAX_DIAGNOSTIC_BYTES,
-                                )),
-                                reason: None,
-                                timestamp,
-                            }
-                        }
+                        (
+                            _,
+                            false,
+                            ChildResultStatus::Failed
+                            | ChildResultStatus::TimedOut
+                            | ChildResultStatus::LimitExceeded,
+                        ) => TerminalCandidate {
+                            physical_settlement_proven: false,
+                            state: match frame.status {
+                                ChildResultStatus::TimedOut => TerminalState::TimedOut,
+                                ChildResultStatus::LimitExceeded => TerminalState::LimitExceeded,
+                                _ => TerminalState::Failed,
+                            },
+                            content: None,
+                            report: None,
+                            workflow_value: None,
+                            diagnostic: Some(bound_utf8(
+                                frame
+                                    .diagnostic
+                                    .unwrap_or_else(|| "the child attempt failed".to_owned()),
+                                MAX_DIAGNOSTIC_BYTES,
+                            )),
+                            reason: None,
+                            timestamp,
+                        },
                         (_, false, super::super::ipc::ChildResultStatus::Cancelled) => {
                             TerminalCandidate {
                                 physical_settlement_proven: false,
@@ -708,7 +730,7 @@ impl SubagentRegistry {
                     &self.config.conversation_id,
                     subagent_id,
                     &record.child_agent_id,
-                    candidate_state(&candidate),
+                    candidate.state,
                     candidate.physical_settlement_proven,
                     candidate.timestamp,
                 );
@@ -746,7 +768,7 @@ impl SubagentRegistry {
                     &self.config.conversation_id,
                     subagent_id,
                     &record.child_agent_id,
-                    candidate_state(&candidate),
+                    candidate.state,
                     terminal_blocks(record, &candidate),
                     candidate.report.clone(),
                     candidate.physical_settlement_proven,
@@ -805,12 +827,10 @@ impl SubagentRegistry {
         match result {
             Ok(committed) => {
                 let record = &mut state.records[index];
-                record.lifecycle = match candidate.state {
-                    TerminalState::Succeeded => SubagentLifecycle::Succeeded,
-                    TerminalState::Failed => SubagentLifecycle::Failed,
-                    TerminalState::Cancelled => SubagentLifecycle::Cancelled,
-                    TerminalState::Interrupted => SubagentLifecycle::Interrupted,
-                };
+                record.lifecycle = SubagentLifecycle::from_terminal(
+                    candidate.state,
+                    candidate.physical_settlement_proven,
+                );
                 record.physical_settlement_proven = candidate.physical_settlement_proven;
                 record.pending_terminal = None;
                 record.publication_abandoned = false;

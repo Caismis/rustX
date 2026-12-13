@@ -619,7 +619,7 @@ fn compile_block(
                 }
             }
             WorkflowNodeDefinition::Agent {
-                profile,
+                profile, tools, skills, plugins,
                 task,
                 output,
                 routes,
@@ -635,7 +635,18 @@ fn compile_block(
                         "Agent {node_id:?} requires a successor for every route and its fail branch"
                     )));
                 }
+                let selection = crate::runtime::subagent::SubagentInvocationOverride {
+                    tools: tools.clone(), skills: skills.clone(),
+                    extensions: plugins.clone().map(|child| {
+                        let plugins = crate::extensions::NativeAgentExtensionsDocument::from(child);
+                        crate::extensions::NativeAgentExtensionSelection {
+                            agent_status: Some(plugins.agent_status), todo: Some(plugins.todo), ..Default::default()
+                        }
+                    }),
+                };
+                selection.validate_spelling().map_err(|error| WorkflowCompileError::InvalidField(error.to_string()))?;
                 let agent = WorkflowAgentProgram {
+                    selection,
                     resolved: None,
                     profile,
                     task: task.clone(),

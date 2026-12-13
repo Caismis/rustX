@@ -1,6 +1,6 @@
 # Native image reading and Bash presentation
 
-`read_image` reads a filesystem snapshot into a genuine managed Tool artifact.
+`read` recognizes image paths and retains a managed snapshot.
 It performs no OCR, model inference, network access, or upload. It can derive
 an oriented, scaled PNG for the model while retaining the exact source file.
 Session uploads remain mutable Session-owned files; reading one with this Tool
@@ -8,31 +8,19 @@ creates an independent immutable output under the conversation's `ArtifactStore`
 
 ## Capability and admission
 
-Effective capabilities are the intersection of the model declaration, protocol
-adapter capabilities, and implemented runtime capabilities. Only Image input
-changes; File and image output remain unsupported. The configured native Tool
-intent must include `read_image`. Its policy is foreground, parallel, approval
-never, like ordinary reading. The admitted registry is derived once from the
-Attempt's frozen primary invocation and selected capability generation.
-Execution receives that same invocation and refuses missing/text-only authority
-before opening a path. Configuration changes cannot mutate this registry.
-
-Selected model configuration and `attempt.model.primary` are separate native
-projections. `capabilities.configured_tools` describes configured intent;
-`capabilities.tools` applies the selected model's effective gate. Historical
-request Tool definitions in Trace describe the exact admitted catalog. The
-`attempt.execution_settings.read_image_active` fact is captured by the native
-admission owner alongside the frozen model and resource revision.
+The same `read` selection handles text, documents, and images. The Attempt
+freezes the effective model, protocol, and runtime capabilities. Direct image
+reads require effective image input. Text reads remain available on text-only
+routes. Code Mode receives `{type:"image",data,mimeType,note}` and can choose
+whether to emit the normalized image through `image(value)`.
 
 ## Image contract
 
 Input is `{ "path": "screenshot.png" }`. Relative paths use the execution cwd;
-absolute paths must stay within the Session's admitted Client workspace. The
-physical bytes cross the Session's admitted Execution Client in 64 KiB
-`ReadRange` chunks under one pinned source stamp. A Session without an
-admitted Client answers `Session execution unavailable`. Static PNG, JPEG and
-WebP inputs are identified by content. Any file extension must agree. A failed
-conversion leaves the workspace file unchanged and returns no image block.
+absolute paths refer to the Execution Client. The Client transfers the source
+in chunks under one pinned stamp. A missing binding reports `Session execution
+unavailable`. Supported inputs are PNG, JPEG, GIF, WebP, and BMP. Conversion
+failure leaves the file unchanged and returns no image block.
 
 The tool admits two concurrent reads before fetching source bytes. Its source
 read budget is 16 MiB per slot. The execution connection refuses larger files
@@ -118,9 +106,7 @@ the same estimator. Observed provider prefixes include projected content identit
 so evicting an older image or switching modalities invalidates an incompatible
 measurement; unchanged prefixes retain the normal provider usage anchor.
 
-Web Tools & Permissions and named-Agent editors include `read_image` in their
-built-in selection inventory. Its fixed policy is not configurable in the policy
-list. Native generated configuration remains authoritative.
+Root and child editors control this capability through the `read` entry.
 
 ## Provider support
 
@@ -184,9 +170,7 @@ authoritative shell-source projection, without duplicating unbounded commands.
 The description is never passed to the process runner, used to choose Tool
 identity or execution options, or treated as an authorization decision. Existing
 command, timeout, environment, cwd, approval and settlement owners are unchanged.
-There is no `justification`, `sandbox_permissions`, or escalation contract.
-Any future approval justification must be a separate authority-bearing contract,
-never an interpretation of this descriptive text.
+A separate `elevation_reason` requests review under the [permission policy](permission-modes.md).
 
 TUI and Web cards may show description collapsed and always retain command in
 expanded details. Missing descriptions use command-based presentation. TUI

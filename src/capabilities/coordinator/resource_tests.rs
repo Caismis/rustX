@@ -6,15 +6,22 @@ use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
 fn assert_helpers(snapshot: &CapabilitySnapshot, count: usize) {
     assert_eq!(
         snapshot
-            .tool_registry()
+            .script_registry()
             .definitions()
             .iter()
             .filter(|tool| crate::tools::mcp::is_resource_tool(&tool.name))
             .count(),
         count,
     );
+    assert!(
+        snapshot
+            .tool_registry()
+            .definitions()
+            .iter()
+            .all(|tool| !crate::tools::mcp::is_resource_tool(&tool.name))
+    );
     let model_names = snapshot
-        .tool_registry()
+        .script_registry()
         .model_definitions()
         .into_iter()
         .filter(|tool| crate::tools::mcp::is_resource_tool(&tool.name))
@@ -71,6 +78,7 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     let disabled = SourcePolicyDocument {
         exposure: SourceExposure::Disabled,
         selection: SourceToolSelection::All,
+        tool_exposure: std::collections::BTreeMap::default(),
     };
     let mut inputs = coordinator.inner.resource_inputs.lock().unwrap().clone();
     inputs
@@ -130,7 +138,7 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     );
     assert_eq!(several.to_capabilities_manifest().mcp.len(), 2);
 
-    // Generic declarations stay fixed while executor authority shrinks. This
+    // The helper schemas stay fixed while executor authority shrinks. This
     // must publish even when Workflow demand retains both available sources.
     inputs
         .agent_activation
@@ -146,7 +154,7 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     assert_helpers(&narrowed, 3);
     let schemas = |snapshot: &CapabilitySnapshot| {
         snapshot
-            .tool_registry()
+            .script_registry()
             .model_definitions()
             .into_iter()
             .map(|tool| (tool.name, tool.input_schema))

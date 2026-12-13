@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v90';
+import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v91';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -17,7 +17,7 @@ const modeLabels = {
 type Approval = { rules: ResourcePermissionSet | null };
 
 export function McpToolCard({ tool, server, authored, revision }: {
-  tool: WorkflowToolChoice;
+  tool: Pick<WorkflowToolChoice, 'name' | 'description' | 'icons'>;
   server: string;
   authored: McpWrite;
   revision: string;

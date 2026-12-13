@@ -700,8 +700,8 @@ pub enum RuntimeEvent {
     BackgroundExecutionCommitted {
         /// The detached execution identity allocated by the registry.
         execution_id: ToolExecutionId,
-        /// The model-issued tool call the execution belongs to.
-        tool_call_id: ToolCallId,
+        /// Exact native caller, including the parent occurrence of a Code Mode leaf.
+        invocation_id: crate::tools::types::ToolInvocationId,
         /// Identity of the executed tool.
         tool_id: ToolId,
         /// The model-facing tool name at dispatch time. Retained so a
@@ -1129,6 +1129,10 @@ pub enum SubagentTerminalState {
     /// The child produced a known semantic failure or the process/control
     /// settlement failed to prove required physical authority.
     Failed,
+    /// The child attempt exhausted its time budget.
+    TimedOut,
+    /// The child attempt exhausted its execution limit.
+    LimitExceeded,
     /// Cancellation intent won settlement (explicit cancel or runtime
     /// drain).
     Cancelled,
@@ -1508,6 +1512,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call_01"),
             tool_id: ToolId::new("tool-list"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: Vec::new(),
@@ -1711,6 +1716,7 @@ mod tests {
                 tool_call_id: call_b.clone(),
                 tool_id: tool_b.clone(),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1727,6 +1733,7 @@ mod tests {
                 tool_call_id: call_a.clone(),
                 tool_id: tool_a.clone(),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),

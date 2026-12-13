@@ -16,9 +16,9 @@ pub enum BuiltinPermissionAction {
 /// Canonical tool/action families covered by the built-in matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinToolKind {
-    /// `read`, `read_image`, `glob`, `grep`.
+    /// `read`, `find`, `ls`, `grep`.
     NativeRead,
-    /// Code Mode computation; each requested external operation is authorized separately.
+    /// Whole-program review. Plan checks literal calls before dispatch.
     ProgrammaticOrchestration,
     /// `write` / `edit` targeting exactly workspace-root `PLAN.md`.
     PlanFileMutation,
@@ -28,23 +28,23 @@ pub enum BuiltinToolKind {
     BashReadonly,
     /// Other Bash.
     BashOther,
-    /// `ask_user`, `present`.
+    /// `ask_user_question`, `present`.
     Interaction,
-    /// Todo create/update/list/get/delete/clear.
+    /// `todo_write`.
     Todo,
     /// `get_goal`.
     GoalRead,
-    /// `create_goal`.
-    GoalCreate,
+    /// `create_goal` and objective or activation changes.
+    GoalMutation,
     /// `update_goal` Complete / Blocked.
     GoalStatusUpdate,
-    /// `get_schedule`, `list_schedules`.
+    /// `schedule_view`, `schedule_list`.
     ScheduleRead,
-    /// `schedule_command` mutations.
+    /// `schedule_create`, `schedule_edit`.
     ScheduleMutation,
-    /// `job_list`, `job_status`, `job_wait`.
+    /// `job_list`, `job_output`.
     JobObserve,
-    /// `job_cancel`, `interrupt_agent`.
+    /// `job_kill`, `interrupt_agent`.
     JobControl,
     /// `list_agents`, `wait_agent`.
     AgentObserve,
@@ -62,25 +62,20 @@ pub const fn builtin_action_for(
 ) -> BuiltinPermissionAction {
     use BuiltinPermissionAction::{Allow, Elevate, Review};
     use BuiltinToolKind::{
-        AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, GoalCreate, GoalRead,
+        AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, GoalMutation, GoalRead,
         GoalStatusUpdate, Interaction, JobControl, JobObserve, NativeRead, OtherFileMutation,
         PlanFileMutation, ProgrammaticOrchestration, ScheduleMutation, ScheduleRead, Todo,
     };
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
     match kind {
-        NativeRead
-        | ProgrammaticOrchestration
-        | PlanFileMutation
-        | BashReadonly
-        | Interaction
-        | Todo
-        | GoalRead
-        | GoalStatusUpdate
-        | ScheduleRead
-        | JobObserve
-        | AgentObserve => Allow,
-        OtherFileMutation | BashOther | GoalCreate | ScheduleMutation | JobControl
+        ProgrammaticOrchestration => match mode {
+            Automatic => Review,
+            Plan | FullAccess => Allow,
+        },
+        NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
+        | GoalStatusUpdate | ScheduleRead | JobObserve | AgentObserve => Allow,
+        OtherFileMutation | BashOther | GoalMutation | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
             Plan => Elevate,
             Automatic => Review,

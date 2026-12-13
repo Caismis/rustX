@@ -18,7 +18,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v90';
+} from '../../protocol/app-server/v91';
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
@@ -1239,7 +1239,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       modelChoices: async () => ({ type: 'models', revision: 'catalog-1', models: [], next_offset: null }),
       list: async () => ({ target: { kind: 'user' }, directory: '/fixture', absent_revision: 'missing', diagnostic: null, files: [] } satisfies WorkflowLibrary),
       read: async () => structuredClone(authorSrc),
-      check: async () => ({ revision: 'sha256:base', structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
+      check: async () => ({ revision: 'sha256:base', agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
       write: (_id, _expected, edit) => { writes.push(edit); return new Promise(() => {}); },
     };
     const surface = createActor(workflowSurfaceMachine, { input: { ports: () => authorPort } }).start();
@@ -1400,7 +1400,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       toolCatalog: async () => ({ sources: [] }), modelChoices: async () => ({ type: 'models', revision: '1', models: [], next_offset: null }),
       list: async () => ({ target: { kind: 'user' }, directory: '/fixture', absent_revision: 'missing', diagnostic: null, files: [] }),
       read: async () => { reads++; return structuredClone(source); },
-      check: async () => ({ revision: source.revision, structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
+      check: async () => ({ revision: source.revision, agent_nodes: [], structure: { status: 'valid', outputs: {} }, dependencies: { status: 'not_checked' }, explanation: null }),
       write: async () => {
         writes++;
         throw kind === 'uncertain' ? new WorkspaceHostError('acknowledgement lost', undefined, true)

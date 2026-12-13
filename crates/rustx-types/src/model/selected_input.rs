@@ -873,7 +873,7 @@ fn freeze(scope: &ConversationId, message: &ModelInputMessage) -> FrozenModelInp
         ModelInputMessage::Canonical(message) => {
             FrozenModelInput::Original(CanonicalMessageRef::of(scope, message))
         }
-        ModelInputMessage::Derived(message) => FrozenModelInput::Derived(message.clone()),
+        ModelInputMessage::Derived(message) => FrozenModelInput::Derived(Box::new(message.clone())),
         ModelInputMessage::RequestOnly(message) => FrozenModelInput::RequestOnly(message.clone()),
     }
 }

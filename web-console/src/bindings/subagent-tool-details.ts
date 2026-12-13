@@ -1,5 +1,5 @@
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
-import type { RuntimeClientAgent, SubagentState, ForegroundToolExecution } from '../../../protocol/app-server/v90';
+import type { CardTool } from './tools';
 import type { TranslationKey } from '../locale/translation';
 
 export interface AgentToolItem {
@@ -8,29 +8,30 @@ export interface AgentToolItem {
 }
 export interface AgentToolDetails {
   target?: string; task?: string; items: AgentToolItem[];
-  count?: number; truncated?: { returned: number; matched: number };
+  count?: number;
 }
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const string = (value: unknown) => typeof value === 'string' ? value : undefined;
 const states: Record<string, Pick<AgentToolItem, 'status' | 'tone'>> = {
-  active: { status: 'common:subagents.active', tone: 'ongoing' },
   inactive: { status: 'common:subagents.inactive', tone: 'warning' },
   admitting: { status: 'common:activity.admitting', tone: 'ongoing' },
   stopping: { status: 'common:activity.stopping', tone: 'warning' },
   unavailable: { status: 'common:activity.unavailable', tone: 'error' },
-  succeeded: { status: 'common:state.succeeded', tone: 'done' },
+  completed: { status: 'common:state.succeeded', tone: 'done' },
+  timed_out: { status: 'common:state.timed_out', tone: 'warning' },
+  limit_exceeded: { status: 'tools:wait.limit-exceeded', tone: 'warning' },
   failed: { status: 'common:state.failed', tone: 'error' },
   cancelled: { status: 'common:state.cancelled', tone: 'warning' },
-  interrupted: { status: 'common:state.interrupted', tone: 'error' },
-  running: { status: 'common:state.running', tone: 'ongoing' },
-  cancelling: { status: 'common:state.cancelling', tone: 'warning' },
-  publishing_terminal: { status: 'common:state.publishing_terminal', tone: 'ongoing' },
-} satisfies Record<RuntimeClientAgent['state'] | SubagentState, Pick<AgentToolItem, 'status' | 'tone'>>;
+  running: { status: 'common:subagents.active', tone: 'ongoing' },
+  stopped: { status: 'common:state.interrupted', tone: 'warning' },
+  already_inactive: { status: 'common:subagents.inactive', tone: 'idle' },
+  no_activation: { status: 'tools:wait.no_activation', tone: 'idle' },
+};
 /** Adapt recorded native ToolResult JSON, never text diagnostics or live Agent state.
  * A successful RPC is a receipt; it does not establish that the child succeeded. */
-export function subagentToolDetails(tool: ForegroundToolExecution): AgentToolDetails {
+export function subagentToolDetails(tool: CardTool): AgentToolDetails {
   const input = parseModelToolCall(tool.state.arguments)?.arguments;
-  const task = string(input?.task) ?? string(input?.message);
+  const task = string(input?.description) ?? string(input?.prompt) ?? string(input?.message);
   const target = string(input?.agent_id);
   const details: AgentToolDetails = { target, task, items: [] };
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
@@ -43,15 +44,21 @@ export function subagentToolDetails(tool: ForegroundToolExecution): AgentToolDet
     details.count = value.agents.length;
     details.items = value.agents.flatMap(entry => {
       const agent = object(entry), agentId = string(agent?.agent_id);
-      return agent && agentId ? [{ agentId, name: string(agent.title), ...states[string(agent.state) ?? ''] }] : [];
+      return agent && agentId ? [{ agentId, name: string(agent.description) ?? string(agent.agent), ...states[string(agent.status) ?? ''] }] : [];
     });
-    if (value.truncated === true && typeof value.returned === 'number' && typeof value.matched === 'number') details.truncated = { returned: value.returned, matched: value.matched };
   } else if (tool.tool_id === 'tool-subagent' && details.target) {
-    details.items = [{ agentId: details.target, name: string(input?.title), text: task, status: 'common:subagents.started', tone: 'ongoing' }];
+    details.items = [{ agentId: details.target, name: string(input?.description) ?? string(input?.agent), text: string(input?.prompt), status: 'common:subagents.started', tone: 'ongoing' }];
   } else if (tool.tool_id === 'tool-send_message' && details.target) {
     details.items = [{ agentId: details.target, text: task, status: 'common:subagents.accepted', tone: 'done' }];
-  } else if ((tool.tool_id === 'tool-wait_agent' || tool.tool_id === 'tool-interrupt_agent') && details.target) {
-    details.items = [{ agentId: details.target, ...(value.outcome === null ? states.inactive : states[string(value.outcome) ?? '']) }];
+  } else if (tool.tool_id === 'tool-wait_agent') {
+    const reason = string(value.reason);
+    if (reason === 'agent_completed' || reason === 'message' || reason === 'user_input' || reason === 'timed_out' || reason === 'no_activation') {
+      const status = reason === 'agent_completed' ? states[string(value.status) ?? ''] : undefined;
+      details.items = [{ agentId: details.target, text: [string(value.summary), string(value.result_path)].filter(Boolean).join('\n'),
+        ...status, status: status?.status ?? `tools:wait.${reason}`, tone: status?.tone ?? (reason === 'timed_out' ? 'warning' : 'idle') }];
+    }
+  } else if (tool.tool_id === 'tool-interrupt_agent' && details.target) {
+    details.items = [{ agentId: details.target, ...states[string(value.outcome) ?? ''], text: Array.isArray(value.background_job_ids) ? value.background_job_ids.filter(id => typeof id === 'string').join('\n') : undefined }];
   }
   return details;
 }

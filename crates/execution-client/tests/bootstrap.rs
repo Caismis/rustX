@@ -1116,7 +1116,7 @@ fn read_document_refuses_unsupported_corrupt_oversized_and_textless() {
 }
 
 #[test]
-fn symlink_parent_and_outside_paths_are_denied() {
+fn byte_ranges_accept_absolute_paths_but_reject_symlinks_and_traversal() {
     let rig = rig();
     fs::write(rig.workspace_path.join("inside"), b"ok").unwrap();
     let outside = private_dir();
@@ -1131,9 +1131,9 @@ fn symlink_parent_and_outside_paths_are_denied() {
         PathBuf::from("link"),
         PathBuf::from("escape/secret"),
         PathBuf::from("../escape/secret"),
-        PathBuf::from("/etc/hostname"),
         PathBuf::from("./inside"),
-        outside.1.join("secret"),
+        rig.workspace_path.join("escape/secret"),
+        rig.workspace_path.join("../inside"),
     ] {
         assert!(
             connection.read_range(&path, 0, 64, None).is_err(),
@@ -1142,6 +1142,13 @@ fn symlink_parent_and_outside_paths_are_denied() {
         );
     }
 
+    assert_eq!(
+        connection
+            .read_range(&outside.1.join("secret"), 0, 64, None)
+            .unwrap()
+            .bytes,
+        b"no"
+    );
     drop(connection);
     expect_success(&mut child);
 }
@@ -2538,9 +2545,8 @@ fn a_write_over_the_chunk_limit_prepares_and_commits() {
         Capability::Connection,
         Capability::ConditionalWrite,
     ]));
-    let payload = "chunked-content
-"
-    .repeat(10_000); // ~156 KiB > 64 KiB
+    // The resident buffer budget is not a whole-request limit.
+    let payload = "x".repeat(rustx_execution_protocol::MAX_WRITE_BYTES + 1);
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
@@ -2553,6 +2559,56 @@ fn a_write_over_the_chunk_limit_prepares_and_commits() {
     let on_disk = fs::read(rig.workspace_path.join("big")).unwrap();
     assert_eq!(on_disk, payload.as_bytes());
     assert_eq!(published.size.get(), payload.len() as u64);
+}
+
+#[test]
+fn a_streamed_batch_validates_every_anchor_before_one_publication() {
+    let rig = rig_with(BTreeSet::from([
+        Capability::Connection,
+        Capability::ConditionalEdit,
+    ]));
+    let path = rig.workspace_path.join("file");
+    let source = "\u{feff}one\r\nkeep\n‘two’\r\n";
+    fs::write(&path, source).unwrap();
+    let stamp = rustx_confined_fs::FileMetadata::of(&fs::File::open(&path).unwrap()).unwrap();
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let big = "界\"".repeat(rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES / 4);
+    let mut edits = [
+        TextReplacement {
+            old_text: "one".into(),
+            new_text: big.clone(),
+        },
+        TextReplacement {
+            old_text: "missing".into(),
+            new_text: "changed".into(),
+        },
+    ];
+    let denied = connection
+        .edit_file(Path::new("file"), &stamp.revision, &edits, |_| {
+            panic!("failed batches cannot reach approval")
+        })
+        .unwrap_err();
+    assert_eq!(
+        denied
+            .get_ref()
+            .and_then(|err| err.downcast_ref::<RefusedEdit>())
+            .map(|reason| reason.0),
+        Some(EditRefusal::Missing { index: 1 })
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    edits[1].old_text = "'two'".into();
+    let receipt = connection
+        .edit_file(Path::new("file"), &stamp.revision, &edits, |_| {
+            assert_eq!(fs::read_to_string(&path)?, source);
+            Ok(())
+        })
+        .unwrap();
+    let expected = format!("\u{feff}{big}\r\nkeep\nchanged\r\n");
+    assert_eq!(receipt.size.get(), expected.len() as u64);
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    drop(connection);
+    expect_success(&mut child);
 }
 
 /// Both real process exchanges operate on bounded buffers. The first CR
@@ -2897,6 +2953,7 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
     let rig = rig_with(BTreeSet::from([
         Capability::Connection,
         Capability::ManagedOutput,
+        Capability::ReadLines,
     ]));
     fs::write(rig.workspace_path.join("kept"), "before").unwrap();
     let before = workspace_listing(&rig.workspace_path);
@@ -2992,6 +3049,24 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
     else {
         panic!("physical publication");
     };
+    let path = Path::new(locator.as_str());
+    assert!(path.is_absolute());
+    assert!(!path.starts_with(&rig.workspace_path));
+    assert_eq!(
+        connection
+            .read_lines(path, 1, None, None)
+            .unwrap()
+            .text
+            .as_bytes(),
+        data
+    );
+    let shell = Command::new("bash")
+        .args(["-c", "cat -- \"$1\"", "bash"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(shell.status.success());
+    assert_eq!(shell.stdout, data);
     assert!(matches!(
         connection
             .save_by(&SaveRequest::Probe { key }, deadline, || Ok(()))
@@ -3045,35 +3120,31 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
         std::io::ErrorKind::NotFound,
     );
     let name = locator.file_name().to_owned();
-    let grep = |conversation, cursor| ClientRequest::SearchSavedOutput {
-        conversation,
+    let grep = |conversation: ConversationId, limit: u64| ClientRequest::SearchSavedOutput {
+        conversation: conversation.clone(),
         locator: locator.clone(),
         spec: rustx_execution_protocol::SearchSpec::Grep {
-            cursor,
+            conversation,
             literal: true,
             ignore_case: false,
             context: 0,
-            limit: 1.into(),
+            limit: limit.into(),
             pattern: "needle".into(),
             glob: Some(name.clone()),
         },
     };
     let ContinuationPage::Search(first) = connection
-        .inspect_output(&grep(owner.conversation.clone(), None), deadline, || Ok(()))
+        .inspect_output(&grep(owner.conversation.clone(), 1), deadline, || Ok(()))
         .unwrap()
     else {
-        panic!("expected a search page")
+        panic!("expected a search result")
     };
     assert_eq!(first.body, format!("{name}:2: middle needle"));
     assert!(first.hit_limit && first.matches == 1);
-    let cursor = first.next_cursor.expect("saved output continuation");
     assert_eq!(
         connection
             .inspect_output(
-                &grep(
-                    ConversationId::parse("conv-2").unwrap(),
-                    Some(cursor.clone())
-                ),
+                &grep(ConversationId::parse("conv-2").unwrap(), 2),
                 deadline,
                 || Ok(())
             )
@@ -3083,9 +3154,9 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
         std::io::ErrorKind::NotFound
     );
     assert!(matches!(
-        connection.inspect_output(&grep(owner.conversation.clone(), Some(cursor)), deadline, || Ok(())).unwrap(),
+        connection.inspect_output(&grep(owner.conversation.clone(), 2), deadline, || Ok(())).unwrap(),
         ContinuationPage::Search(page)
-            if page.matches == 1 && page.body == format!("{name}:3: tail needle") && page.next_cursor.is_none() && page.incomplete.is_none(),
+            if page.matches == 2 && page.body == format!("{name}:2: middle needle\n{name}:3: tail needle") && !page.hit_limit && page.incomplete.is_none(),
     ));
 
     let SaveReply::Begun { key } = connection
@@ -3120,6 +3191,7 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
     connection.ping().unwrap();
     drop(connection);
     expect_success(&mut child);
+    assert!(!path.exists(), "the owning Client retired the file");
 }
 
 #[test]
@@ -3255,13 +3327,13 @@ fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
         "skill content"
     );
 
-    let glob = SearchSpec::Glob {
-        cursor: None,
+    let find = SearchSpec::Find {
+        conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1").unwrap(),
         pattern: "*.txt".into(),
         limit: DecimalU64::new(10),
     };
     let grep = SearchSpec::Grep {
-        cursor: None,
+        conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1").unwrap(),
         pattern: "needle".into(),
         glob: None,
         literal: false,
@@ -3270,7 +3342,7 @@ fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
         limit: DecimalU64::new(10),
     };
     assert_eq!(
-        connection.search(&outside, &glob).unwrap().body,
+        connection.search(&outside, &find).unwrap().body,
         "source.txt"
     );
     assert_eq!(
@@ -3977,15 +4049,14 @@ fn node_path_option_spellings_start_and_require_the_script() {
     }
 }
 
-/// The real Client searches one shared file universe for both `Glob` and
+/// The real Client searches one shared file universe for both `Find` and
 /// `Grep`: the traversal never follows a link outside the binding, keeps
 /// hidden files visible, refuses a symlinked root, skips a file whose
 /// UTF-8 breaks after an apparent match, and answers a single-file root.
 #[test]
 fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     let rig = rig();
-    // Two links to outside: a directory and a file, neither may be
-    // traversed or reported.
+    // Find lists links themselves. Neither target may be traversed.
     let outside = private_dir().1;
     fs::create_dir_all(outside.join("escape-dir")).unwrap();
     fs::write(outside.join("escape.txt"), "needle\n").unwrap();
@@ -4014,19 +4085,23 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
 
-    // Glob: sorted lexical order, hidden files visible, links absent.
+    // Find includes matching link names, even for dangling links.
     let page = connection
         .search(
             Path::new(""),
-            &rustx_execution_protocol::SearchSpec::Glob {
-                cursor: None,
+            &rustx_execution_protocol::SearchSpec::Find {
+                conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1")
+                    .unwrap(),
                 pattern: "**/*.txt".to_owned(),
                 limit: rustx_execution_protocol::DecimalU64::new(100),
             },
         )
         .unwrap();
-    assert_eq!(page.body, ".hidden.txt\na.txt\nb.txt\ntail.txt\nz/deep.txt");
-    assert_eq!(page.matches, 5);
+    assert_eq!(
+        page.body,
+        ".hidden.txt\na.txt\nb.txt\nlinked.txt\ntail.txt\nz/deep.txt"
+    );
+    assert_eq!(page.matches, 6);
     assert!(!page.hit_limit && !page.byte_limit && !page.short_lines);
 
     // Grep: the invalid-UTF8 tail file contributes nothing even though a
@@ -4035,7 +4110,8 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new(""),
             &rustx_execution_protocol::SearchSpec::Grep {
-                cursor: None,
+                conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1")
+                    .unwrap(),
                 pattern: "needle".to_owned(),
                 glob: None,
                 literal: false,
@@ -4057,7 +4133,8 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .search(
             Path::new("a.txt"),
             &rustx_execution_protocol::SearchSpec::Grep {
-                cursor: None,
+                conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1")
+                    .unwrap(),
                 pattern: "needle".to_owned(),
                 glob: None,
                 literal: false,
@@ -4069,12 +4146,66 @@ fn search_serves_the_shared_universe_and_never_follows_links_outside() {
         .unwrap();
     assert_eq!(page.body, "a.txt:1: needle");
 
+    let conversation = rustx_execution_protocol::save::ConversationId::parse("conv-1").unwrap();
+    let listing = connection
+        .search(
+            Path::new(""),
+            &rustx_execution_protocol::SearchSpec::Ls {
+                conversation: conversation.clone(),
+                limit: 500.into(),
+            },
+        )
+        .unwrap();
+    assert!(listing.body.lines().any(|line| line == "z/"));
+    assert!(!listing.body.contains("deep.txt"));
+
+    // The returned path lives on this Client and can be opened by ordinary
+    // read requests. Both the clipped line and omitted context survive.
+    let text = "🦀".repeat(510);
+    let data = format!(
+        "before\nhit {text}\n{}outside\nhit excluded\n",
+        format!("{text}\n").repeat(30)
+    );
+    fs::write(rig.workspace_path.join("long.txt"), data).unwrap();
+    let clipped = connection
+        .search(
+            Path::new("long.txt"),
+            &rustx_execution_protocol::SearchSpec::Grep {
+                conversation,
+                pattern: "hit".into(),
+                glob: None,
+                literal: true,
+                ignore_case: false,
+                context: 30,
+                limit: 1.into(),
+            },
+        )
+        .unwrap();
+    assert!(clipped.byte_limit && clipped.short_lines && clipped.hit_limit);
+    assert_eq!(clipped.matches, 1);
+    let Some(rustx_execution_protocol::SearchOutput::Published { path, bytes }) =
+        clipped.full_output
+    else {
+        panic!("expected a published Client path")
+    };
+    assert!(path.is_absolute());
+    let first = connection.read_lines(&path, 1, Some(2), None).unwrap();
+    assert_eq!(
+        first.text,
+        format!("long.txt-1- before\nlong.txt:2: hit {text}")
+    );
+    let last = connection.read_lines(&path, 32, Some(1), None).unwrap();
+    assert_eq!(last.text, format!("long.txt-32- {text}"));
+    assert_eq!(last.total_lines, 32);
+    assert!(bytes.get() > rustx_execution_protocol::MAX_TEXT_BYTES as u64);
+
     // A symlinked search root is refused, and the connection stays live.
     let error = connection
         .search(
             Path::new("linked-dir"),
-            &rustx_execution_protocol::SearchSpec::Glob {
-                cursor: None,
+            &rustx_execution_protocol::SearchSpec::Find {
+                conversation: rustx_execution_protocol::save::ConversationId::parse("conv-1")
+                    .unwrap(),
                 pattern: "*".to_owned(),
                 limit: rustx_execution_protocol::DecimalU64::new(10),
             },

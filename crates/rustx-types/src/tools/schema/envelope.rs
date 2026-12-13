@@ -1,30 +1,28 @@
-//! Close business schemas over their original resources before putting them
-//! beneath an invocation envelope. Metadata never becomes part of a business
-//! object, including when a reference returns to that object's root.
+//! Resolve only owner-supplied resources. Intern schemas by both resource
+//! identity and instance location so nested references retain their rules.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use referencing::{Draft, Registry, Resolved, Resolver, Resource};
 use serde_json::{Map, Value, json};
 
-use super::SchemaError;
+use super::{ELEVATION_REASON_DESCRIPTION, ELEVATION_REASON_FIELD, SchemaError, projection};
 #[cfg(test)]
 use super::{build_validator, compile_business_validator};
 
 mod compact;
 
-/// The closed resource graph embedded in a model-facing declaration.
-pub(super) struct ModelBusinessResources {
-    pub schema: Value,
-    pub resources: Value,
-    pub dialect: &'static str,
+/// A reference can describe the invocation itself or a nested business value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Instance {
+    Call,
+    Nested,
 }
 
-/// Close the business schema for embedding under the model invocation envelope.
-/// References resolve only against resources supplied by the schema owner.
-pub(super) fn compile_model_resources(
+pub(super) fn compile_model_schema(
     canonical: &Value,
-) -> Result<ModelBusinessResources, SchemaError> {
+    supports_elevation: bool,
+) -> Result<Value, SchemaError> {
     validate_declaration(canonical)?;
     let resource = Resource::from_contents(canonical.clone());
     let root_uri = referencing::ResourceRef::new(resource.contents(), resource.draft())
@@ -42,19 +40,49 @@ pub(super) fn compile_model_resources(
     let root_uri = resolver.base_uri().as_str().to_owned();
     let mut graph = ResourceGraph {
         registry: &registry,
+        supports_elevation,
         keys: HashMap::new(),
         resources: BTreeMap::new(),
         dynamic_names: BTreeSet::new(),
         dynamic_scope: false,
     };
-    graph.ensure_resource(&resolver)?;
-    graph.close_dynamic_anchors()?;
-    let (schema, resources, dialect) = graph.finish(&root_uri)?;
-    Ok(ModelBusinessResources {
-        schema,
-        resources,
-        dialect,
-    })
+    let (contents, root_resolver, draft) =
+        resolved_parts(resolver.lookup("#").map_err(invalid_schema)?);
+    let call = graph.target(contents, &root_resolver, draft, Instance::Call)?;
+    let (mut schema, resources, dialect) = graph.finish(&root_uri, &call)?;
+    // Older dialects ignore every sibling of a $ref. Put that assertion in
+    // allOf so the call's object type and metadata remain visible and active.
+    if !schema.is_object()
+        || projection::legacy_reference(&schema, draft)
+        || schema.get("type").is_some_and(|kind| kind != "object")
+    {
+        schema = json!({"allOf":[schema]});
+    }
+    schema["type"] = json!("object");
+    if supports_elevation {
+        schema["properties"][ELEVATION_REASON_FIELD] = json!({
+            "type":"string", "description":ELEVATION_REASON_DESCRIPTION
+        });
+    }
+    if canonical.get("$schema").is_some() || draft != Draft::default() {
+        schema["$schema"] = json!(dialect);
+    }
+    // Anonymous dynamic resources retain the validator's default base URI.
+    // Give the document a distinct base so references still enter that resource.
+    if resources.get("json-schema:///").is_some() {
+        let mut base = "urn:rustx:tool".to_owned();
+        while resources.get(&base).is_some() {
+            base.push('_');
+        }
+        schema["$id"] = json!(base);
+    }
+    if resources
+        .as_object()
+        .is_some_and(|resources| !resources.is_empty())
+    {
+        schema["$defs"] = resources;
+    }
+    Ok(schema)
 }
 
 /// Validate a declaration's schema structure without resolving its references.
@@ -100,7 +128,8 @@ struct ResourceNodes<'a> {
 /// scope while replacing static references with their resolved node addresses.
 struct ResourceGraph<'a> {
     registry: &'a Registry<'a>,
-    keys: HashMap<(usize, String, Draft), String>,
+    supports_elevation: bool,
+    keys: HashMap<(usize, String, Draft, Instance), String>,
     resources: BTreeMap<String, ResourceNodes<'a>>,
     dynamic_names: BTreeSet<String>,
     dynamic_scope: bool,
@@ -119,9 +148,9 @@ impl<'a> ResourceGraph<'a> {
             return Ok(());
         }
         let root = resolver.lookup("#").map_err(invalid_schema)?;
-        let (contents, root_resolver, draft) = resolved_parts(root);
+        let (contents, _, draft) = resolved_parts(root);
         self.resources.insert(
-            uri.clone(),
+            uri,
             ResourceNodes {
                 original_root: contents,
                 draft,
@@ -129,10 +158,6 @@ impl<'a> ResourceGraph<'a> {
                 nodes: Map::new(),
             },
         );
-        // Register the resource before compiling its root so recursive root
-        // references find the same resource rather than creating a new one.
-        let name = self.target(contents, &root_resolver, draft)?;
-        self.resource_mut(&uri)?.root_name = Some(name);
         Ok(())
     }
 
@@ -141,10 +166,16 @@ impl<'a> ResourceGraph<'a> {
         source: &'a Value,
         resolver: &Resolver<'a>,
         draft: Draft,
+        instance: Instance,
     ) -> Result<String, SchemaError> {
         self.ensure_resource(resolver)?;
         let uri = resolver.base_uri().as_str().to_owned();
-        let key = (std::ptr::from_ref(source) as usize, uri.clone(), draft);
+        let key = (
+            std::ptr::from_ref(source) as usize,
+            uri.clone(),
+            draft,
+            instance,
+        );
         if let Some(name) = self.keys.get(&key) {
             return Ok(name.clone());
         }
@@ -154,7 +185,7 @@ impl<'a> ResourceGraph<'a> {
         self.resource_mut(&uri)?
             .nodes
             .insert(name.clone(), json!({}));
-        let node = self.node(source, resolver, draft, true)?;
+        let node = self.node(source, resolver, draft, instance)?;
         self.resource_mut(&uri)?.nodes.insert(name.clone(), node);
         Ok(name)
     }
@@ -164,43 +195,35 @@ impl<'a> ResourceGraph<'a> {
         source: &'a Value,
         resolver: &Resolver<'a>,
         draft: Draft,
+        instance: Instance,
     ) -> Result<Value, SchemaError> {
-        let name = self.target(source, resolver, draft)?;
+        let name = self.target(source, resolver, draft, instance)?;
         Ok(json!({"$ref": format!("{}#/definitions/{name}", resolver.base_uri().as_str())}))
     }
 
     fn node(
         &mut self,
         source: &'a Value,
-        parent: &Resolver<'a>,
-        inherited: Draft,
-        referenced: bool,
+        resolver: &Resolver<'a>,
+        draft: Draft,
+        instance: Instance,
     ) -> Result<Value, SchemaError> {
-        // A lookup has already established its target dialect and URI context.
-        // Only inline children need to enter a new subresource.
-        let (draft, resolver) = if referenced {
-            (inherited, parent.clone())
-        } else {
-            let draft = inherited.detect(source);
-            let resolver = parent
-                .in_subresource(draft.create_resource_ref(source))
-                .map_err(invalid_schema)?;
-            (draft, resolver)
-        };
-        // Keep inline booleans syntactically intact. Some applicators select
-        // their behavior from a sibling's literal form (notably `items`).
         if source.is_boolean() {
             return Ok(source.clone());
         }
-        if !referenced {
-            return self.reference(source, &resolver, draft);
-        }
-        let legacy = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
-        if legacy && let Some(reference) = source.get("$ref").and_then(Value::as_str) {
+        if projection::legacy_reference(source, draft)
+            && let Some(reference) = source.get("$ref").and_then(Value::as_str)
+        {
             // These dialects ignore every sibling of an active $ref, including
             // an id. Moving a document and injecting an id would change that.
-            return self.static_reference(&resolver, reference);
+            return self.static_reference(resolver, reference, instance);
         }
+        let applicators = if instance == Instance::Call {
+            projection::check_reserved(source)?;
+            projection::applicators(source, draft)
+        } else {
+            Vec::new()
+        };
         self.dynamic_scope |= match draft {
             Draft::Draft201909 => {
                 source.get("$recursiveRef").is_some() || source.get("$recursiveAnchor").is_some()
@@ -223,26 +246,53 @@ impl<'a> ResourceGraph<'a> {
                         "business resource disappeared during compilation".into(),
                     )
                 })?;
-            if std::ptr::eq(resource.original_root, source) {
+            if instance == Instance::Call {
+                object.remove("$anchor");
+            }
+            if instance == Instance::Call || std::ptr::eq(resource.original_root, source) {
                 object.remove("$dynamicAnchor");
                 object.remove("$recursiveAnchor");
             }
         }
         if let Some(reference) = source.get("$ref").and_then(Value::as_str) {
-            let rewritten = self.static_reference(&resolver, reference)?;
+            let rewritten = self.static_reference(resolver, reference, instance)?;
             emitted["$ref"] = rewritten["$ref"].clone();
         }
         if draft == Draft::Draft202012
             && let Some(reference) = source.get("$dynamicRef").and_then(Value::as_str)
         {
-            self.dynamic_reference(&resolver, reference, &mut emitted)?;
+            if instance == Instance::Call {
+                // A call has one entry scope. Resolve its override here, before
+                // nested references can enter different dynamic scopes.
+                let rewritten = self.static_reference(resolver, reference, instance)?;
+                emitted["$dynamicRef"] = rewritten["$ref"].clone();
+            } else {
+                self.dynamic_reference(resolver, reference, &mut emitted)?;
+            }
         }
         map_schema_children(
             source,
             &mut emitted,
             &schema_children(source, draft),
-            &mut |child| self.node(child, &resolver, draft, false),
+            &mut |child| {
+                if child.is_boolean() {
+                    return Ok(child.clone());
+                }
+                let child_draft = draft.detect(child);
+                let child_resolver = resolver
+                    .in_subresource(child_draft.create_resource_ref(child))
+                    .map_err(invalid_schema)?;
+                let child_instance = if applicators.iter().any(|node| std::ptr::eq(*node, child)) {
+                    Instance::Call
+                } else {
+                    Instance::Nested
+                };
+                self.reference(child, &child_resolver, child_draft, child_instance)
+            },
         )?;
+        if self.supports_elevation && instance == Instance::Call {
+            projection::admit_metadata(&mut emitted, draft);
+        }
         Ok(emitted)
     }
 
@@ -250,11 +300,12 @@ impl<'a> ResourceGraph<'a> {
         &mut self,
         resolver: &Resolver<'a>,
         reference: &str,
+        instance: Instance,
     ) -> Result<Value, SchemaError> {
         match resolver.lookup(reference) {
             Ok(target) => {
                 let (contents, target_resolver, draft) = resolved_parts(target);
-                self.reference(contents, &target_resolver, draft)
+                self.reference(contents, &target_resolver, draft, instance)
             }
             // Preserve unresolved refs in the same resource. The validators
             // decide whether a ref is active under this schema's dialect and
@@ -277,12 +328,12 @@ impl<'a> ResourceGraph<'a> {
             return Ok(());
         };
         let (contents, target_resolver, draft) = resolved_parts(target);
-        self.target(contents, &target_resolver, draft)?;
+        self.target(contents, &target_resolver, draft, Instance::Nested)?;
         let absolute = referencing::uri::resolve_against(&resolver.base_uri().borrow(), reference)
             .map_err(invalid_schema)?;
         let fragment = absolute.fragment().map_or("", |fragment| fragment.as_str());
         if fragment.is_empty() || fragment.starts_with('/') {
-            let rewritten = self.reference(contents, &target_resolver, draft)?;
+            let rewritten = self.reference(contents, &target_resolver, draft, Instance::Nested)?;
             emitted["$dynamicRef"] = rewritten["$ref"].clone();
         } else {
             self.dynamic_names.insert(fragment.to_owned());
@@ -298,13 +349,19 @@ impl<'a> ResourceGraph<'a> {
             let names: Vec<_> = self.dynamic_names.iter().cloned().collect();
             for uri in resources {
                 let resolver = self.resolver_at(&uri)?;
+                // Dynamic and recursive lookups enter the authored resource,
+                // never the version extended for a top-level call.
+                let (root, root_resolver, draft) =
+                    resolved_parts(resolver.lookup("#").map_err(invalid_schema)?);
+                let root_name = self.target(root, &root_resolver, draft, Instance::Nested)?;
+                self.resource_mut(&uri)?.root_name = Some(root_name);
                 for name in &names {
                     if let Ok(target) = resolver.lookup(&format!("#{name}")) {
                         let (contents, target_resolver, draft) = resolved_parts(target);
                         if contents.get("$dynamicAnchor").and_then(Value::as_str)
                             == Some(name.as_str())
                         {
-                            self.target(contents, &target_resolver, draft)?;
+                            self.target(contents, &target_resolver, draft, Instance::Nested)?;
                         }
                     }
                 }
@@ -321,17 +378,23 @@ impl<'a> ResourceGraph<'a> {
         })
     }
 
-    fn finish(self, root_uri: &str) -> Result<(Value, Value, &'static str), SchemaError> {
+    fn finish(
+        mut self,
+        root_uri: &str,
+        call_name: &str,
+    ) -> Result<(Value, Value, &'static str), SchemaError> {
         let root = self
             .resources
             .get(root_uri)
             .ok_or_else(|| SchemaError::InvalidSchema("missing compiled business root".into()))?;
         // Static references share one document base when their dialects agree.
         // Hoist the resolved schemas into root $defs for provider tool requests.
-        if !self.dynamic_scope && self.keys.keys().all(|(_, _, draft)| *draft == root.draft) {
-            let root_name = root.root_name.as_ref().ok_or_else(|| {
-                SchemaError::InvalidSchema("missing compiled business root name".into())
-            })?;
+        if !self.dynamic_scope
+            && self
+                .keys
+                .keys()
+                .all(|(_, _, draft, _)| *draft == root.draft)
+        {
             let references: HashMap<_, _> = self
                 .resources
                 .iter()
@@ -351,13 +414,14 @@ impl<'a> ResourceGraph<'a> {
                 }
             }
             let (schema, definitions) = compact::inline_single_use(
-                &json!({"$ref": format!("#/$defs/{root_name}")}),
+                &json!({"$ref": format!("#/$defs/{call_name}")}),
                 &definitions,
                 root.draft,
             )?;
             return Ok((schema, Value::Object(definitions), dialect_uri(root.draft)?));
         }
         // Resource boundaries retain dynamic scope and mixed-dialect assertions.
+        self.close_dynamic_anchors()?;
         let mut resources = Map::new();
         for (uri, nodes) in self.resources {
             let root_name = nodes.root_name.ok_or_else(|| {
@@ -399,7 +463,7 @@ impl<'a> ResourceGraph<'a> {
             resources.insert(uri, resource);
         }
         Ok((
-            json!({"$ref": root_uri}),
+            json!({"$ref": format!("{root_uri}#/definitions/{call_name}")}),
             Value::Object(resources),
             dialect_uri(Draft::Draft202012)?,
         ))
@@ -522,37 +586,18 @@ fn invalid_schema(error: impl std::fmt::Display) -> SchemaError {
 mod tests {
     use super::*;
 
-    fn envelope(canonical: &Value) -> Value {
-        envelope_for(&compile_model_resources(canonical).unwrap_or_else(|error| {
+    fn project(canonical: &Value) -> Value {
+        compile_model_schema(canonical, true).unwrap_or_else(|error| {
             panic!("business resources do not close: {canonical}: {error:?}")
-        }))
-    }
-
-    fn envelope_for(business: &ModelBusinessResources) -> Value {
-        json!({
-            "$schema": business.dialect,
-            "$id": "urn:rustx:envelope-test",
-            "$defs": business.resources,
-            "type": "object",
-            "properties": {
-                "arguments": business.schema,
-                "elevation_reason": {"type": ["string", "null"]},
-            },
-            "required": ["arguments"],
-            "additionalProperties": false,
         })
     }
 
     fn assert_projection(canonical: &Value, values: &[Value]) {
         let original = build_validator(canonical).expect("canonical schema validates");
-        let compiled = build_validator(&envelope(canonical)).expect("envelope validates");
+        let compiled = build_validator(&project(canonical)).expect("flat schema validates");
         for business in values {
-            for reason in [
-                None,
-                Some(json!(null)),
-                Some(json!("user requested the operation")),
-            ] {
-                let mut invocation = json!({"arguments": business});
+            for reason in [None, Some(json!("user requested the operation"))] {
+                let mut invocation = business.clone();
                 if let Some(reason) = reason {
                     invocation["elevation_reason"] = reason;
                 }
@@ -578,7 +623,7 @@ mod tests {
             }),
             json!({
                 "type": "object",
-                "patternProperties": {"^elevation_reason$": {"type": "integer"}},
+                "patternProperties": {"^count$": {"type": "integer"}},
                 "maxProperties": 1,
                 "additionalProperties": false,
             }),
@@ -588,8 +633,8 @@ mod tests {
                 &[
                     json!({}),
                     json!({"command": "status"}),
-                    json!({"elevation_reason": 1}),
-                    json!({"elevation_reason": "business"}),
+                    json!({"count": 1}),
+                    json!({"count": "business"}),
                     json!({"command": "status", "extra": true}),
                 ],
             );
@@ -802,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn draft4_exclusive_bounds_remain_valid_inside_the_modern_envelope() {
+    fn draft4_exclusive_bounds_remain_valid_after_projection() {
         let canonical = json!({
             "$schema": "http://json-schema.org/draft-04/schema#", "type": "object",
             "properties": {"amount": {
@@ -858,8 +903,7 @@ mod tests {
                 "$ref": uri, "definitions": {"captured": target},
             });
             let original = build_validator(&canonical).expect("valid owner-supplied bundle");
-            let business = compile_model_resources(&canonical).unwrap();
-            let compiled = envelope_for(&business);
+            let compiled = project(&canonical);
             let validator = build_validator(&compiled).unwrap();
             for value in [
                 json!({}),
@@ -877,7 +921,7 @@ mod tests {
                     "canonical: {target}, {value}"
                 );
                 assert_eq!(
-                    validator.is_valid(&json!({"arguments": value})),
+                    validator.is_valid(&value),
                     valid,
                     "bundled dialect or recursive scope changed: {target}, {value}",
                 );
@@ -905,18 +949,17 @@ mod tests {
         let canonical = json!({"type": "object", "allOf": [
             {"$ref": file_uri}, {"$ref": http_uri},
         ], "$defs": {"file": file_resource, "http": http_resource}});
-        let business = compile_model_resources(&canonical).expect("compile captured resources");
+        let compiled = project(&canonical);
         let canonical_validator = super::super::compile_business_validator(&canonical).unwrap();
-        let compiled = envelope_for(&business);
         // Mutating and removing the original has no effect on either artifact.
         std::fs::write(&path, r#"{"type":"object","required":["replacement"]}"#).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(canonical_validator.is_valid(&json!({"command": "status"})));
         assert!(!canonical_validator.is_valid(&json!({"command": 1})));
         for _ in 0..2 {
-            let validator = build_validator(&compiled).expect("closed envelope validates");
-            assert!(validator.is_valid(&json!({"arguments": {"command": "status"}})));
-            assert!(!validator.is_valid(&json!({"arguments": {"command": 1}})));
+            let validator = build_validator(&compiled).expect("closed projection validates");
+            assert!(validator.is_valid(&json!({"command": "status", "elevation_reason": "ask"})));
+            assert!(!validator.is_valid(&json!({"command": 1})));
         }
     }
 
@@ -936,9 +979,8 @@ mod tests {
             let canonical = json!({"type": "object", "$ref": uri});
             // Catalog structure is observable without authorizing this resource.
             validate_declaration(&canonical).unwrap();
-            let error = compile_model_resources(&canonical)
-                .err()
-                .expect("URI is not resource-read authority");
+            let error = compile_model_schema(&canonical, true)
+                .expect_err("URI is not resource-read authority");
             assert!(error.to_string().contains("does not fetch resources"));
             assert!(!error.to_string().contains(marker));
             assert!(
@@ -1100,9 +1142,8 @@ mod tests {
         });
         // Registry discovery can resolve declarations before evaluation. An
         // inactive reference still cannot confer permission to retrieve bytes.
-        let error = compile_model_resources(&canonical)
-            .err()
-            .expect("uncaptured declaration must not read the host");
+        let error = compile_model_schema(&canonical, true)
+            .expect_err("uncaptured declaration must not read the host");
         assert!(error.to_string().contains("does not fetch resources"));
         assert!(!error.to_string().contains(marker));
     }
@@ -1120,15 +1161,11 @@ mod tests {
             },
         });
         let original = build_validator(&canonical).unwrap();
-        let business = compile_model_resources(&canonical).unwrap();
-        let model_schema = envelope_for(&business);
+        let model_schema = project(&canonical);
         assert!(!model_schema.to_string().contains(marker));
         let compiled = build_validator(&model_schema).unwrap();
         for value in [json!({}), json!({"value": 1}), json!({"value": "bad"})] {
-            assert_eq!(
-                compiled.is_valid(&json!({"arguments": value})),
-                original.is_valid(&value),
-            );
+            assert_eq!(compiled.is_valid(&value), original.is_valid(&value),);
         }
     }
 
@@ -1192,7 +1229,7 @@ mod tests {
             "properties": [], "definitions": {"body": {"type": "object"}},
         });
         assert!(matches!(
-            compile_model_resources(&ignored_invalid_sibling),
+            compile_model_schema(&ignored_invalid_sibling, true),
             Err(SchemaError::InvalidSchema(_)),
         ));
     }

@@ -407,6 +407,15 @@
         }
       ]
     },
+    "CodeMode": {
+      "description": "Global projection is applied after composing the principal's dependencies.",
+      "enum": [
+        "off",
+        "on",
+        "only"
+      ],
+      "type": "string"
+    },
     "Compat": {
       "additionalProperties": false,
       "properties": {
@@ -452,6 +461,33 @@
       "description": "The declared source of one provider credential.\n\nThe syntax is exactly two forms and is never extended implicitly: a\nliteral string, or `$ENV_VAR`.",
       "type": "string"
     },
+    "DerivedToolPreferences": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        },
+        "jobs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        },
+        "mcp_resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentReference": {
       "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
       "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$",
@@ -476,17 +512,6 @@
           "type": "string"
         }
       ]
-    },
-    "GoalExtensionDocument": {
-      "additionalProperties": false,
-      "description": "Authored opt-in Goal composition.",
-      "properties": {
-        "enabled": {
-          "default": false,
-          "type": "boolean"
-        }
-      },
-      "type": "object"
     },
     "HookHandler": {
       "oneOf": [
@@ -988,14 +1013,21 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/GoalExtensionDocument"
+              "$ref": "#/$defs/ToolExtensionDocument"
+            }
+          ]
+        },
+        "scheduler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExtensionDocument"
             }
           ]
         },
         "todo": {
           "anyOf": [
             {
-              "$ref": "#/$defs/TodoExtensionDocument"
+              "$ref": "#/$defs/ToolExtensionDocument"
             }
           ]
         }
@@ -1145,6 +1177,12 @@
         },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
+        },
+        "tool_exposure": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -1225,18 +1263,6 @@
       },
       "type": "object"
     },
-    "TodoExtensionDocument": {
-      "additionalProperties": false,
-      "description": "The authored Todo extension (Issue #259).\n\nTodo is *one* capability with several faces, and `enabled` composes all\nof them together or none of them:\n\n```text\nenabled = true    conversation-owned ConversationTodoList authority\n                  the model-facing `todo` Tool\n                  the bounded read-only Todo status presentation\n                  the Runtime Client / TUI Todo projection\n\nenabled = false   none of the above for this runtime; canonical history\n                  keeps every Todo ToolCall/ToolResult it already holds\n```\n\nIt carries no contributor settings today. That is a statement about the\nextension, not a placeholder: the list's bounds, transitions, and\ndependency rules are owned by\n`ConversationTodoList` and are\nnot launch configuration.",
-      "properties": {
-        "enabled": {
-          "default": false,
-          "description": "Whether this composition includes the Todo extension at all.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
     "ToolDeadlineLayer": {
       "additionalProperties": false,
       "properties": {
@@ -1257,6 +1283,32 @@
       },
       "type": "object"
     },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "enum": [
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
+    },
+    "ToolExtensionDocument": {
+      "additionalProperties": false,
+      "description": "A native tool extension owns a whole group. Exposure alone never composes it.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ToolId": {
       "description": "Identifies a tool definition in the capability set.",
       "type": "string"
@@ -1265,11 +1317,25 @@
       "additionalProperties": false,
       "properties": {
         "builtin": {
-          "items": {
-            "type": "string"
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
           },
           "type": [
-            "array"
+            "object"
+          ]
+        },
+        "codemode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeMode"
+            }
+          ]
+        },
+        "derived": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivedToolPreferences"
+            }
           ]
         },
         "sources": {

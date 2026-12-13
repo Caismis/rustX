@@ -2,7 +2,9 @@
 //! Discovery and materialization do not grant model-facing authority. Plugins
 //! and Agent/Workflow dispatch are independently selected by the same profile.
 
+use super::selection::{RouteStatus, ToolRouteProjection, definition_route};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::tools::executor::{ToolRegistration, ToolRegistry, ValidatedToolRegistration};
 use crate::tools::types::ToolDefinition;
@@ -48,6 +50,8 @@ pub fn extension_provided_tool(name: &str) -> Option<&'static str> {
         Some(crate::extensions::TODO_EXTENSION)
     } else if crate::tools::native::GOAL_TOOL_NAMES.contains(&name) {
         Some("goal")
+    } else if crate::tools::native::SCHEDULE_TOOL_NAMES.contains(&name) {
+        Some("scheduler")
     } else {
         None
     }
@@ -83,11 +87,10 @@ impl AgentActivation {
     /// # Errors
     /// Rejects invalid selections and names owned by Plugins.
     pub fn validate(&self) -> Result<(), String> {
-        self.profile.tools.validate_spelling()?;
-        for name in &self.profile.tools.builtin {
+        for name in self.profile.tools.builtin.keys() {
             reject_extension_tool(name, "profile selection")?;
         }
-        Ok(())
+        self.profile.tools.validate_spelling()
     }
 }
 
@@ -103,6 +106,8 @@ pub struct AvailableTool {
 pub struct AvailableToolCatalog {
     tools: Vec<AvailableTool>,
     registrations: Vec<ToolRegistration>,
+    /// The script plane is separate from the unfiltered catalog used by Workflow leaves.
+    pub(super) script_registry: Arc<ToolRegistry>,
     /// Validated, generation-owned Resources capability facts. Presence here
     /// permits profile resolution; only source-wide selection grants access.
     resource_sources: BTreeSet<super::ToolSourceId>,
@@ -111,6 +116,7 @@ pub struct AvailableToolCatalog {
 impl PartialEq for AvailableToolCatalog {
     fn eq(&self, other: &Self) -> bool {
         self.tools == other.tools
+            && self.script_registry.definitions() == other.script_registry.definitions()
             && self.resource_sources == other.resource_sources
             && self
                 .registrations
@@ -128,6 +134,7 @@ impl AvailableToolCatalog {
                 .map(|definition| AvailableTool { definition })
                 .collect(),
             registrations: Vec::new(),
+            script_registry: Arc::default(),
             resource_sources: BTreeSet::new(),
         }
     }
@@ -147,6 +154,7 @@ impl AvailableToolCatalog {
                 .map(|definition| AvailableTool { definition })
                 .collect(),
             registrations,
+            script_registry: Arc::default(),
             resource_sources: BTreeSet::new(),
         }
     }
@@ -210,14 +218,22 @@ fn validate_root_selection(
     use super::selection::{SourceResolutionFailure, ToolSelectionError};
     use crate::runtime::agent_profile::AgentProfileDiagnostic;
 
-    // Direct selections require a complete catalog. Workflows own their own
-    // admission and an unavailable Workflow stays disabled.
-    if let Some(diagnostic) = profile.diagnostics.iter().find(|diagnostic| {
-        !matches!(
-            diagnostic,
-            AgentProfileDiagnostic::WorkflowUnavailable { .. }
-        )
-    }) {
+    // Direct selections require a complete catalog. An independent Workflow
+    // or hook can fail to prepare an otherwise lazy source. Keep it unavailable
+    // without rejecting unrelated Root tools or adding a second binding.
+    if let Some(diagnostic) = profile
+        .diagnostics
+        .iter()
+        .find(|diagnostic| match diagnostic {
+            AgentProfileDiagnostic::WorkflowUnavailable { .. } => false,
+            AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
+                source,
+                reason: SourceResolutionFailure::Unavailable { .. },
+                ..
+            }) => profile.tool_selection.demand(source) != super::selection::SourceDemand::Lazy,
+            _ => true,
+        })
+    {
         let mut failure = format!(
             "selected Agent capability cannot be admitted: {:?}",
             diagnostic.redacted()
@@ -236,21 +252,8 @@ fn validate_root_selection(
     Ok(())
 }
 
-/// Applies the bounded startup selection pipeline to one complete available
-/// registration set, then composes the extension-provided Tool surfaces of
-/// the same Agent composition (Issue #259).
-///
-/// The returned registry contains only active Tools. The available catalog
-/// contains every provided *ordinary* available Tool and is safe to project
-/// independently.
-///
-/// `extensions` is deliberately outside the catalog. The available catalog is
-/// the ordinary capability universe — it is what `--tools`, `--exclude-tools`,
-/// a role's `tools.builtin`, and a Workflow capability selection resolve
-/// against — and an extension Tool is not selectable through any of them. It
-/// still passes the same per-registration validation and the same final
-/// registry identity check, so it can never shadow or be shadowed by an
-/// ordinary capability of the same name.
+/// Resolve Root once against the validated ordinary catalog. Dispatchers and
+/// extensions have separate owners and never enter the Workflow leaf catalog.
 pub(crate) fn select_tools(
     available: &[ToolRegistration],
     extensions: &[ToolRegistration],
@@ -266,6 +269,23 @@ pub(crate) fn select_tools(
     ),
     String,
 > {
+    let (mut catalog, registrations) = capture_tools(available, extensions, resource_bindings)?;
+    let profile = resolve_profile(&catalog, policy, skills, availability)?;
+    validate_root_selection(&profile)?;
+    let active = routed_registries(
+        &mut catalog,
+        registrations,
+        resource_bindings,
+        &profile.routes,
+    )?;
+    Ok((catalog, active, profile))
+}
+
+pub(super) fn capture_tools(
+    available: &[ToolRegistration],
+    extensions: &[ToolRegistration],
+    resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
+) -> Result<(AvailableToolCatalog, Vec<ToolRegistration>), String> {
     // Validate every candidate before projecting availability. Selection can
     // intentionally hide ordinary tools (an empty or a strict
     // allowlist), but it must never hide an identity collision with a
@@ -306,7 +326,6 @@ pub(crate) fn select_tools(
     // Available tools also execute as fixed Workflow leaves. Keep the exact
     // captured validators rather than discarding them after validation, and
     // reuse the same capture when projecting the model-facing active set.
-    let extensions = captured.split_off(available.len());
     let available_catalog = AvailableToolCatalog::new(
         available
             .iter()
@@ -318,64 +337,68 @@ pub(crate) fn select_tools(
             .collect(),
     )
     .with_resource_sources(resource_bindings.keys().cloned().collect());
-    let available = captured
-        .into_iter()
-        .map(ValidatedToolRegistration::into_registration)
-        .collect::<Vec<_>>();
-    let extensions = extensions
-        .into_iter()
-        .map(ValidatedToolRegistration::into_registration)
-        .collect::<Vec<_>>();
-    let definitions = available
-        .iter()
-        .map(|registration| &registration.definition)
-        .collect::<Vec<_>>();
-    let profile = resolve_profile(&available_catalog, policy, skills, availability)?;
-    validate_root_selection(&profile)?;
-    let selected = selected_definitions(&definitions, &profile);
-    let plugin_tools = crate::extensions::composed_extension_tool_names(&profile.extensions);
-    let resource_tools = crate::tools::mcp::resource_definitions(
-        resource_bindings
-            .iter()
-            .filter(|(source, _)| profile.resource_sources.contains(*source))
-            .map(|(source, binding)| (source.clone(), binding.clone()))
+    Ok((
+        available_catalog,
+        captured
+            .into_iter()
+            .map(ValidatedToolRegistration::into_registration)
             .collect(),
-    );
-    let registrations = selected
-        .into_iter()
-        .map(|definition| {
-            available
-                .iter()
-                .find(|registration| std::ptr::eq(&raw const registration.definition, definition))
-                .expect("selected available definition")
+    ))
+}
+
+/// Project both routes from the same captured executor and validator. Qualified
+/// source registrations stay in the catalog because two namespaces can contain
+/// the same local name, which a flat model registry must reject.
+pub(super) fn routed_registries(
+    catalog: &mut AvailableToolCatalog,
+    registrations: Vec<ToolRegistration>,
+    resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
+    routes: &ToolRouteProjection,
+) -> Result<ToolRegistry, String> {
+    // One executor per helper, even when direct and script calls have different
+    // server sets. The executor enforces each frozen server grant at dispatch.
+    let grants = resource_bindings
+        .iter()
+        .filter_map(|(source, binding)| {
+            let binding = binding
                 .clone()
+                .for_grant(routes.sources.get(source)?.resources)?
+                .with_file_publisher(crate::tools::managed_import::publish_artifact);
+            Some((source.clone(), binding))
         })
-        // The composition, and the reason it is an append rather than a
-        // filter pass: no ordinary selection outcome — an empty whitelist, an exact
-        // allowlist, an exclusion — participates in whether an extension
-        // Tool is active. The frozen extension composition already decided.
-        .chain(
-            extensions
-                .iter()
-                .filter(|registration| plugin_tools.contains(&registration.definition.name))
-                .cloned(),
-        )
-        .chain(resource_tools)
-        .chain(
-            profile
-                .tool_selection
-                .iter()
-                .any(|selector| {
-                    matches!(
-                        selector,
-                        super::selection::AgentToolSelection::CodeMode { .. }
-                    )
-                })
-                .then(crate::tools::code_mode::registration),
-        );
-    let active = ToolRegistry::from_registrations(registrations)
-        .map_err(|error| format!("active Tool selection is invalid: {error}"))?;
-    Ok((available_catalog, active, profile))
+        .collect();
+    let resources = crate::tools::mcp::resource_definitions(grants);
+    let mut direct = Vec::new();
+    let mut script = Vec::new();
+    for registration in registrations.into_iter().chain(resources) {
+        let definition = &registration.definition;
+        if crate::tools::code_mode::is_wrapper(definition) {
+            // Only the runtime may install the wrapper, on the direct route.
+            continue;
+        }
+        let Some(route) = definition_route(routes, definition) else {
+            continue;
+        };
+        if route.script == RouteStatus::Allowed && definition.origin.source().is_none() {
+            script.push(registration.clone());
+        }
+        if route.direct == RouteStatus::Allowed {
+            direct.push(registration);
+        }
+    }
+    if routes
+        .native
+        .get(crate::tools::code_mode::NAME)
+        .is_some_and(|route| route.direct == RouteStatus::Allowed)
+    {
+        direct.push(crate::tools::code_mode::registration());
+    }
+    let registry = |registrations| {
+        ToolRegistry::from_registrations(registrations)
+            .map_err(|error| format!("active Tool selection is invalid: {error}"))
+    };
+    catalog.script_registry = Arc::new(registry(script)?);
+    registry(direct)
 }
 
 pub(crate) fn inspect_profile(
@@ -396,7 +419,14 @@ pub(crate) fn select_definitions<'a>(
     availability: &super::CapabilityAvailability,
 ) -> Result<Vec<&'a ToolDefinition>, String> {
     let profile = inspect_profile(available, policy, skills, availability)?;
-    Ok(selected_definitions(available, &profile))
+    Ok(available
+        .iter()
+        .copied()
+        .filter(|tool| {
+            definition_route(&profile.routes, tool)
+                .is_some_and(|route| route.direct == RouteStatus::Allowed)
+        })
+        .collect())
 }
 fn resolve_profile(
     available: &AvailableToolCatalog,
@@ -419,31 +449,13 @@ fn resolve_profile(
     )
     .with_root_agents(&policy.profile.agents, &policy.admitted_agents))
 }
-fn selected_definitions<'a>(
-    available: &[&'a ToolDefinition],
-    profile: &crate::runtime::agent_profile::ResolvedAgentProfile,
-) -> Vec<&'a ToolDefinition> {
-    available
-        .iter()
-        .copied()
-        .filter(|definition| {
-            profile.tools.iter().any(|tool| tool.id == definition.id)
-                || profile
-                    .workflows
-                    .iter()
-                    .any(|id| definition.id == crate::tools::native::workflow_tool_id(id))
-                || (!profile.agents.is_empty()
-                    && definition.origin == crate::tools::types::ToolOrigin::Builtin
-                    && crate::tools::native::is_agent_control(&definition.name))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::AgentActivation;
+    use crate::capabilities::selection::{CodeMode, SourceExposure, ToolExposure};
+    use crate::tools::code_mode::NAME as WRAPPER;
     fn select_tools(
         available: &[ToolRegistration],
         extensions: &[ToolRegistration],
@@ -485,6 +497,7 @@ mod tests {
             ToolExecutionHandle::settled_by_operation(
                 Box::pin(async {
                     ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status: ToolExecutionStatus::Success,
                         content: Vec::new(),
@@ -552,7 +565,10 @@ mod tests {
 
     fn profile(native: &[&str]) -> AgentActivation {
         let mut result = AgentActivation::default();
-        result.profile.tools.builtin = native.iter().map(|name| (*name).into()).collect();
+        result.profile.tools.builtin = native
+            .iter()
+            .map(|name| ((*name).into(), SourceExposure::Direct))
+            .collect();
         result
     }
 
@@ -560,58 +576,103 @@ mod tests {
     fn resource_existence_grants_no_root_tool_authority() {
         let (available, active) = select_tools(&registrations(), &[], &profile(&[])).unwrap();
         assert_eq!(available.definitions().len(), 3);
-        assert!(active.is_empty());
+        assert_eq!(names(&active), [WRAPPER]);
+        assert!(available.script_registry.is_empty());
+    }
+
+    #[test]
+    fn global_mode_projects_native_dispatch_and_script_access_together() {
+        let mut intent = profile(&["read"]);
+        intent
+            .profile
+            .tools
+            .builtin
+            .insert("bash".into(), SourceExposure::CodeMode);
+        for (mode, direct, script) in [
+            (CodeMode::Off, vec!["read"], vec![]),
+            (CodeMode::On, vec!["read", WRAPPER], vec!["read", "bash"]),
+            (CodeMode::Only, vec![WRAPPER], vec!["read", "bash"]),
+        ] {
+            intent.profile.tools.codemode = mode;
+            let (catalog, active) = select_tools(&registrations(), &[], &intent).unwrap();
+            assert_eq!(names(&active), direct);
+            assert_eq!(names(&catalog.script_registry), script);
+        }
+    }
+
+    #[test]
+    fn only_exposes_admitted_host_and_workflow_executors_to_scripts() {
+        let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
+        let mut workflow = definition("review", ToolOrigin::Builtin);
+        workflow.id = crate::tools::native::workflow_tool_id(&id);
+        let host = definition(
+            "lookup",
+            ToolOrigin::Host {
+                namespace: None,
+                name: "lookup".into(),
+            },
+        );
+        let available =
+            [host, workflow].map(|tool| ToolRegistration::plain(tool, Arc::new(NoopTool)));
+        let mut intent = profile(&[]);
+        intent.profile.tools.codemode = CodeMode::Only;
+        intent.profile.workflows = vec![id.clone()];
+        let (pending, _) = select_tools(&available, &[], &intent).unwrap();
+        assert_eq!(names(&pending.script_registry), ["lookup"]);
+        intent.admitted_workflows.insert(id);
+        let (catalog, direct) = select_tools(&available, &[], &intent).unwrap();
+        assert_eq!(names(&direct), [WRAPPER]);
+        assert_eq!(names(&catalog.script_registry), ["lookup", "review"]);
+        for (entry, original) in catalog
+            .script_registry
+            .registrations()
+            .iter()
+            .zip(&available)
+        {
+            assert!(Arc::ptr_eq(&entry.executor, &original.executor));
+        }
     }
 
     #[test]
     fn native_whitelist_selects_exactly_and_preserves_invocation_policy() {
         let (available, active) = select_tools(&registrations(), &[], &profile(&["read"])).unwrap();
-        assert_eq!(names(&active), ["read"]);
+        assert_eq!(names(&active), ["read", WRAPPER]);
         assert_eq!(active.definitions()[0], available.definitions()[0]);
-        for name in ["missing", "todo", "workflow_output"] {
+        for name in ["missing", "todo_write", "workflow_output"] {
             assert!(select_tools(&registrations(), &[], &profile(&[name])).is_err());
         }
     }
 
     #[test]
     fn source_policy_exposes_direct_tools_or_code_mode_by_policy() {
-        use crate::capabilities::selection::{
-            SourceExposure, SourcePolicyDocument, SourceToolSelection,
-        };
+        use crate::capabilities::selection::{SourcePolicyDocument, SourceToolSelection};
         let source = crate::capabilities::ToolSourceId::Mcp(
             crate::runtime::identity::McpServerId::new("search"),
         );
         let exact = SourceToolSelection::exact(vec!["search".into()]).unwrap();
+        let policy = |exposure, selection| SourcePolicyDocument {
+            exposure,
+            selection,
+            tool_exposure: std::collections::BTreeMap::default(),
+        };
         for (selection, expected) in [
-            (SourcePolicyDocument::DIRECT_ALL, vec!["search"]),
-            (SourcePolicyDocument::direct(exact.clone()), vec!["search"]),
+            (SourcePolicyDocument::DIRECT_ALL, vec!["search", WRAPPER]),
             (
-                SourcePolicyDocument {
-                    exposure: SourceExposure::CodeMode,
-                    selection: exact.clone(),
-                },
-                vec!["code_mode"],
+                SourcePolicyDocument::direct(exact.clone()),
+                vec!["search", WRAPPER],
             ),
             (
-                SourcePolicyDocument {
-                    exposure: SourceExposure::CodeMode,
-                    selection: SourceToolSelection::All,
-                },
-                vec!["code_mode"],
+                policy(SourceExposure::CodeMode, exact.clone()),
+                vec![WRAPPER],
             ),
             (
-                SourcePolicyDocument {
-                    exposure: SourceExposure::Disabled,
-                    selection: exact,
-                },
-                vec![],
+                policy(SourceExposure::CodeMode, SourceToolSelection::All),
+                vec![WRAPPER],
             ),
+            (policy(SourceExposure::Disabled, exact), vec![WRAPPER]),
             (
-                SourcePolicyDocument {
-                    exposure: SourceExposure::Disabled,
-                    selection: SourceToolSelection::All,
-                },
-                vec![],
+                policy(SourceExposure::Disabled, SourceToolSelection::All),
+                vec![WRAPPER],
             ),
         ] {
             let mut intent = profile(&[]);
@@ -647,10 +708,10 @@ mod tests {
                 &path,
                 serde_json::json!({
                     "type": "object", "properties": {
-                        "elevation_reason": {"type": "integer"},
+                        "arguments": {"type": "integer"},
                         "business_mode": {"type": "string"},
                     },
-                    "required": ["elevation_reason", "business_mode"],
+                    "required": ["arguments", "business_mode"],
                     "additionalProperties": false,
                 })
                 .to_string(),
@@ -703,7 +764,7 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             let (available, active) = select_tools(&[registration], &[], &intent).unwrap();
             let business = serde_json::json!({
-                "elevation_reason": 1, "business_mode": "authored business value",
+                "arguments": 1, "business_mode": "authored business value",
             });
             let invocation_id = ToolInvocationId::Workflow {
                 node: Box::new(crate::runtime::workflow::test_instance("review", "search")),
@@ -720,7 +781,7 @@ mod tests {
             assert_eq!(prepared.invocation.arguments, business);
             assert_eq!(prepared.elevation_reason, None);
             let invalid = serde_json::json!({
-                "elevation_reason": "not an integer", "business_mode": "authored business value",
+                "arguments": "not an integer", "business_mode": "authored business value",
             });
             assert!(matches!(
                 available
@@ -734,14 +795,14 @@ mod tests {
                 // Reprojection and model observation must reuse the same frozen
                 // owner-supplied resource capture without host retrieval.
                 let active = ToolRegistry::from_registrations(active.registrations()).unwrap();
-                assert_eq!(active.model_definitions().len(), 1);
+                assert_eq!(active.model_definitions().len(), 2);
                 assert!(matches!(
                     active
                         .preflight(&ToolCall {
                             id: ToolCallId::new("model-call"),
                             tool_id: definition.id.clone(),
                             name: definition.name.clone(),
-                            arguments: serde_json::json!({"arguments": business}),
+                            arguments: business,
                             arguments_error: None,
                         })
                         .unwrap(),
@@ -753,14 +814,14 @@ mod tests {
                             id: ToolCallId::new("invalid-model-call"),
                             tool_id: definition.id.clone(),
                             name: definition.name.clone(),
-                            arguments: serde_json::json!({"arguments": invalid}),
+                            arguments: invalid,
                             arguments_error: None,
                         })
                         .unwrap(),
                     PreflightOutcome::Rejected { .. }
                 ));
             } else {
-                assert!(active.is_empty());
+                assert_eq!(names(&active), [WRAPPER]);
             }
         }
     }
@@ -772,22 +833,28 @@ mod tests {
             Arc::new(NoopTool),
         )];
         let mut intent = profile(&[]);
-        assert!(
-            select_tools(&registrations(), &extension, &intent)
-                .unwrap()
-                .1
-                .is_empty()
+        let todo = crate::tools::native::TODO_TOOL_NAME;
+        assert_eq!(
+            names(
+                &select_tools(&registrations(), &extension, &intent)
+                    .unwrap()
+                    .1
+            ),
+            [WRAPPER]
         );
         intent.profile.extensions.todo.enabled = true;
         let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
-        assert_eq!(names(&active), ["todo"]);
-        assert!(
-            !available
-                .definitions()
-                .iter()
-                .any(|tool| tool.name == "todo")
-        );
-        intent.profile.tools.builtin.push("todo".into());
+        assert_eq!(names(&active), [todo, WRAPPER]);
+        assert!(!available.definition_refs().any(|tool| tool.name == todo));
+        intent.profile.extensions.todo.exposure = Some(ToolExposure::CodeMode);
+        let (available, active) = select_tools(&registrations(), &extension, &intent).unwrap();
+        assert_eq!(names(&active), [WRAPPER]);
+        assert_eq!(names(&available.script_registry), [todo]);
+        intent
+            .profile
+            .tools
+            .builtin
+            .insert(todo.into(), SourceExposure::Direct);
         assert!(intent.validate().unwrap_err().contains("Plugin"));
     }
 
@@ -811,6 +878,7 @@ mod tests {
             .map(|tool| ToolRegistration::plain(tool, Arc::new(NoopTool)))
             .collect::<Vec<_>>();
         let mut intent = profile(&[]);
+        intent.profile.tools.codemode = CodeMode::Off;
         intent.admitted_agents.insert(agent.clone());
         intent.admitted_workflows.insert(workflow.clone());
         // Discovered and admissible, but not selected by `agents`.
@@ -827,7 +895,7 @@ mod tests {
                 .all(|tool| !crate::tools::native::is_agent_control(&tool.name))
         );
         intent.profile.agents = vec![agent];
-        assert_eq!(intent.profile.tools.builtin, [] as [std::string::String; 0]);
+        assert!(intent.profile.tools.builtin.is_empty());
         let (_, active) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(
             names(&active),
@@ -842,7 +910,11 @@ mod tests {
         );
         for control in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             let mut authored = intent.clone();
-            authored.profile.tools.builtin = vec![control.into()];
+            authored
+                .profile
+                .tools
+                .builtin
+                .insert(control.into(), SourceExposure::Direct);
             assert!(
                 authored
                     .validate()

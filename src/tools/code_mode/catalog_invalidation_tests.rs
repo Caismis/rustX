@@ -5,14 +5,16 @@ use std::time::Duration;
 
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rustx_code_mode_protocol::ToolRef;
+use rustx_code_mode_protocol::Discovery;
+use serde_json::{Value, json};
 
 use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
 use crate::capabilities::source::ToolSourceDemand;
 use crate::capabilities::{
     CapabilityCoordinator, CapabilityCoordinatorConfig, McpStartupDeadline, ToolSourceId,
 };
-use crate::runtime::identity::{ConversationId, McpServerId, ToolCallId};
+use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use crate::runtime::identity::{AttemptId, ConversationId, McpServerId, MessageId};
 use crate::runtime::types::CancellationReason;
 use crate::runtime::{CancellationSignal, ExecutionCancellation};
 use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor, ToolRegistry};
@@ -86,33 +88,37 @@ async fn check_list_changed(first_use: FirstUse) {
     let snapshot = startup(&owner).await;
     let runtime = snapshot.hook_mcp_binding(&id).unwrap();
     assert!(runtime.connection().published_runtime().is_none());
-    if first_use == FirstUse::Resources {
-        list_resources(&snapshot).await;
-        assert_eq!(fixture.resource_state.lists.load(Ordering::Acquire), 1);
-        assert_eq!(lists(), 0, "Resources connected without tools/list");
-        assert!(runtime.connection().published_runtime().is_some());
-    }
-
     let bound = owner.build_code_directory(&snapshot);
     let cancellation = ExecutionCancellation::detached(
         CancellationSignal::new(),
         CancellationReason::UserRequested,
     );
-    let source = ToolSourceId::Mcp(id.clone()).to_string();
+    if first_use == FirstUse::Resources {
+        let (list, _) = bound
+            .resolve(&[RESOURCE_TOOL_NAMES[0].into()], &cancellation)
+            .await
+            .unwrap();
+        invoke(
+            &snapshot,
+            &list.definition,
+            list.executor.as_ref(),
+            json!({"server": "fixture"}),
+        )
+        .await;
+        assert_eq!(fixture.resource_state.lists.load(Ordering::Acquire), 1);
+        assert_eq!(lists(), 0, "Resources connected without tools/list");
+        assert!(runtime.connection().published_runtime().is_some());
+    }
+
+    let namespace = || vec![json!("fixture")];
     let before = bound
-        .search(&source, None, None, &cancellation)
+        .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
         .await
         .unwrap();
     assert_eq!(tool_names(&before), ["echo", "mutate", "slow"]);
     assert_eq!(lists(), 1);
     let (mutate, _) = bound
-        .resolve(
-            &ToolRef {
-                source: source.clone(),
-                tool: "mutate".into(),
-            },
-            &cancellation,
-        )
+        .resolve(&["fixture".into(), "mutate".into()], &cancellation)
         .await
         .unwrap();
     if first_use == FirstUse::WarmTools {
@@ -133,7 +139,13 @@ async fn check_list_changed(first_use: FirstUse) {
     })
     .await
     .expect("live tools/list_changed subscription");
-    invoke(&snapshot, &mutate.definition, mutate.executor.as_ref()).await;
+    invoke(
+        &snapshot,
+        &mutate.definition,
+        mutate.executor.as_ref(),
+        json!({}),
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(5), transport.wait_for_change(epoch))
         .await
         .unwrap();
@@ -146,7 +158,7 @@ async fn check_list_changed(first_use: FirstUse) {
     assert_eq!(lists(), lists_after_mutate);
     assert_eq!(
         bound
-            .search(&source, None, None, &cancellation)
+            .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
             .await
             .unwrap(),
         before
@@ -173,13 +185,13 @@ async fn check_list_changed(first_use: FirstUse) {
                 "new Direct consumer"
             );
         } else {
-            let page = next
+            let view = next
                 .build_code_directory(&fresh)
-                .search(&source, None, None, &cancellation)
+                .discover(Discovery::DescribeNamespace, namespace(), &cancellation)
                 .await
                 .unwrap();
             assert_eq!(
-                tool_names(&page),
+                tool_names(&view),
                 ["echo", "new_tool"],
                 "new Code Mode consumer"
             );
@@ -218,6 +230,7 @@ fn coordinator(
         SourcePolicyDocument {
             exposure,
             selection: SourceToolSelection::All,
+            tool_exposure: std::collections::BTreeMap::default(),
         },
     );
     CapabilityCoordinator::new(CapabilityCoordinatorConfig {
@@ -260,16 +273,27 @@ fn direct_names(snapshot: &crate::capabilities::CapabilitySnapshot) -> Vec<&str>
         .available_tools()
         .tools()
         .iter()
+        .filter(|tool| {
+            matches!(
+                tool.definition.origin,
+                crate::tools::types::ToolOrigin::Mcp { .. }
+            )
+        })
         .map(|tool| tool.definition.source_local_name())
         .collect()
 }
 
-fn tool_names(page: &serde_json::Value) -> Vec<&str> {
-    page["items"]
+fn tool_names(view: &Value) -> Vec<&str> {
+    view["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
+        .map(|tool| {
+            tool.as_str()
+                .unwrap()
+                .strip_prefix("mcp__fixture__")
+                .unwrap()
+        })
         .collect()
 }
 
@@ -290,25 +314,11 @@ async fn startup(
     coordinator.commit(candidate).unwrap()
 }
 
-async fn list_resources(snapshot: &crate::capabilities::CapabilitySnapshot) {
-    let registry = snapshot.tool_registry();
-    let definition = registry
-        .definitions()
-        .into_iter()
-        .find(|tool| tool.name == RESOURCE_TOOL_NAMES[0])
-        .unwrap();
-    invoke(
-        snapshot,
-        &definition,
-        registry.executor(&definition.id).as_ref(),
-    )
-    .await;
-}
-
 async fn invoke(
     snapshot: &crate::capabilities::CapabilitySnapshot,
     definition: &ToolDefinition,
     executor: &dyn ToolExecutor,
+    arguments: Value,
 ) {
     struct NoProgress;
     impl ProgressReporter for NoProgress {
@@ -321,30 +331,38 @@ async fn invoke(
         artifacts.path(),
     )
     .unwrap();
+    let output = crate::tools::invocation::ProgrammaticOutput::new();
+    let mut context = ToolExecutionContext::new(
+        runtime.conversation_id(),
+        None,
+        ExecutionCancellation::detached(
+            CancellationSignal::new(),
+            CancellationReason::UserRequested,
+        ),
+        runtime.workspace(),
+        &NoProgress,
+        runtime.artifacts(),
+        runtime.tool_output(),
+        runtime.environment(),
+    );
+    context.programmatic_output = Some(&output);
     let result = executor
         .start(
             ToolInvocation {
-                id: ToolInvocationId::Agent {
-                    call_id: ToolCallId::new(format!("fixture-{}", definition.name)),
+                id: ToolInvocationId::Programmatic {
+                    attempt_id: AttemptId::new("attempt"),
+                    parent: ToolCallOccurrenceRef::new(
+                        MessageId::new(format!("fixture-{}", definition.name)),
+                        ContentBlockIndex::new(0),
+                    ),
+                    child_sequence: 1,
                 },
                 tool_id: definition.id.clone(),
                 tool_name: definition.name.clone(),
                 mode: ToolInvocationMode::Foreground,
-                arguments: serde_json::json!({}),
+                arguments,
             },
-            ToolExecutionContext::new(
-                runtime.conversation_id(),
-                None,
-                ExecutionCancellation::detached(
-                    CancellationSignal::new(),
-                    CancellationReason::UserRequested,
-                ),
-                runtime.workspace(),
-                &NoProgress,
-                runtime.artifacts(),
-                runtime.tool_output(),
-                runtime.environment(),
-            ),
+            context,
         )
         .completion
         .await;

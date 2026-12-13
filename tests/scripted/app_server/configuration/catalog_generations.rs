@@ -723,7 +723,7 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .unwrap()
                 .remove("fast")
                 .unwrap();
-            issue459_remove_builtin_tool(document, "job_status");
+            issue459_remove_builtin_tool(document, "find");
             issue459_admit_reviewer(document);
         })
         .await;
@@ -795,7 +795,7 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
                 .tool_registry()
                 .definitions()
                 .iter()
-                .all(|tool| tool.name != "job_status")
+                .all(|tool| tool.name != "find")
         );
         assert_eq!(
             runtime.model_view().configured,

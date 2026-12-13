@@ -11,6 +11,8 @@ mod capacity_wait;
 mod control;
 mod deadline;
 mod input_admission;
+#[cfg(target_os = "linux")]
+mod job_custody;
 mod observation;
 mod ownership_commit;
 mod physical_proof;
@@ -19,6 +21,7 @@ mod resume;
 mod review;
 mod settlement;
 mod shared_workspace;
+mod wait;
 use std::sync::Arc;
 
 use super::super::SubagentTerminalState;
@@ -27,7 +30,7 @@ use super::super::ipc::{ChildFrame, ChildResultStatus, ParentFrame, ResultFrame}
 use super::super::ipc::{DelegationFrame, WireText};
 use super::super::process::StagedChild;
 use super::*;
-use crate::capabilities::selection::AgentToolSelection;
+use crate::capabilities::selection::ExactToolSelector;
 use crate::durable::ConversationStore;
 use crate::runtime::ToolCallId;
 use crate::runtime::types::{CancellationReason, SystemClock};
@@ -174,9 +177,14 @@ impl ScriptedChild {
         let ParentFrame::Delegate(delegate) = self.read_frame().await else {
             panic!("delegate");
         };
-        super::super::ipc::write_child_frame(&mut self.peer, &ChildFrame::DelegateAccepted)
-            .await
-            .unwrap();
+        super::super::ipc::write_child_frame(
+            &mut self.peer,
+            &ChildFrame::DelegateAccepted(crate::runtime::identity::MessageId::new(
+                "delegated-message",
+            )),
+        )
+        .await
+        .unwrap();
         delegate
     }
 
@@ -281,7 +289,9 @@ fn spec(task: &str) -> SubagentStartSpec {
             task: task.into(),
             context: None,
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-1"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-1"),
+                },
             },
             terminal: SubagentTerminalMode::Normal,
             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,

@@ -394,16 +394,15 @@ mod unix_tests {
         );
         assert_eq!(over.artifacts.len(), 1);
         assert!(
-            over.model_facing_projection()
+            !over
+                .model_facing_projection()
                 .as_text()
                 .contains(over.artifacts[0].artifact_id.as_str())
         );
-        let Some(rustx::tools::types::ManagedOutputContinuation::Complete { locator }) =
-            over.managed_output.as_deref()
-        else {
-            panic!("boundary-plus-one MCP result must have a continuation: {over:?}");
-        };
-        assert!(locator.starts_with("/.rustx-output/import"));
+        assert!(matches!(
+            over.managed_output.as_deref(),
+            Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { .. })
+        ));
         assert_eq!(
             over.truncation.as_ref().and_then(|t| t.original_bytes),
             Some((rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1) as u64)
@@ -433,7 +432,7 @@ mod unix_tests {
         assert!(
             over.model_facing_projection()
                 .as_text()
-                .contains("Read or Grep")
+                .contains("Full output unavailable")
         );
 
         // The separating newline puts the collective result over the bound.
@@ -451,7 +450,7 @@ mod unix_tests {
         );
         assert!(matches!(
             aggregate.managed_output.as_deref(),
-            Some(rustx::tools::types::ManagedOutputContinuation::Complete { .. })
+            Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { .. })
         ));
         assert_eq!(
             aggregate.truncation.as_ref().and_then(|t| t.original_bytes),

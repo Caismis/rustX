@@ -40,17 +40,19 @@ for(const mode of modes) {
   const root=mkdtempSync(join(tmpdir(),'rustx-app-server-measure-'));mkdirSync(join(root,'home'));
   const token='measurement-private-token';writeFileSync(join(root,'token'),token,{mode:0o600});
   writeFileSync(join(root,'rustx.toml'),`
+approval_mode="full_access"
 [agent.model]
 model="measure/chat-model"
 [agent.tools]
-builtin=[]
+codemode="off"
+builtin={}
 [providers.measure]
+protocol="openai_chat_completions"
 base_url=${JSON.stringify(provider.url())}
 api_key="$MEASURE_KEY"
 [models."measure/chat-model"]
 provider="measure"
 id="chat-model"
-protocol="openai_chat_completions"
 context_window=128000
 max_output_tokens=1024
 [models."measure/chat-model".capabilities]
@@ -59,7 +61,10 @@ output_modalities=["text"]
 [models."measure/chat-model".compat]
 chat_reasoning_replay="omit"
 `);
-  const child=spawn(binary,['app-server','--config',join(root,'rustx.toml'),'--runtime-root',join(root,'runtime'),'--listen','ws://127.0.0.1:0','--token-file',join(root,'token')],
+  const workspaces=Array.from({length:mode.sessions},(_,index)=>join(root,`workspace-${index}`));
+  for(const cwd of workspaces)mkdirSync(cwd);
+  const child=spawn(binary,['app-server','--config',join(root,'rustx.toml'),'--runtime-root',join(root,'runtime'),'--listen','ws://127.0.0.1:0','--token-file',join(root,'token'),
+    ...workspaces.flatMap(cwd=>['--local-session-root',cwd])],
     {env:{...globalThis.process.env,HOME:join(root,'home'),XDG_CONFIG_HOME:undefined,XDG_STATE_HOME:undefined,MEASURE_KEY:'fixture'},stdio:['ignore','ignore','pipe']});
   const exited=once(child,'exit'),hosts:AppServerHost[]=[],sessions:AppServerSession[]=[];
   let originalFailure:unknown;
@@ -76,8 +81,7 @@ chat_reasoning_replay="omit"
       hosts.push(host);
       if(mode.host&&!(mode.slow&&client===mode.clients-1))host.client.callbacks.installHandler('business','lookup',async()=>({success:true,contentItems:[{type:'inputText',text:'measured'}]}));
     }
-    for(let index=0;index<mode.sessions;index++) {
-      const cwd=join(root,`workspace-${index}`);mkdirSync(cwd);
+    for(const [index,cwd] of workspaces.entries()) {
       const created=await hosts[0].client.call('thread/start',{settings:{cwd},dynamicTools:mode.host?[{namespace:'business',name:'lookup',description:'Measure application callback',inputSchema:{type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false}}]:[]},'session_transition');
       await hosts[0].client.call('session/name',{session_id:created.session.id,name:`Measurement ${index}`},'session');
       for(let client=0;client<hosts.length;client++) {

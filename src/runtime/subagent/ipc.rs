@@ -52,6 +52,9 @@ use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
 use crate::runtime::types::{ApprovalMode, CancellationReason};
 use rustx_process_supervisor::identity::ProcessUnitId;
 
+pub(crate) mod descriptor;
+pub(crate) mod jobs;
+
 pub(crate) use super::input::WireText;
 use super::resolver::ResolvedSubagentSpec;
 
@@ -59,8 +62,8 @@ use super::resolver::ResolvedSubagentSpec;
 /// There is no compatibility decoding: a peer that does not speak exactly
 /// this version exits before composing anything.
 ///
-/// Version 45 carries structured Workflow results as raw JSON with a dedicated kind.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 45;
+/// Version 46 transfers a private Job channel for Bash-capable children.
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 46;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -82,7 +85,6 @@ const KIND_INTERACTION_ADMISSION_RESULT: u8 = 8;
 const KIND_GUIDANCE: u8 = 9;
 const KIND_SEAL_GRANTED: u8 = 10;
 const KIND_ADMISSION_REOPENED: u8 = 11;
-const KIND_CATALOG_REPLY: u8 = 12;
 
 // Child -> parent frame kinds (reliable control channel, fd 0).
 const KIND_READY: u8 = 101;
@@ -100,17 +102,15 @@ const KIND_SEAL_REQUESTED: u8 = 113;
 const KIND_DELEGATE_ACCEPTED: u8 = 114;
 const KIND_SEAL_OPEN: u8 = 115;
 const KIND_INTERACTION_REMOVED: u8 = 116;
-const KIND_CATALOG_REQUEST: u8 = 117;
 const KIND_WORKFLOW_JSON: u8 = 118;
 
-// One complete discovery plus the bounded server metadata and IPC envelope.
-const MAX_CATALOG_FRAME_BYTES: usize = MAX_FRAME_BYTES + 64 * 1024;
+const MAX_CONTROL_FRAME_BYTES: usize = 1 + crate::runtime::workflow::MAX_VALUE_BYTES;
 
 fn frame_limit(kind: u8) -> usize {
-    match kind {
-        KIND_CATALOG_REQUEST | KIND_CATALOG_REPLY => MAX_CATALOG_FRAME_BYTES,
-        KIND_WORKFLOW_JSON => 1 + crate::runtime::workflow::MAX_VALUE_BYTES,
-        _ => MAX_FRAME_BYTES,
+    if kind == KIND_WORKFLOW_JSON {
+        MAX_CONTROL_FRAME_BYTES
+    } else {
+        MAX_FRAME_BYTES
     }
 }
 
@@ -190,6 +190,15 @@ pub(crate) struct SubagentChildSpec {
 }
 
 impl SubagentChildSpec {
+    pub(crate) fn has_bash(&self) -> bool {
+        self.resolved
+            .selection
+            .routes
+            .native
+            .get("bash")
+            .is_some_and(|route| route.reachable())
+    }
+
     /// Resolve the identity-derived, already allocated child incarnation.
     /// The wire never grants an independently authored absolute private path.
     pub(crate) fn runtime_root(&self) -> std::io::Result<PathBuf> {
@@ -245,7 +254,7 @@ pub(crate) struct DelegationFrame {
     /// The explicit context supplied by the delegating call, if any.
     pub context: Option<WireText>,
     /// Whether a capable root runtime projection was bound when the
-    /// child was admitted. This is provider state, not `ask_user` capability
+    /// child was admitted. This is provider state, not `ask_user_question` capability
     /// selection and not a settlement decision.
     pub interaction_provider_available: bool,
 }
@@ -290,6 +299,8 @@ pub(crate) enum ChildResultStatus {
     Succeeded,
     /// The child attempt failed; `diagnostic` carries the bounded failure.
     Failed,
+    TimedOut,
+    LimitExceeded,
     /// The child observed cancellation and drained.
     Cancelled,
 }
@@ -416,7 +427,7 @@ pub(crate) enum ChildGuidanceOutcome {
     /// that predates it. Failure, cancellation, or physical loss may end the
     /// finite activation with guidance unobserved. Already accepted input
     /// remains in the durable Agent conversation for its next legal activation.
-    Accepted,
+    Accepted(crate::runtime::identity::MessageId),
     /// The child conversation refused the guidance, with the bounded
     /// deterministic reason.
     Refused(ChildGuidanceRefusal),
@@ -469,7 +480,7 @@ pub(crate) struct InteractionPublicationAdmissionFrame {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ChildFrame {
     /// Canonical input committed; correlated by the unique activation control channel.
-    DelegateAccepted,
+    DelegateAccepted(crate::runtime::identity::MessageId),
     /// Child inbox remains open and another semantic turn is owed.
     SealOpen,
     /// Request the owner to close message admission before the local seal.
@@ -510,7 +521,6 @@ pub(crate) enum ChildFrame {
     /// The child conversation's authoritative answer to one guidance
     /// envelope (Issue #193).
     GuidanceResult(GuidanceResultFrame),
-    CatalogRequest(super::catalog_binding::CatalogRequest),
 }
 
 /// One decoded child-bound frame.
@@ -561,7 +571,6 @@ pub(crate) enum ParentFrame {
     /// One parent-authored in-flight guidance envelope (Issue #193). The
     /// child answers with exactly one `GuidanceResult`.
     Guidance(GuidanceFrame),
-    CatalogReply(super::catalog_binding::CatalogReply),
 }
 
 /// A control-protocol violation of the peer.
@@ -657,7 +666,7 @@ pub(crate) async fn read_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
         }
     }
     let length = u32::from_le_bytes(length_buf) as usize;
-    if length == 0 || length > MAX_CATALOG_FRAME_BYTES {
+    if length == 0 || length > MAX_CONTROL_FRAME_BYTES {
         return Err(ProtocolError::OversizedFrame { length });
     }
     let kind = stream
@@ -697,7 +706,9 @@ pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>
     frame: &ChildFrame,
 ) -> Result<(), ProtocolError> {
     match frame {
-        ChildFrame::DelegateAccepted => write_frame(stream, KIND_DELEGATE_ACCEPTED, &[]).await,
+        ChildFrame::DelegateAccepted(id) => {
+            write_frame(stream, KIND_DELEGATE_ACCEPTED, &encode(id)?).await
+        }
         ChildFrame::SealOpen => write_frame(stream, KIND_SEAL_OPEN, &[]).await,
         ChildFrame::SealRequested => write_frame(stream, KIND_SEAL_REQUESTED, &[]).await,
         ChildFrame::Ready(payload) => write_frame(stream, KIND_READY, &encode(payload)?).await,
@@ -751,9 +762,6 @@ pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>
         ChildFrame::GuidanceResult(result) => {
             write_frame(stream, KIND_GUIDANCE_RESULT, &encode(result)?).await
         }
-        ChildFrame::CatalogRequest(request) => {
-            write_frame(stream, KIND_CATALOG_REQUEST, &encode(request)?).await
-        }
     }
 }
 
@@ -772,7 +780,7 @@ pub(crate) async fn read_child_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
 pub(crate) fn child_frame_codec() -> tokio_util::codec::LengthDelimitedCodec {
     tokio_util::codec::LengthDelimitedCodec::builder()
         .little_endian()
-        .max_frame_length(MAX_CATALOG_FRAME_BYTES)
+        .max_frame_length(MAX_CONTROL_FRAME_BYTES)
         .new_codec()
 }
 
@@ -782,7 +790,7 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
         return Err(ProtocolError::OversizedFrame { length });
     }
     let frame = match kind {
-        KIND_DELEGATE_ACCEPTED if payload.is_empty() => ChildFrame::DelegateAccepted,
+        KIND_DELEGATE_ACCEPTED => ChildFrame::DelegateAccepted(decode(payload)?),
         KIND_SEAL_OPEN if payload.is_empty() => ChildFrame::SealOpen,
         KIND_SEAL_REQUESTED if payload.is_empty() => ChildFrame::SealRequested,
         KIND_READY => ChildFrame::Ready(decode(payload)?),
@@ -822,7 +830,6 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
             ChildFrame::InteractionPublicationAdmissionRequested(decode(payload)?)
         }
         KIND_GUIDANCE_RESULT => ChildFrame::GuidanceResult(decode(payload)?),
-        KIND_CATALOG_REQUEST => ChildFrame::CatalogRequest(decode(payload)?),
         other => return Err(ProtocolError::UnknownKind { kind: other }),
     };
     Ok(frame)
@@ -891,9 +898,6 @@ pub(crate) async fn write_parent_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized
         ParentFrame::Guidance(payload) => {
             write_frame(stream, KIND_GUIDANCE, &encode(payload)?).await
         }
-        ParentFrame::CatalogReply(reply) => {
-            write_frame(stream, KIND_CATALOG_REPLY, &encode(reply)?).await
-        }
     }
 }
 
@@ -933,7 +937,6 @@ pub(crate) async fn read_parent_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
             ParentFrame::InteractionPublicationAdmissionResult(decode(&payload)?)
         }
         KIND_GUIDANCE => ParentFrame::Guidance(decode(&payload)?),
-        KIND_CATALOG_REPLY => ParentFrame::CatalogReply(decode(&payload)?),
         other => return Err(ProtocolError::UnknownKind { kind: other }),
     };
     Ok(Some(frame))
@@ -1232,7 +1235,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 45);
+        assert_eq!(SUBAGENT_IPC_VERSION, 46);
     }
 
     #[test]
@@ -1358,7 +1361,9 @@ mod tests {
             Some(ParentFrame::Guidance(guidance))
         );
         for outcome in [
-            ChildGuidanceOutcome::Accepted,
+            ChildGuidanceOutcome::Accepted(crate::runtime::identity::MessageId::new(
+                "accepted-guidance",
+            )),
             ChildGuidanceOutcome::Refused(ChildGuidanceRefusal::Settled),
             ChildGuidanceOutcome::Refused(ChildGuidanceRefusal::NotDelegated),
             ChildGuidanceOutcome::Refused(ChildGuidanceRefusal::Refused {
@@ -1393,11 +1398,12 @@ mod tests {
                 },
                 requester: crate::events::InteractionRequester {
                     tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-                    tool_name: "ask_user".to_owned(),
+                    tool_name: "ask_user_question".to_owned(),
                     origin: crate::tools::types::ToolOrigin::Builtin,
                 },
                 questionnaire: crate::runtime::interaction::QuestionnaireSpecification {
                     questions: vec![crate::runtime::interaction::QuestionSpecification {
+                        id: None,
                         question: "Which target?".to_owned(),
                         header: "Target".to_owned(),
                         answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(

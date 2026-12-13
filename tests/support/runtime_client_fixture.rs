@@ -65,6 +65,11 @@ impl RuntimeClientFixture {
             extensions: rustx::extensions::NativeAgentExtensions::none(),
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
+                    // Keep the builder's base registry exact unless a caller supplies its own policy.
+                    tools: rustx::capabilities::selection::ToolSelectionDocument {
+                        codemode: rustx::capabilities::selection::CodeMode::Off,
+                        ..Default::default()
+                    },
                     skills: Some(rustx::runtime::agent_profile::AgentSkillSelection::All),
                     ..Default::default()
                 },
@@ -163,12 +168,8 @@ impl RuntimeClientFixtureBuilder {
     /// Replaces the base tool registry.
     #[must_use]
     pub fn tools(mut self, tools: ToolRegistry) -> Self {
-        self.agent_activation.profile.tools.builtin = tools
-            .definitions()
-            .into_iter()
-            .filter(|tool| tool.origin.source().is_none())
-            .map(|tool| tool.name.clone())
-            .collect();
+        self.agent_activation.profile.tools.builtin =
+            crate::scripted_suites::common::fixture_tool_selection(&tools).builtin;
         self.base_tools = tools;
         self
     }
@@ -321,6 +322,7 @@ impl RuntimeClientFixtureBuilder {
         }
 
         let mut agent_activation = self.agent_activation;
+
         agent_activation.profile.extensions =
             crate::scripted_suites::common::plugin_document(&extensions);
         let python = rustx::local_runtime::managed_python_resources::discover(

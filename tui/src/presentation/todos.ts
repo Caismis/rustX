@@ -1,170 +1,31 @@
-/**
- * The task list is supplied by the native Runtime Client observation owner.
- * Checkpoints and read-domain events carry the loaded prefix; collection
- * descriptors identify unloaded records. Canonical Tool results remain useful
- * transcript content and never replace the current task projection.
- */
-
-import type {
-  TodoSnapshot,
-  TodoStatus,
-  TodoTask,
-} from "../protocol/app-server.ts";
+import type { TodoSnapshot, TodoStatus, TodoTask } from "../protocol/app-server.ts";
 import { sanitizeField } from "../sanitize.ts";
 import type { PresentationState } from "./state.ts";
 
 export type { TodoSnapshot, TodoStatus, TodoTask };
+export const TODO_TOOL_ID = "tool-todo-write";
 
-/** The runtime identity of the native `todo` tool. */
-export const TODO_TOOL_ID = "tool-todo";
-
-const STATUSES: ReadonlySet<string> = new Set([
-  "pending",
-  "in_progress",
-  "completed",
-  "deleted",
-]);
-
-/**
- * The conversation's list, or `undefined` when there is no current one.
- *
- * `undefined` covers exactly two states, and neither draws a panel: the
- * client has not been told yet (only before the first snapshot arrives), and
- * the attached runtime composes no Todo Agent Extension, so it has no current
- * list at all (Issue #259). A conversation that never called `todo` under a
- * Todo-enabled runtime, and one whose list was cleared, both carry an *empty*
- * list, which is a fact rather than an absence.
- */
-export function selectTodos(
-  state: PresentationState | undefined,
-): TodoSnapshot | undefined {
-  return state?.todos;
+/** Only the native Conversation snapshot owns the current list. */
+export function selectTodos(state: PresentationState | undefined): TodoSnapshot | undefined {
+  return isTodoComposed(state) ? state?.todos : undefined;
 }
 
-/**
- * Whether the attached runtime composes the Todo Agent Extension.
- *
- * The authority is the runtime's own effective-extension projection — never
- * the presence of `todo` results in the transcript, which are historical facts
- * of the conversation rather than facts about the runtime attached to it, and
- * never the presence of the list itself, which an unattached client has not
- * been told about yet.
- */
-export function isTodoComposed(
-  state: PresentationState | undefined,
-): boolean {
+export function isTodoComposed(state: PresentationState | undefined): boolean {
   return state?.effectivePlugins?.todo != null;
 }
 
-/** Tasks the panel shows: everything the runtime still considers live. */
 export function visibleTasks(snapshot: TodoSnapshot): TodoTask[] {
-  return (snapshot.tasks ?? []).filter((task) => task.status !== "deleted");
+  return snapshot.todos;
 }
 
-/** The `done/total` counters, which never count tombstones. */
-export function progress(snapshot: TodoSnapshot): {
-  done: number;
-  total: number;
-} {
-  const visible = visibleTasks(snapshot);
+/** Native totals include tasks outside the loaded prefix. */
+export function progress({ counts }: TodoSnapshot): { done: number; total: number } {
+  return { done: counts.completed, total: counts.pending + counts.inProgress + counts.completed };
+}
+
+export function sanitizeTodos(snapshot: TodoSnapshot): TodoSnapshot {
   return {
-    done: visible.filter((task) => task.status === "completed").length,
-    total: visible.length,
+    counts: snapshot.counts,
+    todos: snapshot.todos.map(({ content, status }) => ({ content: sanitizeField(content), status })),
   };
-}
-
-/**
- * One list value, validated and made safe to draw.
- *
- * Every string a task carries was written by a model, and this client writes
- * them into a terminal. The runtime rejects control characters where the task
- * is created, so a well-behaved runtime never sends one; this is the second
- * half of that boundary, on the side that actually holds the terminal.
- * Whatever arrives, {@link sanitizeField} guarantees the two properties the
- * panel's layout depends on:
- *
- * - one task is one physical row, because no single-line field can contain a
- *   line break or a tab;
- * - the only escape sequences on screen are the ones this client emitted,
- *   because `ESC`, the C1 range, and the bidi controls never survive here.
- */
-export function parseSnapshot(value: unknown): TodoSnapshot | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-  const candidate = value as { tasks?: unknown; next_id?: unknown };
-  if (!isExactId(candidate.next_id)) {
-    return undefined;
-  }
-  const rawTasks = candidate.tasks ?? [];
-  if (!Array.isArray(rawTasks)) {
-    return undefined;
-  }
-  const tasks: TodoTask[] = [];
-  for (const raw of rawTasks) {
-    const task = parseTask(raw);
-    if (task === undefined) {
-      return undefined;
-    }
-    tasks.push(task);
-  }
-  return { tasks, next_id: candidate.next_id };
-}
-
-function parseTask(value: unknown): TodoTask | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-  const candidate = value as Record<string, unknown>;
-  if (
-    !isExactId(candidate.id) ||
-    typeof candidate.subject !== "string" ||
-    typeof candidate.status !== "string" ||
-    !STATUSES.has(candidate.status)
-  ) {
-    return undefined;
-  }
-  const blockedBy = candidate.blocked_by;
-  if (
-    blockedBy !== undefined &&
-    (!Array.isArray(blockedBy) || !blockedBy.every(isExactId))
-  ) {
-    return undefined;
-  }
-  // Absent stays absent: an optional field the runtime omitted must not
-  // reappear here as an explicit `undefined`, or the derived list would stop
-  // comparing equal to the one the runtime published.
-  const task: TodoTask = {
-    id: candidate.id,
-    subject: sanitizeField(candidate.subject),
-    status: candidate.status as TodoStatus,
-  };
-  // `description` is long-form prose that no bounded row ever draws, so it
-  // keeps its line breaks — exactly the field rule the runtime enforces.
-  const description = optionalString(candidate.description, true);
-  if (description !== undefined) task.description = description;
-  const activeForm = optionalString(candidate.active_form);
-  if (activeForm !== undefined) task.active_form = activeForm;
-  const owner = optionalString(candidate.owner);
-  if (owner !== undefined) task.owner = owner;
-  if (blockedBy !== undefined) task.blocked_by = blockedBy as string[];
-  if (typeof candidate.metadata === "object" && candidate.metadata !== null) {
-    task.metadata = candidate.metadata as Record<string, unknown>;
-  }
-  return task;
-}
-
-/**
- * Whether a value is a canonical Todo id.
- *
- * Todo ids, dependencies and the allocator position are exact `u64` domains and
- * therefore canonical decimal text on the wire: an id past 2^53 must survive
- * the round trip, which a JSON number could not guarantee.
- */
-function isExactId(value: unknown): value is string {
-  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
-}
-
-function optionalString(value: unknown, multiline = false): string | undefined {
-  return typeof value === "string" ? sanitizeField(value, multiline) : undefined;
 }

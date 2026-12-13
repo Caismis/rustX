@@ -297,6 +297,8 @@ impl JournalStore for SqliteConversationStore {
             &event.event,
             RuntimeEvent::SubagentTerminalSettled {
                 state: rustx_types::events::types::SubagentTerminalState::Failed
+                    | rustx_types::events::types::SubagentTerminalState::TimedOut
+                    | rustx_types::events::types::SubagentTerminalState::LimitExceeded
                     | rustx_types::events::types::SubagentTerminalState::Cancelled
                     | rustx_types::events::types::SubagentTerminalState::Interrupted,
                 ..
@@ -707,6 +709,7 @@ pub fn persist_event_tx_deferred(
 pub struct CanonicalCommit<'a> {
     pub message: &'a super::canonical::ledger::PendingMessage<'a>,
     pub raw_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
+    pub code_mode_store: Option<&'a crate::CodeModeStore>,
 }
 
 pub fn persist_canonical_event_tx(
@@ -881,11 +884,12 @@ pub(super) fn persist_event_tx_with_requests(
             ));
         }
         let request = super::observation_trace::producing_request(transaction, &event)?;
-        Some(
-            commit
-                .message
-                .record(request.as_deref(), commit.raw_arguments, None)?,
-        )
+        Some(commit.message.record(
+            request.as_deref(),
+            commit.raw_arguments,
+            commit.code_mode_store,
+            None,
+        )?)
     } else if let Some(checkpoint) = checkpoint {
         if checkpoint.covered >= position
             || checkpoint.activation.origin.completed_journal.0 != event.sequence
@@ -1485,6 +1489,7 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
         RuntimeEvent::ToolExecutionFailed { .. } => "ToolExecutionFailed",
         RuntimeEvent::ToolMessageCommitted { .. } => "ToolMessageCommitted",
         RuntimeEvent::BackgroundExecutionCommitted { .. } => "background side-effect authorization",
+        RuntimeEvent::AgentActivationAdmission { .. } => "Agent activation admission",
         RuntimeEvent::SubagentOwnershipCommitted { .. } => "subagent side-effect authorization",
         _ => unreachable!("dependency name requested for a non-tool event"),
     }
@@ -1898,7 +1903,41 @@ pub fn is_terminal(event: &RuntimeEvent) -> bool {
     )
 }
 
+const AGENT_CATALOG_KIND: &str = "agent_mcp_catalog";
+
 impl SqliteConversationStore {
+    /// The first successful discovery belongs to this Agent's Conversation.
+    pub fn agent_catalog(&self, source: &str) -> Result<Option<String>, ConversationStoreError> {
+        let connection = self.lock()?;
+        crate::records::documents::read_document(
+            &connection,
+            self.conversation_id.as_str(),
+            AGENT_CATALOG_KIND,
+            source,
+        )
+        .map(|document| document.map(|value| value.content))
+    }
+
+    /// A new Activation may reuse a catalog but cannot replace it.
+    pub fn bind_agent_catalog(
+        &self,
+        source: String,
+        catalog: String,
+    ) -> Result<(), ConversationStoreError> {
+        let conversation = self.conversation_id.clone();
+        self.write_batch(move |transaction| {
+            crate::records::documents::create_document_base(
+                transaction,
+                conversation.as_str(),
+                AGENT_CATALOG_KIND,
+                &source,
+                None,
+                &catalog,
+            )?;
+            Ok(())
+        })
+    }
+
     /// Bound a management traversal while unrelated execution may append events.
     pub fn event_high_watermark(&self) -> Result<u64, ConversationStoreError> {
         self.lock()?

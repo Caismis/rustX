@@ -67,6 +67,14 @@ impl PartialEq for CapabilitySnapshot {
             && self.revision == other.revision
             && self.tool_registry.definitions() == other.tool_registry.definitions()
             && self.available_tools == other.available_tools
+            && self
+                .resolved_profile
+                .as_ref()
+                .map(|profile| &profile.routes)
+                == other
+                    .resolved_profile
+                    .as_ref()
+                    .map(|profile| &profile.routes)
             && self.skills == other.skills
             && self.effective_environment == other.effective_environment
     }
@@ -188,6 +196,55 @@ impl CapabilitySnapshot {
         &self.tool_registry
     }
 
+    /// Unqualified script registrations. Namespaced sources are projected
+    /// separately so their raw names cannot collide in this flat registry.
+    #[must_use]
+    pub fn script_registry(&self) -> &Arc<ToolRegistry> {
+        &self.available_tools.script_registry
+    }
+
+    /// The route decisions frozen with this generation, including pending sources.
+    #[must_use]
+    pub fn tool_routes(&self) -> Option<&super::selection::ToolRouteProjection> {
+        self.resolved_profile().map(|profile| &profile.routes)
+    }
+
+    /// Prepared script calls share the exact registrations used for direct
+    /// calls and fixed Workflow leaves. Pending namespaces have no entries yet.
+    pub(crate) fn script_registrations(
+        &self,
+    ) -> impl Iterator<Item = crate::tools::executor::ToolRegistration> + '_ {
+        use super::selection::{RouteStatus, SourceExposure, definition_route};
+        let profile = self.resolved_profile();
+        let sources = self
+            .available_tools
+            .registrations()
+            .iter()
+            .filter(move |entry| {
+                let Some(profile) = profile else {
+                    return false;
+                };
+                let definition = &entry.definition;
+                let Some(source) = definition.origin.source() else {
+                    return false;
+                };
+                profile
+                    .tool_selection
+                    .sources
+                    .get(&source)
+                    .is_some_and(|policy| {
+                        policy.exposure_for(definition.source_local_name())
+                            != SourceExposure::Disabled
+                    })
+                    && definition_route(&profile.routes, definition)
+                        .is_some_and(|route| route.script == RouteStatus::Allowed)
+            });
+        self.script_registry()
+            .registrations()
+            .into_iter()
+            .chain(sources.cloned())
+    }
+
     /// The immutable available Tool catalog, including inactive Tools.
     #[must_use]
     pub fn available_tools(&self) -> &AvailableToolCatalog {
@@ -236,25 +293,63 @@ impl CapabilitySnapshot {
     /// Effective System Prompt; it is not canonical conversation history.
     #[must_use]
     pub fn skill_catalog(&self) -> Option<String> {
+        use super::selection::SourceExposure::{CodeMode, Direct, Disabled};
         use crate::skills::SkillReadTool;
-        use crate::tools::types::ToolOrigin;
         let entries = self.model_skill_entries();
         if entries.is_empty() {
             return None;
         }
-        let has = |name| {
-            self.tool_registry
-                .definition_refs()
-                .any(|tool| tool.origin == ToolOrigin::Builtin && tool.name == name)
-        };
-        let reader = if has("read") {
-            SkillReadTool::Read
-        } else if has("bash") {
-            SkillReadTool::Bash
-        } else {
-            return None;
+        let reader = match (self.native_route("read"), self.native_route("bash")) {
+            (Direct, _) => SkillReadTool::Read,
+            (CodeMode, _) => SkillReadTool::ScriptRead,
+            (Disabled, Direct) => SkillReadTool::Bash,
+            (Disabled, CodeMode) => SkillReadTool::ScriptBash,
+            (Disabled, Disabled) => return None,
         };
         Some(crate::skills::render_skill_catalog(entries, reader))
+    }
+
+    pub(crate) fn native_route(&self, name: &str) -> super::selection::SourceExposure {
+        use super::selection::SourceExposure::{CodeMode, Direct, Disabled};
+        let has = |registry: &ToolRegistry| {
+            registry.definition_refs().any(|tool| {
+                tool.origin == crate::tools::types::ToolOrigin::Builtin && tool.name == name
+            })
+        };
+        if has(self.tool_registry()) {
+            Direct
+        } else if has(self.script_registry()) {
+            CodeMode
+        } else {
+            Disabled
+        }
+    }
+
+    pub(crate) fn model_guidance(&self, skills: Option<&str>) -> Option<String> {
+        use crate::tools::code_mode::{group, group_description};
+        use std::fmt::Write as _;
+        let mut guidance = skills.unwrap_or_default().to_owned();
+        let groups = self
+            .script_registry()
+            .definition_refs()
+            .filter(|tool| {
+                tool.origin == crate::tools::types::ToolOrigin::Builtin
+                    && self.native_route(&tool.name) == super::selection::SourceExposure::CodeMode
+            })
+            .map(group)
+            .collect::<std::collections::BTreeSet<_>>();
+        for name in groups {
+            if let Some(description) = group_description(name) {
+                if !guidance.is_empty() {
+                    guidance.push('\n');
+                }
+                let _ = write!(
+                    guidance,
+                    "{description} Inspect this group in codemode with api('{name}')."
+                );
+            }
+        }
+        (!guidance.is_empty()).then_some(guidance)
     }
 
     /// Exact profile-selected Skill metadata, independent of Tool selection.

@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v90 envelope and method vocabulary.
+//! Rust authority for the App Server v91 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 90;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 91;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -534,6 +534,7 @@ pub enum Method {
     ScheduleCatalog {
         session_id: Option<SessionId>,
         after: Option<crate::local_runtime::session_runtime_manager::ScheduleCatalogCursor>,
+        #[schemars(range(min = 1))]
         limit: u32,
         query: Option<String>,
     },
@@ -541,8 +542,8 @@ pub enum Method {
     ScheduleList {
         session_id: SessionId,
         node_id: SessionNodeId,
-        after_ordinal: u64,
-        #[schemars(range(min = 1, max = 100))]
+        offset: u64,
+        #[schemars(range(min = 1))]
         limit: u32,
     },
     #[serde(rename = "schedule/get")]
@@ -557,20 +558,33 @@ pub enum Method {
         node_id: SessionNodeId,
         command: crate::scheduler::ScheduleCommand,
     },
-    #[serde(rename = "schedule/recoverStorage")]
-    ScheduleRecoverStorage {
-        session_id: SessionId,
-        node_id: SessionNodeId,
-    },
     #[serde(rename = "goal/control")]
     Goal {
         target: AttachmentTarget,
         control: crate::goal::GoalControl,
     },
+    #[serde(rename = "job/supervised")]
+    SupervisedJobs {
+        target: AttachmentTarget,
+        #[serde(default)]
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: usize,
+    },
     #[serde(rename = "job/output")]
     JobOutput {
         target: AttachmentTarget,
         job_id: crate::runtime::identity::ToolExecutionId,
+        #[serde(default)]
+        wait: bool,
+        #[schemars(range(min = 1))]
+        timeout_ms: Option<u64>,
+    },
+    /// Await physical settlement. The control lane's job/cancel only records intent.
+    #[serde(rename = "job/kill")]
+    JobKill {
+        target: AttachmentTarget,
+        job_id: crate::runtime::identity::ToolExecutionId,
+        reason: Option<String>,
     },
     #[serde(rename = "job/status")]
     JobStatus {
@@ -1395,6 +1409,7 @@ impl Method {
             | Self::ModelGet { .. }
             | Self::ModelCatalog { .. }
             | Self::Capability { .. }
+            | Self::SupervisedJobs { .. }
             | Self::JobOutput { .. }
             | Self::JobStatus { .. }
             | Self::JobList { .. }
@@ -1498,6 +1513,7 @@ impl Method {
             | Self::ModelSet { .. }
             | Self::ModelSelect { .. }
             | Self::CompactContext { .. }
+            | Self::JobKill { .. }
             | Self::JobCancel { .. }
             | Self::AgentObserveCancel { .. }
             | Self::AgentSendMessage { .. }
@@ -1508,7 +1524,6 @@ impl Method {
             | Self::WorkflowScheduledCancel { .. }
             | Self::WorkflowScheduledReconcile { .. }
             | Self::ScheduleCommand { .. }
-            | Self::ScheduleRecoverStorage { .. }
             | Self::SessionName { .. }
             | Self::SessionFork { .. }
             | Self::SessionForkProjection { .. }
@@ -1565,6 +1580,12 @@ pub enum ErrorData {
         reason: crate::session_archive::SessionArchivePrepareError,
     },
 
+    UnknownJob {
+        job_id: crate::runtime::identity::ToolExecutionId,
+    },
+    JobSettlementUnconfirmed {
+        job_id: crate::runtime::identity::ToolExecutionId,
+    },
     JobPublicationAbandoned {
         job_id: crate::runtime::identity::ToolExecutionId,
     },
@@ -1861,12 +1882,11 @@ pub enum MethodResult {
 
     ScheduleCatalog { page: crate::local_runtime::session_runtime_manager::ScheduleCatalogPage },
     Schedules {
-        schedules: Vec<crate::scheduler::ScheduleHeader>,
-        next_ordinal: Option<u64>,
+        schedules: Vec<crate::scheduler::ScheduleValue>,
+        next_offset: Option<u64>,
     },
-    Schedule { schedule: Option<crate::scheduler::ScheduleSnapshot> },
+    Schedule { schedule: Option<crate::scheduler::ScheduleValue> },
     ScheduleCommand { result: crate::scheduler::ScheduleCommandResult },
-    ScheduleStorageRecovered { generation: u64 },
     WorkspaceChanges { summary: Option<crate::workspace_changes::ChangesSummary> },
     WorkspaceChangeDiff { comparison: Option<crate::workspace_changes::FileComparison> },
     AuxiliarySubmitted { receipt: crate::runtime::auxiliary::external::AuxiliarySubmissionReceipt },
@@ -1974,7 +1994,9 @@ pub enum MethodResult {
     GoalMutation {
         reference: Option<crate::goal::GoalRef>,
     },
-    JobOutput { text: String, truncated: bool },
+    SupervisedJobs { jobs: Vec<crate::tools::background::JobSnapshot>, next_offset: Option<usize> },
+    JobOutput { result: Box<crate::tools::background::JobOutput> },
+    JobKill { result: Box<crate::tools::background::JobKill> },
     JobPage { page: crate::runtime_client::snapshot::RuntimeClientJobPage },
     JobCancellationAccepted { job_id: crate::runtime::identity::ToolExecutionId },
     AgentInterruptionAccepted { agent_id: crate::runtime::identity::AgentId, activation_id: Option<crate::runtime::identity::SubagentId> },

@@ -1,22 +1,11 @@
 //! Native Read tool.
 //!
-//! Read is a sequential, pageable source. It resolves relative paths against
-//! the execution cwd, returns a contiguous head from the requested offset,
-//! and owns a complete-line 2000-line/50KB projection. The runtime's generic
-//! 64KB safety bound remains a last-resort boundary for other tools.
-//!
-//! Ordinary targets are decoded as faithful UTF-8 text. A closed rustX-owned
-//! whitelist of structured documents (`.pdf`, `.docx`, `.xlsx`, `.pptx`) is
-//! instead decoded through the parser-only xberg backend into deterministic
-//! Markdown (see [`document`]). Both paths converge into the same source →
-//! logical-text boundary: after classification, one shared projection owns
-//! line addressing, slicing, the 2000-line/50KB bounds, continuation
-//! diagnostics, and result semantics.
 
 #[cfg(test)]
 mod document;
 #[cfg(test)]
 pub(crate) use document::read_hooks;
+mod image;
 mod input;
 #[cfg(test)]
 mod testdata;
@@ -25,18 +14,17 @@ use std::fmt::Write as _;
 
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::limits::NATIVE_FILE_TOOL_MAX_BYTES;
+use crate::tools::invocation::ProgrammaticResultContent;
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
 use crate::tools::native::support::{
     cancelled_result, failed_result, interpret_file_path, success_text,
 };
 use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{ToolExecutionResult, ToolInvocation, TruncationState};
+use crate::tools::types::{
+    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolResultContent, TruncationState,
+};
 
 use input::ReadInput;
-
-// Compaction file-operation metadata decodes the path of a historical
-// canonical Read call through this tool-owned boundary (Issue #140).
 
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "read";
@@ -49,7 +37,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
     native_definition::<ReadInput>(
         TOOL_ID,
         NAME,
-        "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+        "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
         policy,
     )
 }
@@ -69,7 +57,16 @@ impl ToolExecutor for ReadTool {
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
-            Box::pin(async move { run_read(&invocation, &context).await }),
+            Box::pin(async move {
+                let result = run_read(&invocation, &context).await;
+                if let Some(output) = context.programmatic_output
+                    && result.status == ToolExecutionStatus::Success
+                    && let [ToolResultContent::Text(text)] = result.content.as_slice()
+                {
+                    publish_value(output, serde_json::Value::String(text.text.clone()));
+                }
+                result
+            }),
             cancellation,
         )
     }
@@ -77,6 +74,16 @@ impl ToolExecutor for ReadTool {
     fn progress_capability(&self) -> ToolProgressCapability {
         ToolProgressCapability::None
     }
+}
+
+fn publish_value(output: &crate::tools::invocation::ProgrammaticOutput, value: serde_json::Value) {
+    output.publish(
+        None,
+        ProgrammaticResultContent::Complete {
+            structured_content: Some(value),
+            content: Vec::new(),
+        },
+    );
 }
 
 async fn run_read(
@@ -87,29 +94,28 @@ async fn run_read(
         Ok(input) => input,
         Err(error) => return failed_result(error),
     };
-    if let Some(id) = input.artifact_id {
-        let offset = input.byte_offset.unwrap_or(0);
-        return read_artifact(id, input.artifact_version, offset, context).await;
-    }
-    let path = input.path.as_deref().expect("validated path source");
-    let target = match interpret_file_path(context.workspace.root(), path) {
+    let target = match interpret_file_path(context.workspace.root(), &input.path) {
         Ok(target) => target,
         Err(error) => return failed_result(error),
     };
-    // The shared whitelist picks the wire operation: a whitelisted
-    // extension dispatches the document-page exchange, everything else
-    // the plain text page. The same classification runs Client-side —
-    // one policy, never a second opinion.
+    if context.cancellation.is_cancelled() {
+        return cancelled_result(context.cancellation.reason());
+    }
+    if image::supports(&target) {
+        return image::read(
+            target,
+            context,
+            #[cfg(test)]
+            || {},
+            #[cfg(test)]
+            || {},
+        )
+        .await;
+    }
     let format = match rustx_execution_protocol::classify_source(&target) {
         rustx_execution_protocol::SourceKind::Document(format) => Some(format),
         rustx_execution_protocol::SourceKind::Text => None,
     };
-    // Cancellation observable before the exchange is admitted means the
-    // dispatch never starts: no request frame is ever written for a
-    // cancelled read.
-    if context.cancellation.is_cancelled() {
-        return cancelled_result(context.cancellation.reason());
-    }
     let continuation = crate::tools::managed_import::locator_at(&target).is_some()
         || crate::tools::native::bash_operation_at(&target).is_some();
     if continuation && let Some(result) = read_published(&target, &input, context).await {
@@ -129,12 +135,6 @@ async fn run_read(
         else {
             return failed_result("saved output is unavailable for this Conversation");
         };
-        if let Some(offset) = input.byte_offset {
-            let range = scope
-                .read_saved_output_range(locator, conversation, offset, &context.cancellation)
-                .await;
-            return project_range(range, &target, context);
-        }
         scope
             .read_saved_output(
                 locator,
@@ -144,16 +144,6 @@ async fn run_read(
                 &context.cancellation,
             )
             .await
-    } else if let Some(offset) = input.byte_offset {
-        if continuation || format.is_some() {
-            return failed_result(
-                "byte_offset requires workspace text, a settled output or an artifact",
-            );
-        }
-        let range = scope
-            .read_workspace_text_range(&target, offset, &context.cancellation)
-            .await;
-        return project_range(range, &target, context);
     } else if let Some(operation) = crate::tools::native::bash_operation_at(&target) {
         scope
             .read_bash_output(
@@ -188,68 +178,7 @@ async fn run_read(
             return failed_result(read_failure(&target, format, &error));
         }
     };
-    project_page(&page, &input)
-}
-
-async fn read_artifact(
-    id: String,
-    expected_version: Option<String>,
-    offset: u64,
-    context: &ToolExecutionContext<'_>,
-) -> ToolExecutionResult {
-    if context.cancellation.is_cancelled() {
-        return cancelled_result(context.cancellation.reason());
-    }
-    let store = context.artifacts.clone();
-    let conversation = context.conversation_id.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        use base64::Engine as _;
-        let id = crate::runtime::ArtifactId::new(id);
-        let Ok(file) =
-            crate::tools::ArtifactStore::open_owned_reader(store.root(), &conversation, &id)
-        else {
-            return failed_result("artifact unavailable for this conversation");
-        };
-        let version = file.version();
-        if expected_version.is_some_and(|expected| expected != version) {
-            return failed_result("artifact version changed");
-        }
-        // Leave room for the metadata inside the native text projection.
-        let limit = (NATIVE_FILE_TOOL_MAX_BYTES - 512) / 4 * 3;
-        let Ok(bytes) = file.read_range(offset, limit) else {
-            return failed_result("artifact range unavailable or corrupt");
-        };
-        let end = offset + bytes.len() as u64;
-        success_text(
-            serde_json::json!({
-                "artifact_version": version, "bytes": file.len, "byte_offset": offset,
-                "next_byte_offset": (end < file.len).then_some(end), "eof": end == file.len,
-                "base64": base64::engine::general_purpose::STANDARD.encode(bytes),
-            })
-            .to_string(),
-            None,
-        )
-    })
-    .await;
-    if context.cancellation.is_cancelled() {
-        cancelled_result(context.cancellation.reason())
-    } else {
-        result.unwrap_or_else(|_| failed_result("artifact reader failed"))
-    }
-}
-
-fn project_range(
-    range: std::io::Result<rustx_execution_server::RangeRead>,
-    target: &std::path::Path,
-    context: &ToolExecutionContext<'_>,
-) -> ToolExecutionResult {
-    match range {
-        Ok(range) => project_saved_bytes(&range.bytes, range.offset, range.metadata.size.get()),
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-            cancelled_result(context.cancellation.reason())
-        }
-        Err(error) => failed_result(read_failure(target, None, &error)),
-    }
+    project_page(&page, &input, context.bash_route)
 }
 
 async fn read_published(
@@ -257,11 +186,6 @@ async fn read_published(
     input: &ReadInput,
     context: &ToolExecutionContext<'_>,
 ) -> Option<ToolExecutionResult> {
-    enum Page {
-        Bytes(ToolExecutionResult),
-        Lines(rustx_confined_fs::TextPage),
-    }
-
     let reader =
         match crate::tools::capture::open(context.artifacts, target, &context.cancellation).await {
             Ok(reader) => reader?,
@@ -269,52 +193,20 @@ async fn read_published(
         };
     let offset = input.offset();
     let limit = input.limit;
-    let byte_offset = input.byte_offset;
-    let result = tokio::task::spawn_blocking(move || {
-        if let Some(offset) = byte_offset {
-            let (bytes, size) = reader.bytes(offset)?;
-            Ok(Page::Bytes(project_saved_bytes(&bytes, offset, size)))
-        } else {
-            reader.lines(offset, limit).map(Page::Lines)
-        }
-    })
-    .await;
+    let complete = reader.complete;
+    let result = tokio::task::spawn_blocking(move || reader.lines(offset, limit)).await;
     Some(if context.cancellation.is_cancelled() {
         cancelled_result(context.cancellation.reason())
     } else {
         match result {
-            Ok(Ok(Page::Bytes(result))) => result,
-            Ok(Ok(Page::Lines(page))) => project_page(&page, input),
+            Ok(Ok(page)) => super::support::capture_result(
+                project_page(&page, input, context.bash_route),
+                complete,
+            ),
             Ok(Err(error)) => failed_result(read_failure(target, None, &error)),
             Err(_) => failed_result("saved output reader failed"),
         }
     })
-}
-
-fn project_saved_bytes(bytes: &[u8], offset: u64, size: u64) -> ToolExecutionResult {
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) if error.error_len().is_none() && offset + (bytes.len() as u64) < size => {
-            std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("validated UTF-8 prefix")
-        }
-        Err(_) => return failed_result("byte_offset must start at a valid UTF-8 boundary"),
-    };
-    let end = offset + text.len() as u64;
-    if end == size {
-        return success_text(text.to_owned(), None);
-    }
-    let mut output = text.to_owned();
-    let _ = write!(
-        output,
-        "\n\n[Showing bytes {offset}–{end} of {size}. Use byte_offset={end} to continue.]"
-    );
-    success_text(
-        output,
-        Some(TruncationState {
-            truncated: true,
-            original_bytes: Some(size),
-        }),
-    )
 }
 
 /// Renders one physical-read failure as the user-meaningful diagnostic.
@@ -372,11 +264,11 @@ fn read_failure(
     }
 }
 
-/// The one shared Read projection over a scanned
-/// [`rustx_confined_fs::TextPage`]: continuation diagnostics and result
-/// semantics for every source that produced logical text, reproduced
-/// exactly from the historical projection.
-fn project_page(page: &rustx_confined_fs::TextPage, input: &ReadInput) -> ToolExecutionResult {
+fn project_page(
+    page: &rustx_confined_fs::TextPage,
+    input: &ReadInput,
+    bash_route: crate::capabilities::selection::SourceExposure,
+) -> ToolExecutionResult {
     let offset = input.offset();
     let total_lines = page.total_lines;
     let shown = u64::from(page.shown_lines);
@@ -387,29 +279,7 @@ fn project_page(page: &rustx_confined_fs::TextPage, input: &ReadInput) -> ToolEx
             ));
         }
         rustx_confined_fs::PageEnd::FirstLineTooLarge { bytes } => {
-            let size = format_size(bytes);
-            let path = input.path.as_deref().expect("validated path source");
-            let target = std::path::Path::new(path);
-            let text = if crate::tools::managed_import::locator_at(target).is_some() {
-                format!(
-                    "[Line {offset} is {size}, exceeds 50.0KB limit. Use Read with byte_offset=0 to page through this saved output.]"
-                )
-            } else if crate::tools::native::bash_operation_at(target).is_some() {
-                format!(
-                    "[Line {offset} is {size}, exceeds 50.0KB limit. Use Read with byte_offset=0 for settled output.]"
-                )
-            } else if matches!(
-                rustx_execution_protocol::classify_source(target),
-                rustx_execution_protocol::SourceKind::Text
-            ) {
-                format!(
-                    "[Line {offset} is {size}, exceeds 50.0KB limit. For workspace text, use Read with byte_offset=0 and follow the byte continuation.]"
-                )
-            } else {
-                format!(
-                    "[Line {offset} is {size}, exceeds 50.0KB limit. Extracted document lines have no byte offsets. Inspect the original document.]"
-                )
-            };
+            let text = oversized_line(&input.path, offset, bytes, bash_route);
             return success_text(
                 text,
                 Some(TruncationState {
@@ -457,6 +327,49 @@ fn project_page(page: &rustx_confined_fs::TextPage, input: &ReadInput) -> ToolEx
             truncated: true,
             original_bytes: Some(page.original_bytes),
         }),
+    )
+}
+
+fn oversized_line(
+    path: &str,
+    offset: u64,
+    bytes: u64,
+    bash_route: crate::capabilities::selection::SourceExposure,
+) -> String {
+    use crate::capabilities::selection::SourceExposure;
+    let size = format_size(bytes);
+    let target = std::path::Path::new(path);
+    let reason = format!(
+        "Line {offset} is {size}, exceeds 50.0KB limit ({bytes} bytes in this line). A line offset cannot split a single line."
+    );
+    if crate::tools::managed_import::locator_at(target).is_some()
+        || crate::tools::native::bash_operation_at(target).is_some()
+    {
+        return format!("[{reason} Download the saved output and reformat it into shorter lines.]");
+    }
+    let via = match bash_route {
+        SourceExposure::Disabled => {
+            return format!(
+                "[{reason} Ask the user to reformat the file into shorter lines on the Execution Client.]"
+            );
+        }
+        SourceExposure::Direct => "bash",
+        SourceExposure::CodeMode => "tools.bash in codemode",
+    };
+    // Single-quote the actual name, including embedded quotes. Input redirection
+    // also treats a leading dash as filename data.
+    let quoted = path.replace('\'', "'\\''");
+    if matches!(
+        rustx_execution_protocol::classify_source(target),
+        rustx_execution_protocol::SourceKind::Document(_)
+    ) {
+        return format!(
+            "[{reason} Extract the document '{quoted}' to text with a format-aware converter using {via}, then wrap the text into shorter lines.]"
+        );
+    }
+    format!(
+        "[{reason} Use {via} to extract a prefix with sed -n '{offset}p;{offset}q' < '{quoted}' | head -c {} or reformat the file into shorter lines.]",
+        rustx_execution_protocol::MAX_TEXT_BYTES
     )
 }
 
@@ -608,6 +521,7 @@ mod tests {
                     canonical_occurrence: None,
                     code_mode: None,
                     programmatic_output: None,
+                    bash_route: crate::capabilities::selection::SourceExposure::Direct,
                     bound_mutation: None,
                 },
             )
@@ -855,6 +769,7 @@ mod tests {
                 canonical_occurrence: None,
                 code_mode: None,
                 programmatic_output: None,
+                bash_route: crate::capabilities::selection::SourceExposure::Direct,
                 bound_mutation: None,
             };
             ReadTool.start(invocation, context).completion
@@ -869,9 +784,7 @@ mod tests {
         }
 
         /// Copies one committed corpus fixture into the authorized
-        /// workspace under its exact name and returns the absolute host
-        /// path — the execution boundary can only serve files inside the
-        /// Session's admitted workspace root.
+        /// workspace under its exact name and returns the absolute Client path.
         fn copy_fixture(&self, relative: &str) -> String {
             let bytes = std::fs::read(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -887,78 +800,71 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn artifact_read_recovers_original_bytes_and_requires_a_matching_version() {
-        use base64::Engine as _;
+    #[test]
+    fn only_path_and_logical_line_selection_are_public() {
         use serde_json::json;
-        let reader = TestRead::new();
-        let bytes = vec![0xff; 1024 * 1024 + 1];
-        let id = reader.artifacts.create_artifact().unwrap();
-        let mut writer = reader.artifacts.open_writer(&id).unwrap();
-        writer.write_all(&bytes).unwrap();
-        writer.finish().unwrap();
-        let mut args = json!({"artifact_id": id});
-        let mut actual = Vec::new();
-        loop {
-            let result = reader.read("managed", args.clone()).await;
-            assert_eq!(result.status, ToolExecutionStatus::Success);
-            let [ToolResultContent::Text(text)] = result.content.as_slice() else {
-                panic!("artifact page")
-            };
-            assert!(text.text.len() <= super::NATIVE_FILE_TOOL_MAX_BYTES);
-            let page: serde_json::Value = serde_json::from_str(&text.text).unwrap();
-            assert_eq!(page["byte_offset"], actual.len());
-            actual.extend(
-                base64::engine::general_purpose::STANDARD
-                    .decode(page["base64"].as_str().unwrap())
-                    .unwrap(),
-            );
-            if page["eof"] == true {
-                break;
-            }
-            assert_eq!(page["next_byte_offset"], actual.len());
-            args["byte_offset"] = page["next_byte_offset"].clone();
-            args["artifact_version"] = page["artifact_version"].clone();
+
+        let schema = super::definition(ToolInvocationPolicy::default()).input_schema;
+        assert_eq!(schema["required"], json!(["path"]));
+        assert_eq!(schema["additionalProperties"], false);
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 3);
+        for field in ["path", "offset", "limit"] {
+            assert!(properties.contains_key(field));
         }
-        assert_eq!(actual, bytes);
         for args in [
-            json!({"artifact_id":id,"byte_offset":1}),
-            json!({"artifact_id":id,"artifact_version":"stale"}),
-            json!({"artifact_id":id,"path":"anything"}),
+            json!({}),
+            json!({"path":""}),
+            json!({"path":"   "}),
+            json!({"path":"text", "limit":0}),
+            json!({"artifact_id":"id"}),
+            json!({"path":"text", "artifact_id":"id"}),
+            json!({"path":"text", "artifact_version":"v"}),
+            json!({"path":"text", "byte_offset":0}),
         ] {
-            assert!(matches!(
-                reader.read("invalid", args).await.status,
-                ToolExecutionStatus::Failed { .. }
-            ));
+            assert!(super::ReadInput::parse(&args).is_err(), "{args}");
         }
     }
 
     #[tokio::test]
-    async fn workspace_long_line_continues_at_a_scalar_boundary() {
+    async fn oversized_line_has_quoted_bash_guidance_and_never_invents_a_cursor() {
         let reader = TestRead::new();
-        let boundary = rustx_execution_protocol::MAX_TEXT_BYTES - 1;
-        let prefix = "x".repeat(boundary);
-        let path = reader.write("long.txt", format!("{prefix}🦀tail").as_bytes());
+        let name = "-a 'quoted' file.txt";
+        let large = "x".repeat(rustx_execution_protocol::MAX_TEXT_BYTES - 1);
+        let data = format!("first\n{large}🦀tail\nlast");
+        reader.write(name, data.as_bytes());
         let notice = reader
-            .read("notice", serde_json::json!({"path":path}))
+            .read("notice", serde_json::json!({"path":name,"offset":2}))
             .await;
-        assert!(text_of(&notice).contains("byte_offset=0"));
-        let page = reader
-            .read("first", serde_json::json!({"path":path,"byte_offset":0}))
-            .await;
-        assert!(text_of(&page).starts_with(&prefix));
-        assert!(text_of(&page).contains(&format!("byte_offset={boundary}")));
-        let end = reader
+        let text = text_of(&notice);
+        assert!(text.contains("Line 2"));
+        assert!(text.contains("cannot split a single line"));
+        assert!(text.contains(r"sed -n '2p;2q' < '-a '\''quoted'\'' file.txt' | head -c 51200"));
+        assert!(!text.contains("offset="));
+        assert!(!text.contains("🦀"));
+        assert_eq!(
+            notice.truncation.unwrap().original_bytes,
+            Some(data.len() as u64)
+        );
+        let selected = reader
             .read(
                 "last",
-                serde_json::json!({"path":path,"byte_offset":boundary}),
+                serde_json::json!({"path":name,"offset":3,"limit":1}),
             )
             .await;
-        assert_eq!(text_of(&end), "🦀tail");
+        assert_eq!(text_of(&selected), "last");
+        let beyond = reader
+            .read("past-end", serde_json::json!({"path":name,"offset":4}))
+            .await;
+        assert_eq!(
+            failure_of(beyond),
+            "Offset 4 is beyond end of file (3 lines total)"
+        );
+        reader.execution.settle().await;
     }
 
     #[tokio::test]
-    async fn saved_output_pages_a_long_utf8_line_without_losing_bytes() {
+    async fn saved_output_keeps_logical_lines_without_exposing_byte_cursors() {
         let reader = TestRead::new();
         let scope = reader.workspace.execution_scope().unwrap().clone();
         let signal = crate::runtime::CancellationSignal::new();
@@ -980,52 +886,18 @@ mod tests {
             .read("saved-lines", serde_json::json!({"path": path}))
             .await;
         assert_eq!(initial.status, ToolExecutionStatus::Success);
-        assert!(
-            initial
-                .model_facing_projection()
-                .as_text()
-                .contains("byte_offset=0")
-        );
-        assert!(!initial.model_facing_projection().as_text().contains("sed"));
-
-        let first = reader
-            .read(
-                "saved-bytes-1",
-                serde_json::json!({"path": path, "byte_offset": 0}),
-            )
-            .await;
-        assert_eq!(first.status, ToolExecutionStatus::Success);
-        let [ToolResultContent::Text(first_text)] = first.content.as_slice() else {
-            panic!("range text");
-        };
-        assert_eq!(&first_text.text[..boundary], prefix);
-        assert!(first_text.text.contains(&format!("byte_offset={boundary}")));
-        assert!(!first_text.text.contains('🦀'));
+        let text = text_of(&initial);
+        assert!(text.contains("cannot split a single line"));
+        assert!(!text.contains("offset="));
+        assert!(!text.contains("artifact"));
         assert_eq!(
-            first.truncation.unwrap().original_bytes,
+            initial.truncation.unwrap().original_bytes,
             Some(data.len() as u64)
         );
-
         let last = reader
-            .read(
-                "saved-bytes-2",
-                serde_json::json!({"path": path, "byte_offset": boundary}),
-            )
+            .read("saved-last", serde_json::json!({"path":path,"offset":2}))
             .await;
-        assert_eq!(last.status, ToolExecutionStatus::Success);
-        let [ToolResultContent::Text(last_text)] = last.content.as_slice() else {
-            panic!("last range text");
-        };
-        assert_eq!(last_text.text, "🦀tail\n");
-        assert_eq!(last.truncation, None);
-
-        let split = reader
-            .read(
-                "saved-invalid-byte",
-                serde_json::json!({"path": path, "byte_offset": boundary + 1}),
-            )
-            .await;
-        assert!(failure_of(split).contains("valid UTF-8 boundary"));
+        assert_eq!(text_of(&last), "");
         reader.execution.settle().await;
     }
 

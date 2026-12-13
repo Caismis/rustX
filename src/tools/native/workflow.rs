@@ -131,11 +131,8 @@ impl ToolExecutor for WorkflowToolExecutor {
         let runtime = self.runtime.clone();
         let program = Arc::clone(&self.program);
         let identity = program.tool_identity();
-        let run_id = invocation
-            .id
-            .canonical_call_id()
-            .expect("Agent-owned invocation")
-            .clone();
+        let run_id = invocation.id.canonical_call_id().cloned();
+        let deliveries = Arc::clone(&workflow_context.deliveries);
         let operation_cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
@@ -154,6 +151,8 @@ impl ToolExecutor for WorkflowToolExecutor {
                     Ok(value) => success_json(value),
                     Err(error) => crate::tools::invocation::terminal(error.execution_status()),
                 };
+                result.deliveries =
+                    std::mem::take(&mut *deliveries.lock().expect("Workflow delivery manifest"));
                 result.workflow = Some(Box::new(identity));
                 result
             }),

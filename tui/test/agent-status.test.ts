@@ -600,14 +600,10 @@ describe("typed Agent Status sections", () => {
       sections: [
         todoSection({
           current: {
-            id: "7",
-            subject: "Review cancellation boundary",
-            active_form: "Reviewing cancellation boundary",
+            content: "Reviewing cancellation boundary",
             status: "in_progress",
-            blocked: false,
           },
           active_count: 3,
-          blocked_count: 1,
           completed_count: 2,
         }),
       ],
@@ -616,7 +612,7 @@ describe("typed Agent Status sections", () => {
     assert.equal(agentStatusSummary(status, "status"), "◇ status · todo 3");
     assert.deepEqual(renderAgentStatusDetail(status), [
       "- **todo** — Reviewing cancellation boundary",
-      "  - 3 active · 1 blocked · 2 completed",
+      "  - 3 active · 2 completed",
     ]);
   });
 
@@ -659,10 +655,8 @@ describe("typed Agent Status sections", () => {
       sections: [
         todoSection({
           current: {
-            id: "1",
-            subject: `${long}\n${long}`,
+            content: `${long}\n${long}`,
             status: "pending",
-            blocked: false,
           },
           active_count: 1,
         }),

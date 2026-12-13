@@ -158,6 +158,7 @@ fn read_at_cut(
         source_journal_through,
         projections,
         raw_tool_arguments,
+        code_mode_history: code_mode_history(connection, ledger.0)?,
         read_cut,
         conversation_id: conversation.clone(),
         surface_revision: revision,
@@ -167,6 +168,30 @@ fn read_at_cut(
         completed_responses,
         turns,
     })
+}
+
+fn code_mode_history(
+    connection: &Connection,
+    through: u64,
+) -> Result<crate::CodeModeStoreHistory, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT message_ordinal,record->'$.code_mode_store' FROM ledger_entries
+         WHERE message_ordinal IS NOT NULL AND message_ordinal<=?1
+           AND json_type(record,'$.code_mode_store') IS NOT NULL",
+        )
+        .map_err(|error| super::sqlite_error(&error, "prepare Code Mode lineage"))?;
+    let rows = statement
+        .query_map([through], |row| {
+            Ok((
+                row.get::<_, usize>(0)?,
+                std::sync::Arc::from(row.get::<_, String>(1)?),
+            ))
+        })
+        .map_err(|error| super::sqlite_error(&error, "read Code Mode lineage"))?;
+    rows.collect::<Result<_, _>>()
+        .map(crate::CodeModeStoreHistory)
+        .map_err(|error| super::sqlite_error(&error, "decode Code Mode lineage"))
 }
 
 pub(super) fn retain_turns(

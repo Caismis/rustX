@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use crate::capabilities::selection::SourceExposure;
 use crate::runtime::types::CancellationReason;
 use rustx_identity::{McpServerId, ToolCallId, ToolId};
 
@@ -211,6 +212,9 @@ impl ToolOrigin {
 /// result and never executes it.
 pub const UNDECLARED_TOOL_ID: &str = "rustx.undeclared";
 
+/// Native Code Mode identity used for canonical store ownership and recovery.
+pub const CODE_MODE_TOOL_ID: &str = "tool-codemode";
+
 /// The byte bound of [`ToolCall::arguments_error`], marker included.
 pub const MAX_TOOL_ARGUMENTS_ERROR_BYTES: usize = 2048;
 
@@ -225,7 +229,7 @@ pub struct ToolCall {
     /// Name of the tool at call time, sufficient for resolution together with
     /// `tool_id`.
     pub name: String,
-    /// Arbitrary JSON arguments for the tool call.
+    /// Flat tool input, including any root permission metadata supplied by the model.
     pub arguments: serde_json::Value,
     /// Why the model's argument text was unusable, with a bounded fragment
     /// of that text.
@@ -311,7 +315,7 @@ pub struct ToolInvocation {
     /// The runtime-resolved execution ownership of this invocation.
     pub mode: ToolInvocationMode,
     /// The stripped business arguments, validated against the canonical
-    /// schema. The reserved `__rustx_*` invocation metadata is never present.
+    /// schema. Only the root `elevation_reason` belongs to the runtime.
     pub arguments: serde_json::Value,
 }
 
@@ -321,6 +325,10 @@ pub struct ToolInvocation {
 /// keeping one source of truth for tool results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ToolExecutionResult {
+    /// Accepted Todo replacements in native child admission order. Persisted
+    /// as message metadata, outside tool-owned model content.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todo_effects: Vec<crate::tools::todo::TodoEffect>,
     /// Immutable native Workflow identity on the existing outer result.
     /// Historical identity only: no execution state or continuation authority.
     /// Its retention is exactly that of this result, never a separate registry.
@@ -347,8 +355,8 @@ pub struct ToolExecutionResult {
     /// Immutable managed Artifact references produced by the execution.
     #[serde(default)]
     pub artifacts: Vec<crate::message::content::FileReference>,
-    /// Runtime-owned explicit declarations of mutable native Session files.
-    /// Only successful canonical Tool results authorize delivery cards.
+    /// Sealed Present deliveries, including successful child invocations retained
+    /// by their canonical outer result even when that outer call fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deliveries: Vec<crate::tools::session_files::SessionFileReference>,
     /// Truncation metadata where output was truncated.
@@ -400,13 +408,13 @@ pub enum ToolMedia<'a> {
 struct ToolResultBudget {
     content_bytes: usize,
     status: Option<String>,
-    artifacts: Option<String>,
+    files: Option<String>,
     continuation: Option<String>,
 }
 
 impl ToolResultBudget {
     fn parts(self, content: Option<String>) -> Vec<String> {
-        [self.status, content, self.artifacts, self.continuation]
+        [self.status, content, self.files, self.continuation]
             .into_iter()
             .flatten()
             .filter(|part| !part.is_empty())
@@ -560,8 +568,11 @@ impl ToolExecutionResult {
     /// 1. render typed runtime status feedback first;
     /// 2. reserve the structural managed-output continuation (including its
     ///    locator and complete/partial truth) next;
-    /// 3. render references from the current typed Artifact identities;
+    /// 3. reserve whole file descriptions, including Client download paths;
     /// 4. use the remaining bytes for ordinary tool-owned content.
+    ///
+    /// Artifact identities are retained for the UI and lineage. They are not
+    /// model-readable paths and have no place in the model projection.
     ///
     /// Status feedback and continuation therefore survive pressure before
     /// ordinary content. Oversized status/content text is shortened at a
@@ -648,68 +659,74 @@ impl ToolExecutionResult {
         let reserved = status.as_ref().map_or(0, String::len)
             + continuation.as_ref().map_or(0, String::len)
             + usize::from(status.is_some() && continuation.is_some());
-        // Artifact identities are runtime-owned and can change during lineage
-        // materialization. Derive their text here, never in canonical JSON or
-        // managed output that cannot participate in reference remapping.
-        let artifacts = render_artifact_references(
+        let files = render_file_descriptions(
             &self.artifacts,
             bound.saturating_sub(reserved + usize::from(reserved > 0)),
         );
         let reserved = reserved
-            + artifacts.as_ref().map_or(0, String::len)
-            + usize::from(reserved > 0 && artifacts.is_some());
+            + files.as_ref().map_or(0, String::len)
+            + usize::from(reserved > 0 && files.is_some());
         let content_budget = bound.saturating_sub(
             reserved
                 + usize::from(status.is_some())
                 + usize::from(continuation.is_some())
-                + usize::from(artifacts.is_some()),
+                + usize::from(files.is_some()),
         );
         ToolResultBudget {
             content_bytes: content_budget,
             status,
-            artifacts,
+            files,
             continuation,
+        }
+    }
+
+    /// Freeze the admitted reading route after the bounded direct preview.
+    pub fn add_output_guidance(&mut self, reader: SourceExposure) {
+        if let Some(text) = self
+            .managed_output
+            .as_deref()
+            .and_then(|output| output.read_guidance(reader))
+        {
+            self.content.push(ToolResultContent::Text(
+                crate::message::content::TextBlock { text },
+            ));
         }
     }
 }
 
-fn render_artifact_references(
-    artifacts: &[crate::message::content::FileReference],
+/// Preserve whole file descriptions without serializing internal identities.
+/// In particular, never truncate a Client path into a different filename.
+fn render_file_descriptions(
+    files: &[crate::message::content::FileReference],
     bound: usize,
 ) -> Option<String> {
-    const OMITTED: &str = "[Remaining artifact references omitted by output limit]";
-    if artifacts.is_empty() || bound == 0 {
-        return None;
-    }
-    let mut text = ProjectionText::new(bound);
-    for (index, reference) in artifacts.iter().enumerate() {
-        if !text.bytes.is_empty() {
-            text.append("\n");
-        }
-        let before = text.bytes.len();
-        if index + 1 < artifacts.len() {
-            text.limit = bound.saturating_sub(1 + OMITTED.len());
-        }
-        if before <= text.limit {
-            text.append("Artifact reference: ");
-            if !text.overflowed
-                && let Err(error) = serde_json::to_writer(&mut text, reference)
-                && !text.overflowed
-            {
-                panic!("Artifact reference serializes: {error}");
-            }
+    const OMITTED: &str = "[Remaining file descriptions omitted by output limit]";
+    let mut descriptions = files
+        .iter()
+        .filter_map(|file| file.description.as_deref())
+        .filter(|text| !text.is_empty())
+        .peekable();
+    let mut output = String::new();
+    while let Some(description) = descriptions.next() {
+        let remaining = bound.saturating_sub(output.len() + usize::from(!output.is_empty()));
+        let reserve = if descriptions.peek().is_some() {
+            1 + OMITTED.len()
         } else {
-            text.overflowed = true;
-        }
-        text.limit = bound;
-        if text.overflowed {
-            text.bytes.truncate(before);
-            text.overflowed = false;
-            text.append(utf8_prefix(OMITTED, bound - before));
+            0
+        };
+        if remaining == 0 {
             break;
         }
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        if description.len() > remaining.saturating_sub(reserve) {
+            output.push_str(utf8_prefix(OMITTED, remaining));
+            break;
+        }
+        output.push_str(description);
     }
-    Some(text.finish(""))
+    (!output.is_empty()).then_some(output)
 }
 
 const CONTENT_TRUNCATION_MARKER: &str = "\n...[tool-owned result content truncated]";
@@ -761,16 +778,7 @@ fn render_content_prefix<'a>(
                     text.append("<unserializable JSON result>");
                 }
             }
-            ToolResultContent::File(reference) => {
-                text.append("[file artifact: ");
-                text.append(
-                    reference
-                        .name
-                        .as_deref()
-                        .unwrap_or(reference.artifact_id.as_str()),
-                );
-                text.append("]");
-            }
+            ToolResultContent::File(_) => text.append("[file content]"),
             ToolResultContent::Image(_) => text.append("[image content]"),
         }
         if text.overflowed && media.is_none() {
@@ -862,24 +870,9 @@ impl std::fmt::Write for ProjectionText {
     }
 }
 
-/// Runtime-owned managed textual-output continuation metadata of one tool
-/// result (Issue #86): where the complete — or honestly partial — textual
-/// output of the execution lives in the conversation's managed tool-output
-/// store.
-///
-/// This is rustX runtime metadata, explicitly typed and separate from
-/// arbitrary tool-owned structured content (`ToolResultContent::Json`). It
-/// is not a semantic artifact, not a `FileReference`, and not a File
-/// modality: textual output stays textual. The locator is an advisory
-/// model-facing absolute path inside the read-only managed tool-output
-/// root — it is a locator, never filesystem authority.
-///
-/// The two managed-output lifecycles both use this type: a foreground
-/// result references its lazy result spill (`r-<16 hex>.txt`) only
-/// when the complete representation crossed the shared preview threshold,
-/// while a background result references its dispatch-allocated live-output
-/// file (`e-<16 hex>.output`). A size-only cutoff is never a semantic tool
-/// failure; `Partial`/`Unavailable` make output-storage failure explicit.
+/// Capture-time evidence about the selected output of one operation. A path
+/// is advisory and never grants filesystem access. Partial results and storage
+/// failures do not change the business outcome of the operation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
@@ -900,8 +893,8 @@ pub enum ManagedOutputContinuation {
         /// bounded whenever the continuation is rendered.
         diagnostic: String,
     },
-    /// No managed-output file exists. Separate Session artifacts may still
-    /// contain the complete result.
+    /// No usable managed-output path was confirmed. Separate Session artifacts
+    /// may still contain the complete result.
     Unavailable {
         /// The output-storage failure diagnostic. Advisory only: it is
         /// bounded whenever the continuation is rendered.
@@ -910,15 +903,32 @@ pub enum ManagedOutputContinuation {
 }
 
 impl ManagedOutputContinuation {
-    const UNAVAILABLE_GUIDANCE: &'static str = "Managed output capture did not complete and no complete output file is available through the Execution Client.";
-
-    /// The fixed guidance sentence of a complete-output continuation.
+    const UNAVAILABLE_GUIDANCE: &'static str =
+        "Full output unavailable. The Execution Client did not confirm a readable file.";
     const COMPLETE_GUIDANCE: &'static str =
-        "Use Read or Grep with this absolute path to inspect the complete output.";
+        "The file contains the output selected by this operation.";
+
+    /// Describe only the route admitted for this result. JSON quoting keeps
+    /// the path literal safe in both tool arguments and JavaScript source.
+    #[must_use]
+    pub fn read_guidance(&self, reader: SourceExposure) -> Option<String> {
+        let (locator, description) = match self {
+            Self::Complete { locator } => (locator, "Read more"),
+            Self::Partial { locator, .. } => (locator, "Inspect the available prefix"),
+            Self::Unavailable { .. } => return None,
+        };
+        let path = serde_json::to_string(locator.to_str()?).ok()?;
+        let args = format!(r#"{{"path":{path},"offset":1,"limit":200}}"#);
+        Some(match reader {
+            SourceExposure::Direct => format!("{description} with read({args})."),
+            SourceExposure::CodeMode => format!("{description} in codemode with `return await tools.read({args})`."),
+            SourceExposure::Disabled => "No reader is available to this agent. The user can access the file on the Execution Client.".into(),
+        })
+    }
 
     /// The fixed guidance sentence of a partial-output continuation.
     const PARTIAL_GUIDANCE: &'static str =
-        "The output storage did not complete; this file does NOT hold the complete output.";
+        "Only part of the output is available. This file does NOT hold the complete output.";
 
     /// The complete textual rendering of this continuation.
     ///
@@ -959,7 +969,7 @@ impl ManagedOutputContinuation {
     }
 
     /// Renders this continuation within `bound` bytes while preserving its
-    /// complete/partial truth and fixed Read/Grep guidance whenever the bound
+    /// complete/partial truth and capture details whenever the bound
     /// can hold the structural form. A locator is essential, so an oversized
     /// locator is shortened with an explicit marker; diagnostics are advisory
     /// and are omitted before structural continuation text is lost.
@@ -1262,8 +1272,8 @@ pub enum ToolResultContent {
 ///
 /// One model request receives these compiled definitions, never the
 /// canonical [`ToolDefinition`]: runtime execution, replay, and origin
-/// policy never reach provider adapters. The compiled schema wraps business
-/// inputs in `arguments`, separate from runtime metadata.
+/// policy never reach provider adapters. The compiled schema exposes optional
+/// `elevation_reason` beside business fields on tools that support it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelToolDefinition {
     /// Identity of the tool within the capability set.
@@ -1380,6 +1390,7 @@ mod tests {
     #[test]
     fn outcome_unknown_result_round_trip() {
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::OutcomeUnknown {
                 detail: "the runtime restarted before a durable outcome was committed".to_owned(),
@@ -1465,6 +1476,7 @@ mod tests {
             error: "input schema validation failed: query is required".to_owned(),
         };
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: status.clone(),
             content: Vec::new(),
@@ -1485,11 +1497,12 @@ mod tests {
     }
 
     #[test]
-    fn typed_artifact_projection_survives_content_pressure_and_tracks_current_identity() {
+    fn projection_reserves_whole_client_paths_and_keeps_artifact_ids_internal() {
         use crate::message::content::{FileReference, ImageReference, TextBlock};
         use rustx_identity::ArtifactId;
         let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
         let mut result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![super::ToolResultContent::Text(TextBlock {
@@ -1501,7 +1514,7 @@ mod tests {
                 artifact_id: ArtifactId::new("artifact_10"),
                 name: Some("fixture://blob".to_owned()),
                 mime_type: Some("application/octet-stream".to_owned()),
-                description: None,
+                description: Some("Resource file: /tmp/fixture.bin".into()),
             }],
             truncation: None,
             workflow: None,
@@ -1512,12 +1525,11 @@ mod tests {
         assert!(
             original
                 .as_text()
-                .contains("\"artifact_id\":\"artifact_10\"")
+                .contains("Resource file: /tmp/fixture.bin")
         );
+        assert!(!original.as_text().contains("artifact_10"));
         result.artifacts[0].artifact_id = ArtifactId::new("artifact_2");
-        let projected = result.model_facing_projection().as_text();
-        assert!(projected.contains("\"artifact_id\":\"artifact_2\""));
-        assert!(!projected.contains("artifact_10"));
+        assert_eq!(result.model_facing_projection(), original);
         assert!(
             result
                 .image_projection()
@@ -1540,31 +1552,69 @@ mod tests {
             })
             .collect();
         assert!(text.len() <= bound);
-        assert!(text.contains("\"artifact_id\":\"artifact_2\""));
+        assert!(text.contains("Resource file: /tmp/fixture.bin"));
+        assert!(!text.contains("artifact_2"));
     }
 
     #[test]
-    fn oversized_artifact_projection_omits_whole_references() {
+    fn oversized_file_descriptions_never_show_an_incomplete_path() {
         use crate::message::content::FileReference;
         use rustx_identity::ArtifactId;
+        let description = format!("Output file: /tmp/{}.bin", "界".repeat(100));
         let references = [FileReference {
             artifact_id: ArtifactId::new("artifact_123"),
-            name: Some("界".repeat(100)),
+            name: None,
             mime_type: None,
-            description: None,
+            description: Some(description.clone()),
         }];
         for bound in 1..500 {
-            let rendered = super::render_artifact_references(&references, bound).unwrap();
+            let rendered = super::render_file_descriptions(&references, bound).unwrap();
             assert!(rendered.len() <= bound);
-            if rendered.starts_with("Artifact reference: ") {
-                let decoded: FileReference =
-                    serde_json::from_str(rendered.trim_start_matches("Artifact reference: "))
-                        .unwrap();
-                assert_eq!(decoded, references[0]);
+            assert!(!rendered.contains("artifact_"));
+            if bound < description.len() {
+                assert!(!rendered.contains("/tmp/"));
             } else {
-                assert!(!rendered.contains("artifact_"));
+                assert_eq!(rendered, description);
             }
         }
+    }
+
+    #[test]
+    fn continuation_guidance_only_names_the_admitted_reader() {
+        use super::{ManagedOutputContinuation, SourceExposure};
+        let locator = std::path::PathBuf::from("/client/a \"quoted\" path.txt");
+        let complete = ManagedOutputContinuation::Complete {
+            locator: locator.clone(),
+        };
+        let direct = complete.read_guidance(SourceExposure::Direct).unwrap();
+        assert!(
+            direct.contains(
+                r#"read({"path":"/client/a \"quoted\" path.txt","offset":1,"limit":200})"#
+            )
+        );
+        assert!(!direct.contains("tools."));
+        let script = complete.read_guidance(SourceExposure::CodeMode).unwrap();
+        assert!(script.contains("codemode"));
+        assert!(script.contains("return await tools.read("));
+        let absent = complete.read_guidance(SourceExposure::Disabled).unwrap();
+        assert!(absent.contains("No reader"));
+        assert!(!absent.contains("read("));
+        let partial = ManagedOutputContinuation::Partial {
+            locator,
+            diagnostic: "disconnected".into(),
+        };
+        assert!(
+            partial
+                .read_guidance(SourceExposure::Direct)
+                .unwrap()
+                .contains("available prefix")
+        );
+        assert!(partial.render().starts_with("Partial output only"));
+        let missing = ManagedOutputContinuation::Unavailable {
+            diagnostic: "disk full".into(),
+        };
+        assert_eq!(missing.read_guidance(SourceExposure::Direct), None);
+        assert!(missing.render().contains("disk full"));
     }
 
     #[test]
@@ -1577,6 +1627,7 @@ mod tests {
             ),
         };
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: status.clone(),
             content: vec![super::ToolResultContent::Text(
@@ -1618,7 +1669,7 @@ mod tests {
             text.contains("Tool call failed: input schema validation failed: query is required")
         );
         assert!(text.contains("Complete output: /tmp/rx-0000000000000001/r-0000000000000007.txt"));
-        assert!(text.contains("Read or Grep"));
+        assert!(!text.contains("Read or Grep"));
         assert!(text.contains("tool-owned result content truncated"));
         assert_eq!(result.status, status, "typed status remains authoritative");
     }
@@ -1626,6 +1677,7 @@ mod tests {
     #[test]
     fn model_facing_projection_truncates_only_at_utf8_boundaries() {
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![super::ToolResultContent::Text(
@@ -1695,6 +1747,7 @@ mod tests {
             assert_eq!(rendered.finish(marker), expected);
         }
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content,
@@ -1720,6 +1773,7 @@ mod tests {
             error: "e".repeat(bound.saturating_mul(2)),
         };
         let result = ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: status.clone(),
             content: Vec::new(),
@@ -1741,7 +1795,7 @@ mod tests {
         assert!(text.contains("Tool call failed: e"));
         assert!(text.contains("...[tool status truncated]"));
         assert!(text.contains("Complete output: /tmp/rx-0000000000000001/r-0000000000000008.txt"));
-        assert!(text.contains("Read or Grep"));
+        assert!(text.contains("output selected by this operation"));
         assert_eq!(result.status, status, "typed status remains authoritative");
     }
 
@@ -1772,6 +1826,7 @@ mod tests {
         ];
         for status in statuses {
             let result = ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: status.clone(),
                 content: Vec::new(),

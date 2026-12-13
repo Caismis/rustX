@@ -348,7 +348,12 @@ async fn semantic_success_with_unresolved_nested_containment_is_failed() {
     };
     plane
         .registry
-        .settle_from_driver(&accepted.subagent_id, settlement);
+        .settle_from_driver(
+            &accepted.subagent_id,
+            settlement,
+            crate::capabilities::selection::SourceExposure::Disabled,
+        )
+        .await;
     drop(child.peer);
 
     let settled = plane
@@ -821,7 +826,7 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         )],
         Some(rustx_types::runtime::subagent::ChildReport {
             source: crate::runtime::subagent::report::fixture_source("the answer"),
-            artifact_id: None,
+            archive: None,
         }),
         true,
         committed_at,

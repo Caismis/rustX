@@ -21,7 +21,7 @@ import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { TodoDock } from '../../src/app/composer/TodoDock';
 import { todoDock } from '../../src/bindings/composer-context';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
-import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v90';
+import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v91';
 import { Server, snapshot, checkpoint, projectionHead } from '../fixture';
 import { foldRuntimeEvent } from '../../../protocol/app-server/projection';
 import '../../src/components/ui/coss.css';
@@ -37,8 +37,8 @@ const deferredReading = scene === 'reading-deferred-user' || scene === 'reading-
 const deferredText = 'Released deferred text. '.repeat(2000).slice(0, 35000);
 if (scene === 'first') await import('../../src/app/console.css');
 conversationPreferences().update({ transcriptMode: mode === 'compact' ? 'compact' : 'standard' }, false);
-const server = new Server(), tasks = [1, 2, 3].map(id => ({ id: String(id), subject: `Original task ${id}`, status: 'pending' as const }));
-const updatedTodos = [{ ...tasks[0], status: 'completed' as const }, ...tasks.slice(1), { id: '4', subject: 'New task after refresh', status: 'pending' as const }];
+const server = new Server(), tasks = [1, 2, 3].map(id => ({ content: `Original task ${id}`, status: 'pending' as const }));
+const updatedTodos = [{ ...tasks[0], status: 'completed' as const }, ...tasks.slice(1), { content: 'New task after refresh', status: 'pending' as const }];
 if (scene === 'first') server.workspaceHost.classifyLocations = async cwds => cwds.map(cwd => ({ authorized: true, workspaceId: cwd.endsWith('/B') ? 'workspace-b' : 'workspace-a' }));
 const readingSnapshot = (id = 'A') => {
   const value = snapshot(id);
@@ -49,7 +49,7 @@ const readingSnapshot = (id = 'A') => {
   });
   return { ...value, messages, transcript: { entries: messages.map((message, index) => ({ cursor: String(index + 1), item: { type: 'message' as const, message } })) } };
 };
-server.snapshots.set('A', { ...snapshot(), todos: { tasks: [], next_id: '4' } });
+server.snapshots.set('A', { ...snapshot(), todos: { todos: [], counts: { pending: 3, inProgress: 0, completed: 0 } } });
 if (scene === 'reading' || deferredReading) server.snapshots.set('A', readingSnapshot());
 if (deferredReading) {
   const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'reading-A-5' }, block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: deferredText.length };
@@ -63,8 +63,8 @@ if (scene === 'first') {
   server.held.add('thread/resume');
 }
 const view = server.client.getSnapshot().views.A, cut = view.checkpoint!.read_cut;
-view.checkpoint!.collections.push({ domain: 'todos.tasks', revision: '1', total: '3', loaded: '0', next_offset: '0' });
-server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.tasks', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: value.id, value, content: [], deferred: false })) } }));
+view.checkpoint!.collections.push({ domain: 'todos.todos', revision: '1', total: '3', loaded: '0', next_offset: '0' });
+server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
 const text = Array.from({ length: 80 }, (_, index) => `Reasoning paragraph ${index + 1}: retain the reader's place as this live message is published.`).join('\n\n');
 const process: TurnProcessView = { attempt_id_source: null, conversation_id: descriptorScene ? 'conversation-A' : 'c', attempt_id: 'a', final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null, final_message_id: null, outcome: 'running', control_cursor: '100', message_count: 1, tool_call_count: 0 };
 const committed: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'assistant', id: 'live-message', content: [{ type: 'reasoning', text }] } } };
@@ -75,10 +75,10 @@ const contentChunk = (ref: ContentRef): ContentChunk => ({ content_ref: ref, off
 let finishPrefix: (() => void) | undefined;
 const readPrefix = async (ref: ContentRef) => ref.content_revision === 1 ? contentChunk(ref) : new Promise<ContentChunk>(resolve => { finishPrefix = () => resolve(contentChunk(ref)); });
 const rowActions: TrajectoryRowActions = { select: () => {}, toggleTurn: () => {}, toggleCalls: () => {}, foldableTurns: new Set(), callOwners: new Set(), requestNumbers: new Map() };
-const execution = (message: string, id: string): ForegroundToolExecution => ({ occurrence: { locator: { type: 'by_message_id', message_id: message }, block_index: 0 }, message_id: message, block_index: 0, call_id: id, tool_id: 'tool-read', name: 'read', assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: JSON.stringify({ arguments: { path: message + '.txt' } }) } });
+const execution = (message: string, id: string): ForegroundToolExecution => ({ occurrence: { locator: { type: 'by_message_id', message_id: message }, block_index: 0 }, message_id: message, block_index: 0, call_id: id, tool_id: 'tool-read', name: 'read', assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: JSON.stringify({ path: message + '.txt' }) } });
 const firstTool = execution('first', 'first-call'), secondTool = execution('second', 'second-call');
-const secondTools: ForegroundToolExecution[] = descriptorScene ? Array.from({ length: 20 }, (_, index) => ({ ...execution('second', index === 0 ? 'second-call' : 'extra-call-' + index), block_index: index, occurrence: { locator: { type: 'by_message_id', message_id: 'second' }, block_index: index }, state: { type: 'running', arguments: JSON.stringify({ arguments: { path: 'x'.repeat(920) } }) } })) : [secondTool];
-const firstToolEntry: RuntimeClientTranscriptEntry = { cursor: '99', turn_process: process, tool_calls: [firstTool], item: { type: 'message', message: { role: 'assistant', id: 'first', content: [{ type: 'tool_call', id: 'first-call', tool_id: 'tool-read', name: 'read', arguments: { arguments: { path: 'first.txt' } } }] } } };
+const secondTools: ForegroundToolExecution[] = descriptorScene ? Array.from({ length: 20 }, (_, index) => ({ ...execution('second', index === 0 ? 'second-call' : 'extra-call-' + index), block_index: index, occurrence: { locator: { type: 'by_message_id', message_id: 'second' }, block_index: index }, state: { type: 'running', arguments: JSON.stringify({ path: 'x'.repeat(920) }) } })) : [secondTool];
+const firstToolEntry: RuntimeClientTranscriptEntry = { cursor: '99', turn_process: process, tool_calls: [firstTool], item: { type: 'message', message: { role: 'assistant', id: 'first', content: [{ type: 'tool_call', id: 'first-call', tool_id: 'tool-read', name: 'read', arguments: { path: 'first.txt' } }] } } };
 const secondToolEntry: RuntimeClientTranscriptEntry = { cursor: '101', turn_process: process, tool_calls: secondTools, item: { type: 'message', message: { role: 'assistant', id: 'second', content: secondTools.map(tool => ({ type: 'tool_call', id: tool.call_id!, tool_id: tool.tool_id!, name: tool.name, arguments: JSON.parse(tool.state.arguments) })) } } };
 const toolResultEntry: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'tool', id: 'first-result', occurrence: { assistant_message_id: 'first', block_index: 0 }, tool_call_id: 'first-call', tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } };
 const toolsLive = { ...snapshot(), conversation_id: process.conversation_id, transcript: { entries: compactedTools ? [firstToolEntry, toolResultEntry] : [firstToolEntry] }, attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, foreground: secondTools, in_flight: { message_id: 'second', blocks: secondTools.map(tool => ({ type: 'tool_call' as const, block_index: tool.block_index, call_id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments })) } } };
@@ -103,7 +103,7 @@ if (descriptorScene) server.handlers.set('conversation/checkpointPage', request 
   return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, cursor: cut.revision, total: String(secondTools.length), items: secondTools.map((tool, index) => ({ offset: String(index), identity: 'tool_call', value: { id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments }, content: [], deferred: false })), collections: [], next_offset: null } };
 });
 const completedWorkflow = workflowRun(); completedWorkflow.state = { type: 'settled', outcome: 'completed' }; completedWorkflow.instances = completedWorkflow.instances.slice(0, 3).map(instance => ({ ...instance, state: { type: 'settled', outcome: 'completed' } }));
-const tallTask = task('Tall task'), shortTask = task('Short task', 'A', tallTask.binding.node_id, '2'); shortTask.next_due_utc = '2028-11-02T01:00:00Z';
+const tallTask = task('Tall task'), shortTask = task('Short task', 'A', '2'); shortTask.scheduledAt = '2028-11-02T01:00:00Z';
 const tasksFixture = schedulerFixture([tallTask, shortTask]); if (scene === 'tasks') await tasksFixture.server.connect();
 const authority = new WorkspaceAuthority(server.workspaceHost); await authority.observe();
 const previews = new FilePreviewCoordinator(server.client, 'A', server.workspaceHost, authority);
@@ -138,7 +138,7 @@ function Continuity() {
       continueTools: () => setToolsStage(5), refreshContinuingTools: () => setToolsStage(6),
       toolState: () => ({ live: !!toolsCanonical.attempt?.in_flight, messages: toolsCanonical.messages.length, transcript: toolsCanonical.transcript.entries?.length ?? 0, blockReads: server.requests.filter(row => row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'messages.message:second.blocks').length }),
       hydrateWorkflow: () => hydrateWorkflow(true),
-      reorderTasks: () => { tasksFixture.rows.set(tallTask.id.ordinal, { ...tallTask, revision: String(BigInt(tallTask.revision) + 1n), next_due_utc: '2028-11-03T01:00:00Z' }); tasksFixture.notify(); },
+      reorderTasks: () => { tasksFixture.rows.set(tallTask.id, { ...tallTask, revision: String(BigInt(tallTask.revision) + 1n), scheduledAt: '2028-11-03T01:00:00Z' }); tasksFixture.notify(); },
       previewState: () => ({ loading: previewOwner.getSnapshot().loading, watched: previewHint !== undefined, pages: previewPages }),
       probePreview: () => previewHint?.(), finishPreview: () => finishProbe?.('v1'),
       completeCode: () => completeCode(true),
@@ -158,17 +158,17 @@ function Continuity() {
       observeFirst: async () => { const message = { role: 'user' as const, source: 'human' as const, id: 'accepted-user', content: [{ type: 'text' as const, text: 'First message stays visible' }] }; server.snapshots.set('B', { ...snapshot('B'), messages: [message], transcript: { entries: [{ cursor: '1', item: { type: 'message', message } }] } }); await server.client.refresh('B'); },
       changeGoal: () => {
         server.held.add('conversation/checkpointPage'); server.held.add('conversation/checkpointValueRead');
-        const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '4' }, objective: 'Independent Goal update', objective_deferred: false, phase: 'blocked', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+        const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '4' }, objective: 'Independent Goal update', objective_deferred: false, phase: 'blocked', activation: 'disarmed', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
         setView({ ...view, snapshot: { ...view.snapshot!, goal: { current: goal } } });
       },
       changeTodos: () => {
         server.held.add('conversation/checkpointPage');
-        setView({ ...view, checkpoint: { ...view.checkpoint!, collections: [{ domain: 'todos.tasks', total: '4', loaded: '1', revision: '2', next_offset: '1' }] }, snapshot: { ...view.snapshot!, todos: { tasks: updatedTodos.slice(0, 1), next_id: '5' } } });
+        setView({ ...view, checkpoint: { ...view.checkpoint!, collections: [{ domain: 'todos.todos', total: '4', loaded: '1', revision: '2', next_offset: '1' }] }, snapshot: { ...view.snapshot!, todos: { todos: updatedTodos.slice(0, 1), counts: { pending: 3, inProgress: 0, completed: 1 } } } });
       },
       finishTodos: () => {
-        const request = server.requests.filter(row => row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'todos.tasks').at(-1)?.request;
+        const request = server.requests.filter(row => row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'todos.todos').at(-1)?.request;
         if (!request) throw Error('No pending Todo read');
-        server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.tasks', total: '4', next_offset: null, collections: [], items: updatedTodos.map((value, index) => ({ offset: String(index), identity: value.id, value, content: [], deferred: false })) } });
+        server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '4', next_offset: null, collections: [], items: updatedTodos.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } });
       },
       reads: () => server.requests.filter(row => row.request.method === 'conversation/checkpointPage').length,
     } });
@@ -177,15 +177,15 @@ function Continuity() {
   if (scene === 'reading' || deferredReading) return <main style={{ width: 740, height: 420, overflow: 'auto', margin: '24px auto' }} data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></main>;
   if (scene === 'first') return <App client={server.client} workspaceHost={server.workspaceHost}/>;
   if (scene === 'todo') return <main style={{ width: 'min(740px, 100%)', margin: '24px auto' }}>
-    <TodoDock state={todoDock(content.snapshot, content.todoLoaded ? undefined : current.checkpoint?.collections.find(row => row.domain === 'todos.tasks'))}/>
+    <TodoDock state={todoDock(content.snapshot, content.todoLoaded ? undefined : current.checkpoint?.collections.find(row => row.domain === 'todos.todos'))}/>
   </main>;
   if (descriptorScene) return <main style={{ width: 740, margin: '24px auto' }}><JournalSourceProvider presentationOwner={toolPresentation} source={{ client: server.client, target: server.client.target('A'), cut: () => server.client.getSnapshot().views.A.checkpoint?.read_cut, owned: () => server.client.isAttachmentObservationCurrent('A', server.client.getSnapshot().views.A.attachmentObservation) }}><AgentTranscript snapshot={toolsStage === 6 ? toolsContinuingDeferred : toolsStage === 5 ? toolsContinuing : toolsStage === 4 ? toolsDeferredReply : toolsStage === 3 ? toolsDurable : toolsStage === 2 ? toolsHydrated : toolsStage === 1 ? toolsCanonical : toolsLive} compactions={toolsCompactions}/></JournalSourceProvider></main>;
   if (scene === 'tools' || scene === 'tools-compaction') return <main style={{ width: 740, margin: '24px auto' }}><AgentTranscript snapshot={toolsStage === 2 ? toolsDurable : toolsStage === 1 ? toolsCanonical : toolsLive} compactions={toolsCompactions}/></main>;
   if (scene === 'workflow') return <main style={{ width: 740, margin: '24px auto' }}><WorkflowRunPanel run={{ ...completedWorkflow, instances: workflowHydrated ? completedWorkflow.instances : completedWorkflow.instances.slice(0, 2) }}/></main>;
-  if (scene === 'tasks') return <main style={{ width: 740, height: 700, margin: '24px auto' }}><TaskManagerPage client={tasksFixture.server.client} host={tasksFixture.server.workspaceHost} authority={new WorkspaceAuthority(tasksFixture.server.workspaceHost)} openSession={() => {}}/></main>;
+  if (scene === 'tasks') return <main style={{ width: 740, height: 700, margin: '24px auto' }}><TaskManagerPage client={tasksFixture.server.client} openSession={() => {}}/></main>;
   if (scene === 'preview') return <main style={{ width: 740, height: 500, margin: '24px auto' }}><ArtifactPreview artifact={{ source: previewSource, name: 'example.ts', image: false }} resources={previewLease} viewState={{ viewer: 'code' }} onViewStateChange={() => {}} onDownload={() => {}}/></main>;
   return <main style={{ width: 740, margin: '24px auto' }}>
-    <TodoDock state={todoDock(content.snapshot, content.todoLoaded ? undefined : current.checkpoint?.collections.find(row => row.domain === 'todos.tasks'))}/>
+    <TodoDock state={todoDock(content.snapshot, content.todoLoaded ? undefined : current.checkpoint?.collections.find(row => row.domain === 'todos.todos'))}/>
     <AgentTranscript snapshot={published ? { ...live, transcript: { entries: [committed] } } : live}/>
     <section style={{ height: 400, display: 'flex', flexDirection: 'column' }}>
       <TrajectoryLedger ref={null} rows={rows} first="row-0" onFocused={() => {}} folded={new Set()} focusedIds={null} actions={rowActions} close={() => {}} loadEarlier={() => {}} canLoadEarlier={false} loading={false} searching={false}/>

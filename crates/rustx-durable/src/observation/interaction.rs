@@ -1,7 +1,9 @@
 //! Finite identity headers of live native interactions.
 use super::bounded::bounded_clone;
 use rustx_types::runtime::identity::{ConversationId, ToolId};
-use rustx_types::runtime::interaction::{InteractionRef, InteractionRequest, InteractionSource};
+use rustx_types::runtime::interaction::{
+    InteractionKind, InteractionRef, InteractionRequest, InteractionSource,
+};
 use serde::{Deserialize, Serialize};
 
 /// Constructs only finite identity metadata under the Projection boundary.
@@ -20,7 +22,6 @@ pub fn interaction_request_header(
     use super::interaction::{
         RuntimeClientInteractionHeader as Header, RuntimeClientInteractionKind as Kind,
     };
-    use rustx_types::runtime::interaction::InteractionKind;
     let (kind, original_node, node_path) = match &request.kind {
         InteractionKind::Approval { invocation_id, .. } => (
             Kind::Approval,
@@ -75,40 +76,57 @@ pub fn interaction_request_header(
         conversation_id: request.conversation_id.clone(),
         execution: request.execution.clone(),
         kind,
-        approval: match &request.kind {
-            InteractionKind::Approval {
-                tool_id,
-                tool_name,
-                reason,
-                mode,
-                ..
-            } => Some(super::interaction::RuntimeClientApprovalSummary {
-                tool_id: super::tool::inline_tool_id(tool_id),
-                tool_name: tool_name.chars().take(256).collect(),
-                reason: reason.chars().take(256).collect(),
-                mode: *mode,
-                deferred_fields: {
-                    let mut fields =
-                        vec![vec!["request".into(), "kind".into(), "arguments".into()]];
-                    if tool_id.as_str().len() > 256 {
-                        fields.push(vec!["request".into(), "kind".into(), "tool_id".into()]);
-                    }
-                    if tool_name.len() > 256 {
-                        fields.push(vec!["request".into(), "kind".into(), "tool_name".into()]);
-                    }
-                    if reason.len() > 256 {
-                        fields.push(vec!["request".into(), "kind".into(), "reason".into()]);
-                    }
-                    fields
-                },
-            }),
-            _ => None,
-        },
+        approval: approval_summary(&request.kind),
         body: None,
         body_complete: false,
         workflow_node,
         workflow_node_deferred,
         workflow_node_path: workflow_node_deferred.then_some(node_path),
+    }
+}
+
+fn approval_summary(kind: &InteractionKind) -> Option<RuntimeClientApprovalSummary> {
+    match kind {
+        InteractionKind::Approval {
+            tool_id,
+            tool_name,
+            reason,
+            mode,
+            approval_mode,
+            elevation_reason,
+            cwd,
+            ..
+        } => Some(RuntimeClientApprovalSummary {
+            tool_id: super::tool::inline_tool_id(tool_id),
+            tool_name: tool_name.chars().take(256).collect(),
+            reason: reason.chars().take(256).collect(),
+            mode: *mode,
+            approval_mode: *approval_mode,
+            elevation_reason: elevation_reason
+                .as_ref()
+                .filter(|value| value.len() <= 256)
+                .cloned(),
+            cwd: cwd.as_ref().filter(|value| value.len() <= 256).cloned(),
+            deferred_fields: {
+                let mut fields = vec![vec!["request".into(), "kind".into(), "arguments".into()]];
+                if tool_id.as_str().len() > 256 {
+                    fields.push(vec!["request".into(), "kind".into(), "tool_id".into()]);
+                }
+                if tool_name.len() > 256 {
+                    fields.push(vec!["request".into(), "kind".into(), "tool_name".into()]);
+                }
+                for (field, value) in [("elevation_reason", elevation_reason), ("cwd", cwd)] {
+                    if value.as_ref().is_some_and(|value| value.len() > 256) {
+                        fields.push(vec!["request".into(), "kind".into(), field.into()]);
+                    }
+                }
+                if reason.len() > 256 {
+                    fields.push(vec!["request".into(), "kind".into(), "reason".into()]);
+                }
+                fields
+            },
+        }),
+        _ => None,
     }
 }
 
@@ -141,6 +159,11 @@ pub struct RuntimeClientApprovalSummary {
     pub tool_name: String,
     pub reason: String,
     pub mode: rustx_types::tools::types::ToolInvocationMode,
+    pub approval_mode: rustx_types::runtime::types::ApprovalMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevation_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub deferred_fields: Vec<Vec<String>>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

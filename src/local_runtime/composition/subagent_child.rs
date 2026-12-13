@@ -63,6 +63,7 @@ pub(crate) struct ChildPreparation {
     parent_lost: Option<crate::local_runtime::dispatcher::ChildControlHandle>,
     pub(crate) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
+    pub(crate) job_client: Option<crate::runtime::subagent::ipc::jobs::Client>,
     // Installed before external preparation can create physical resources.
     capability: std::sync::Mutex<Option<CapabilityCoordinator>>,
 }
@@ -79,6 +80,7 @@ impl ChildPreparation {
             parent_lost: Some(parent_lost),
             capability: std::sync::Mutex::new(None),
             execution_scope: None,
+            job_client: None,
         }
     }
 
@@ -91,6 +93,7 @@ impl ChildPreparation {
             parent_lost: None,
             capability: std::sync::Mutex::new(None),
             execution_scope: None,
+            job_client: None,
         }
     }
 
@@ -467,18 +470,7 @@ fn selected_capability_plan(
     use crate::runtime::subagent::ResolvedSubagentTool;
     let mut plan = crate::capabilities::SelectedCapabilityPlan {
         resource_sources: spec.resolved.resource_sources.clone(),
-        code_sources: spec
-            .resolved
-            .selection
-            .tools
-            .iter()
-            .filter_map(|entry| match entry {
-                crate::capabilities::selection::AgentToolSelection::CodeMode {
-                    source_id, ..
-                } => Some(source_id.clone()),
-                _ => None,
-            })
-            .collect(),
+        routes: spec.resolved.selection.routes.clone(),
         ..Default::default()
     };
     for tool in &spec.resolved.tools {
@@ -505,6 +497,7 @@ fn selected_capability_plan(
 /// Builds the child's exact base registry from its frozen specification.
 fn subagent_child_registry(
     resolved: &crate::runtime::subagent::ResolvedSubagentSpec,
+    runtime: &ConversationToolRuntime,
 ) -> Result<ToolRegistry, LocalRuntimeError> {
     // The exact parent-frozen definitions — identity, description, input
     // schema, and all three invocation-policy axes — never just their
@@ -518,11 +511,26 @@ fn subagent_child_registry(
         .map(|tool| tool.definition().clone())
         .collect();
     let mut registry = ToolRegistry::new();
-    crate::tools::native::register_subagent_child_tools(&mut registry, &builtin).map_err(
-        |error| LocalRuntimeError::NativeTools {
-            detail: format!("{error:?}"),
-        },
-    )?;
+    let native_error = |error| LocalRuntimeError::NativeTools {
+        detail: format!("{error:?}"),
+    };
+    crate::tools::native::register_subagent_child_tools(&mut registry, &builtin)
+        .map_err(native_error)?;
+    // Jobs are a dependency, never an authored Builtin. Bind them to this
+    // Conversation only, and only when its frozen Bash grant is reachable.
+    if resolved
+        .selection
+        .routes
+        .native
+        .get("bash")
+        .is_some_and(|route| route.reachable())
+    {
+        for job in crate::tools::native::jobs::registrations(runtime.background()) {
+            registry
+                .register_registration(job.into_tool_registration())
+                .map_err(native_error)?;
+        }
+    }
     Ok(registry)
 }
 
@@ -540,9 +548,9 @@ impl LocalConversationCore {
     ///   `rustx.toml` and never looks its own agent name up;
     /// - the base tool registry is exactly the Builtin capability set the
     ///   parent's resolution froze, registered through
-    ///   [`register_subagent_child_tools`]; nothing is added, substituted,
-    ///   or force-activated; recursive `subagent` is structurally
-    ///   unregistrable, while `ask_user` is materialized only when the frozen
+    ///   [`register_subagent_child_tools`], plus the child's own Job controls
+    ///   for reachable Bash. Recursive `subagent` is structurally
+    ///   unregistrable, while `ask_user_question` is materialized only when the frozen
     ///   definition explicitly selected it;
     /// - the capability plane prepares only frozen selected requirements:
     ///   no Skill discovery or package copying, and no unrelated dependencies
@@ -683,6 +691,11 @@ impl LocalConversationCore {
                 detail: format!("{error:?}"),
             })?;
 
+            if let Some(client) = &preparation.job_client {
+                tool_runtime
+                    .background()
+                    .install_child_job_client(client.clone());
+            }
             tool_runtime.uploads = Some(Arc::new(
                 super::super::session::uploads::SessionUploadResolver::for_session(
                     &spec.product_root,
@@ -697,7 +710,7 @@ impl LocalConversationCore {
             // 8. The deny-by-construction base registry: exactly the Builtin
             // capabilities the parent's resolution authorized, with their exact
             // admitted definitions.
-            let base_registry = subagent_child_registry(&spec.resolved)?;
+            let base_registry = subagent_child_registry(&spec.resolved, &tool_runtime)?;
 
             // 9. The capability plane sees exactly the frozen selected MCP
             // server bindings — never a configured set the child could widen.
@@ -726,7 +739,13 @@ impl LocalConversationCore {
                 // rereads a role file or a configuration document to reinterpret
                 // which extensions it owns.
                 extension_tools: tool_runtime.extension_tool_plane_for(&spec.resolved.extensions),
-                agent_activation: AgentActivation::default(),
+                agent_activation: AgentActivation {
+                    profile: crate::local_runtime::config::AgentProfileDocument {
+                        tools: spec.resolved.selection.tools.clone(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
                 skill_discovery: SkillDiscoveryConfig::default(),
                 mcp_servers,
                 base_environment,
@@ -888,11 +907,6 @@ impl LocalConversationCore {
                 },
             })?;
 
-            if workflow_terminal.is_none()
-                && let Some(parent) = &preparation.parent_lost
-            {
-                runtime.install_code_catalog_parent(parent.clone());
-            }
             runtime.retain_execution_lease(execution_lease);
             Ok(Self {
                 runtime,

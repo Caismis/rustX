@@ -50,7 +50,7 @@ model = "a"
         .unwrap();
         std::fs::write(
             home.join("rustx/.agents/agents/reviewer.toml"),
-            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools]\nbuiltin = []\n",
+            "description = \"Review.\"\ninstructions = \"Review the input.\"\n\n[tools.builtin]\nread = \"direct\"\n",
         )
         .unwrap();
         let manager = manager_at(&home, &a);
@@ -1098,6 +1098,65 @@ fn committed_but_unconfirmed_publication_is_reported_without_replay() {
 }
 
 #[test]
+fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
+    use crate::capabilities::selection::RouteStatus;
+    use crate::runtime::capability_inspection::{AgentIdentity, PermissionOrigin};
+    use crate::runtime::permission::ResourcePermissionValue;
+
+    let roots = Roots::new();
+    let draft = AGENT_PROGRAM.replace("profile: reviewer", "profile: reviewer\n      tools: {codemode: only, builtin: {grep: direct}}\n      permissions: {plan: deny, automatic: ask, full_access: default}");
+    for target in [SourceTarget::User, workspace(&roots.a)] {
+        let directory = roots.manager.resource_root(&target).join("workflows");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("review.yaml"), AGENT_PROGRAM).unwrap();
+        let ((source, report), effects) = super::super::static_effects::measure(|| {
+            let source = roots.read(&target, "review");
+            let report = roots
+                .manager
+                .check_workflow(&target, &id("review"), definition(&draft), None, false)
+                .unwrap();
+            (source, report)
+        });
+        assert_eq!(effects, [0; 11]);
+        let saved = &source.vocabulary.agent_nodes[0];
+        let resources = source.vocabulary.resources.as_ref().unwrap();
+        assert!(resources.main.is_some());
+        assert_eq!(
+            saved.inspection.as_ref().unwrap().tool_selection,
+            resources.agents[&saved.profile]
+        );
+        assert_eq!(saved.address.node, "review");
+        assert_eq!(saved.address.block.len(), 0);
+        assert_eq!(
+            saved.inspection.as_ref().unwrap().routes.native["read"].direct,
+            RouteStatus::Allowed
+        );
+        let candidate = &report.agent_nodes[0];
+        assert_eq!(candidate.address, saved.address);
+        assert_eq!(
+            candidate.permission_origin,
+            Some(PermissionOrigin::WorkflowNode)
+        );
+        assert_eq!(
+            candidate.permissions.unwrap().plan,
+            ResourcePermissionValue::Deny
+        );
+        let selected = candidate.inspection.as_ref().unwrap();
+        assert_eq!(
+            selected.identity,
+            AgentIdentity::Named(saved.profile.clone())
+        );
+        assert_eq!(selected.routes.native["read"].direct, RouteStatus::Disabled);
+        assert_eq!(
+            selected.routes.native["grep"].direct,
+            RouteStatus::HiddenByOnly
+        );
+        assert_eq!(selected.routes.native["grep"].script, RouteStatus::Allowed);
+        assert_eq!(roots.read(&target, "review").revision, source.revision);
+    }
+}
+
+#[test]
 fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart() {
     let roots = Roots::new();
     let a = workspace(&roots.a);
@@ -1133,6 +1192,8 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
         [WorkflowAdmissionDiagnostic { path, reason: WorkflowDependencyFailure::Agent(_) }] if path == "block.nodes.review.profile"
     ));
     assert!(report.explanation.is_none());
+    assert_eq!(report.agent_nodes[0].profile.as_str(), "absent");
+    assert!(report.agent_nodes[0].inspection.is_none());
 
     // A Global file has no dependency context unless one is named, and is
     // never checked in another Workspace's place implicitly.
@@ -1180,6 +1241,7 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
     assert!(diagnostic.path.starts_with("block"), "{diagnostic:?}");
     assert_eq!(report.dependencies, WorkflowDependencies::NotChecked);
     assert!(report.explanation.is_none());
+    assert_eq!(report.agent_nodes.len(), 0);
     // Nothing was written by any check.
     assert!(!roots.a.join(".agents").exists());
 }

@@ -376,6 +376,21 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         }))
         .expect("bounded Tool protocol fixture"),
     );
+    let job = crate::tools::background::JobSnapshot {
+        id: crate::runtime::identity::ToolExecutionId::new(
+            "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+        ),
+        owner_agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
+        kind: "bash".into(),
+        label: "Run checks".into(),
+        status: crate::tools::background::JobStatus::Running,
+        started_at: chrono::DateTime::from_timestamp(1, 0),
+        finished_at: None,
+        exit_code: None,
+        signal: None,
+        full_output_path: None,
+        detail: None,
+    };
     for call in vec![
         Method::ArtifactRead {
             continuation: None,
@@ -538,11 +553,20 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 through: crate::runtime::inbound::InboundSequence::new(EXACT),
             },
         },
+        Method::SupervisedJobs {
+            target: target.clone(),
+            offset: 0,
+        },
         Method::JobOutput {
             target: target.clone(),
-            job_id: crate::runtime::identity::ToolExecutionId::new(
-                "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
-            ),
+            job_id: job.id.clone(),
+            wait: true,
+            timeout_ms: Some(EXACT),
+        },
+        Method::JobKill {
+            target: target.clone(),
+            job_id: job.id.clone(),
+            reason: Some("Stop checks".into()),
         },
         Method::AgentStatistics {
             target: target.clone(),
@@ -582,7 +606,9 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                     id: "goal-fixture".into(),
                     revision: EXACT,
                 },
-                mutation: crate::goal::GoalMutation::Pause,
+                mutation: crate::goal::GoalMutation::Block {
+                    reason: "Waiting for input".into(),
+                },
             },
         },
     ] {
@@ -616,6 +642,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         MethodResult::SessionFileBytes {
             file: crate::tools::session_files::SessionFileReference {
+                snapshot: None,
                 scope: crate::tools::session_files::SessionFileScope {
                     conversation_id: target.conversation_id.clone(),
                     device: "1".into(),
@@ -628,9 +655,29 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             },
             data: "IyBSZXBvcnQK".into(),
         },
+        MethodResult::SupervisedJobs {
+            jobs: vec![job.clone()],
+            next_offset: None,
+        },
         MethodResult::JobOutput {
-            text: "live output".into(),
-            truncated: false,
+            result: Box::new(crate::tools::background::JobOutput {
+                job: job.clone(),
+                output: "live output".into(),
+                truncated: false,
+                timed_out: true,
+                full_output_path: None,
+                full_output_error: None,
+            }),
+        },
+        MethodResult::JobKill {
+            result: Box::new(crate::tools::background::JobKill {
+                job: crate::tools::background::JobSnapshot {
+                    status: crate::tools::background::JobStatus::Cancelled,
+                    finished_at: chrono::DateTime::from_timestamp(2, 0),
+                    ..job
+                },
+                outcome: crate::tools::background::JobKillOutcome::Stopped,
+            }),
         },
         MethodResult::DomainPage {
             page: crate::runtime_client::checkpoint::CheckpointPage {
@@ -1154,6 +1201,8 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                     document: Some(Box::new(document_reference(definition))),
                     diagnostic: None,
                     vocabulary: WorkflowVocabulary {
+                        resources: None,
+                        agent_nodes: Vec::new(),
                         profiles: vec![
                             crate::runtime::subagent::SubagentName::parse("reviewer")
                                 .expect("profile fixture"),
@@ -1271,6 +1320,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         "workflow-check",
         MethodResult::WorkflowCheck {
             report: report_reference(&WorkflowCheckReport {
+                agent_nodes: Vec::new(),
                 revision: Some(revision.clone()),
                 presentation: Vec::new(),
                 structure: WorkflowStructure::Valid {
@@ -1494,52 +1544,48 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
 #[allow(clippy::too_many_lines)] // Native Scheduler wire examples include exact integer domains.
 fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     use crate::scheduler::{
-        ScheduleBinding, ScheduleCommand, ScheduleId, ScheduleMutation, ScheduleSnapshot,
-        ScheduleSpec, ScheduleState, ScheduleTiming,
+        ScheduleAction, ScheduleCommand, ScheduleCommandResult, ScheduleCreate, ScheduleEdit,
+        ScheduleId, ScheduleKind, ScheduleMutation, ScheduleStatus, ScheduleTarget, ScheduleValue,
+        SessionTarget,
     };
+    const EXACT: u64 = 9_007_199_254_740_993;
     let session_id =
         crate::runtime::identity::SessionId::new("ses_00000000-0000-7000-8000-000000000001");
     let node_id =
         crate::runtime::identity::SessionNodeId::new("node_00000000-0000-7000-8000-000000000001");
-    let conversation_id =
-        crate::runtime::identity::ConversationId::new("conv_00000000-0000-7000-8000-000000000001");
-    let id = ScheduleId {
-        conversation_id: conversation_id.clone(),
-        ordinal: 9_007_199_254_740_993,
-    };
+    let id = ScheduleId("schedule-1".into());
     let due = chrono::DateTime::parse_from_rfc3339("2026-10-24T10:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let snapshot = ScheduleSnapshot {
+    let snapshot = ScheduleValue {
         id: id.clone(),
-        binding: ScheduleBinding {
-            session_id: session_id.clone(),
-            node_id: node_id.clone(),
-            conversation_id,
-        },
-        revision: 9_007_199_254_740_993,
+        revision: EXACT,
         title: "Native reminder".into(),
-        target: crate::scheduler::ScheduleTarget::ConversationInbound {
-            text: "Read this reminder separately".into(),
+        kind: ScheduleKind::Rrule,
+        rrule: "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY".into(),
+        prompt: Some("Read this reminder separately".into()),
+        workflow_id: None,
+        workflow_arguments: None,
+        pinned_workflow_version: None,
+        target: ScheduleTarget::Session {
+            session_id: session_id.clone(),
         },
-        spec: ScheduleSpec::At { at_utc: due },
-        state: ScheduleState::Enabled,
-        next_due_utc: Some(due),
-        last_trigger: None,
-        completed_at: None,
-        completion_reason: None,
-        last_failure: None,
+        status: ScheduleStatus::Active,
+        scheduled_at: Some(due),
+        scheduled_at_local: Some("2026-10-24T10:00:00".into()),
+        timezone: "UTC".into(),
+        updated_at: due,
+        last_delivery: None,
+        last_error: None,
     };
     for (name, method) in [
         (
             "schedule-catalog",
             Method::ScheduleCatalog {
-                session_id: Some(session_id.clone()),
+                session_id: None,
                 after: Some(
                     crate::local_runtime::session_runtime_manager::ScheduleCatalogCursor {
-                        session_id: session_id.clone(),
-                        node_id: node_id.clone(),
-                        after_ordinal: id.ordinal,
+                        offset: EXACT,
                     },
                 ),
                 limit: 100,
@@ -1551,7 +1597,7 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             Method::ScheduleList {
                 session_id: session_id.clone(),
                 node_id: node_id.clone(),
-                after_ordinal: id.ordinal,
+                offset: EXACT,
                 limit: 100,
             },
         ),
@@ -1570,11 +1616,14 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 node_id: node_id.clone(),
                 command: ScheduleCommand {
                     command_id: "stable-reminder-command".into(),
-                    mutation: ScheduleMutation::Create {
-                        title: "Native reminder".into(),
-                        text: "Read this reminder separately".into(),
-                        timing: ScheduleTiming::After { seconds: 600 },
-                    },
+                    mutation: ScheduleMutation::Create(ScheduleCreate {
+                        title: snapshot.title.clone(),
+                        rrule: snapshot.rrule.clone(),
+                        target: SessionTarget::ThisSession,
+                        prompt: snapshot.prompt.clone(),
+                        workflow_id: None,
+                        workflow_arguments: None,
+                    }),
                 },
             },
         ),
@@ -1585,19 +1634,19 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 node_id: node_id.clone(),
                 command: ScheduleCommand {
                     command_id: "stable-disable-command".into(),
-                    mutation: ScheduleMutation::SetEnabled {
+                    mutation: ScheduleMutation::Edit(ScheduleEdit {
                         id,
-                        expected_revision: 9_007_199_254_740_993,
-                        enabled: false,
-                    },
+                        revision: EXACT,
+                        action: ScheduleAction::Update,
+                        title: None,
+                        rrule: None,
+                        target: None,
+                        active: Some(false),
+                        prompt: None,
+                        workflow_id: None,
+                        workflow_arguments: None,
+                    }),
                 },
-            },
-        ),
-        (
-            "schedule-recovery",
-            Method::ScheduleRecoverStorage {
-                session_id,
-                node_id,
             },
         ),
     ] {
@@ -1612,35 +1661,42 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             "schedule-catalog",
             MethodResult::ScheduleCatalog {
                 page: crate::local_runtime::session_runtime_manager::ScheduleCatalogPage {
-                    entries: Vec::new(),
-                    next: None,
-                    unavailable: vec![snapshot.binding.clone()],
+                    entries: vec![snapshot.clone()],
+                    next: Some(
+                        crate::local_runtime::session_runtime_manager::ScheduleCatalogCursor {
+                            offset: EXACT,
+                        },
+                    ),
                 },
             },
         ),
         (
             "schedule-list",
             MethodResult::Schedules {
-                schedules: vec![crate::scheduler::ScheduleHeader::from(snapshot.clone())],
-                next_ordinal: Some(snapshot.id.ordinal),
+                schedules: vec![snapshot.clone()],
+                next_offset: Some(EXACT),
             },
         ),
         (
             "schedule-get",
             MethodResult::Schedule {
-                schedule: Some(snapshot),
+                schedule: Some(snapshot.clone()),
             },
         ),
         (
             "schedule-command",
             MethodResult::ScheduleCommand {
-                result: crate::scheduler::ScheduleCommandResult::NotFound,
+                result: ScheduleCommandResult::Applied {
+                    receipt: Box::new(snapshot.clone()),
+                },
             },
         ),
         (
-            "schedule-recovery",
-            MethodResult::ScheduleStorageRecovered {
-                generation: 9_007_199_254_740_993,
+            "schedule-cas",
+            MethodResult::ScheduleCommand {
+                result: ScheduleCommandResult::Conflict {
+                    current: Box::new(snapshot),
+                },
             },
         ),
     ] {
@@ -2094,9 +2150,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v90.schema.json", "v90.ts"]);
+        assert_eq!(generations, ["v91.schema.json", "v91.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v90.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v91.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()
@@ -2145,6 +2201,26 @@ mod tests {
             assert!(serde_json::from_value::<ProtocolMessage>(invalid.clone()).is_err());
             assert!(!validator.is_valid(&invalid));
         }
+    }
+
+    #[test]
+    fn scheduler_edits_distinguish_explicit_null_workflow_arguments_from_omission() {
+        let mut wire = fixtures()
+            .into_iter()
+            .map(|fixture| serde_json::to_value(fixture).unwrap())
+            .find(|wire| wire["method"] == "schedule/command" && wire["id"] == "schedule-cas")
+            .unwrap();
+        let mutation = &mut wire["params"]["command"]["mutation"];
+        assert_eq!(mutation["revision"], "9007199254740993");
+        assert!(mutation.get("workflow_arguments").is_none());
+        mutation["workflow_arguments"] = serde_json::Value::Null;
+        let request: Request = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        assert!(
+            jsonschema::validator_for(&protocol_schema())
+                .unwrap()
+                .is_valid(&wire)
+        );
     }
 
     #[test]

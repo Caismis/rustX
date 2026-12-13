@@ -13,12 +13,9 @@ use std::ops::Range;
 
 use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 
-// The wire DTOs and the wire bounds are owned by the protocol crate —
-// one definition, no second set of limits or conversion glue. This
-// kernel's public API re-exports them under the algorithm's own names.
+// The protocol owns the request and refusal types shared by both endpoints.
 pub use rustx_execution_protocol::EditRefusal as EditFailure;
 pub use rustx_execution_protocol::TextReplacement as Replacement;
-pub use rustx_execution_protocol::{MAX_EDIT_REPLACEMENTS, MAX_EDIT_REQUEST_BYTES};
 
 /// The entry bound on each fuzzy-projection provenance buffer —
 /// decomposed, reordered, blocked, and normalized buffers alike. NFKC
@@ -30,7 +27,7 @@ pub const MAX_FUZZY_PROJECTION_ENTRIES: usize = 1_048_576;
 struct PlannedEdit {
     index: usize,
     range: Range<u64>,
-    replacement: String,
+    ending: &'static str,
 }
 
 enum MatchTarget {
@@ -123,7 +120,7 @@ impl FuzzyProjection {
             if character == '\n' {
                 while line
                     .last()
-                    .is_some_and(|(character, _)| character.is_whitespace())
+                    .is_some_and(|(character, _)| trailing_space(*character))
                 {
                     line.pop();
                 }
@@ -135,7 +132,7 @@ impl FuzzyProjection {
         }
         while line
             .last()
-            .is_some_and(|(character, _)| character.is_whitespace())
+            .is_some_and(|(character, _)| trailing_space(*character))
         {
             line.pop();
         }
@@ -367,6 +364,11 @@ fn normalize_to_lf(text: &str) -> String {
 /// `Missing` that would hide an allocation refusal.
 fn normalize_for_fuzzy_match(text: &str) -> Result<String, EditFailure> {
     FuzzyProjection::new(text).map(|projection| projection.text)
+}
+
+// ECMAScript trimEnd also trims the zero-width no-break space, but not NEL.
+fn trailing_space(character: char) -> bool {
+    character == '\u{feff}' || (character != '\u{85}' && character.is_whitespace())
 }
 
 fn fuzzy_character(character: char) -> char {

@@ -46,7 +46,6 @@ fn source() -> Arc<Option<SharedAttempt>> {
         }))
         .into(),
         execution_settings: Some(AdmittedSettings {
-            read_image_active: Some(true),
             resource_revision: RuntimeResourceRevision::new(1),
             approval_mode: crate::runtime::types::ApprovalMode::default(),
         })

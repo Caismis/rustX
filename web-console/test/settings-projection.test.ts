@@ -1,7 +1,7 @@
 import { translator } from '../src/locale/translation';
 // @vitest-environment node
 import { expect, it } from 'vitest';
-import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v90';
+import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v91';
 import {
   applicationOwners, applicationScope, authoredUnit, catalogEntries, catalogIdentities, changeBehavior, changeBehaviorLabel, configAuthoring, documentAuthoring,
   effectiveStateLabel, inheritedResources, observedResult, observedResultLabel, openOwnerLabel, provenanceLabel,
@@ -10,7 +10,7 @@ import {
 } from '../src/app/settings/projection';
 import { cfg3Application, cfg3Source, cfg3SourceApplication } from './cfg3-data';
 
-const tools: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: [] } };
+const tools: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: {} } };
 const user: Origin = { kind: 'user', document: '/bound/rustx.toml', base: '/bound' };
 const workspace: Origin = { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' };
 /** A source whose resolution succeeded, so authored and effective facts can be
@@ -24,7 +24,7 @@ function resolvedSource(resolved: RuntimeLayer = {}, provenance: Record<string, 
 
 it('S1-03 absent, false, empty list, empty object and explicit values are distinct authored facts', () => {
   expect(unitFacts(cfg3Source(), 'workspace', tools).authored.state).toBe('absent');
-  for (const authored of [[], false, {}, ['read']]) {
+  for (const authored of [[], false, {}, { read: 'direct' }]) {
     const source = cfg3Source();
     source.workspace!.authored = { agent: { tools: { builtin: authored as never } } };
     const facts = unitFacts(source, 'workspace', tools);
@@ -39,10 +39,10 @@ it('S1-03 absent, false, empty list, empty object and explicit values are distin
 });
 
 it('S1-03 native effective value and provenance are projected, never recomputed in TypeScript', () => {
-  const source = resolvedSource({ agent: { tools: { builtin: ['read', 'glob'] } } }, { 'agent.tools.builtin': user });
+  const source = resolvedSource({ agent: { tools: { builtin: { read: 'direct', find: 'direct' } } } }, { 'agent.tools.builtin': user });
   const facts = unitFacts(source, 'workspace', tools);
   expect(facts.authored.state).toBe('absent');
-  expect(facts.effective).toEqual({ state: 'available', value: ['read', 'glob'] });
+  expect(facts.effective).toEqual({ state: 'available', value: { read: 'direct', find: 'direct' } });
   expect(provenanceLabel(translator('en'), facts.origin)).toBe('Inherited from User');
   expect(provenanceLabel(translator('en'), { state: 'known', origin: { kind: 'builtin' } })).toBe('Native default');
   expect(provenanceLabel(translator('en'), { state: 'known', origin: workspace })).toBe('Workspace override');
@@ -85,21 +85,21 @@ it('S1-13 Case A a valid Workspace source that authors nothing still reports an 
 
 it('S1-13 Case B documents that parse but do not resolve report an invalid effective value and keep the authored unit inspectable', () => {
   const source = cfg3Source();
-  source.resolved = { agent: { tools: { builtin: ['read'] } } } as never;
+  source.resolved = { agent: { tools: { builtin: { read: 'direct' } } } } as never;
   source.prospective_diagnostic = 'context budgets cannot fit the selected models';
-  source.workspace!.authored = { agent: { tools: { builtin: ['bash'] } } };
+  source.workspace!.authored = { agent: { tools: { builtin: { bash: 'direct' } } } };
   const facts = unitFacts(source, 'workspace', tools);
-  expect(facts.authored).toEqual({ state: 'present', value: ['bash'] });
+  expect(facts.authored).toEqual({ state: 'present', value: { bash: 'direct' } });
   expect(facts.effective.state).toBe('invalid');
   expect(facts.effective.diagnostic).toBe('context budgets cannot fit the selected models');
   expect(facts.effective.value).toBeUndefined();
 });
 
 it('S1-13 Case C valid inherited configuration reports an absent override with an available effective value and its origin', () => {
-  const source = resolvedSource({ agent: { tools: { builtin: ['read'] } } }, { 'agent.tools.builtin': user });
+  const source = resolvedSource({ agent: { tools: { builtin: { read: 'direct' } } } }, { 'agent.tools.builtin': user });
   const facts = unitFacts(source, 'workspace', tools);
   expect(facts.authored.state).toBe('absent');
-  expect(facts.effective).toEqual({ state: 'available', value: ['read'] });
+  expect(facts.effective).toEqual({ state: 'available', value: { read: 'direct' } });
   expect(facts.origin).toEqual({ state: 'known', origin: user });
   // Resolution succeeded but no source authors the unit: that is `unset`, a
   // distinct fact from a failed resolution and from an empty authored value.
@@ -142,6 +142,9 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
   const paths: readonly [SourceMutation, string | undefined][] = [
     [{ kind: 'config', mutation: { unit: 'root_model', authored: null } }, 'agent.model'],
     [{ kind: 'config', mutation: { unit: 'native_tools', authored: null } }, 'agent.tools.builtin'],
+    [{ kind: 'config', mutation: { unit: 'code_mode', authored: null } }, 'agent.tools.codemode'],
+    [{ kind: 'config', mutation: { unit: 'derived_tools', authored: null } }, 'agent.tools.derived'],
+    [{ kind: 'config', mutation: { unit: 'scheduler', authored: null } }, 'agent.plugins.scheduler'],
     [{ kind: 'config', mutation: { unit: 'skills', authored: null } }, 'agent.skills'],
     [{ kind: 'config', mutation: { unit: 'todo', authored: null } }, 'agent.plugins.todo'],
     [{ kind: 'config', mutation: { unit: 'goal', authored: null } }, 'agent.plugins.goal'],
@@ -189,7 +192,7 @@ it('S1-01/S1-02 entry ownership is named by the exact target, never by a selecto
   expect(settingsTargetKey(workspaceSettingsTarget('a', 'A'))).toBe('workspace:a');
   expect(applicationScope({ kind: 'user' })).toBe('source:user');
   expect(applicationScope({ kind: 'workspace', directory: '/w' })).toBe('source:workspace:/w');
-  expect(authoredUnit({ agent: { tools: { builtin: ['read', 'glob'] } } }, { kind: 'config', mutation: { unit: 'native_tools', authored: null } })).toEqual(['read', 'glob']);
+  expect(authoredUnit({ agent: { tools: { builtin: { read: 'direct', find: 'direct' } } } }, { kind: 'config', mutation: { unit: 'native_tools', authored: null } })).toEqual({ read: 'direct', find: 'direct' });
 });
 
 // Blocking finding 2 — an application scope key is not a source owner.

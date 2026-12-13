@@ -10,9 +10,9 @@ pub struct GoalRef {
     pub revision: u64,
 }
 
-/// The single durable Goal lifecycle authority.
+/// Durable lifecycle phase. An Active Goal can be disarmed by configuration.
 ///
-/// - `Active`: continuation is authorized when runtime admission is eligible.
+/// - `Active`: continuation requires armed pursuit and remaining budget.
 /// - `Paused` / `Blocked`: continuation is not authorized.
 /// - `Complete`: terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,14 @@ pub enum GoalPhase {
     Paused,
     Blocked,
     Complete,
+}
+
+/// Durable pursuit authorization. Enabling the extension cannot re-arm a Goal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalActivation {
+    Armed,
+    Disarmed,
 }
 
 /// Trusted origin supplied by runtime, never by model arguments.
@@ -45,11 +53,21 @@ pub struct GoalSnapshot {
     pub reference: GoalRef,
     pub objective: String,
     pub phase: GoalPhase,
+    pub activation: GoalActivation,
     pub blocked_reason: Option<String>,
     pub autonomous_round_budget: u32,
     pub autonomous_rounds_consumed: u32,
     pub origin: GoalOrigin,
     pub last_round_message_id: Option<MessageId>,
+}
+
+impl GoalSnapshot {
+    #[must_use]
+    pub fn can_continue(&self) -> bool {
+        self.phase == GoalPhase::Active
+            && self.activation == GoalActivation::Armed
+            && self.autonomous_rounds_consumed < self.autonomous_round_budget
+    }
 }
 
 /// Bounded audit vocabulary; no objective/history and no recovery authority.
@@ -74,6 +92,7 @@ pub enum GoalFact {
 #[serde(rename_all = "snake_case")]
 pub enum GoalChange {
     Create,
+    Disarm,
     Pause,
     Resume,
     Block,

@@ -5,10 +5,10 @@ import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
   Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
-} from '../../../protocol/app-server/v90';
+} from '../../../protocol/app-server/v91';
 
 /** Optional only in the replaceable local view before a native status read. */
-export type SessionSummary = NativeSessionSummary & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
+export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
 /** The published read model of one App Server connection and the operation
  * contracts its consumers hold. The client is their only writer; everything
  * here is a replaceable cache or bounded local evidence, never native authority. */
@@ -49,16 +49,16 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   summary?: SessionSummary;
   threadStatus?:ThreadStatusEntry;
   snapshot?: RuntimeClientSnapshot;
-  checkpoint?: import('../../../protocol/app-server/v90').RuntimeClientCheckpoint;
+  checkpoint?: import('../../../protocol/app-server/v91').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
-  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v90').CheckpointReadCut;body:import('../../../protocol/app-server/v90').RoutedInteraction};
-  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v90').CheckpointPage;rows:import('../../../protocol/app-server/v90').RuntimeClientInteractionHeader[];offset:number};
+  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v91').CheckpointReadCut;body:import('../../../protocol/app-server/v91').RoutedInteraction};
+  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v91').CheckpointPage;rows:import('../../../protocol/app-server/v91').RuntimeClientInteractionHeader[];offset:number};
   trace?: TraceCache;
   cursor?: RuntimeClientCursor;
   history?: TranscriptCache;
   /** Read-only durable history, never an execution snapshot or control claim. */
   preview?: { conversationId: string; history: TranscriptCache };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v90').CheckpointReadCut; statistics: import('../../../protocol/app-server/v90').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v90').RuntimeClientContextOccupancy | null };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v91').CheckpointReadCut; statistics: import('../../../protocol/app-server/v91').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v91').RuntimeClientContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
   turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };
@@ -70,7 +70,7 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Current-generation turn/start or turn/steer requests awaiting an outcome.
    * Transport ownership only, including unsent requests in the bounded pipeline. */
   inboundRequests?: number;
-  modelIntent?: { config: import('../../../protocol/app-server/v90').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
+  modelIntent?: { config: import('../../../protocol/app-server/v91').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
   modelMutation?: { generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   cancellation?: { attemptId?: string; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   error?: string;

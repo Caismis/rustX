@@ -168,6 +168,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
                     duration_ms: 0,
                     exit_code: None,
                     artifacts: Vec::new(),
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     truncation: None,
                     managed_output: None,

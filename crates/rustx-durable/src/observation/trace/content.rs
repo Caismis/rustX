@@ -447,6 +447,7 @@ mod tests {
             ToolResultContent::File(file),
         ] {
             let result = ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![block],

@@ -339,7 +339,6 @@ impl ConversationRuntime {
                     .model
                     .read_source()
                     .at_binding_revision(state.config.binding_revision),
-                capability: None,
             });
         if reopens {
             self.inner.mailbox.wake().notify_one();

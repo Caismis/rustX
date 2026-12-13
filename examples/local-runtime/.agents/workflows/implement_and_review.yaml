@@ -348,12 +348,13 @@ block:
             type: tool
             selector:
               origin: builtin
-              name: ask_user
+              name: ask_user_question
             arguments:
               type: literal
               value:
                 questions:
-                - question: Which constraint should the greeting implementation prioritize?
+                - id: priority
+                  question: Which constraint should the greeting implementation prioritize?
                   header: Priority
                   options:
                   - label: Minimal change
@@ -365,14 +366,11 @@ block:
               schema:
                 type: object
                 properties:
-                  cancelled:
-                    type: boolean
                   answers:
                     type: array
                     items:
                       type: object
                 required:
-                - cancelled
                 - answers
                 additionalProperties: false
           answered:
@@ -406,12 +404,13 @@ block:
             cases:
             - id: 'true'
               condition:
-                type: boolean
-                value:
+                type: contains
+                left:
                   type: reference
-                  path:
-                  - question
-                  - cancelled
+                  path: [question, answers]
+                right:
+                  type: literal
+                  value: {id: priority, selected: []}
         edges:
         - from: intake_start
           to: missing

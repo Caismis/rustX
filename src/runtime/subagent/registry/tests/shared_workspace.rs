@@ -134,7 +134,10 @@ async fn a_workflow_child_cannot_be_resumed_through_agent_controls() {
                 &accepted.child_agent_id,
                 "continue as an ordinary Agent",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new(),
             )
             .await
@@ -248,7 +251,10 @@ async fn assert_resume_workspace_preflight(
             "rejected resume",
             &attachments,
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await
@@ -288,7 +294,10 @@ async fn assert_resume_workspace_preflight(
             "restored resume",
             &attachments,
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new()
+            ),
             CancellationSignal::new()
         ),
         child.accept_delegate(),
@@ -319,13 +328,9 @@ async fn assert_resume_workspace_preflight(
     assert!(events(&plane).starts_with(&before_events));
 }
 
-/// A4: the parked off-lock preflight has the sole reservation. Interrupt
-/// captures it, cancels before allocation, and cannot affect a later winner.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_interrupt() {
-    let plane = plane(4);
-    let child = stage_exit0(&plane);
-    let first = start(&plane, &start_spec("first")).await;
+async fn complete_first_activation(plane: &TestPlane) -> SubagentAccepted {
+    let child = stage_exit0(plane);
+    let first = start(plane, &start_spec("first")).await;
     child
         .complete(ChildResultStatus::Succeeded, Some("first"))
         .await;
@@ -334,6 +339,15 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
         .wait_until_settled(&first.subagent_id)
         .await
         .unwrap();
+    first
+}
+
+/// A4: the parked off-lock preflight has the sole reservation. Interrupt
+/// captures it, cancels before allocation, and cannot affect a later winner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_interrupt() {
+    let plane = plane(4);
+    let first = complete_first_activation(&plane).await;
     let before_events = events(&plane);
     let before_allocations = allocations(&plane);
     let before_attempts = plane.registry.state.lock().unwrap().allocation_attempts;
@@ -343,7 +357,10 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
         &first.child_agent_id,
         "cancelled winner",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut sending).is_pending());
@@ -364,7 +381,10 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
                 &first.child_agent_id,
                 "competitor",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             )
             .await,
@@ -394,7 +414,10 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
             &first.child_agent_id,
             "next winner",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new()
+            ),
             CancellationSignal::new()
         ),
         child.accept_delegate(),
@@ -426,16 +449,7 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resume_workspace_preflight_does_not_replace_execution_time_validation() {
     let plane = plane(4);
-    let child = stage_exit0(&plane);
-    let first = start(&plane, &start_spec("first")).await;
-    child
-        .complete(ChildResultStatus::Succeeded, Some("first"))
-        .await;
-    plane
-        .registry
-        .wait_until_settled(&first.subagent_id)
-        .await
-        .unwrap();
+    let first = complete_first_activation(&plane).await;
     let before_events = events(&plane);
     let before_allocations = allocations(&plane);
     let before_attempts = plane.registry.state.lock().unwrap().allocation_attempts;
@@ -445,7 +459,10 @@ async fn resume_workspace_preflight_does_not_replace_execution_time_validation()
         &first.child_agent_id,
         "workspace disappears after preflight",
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut sending).is_pending());

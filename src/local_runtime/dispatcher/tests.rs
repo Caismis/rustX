@@ -530,6 +530,9 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
             turn: 1,
         },
         kind: InteractionKind::Approval {
+            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            cwd: None,
+            elevation_reason: None,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-1"),
             },
@@ -554,11 +557,12 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
             },
             requester: crate::events::InteractionRequester {
                 tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-                tool_name: "ask_user".to_owned(),
+                tool_name: "ask_user_question".to_owned(),
                 origin: crate::tools::types::ToolOrigin::Builtin,
             },
             questionnaire: crate::runtime::interaction::QuestionnaireSpecification {
                 questions: vec![crate::runtime::interaction::QuestionSpecification {
+                    id: None,
                     question: "Which target?".to_owned(),
                     header: "Target".to_owned(),
                     answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(

@@ -1,7 +1,6 @@
-import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v90';
+import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v91';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
-import { isJsonNumber } from '../presentation/primitives/json';
 import { jobStateLabel } from './status-labels';
 
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -11,58 +10,70 @@ export function jobState(value: unknown): RuntimeClientJob['state'] | undefined 
 }
 export interface BackgroundLaunch {
   jobId: string;
-  outputPath: string;
-  promotion?: { outputPath: string; output?: string; truncated: boolean };
+  state: RuntimeClientJob['state'];
+  promoted: boolean;
+  output?: string;
+  outputPath?: string;
+  outputError?: string;
+  truncated: boolean;
 }
 
+/** Job tool snapshots and the live registry have distinct native status vocabularies. */
+function snapshotState(status: unknown) {
+  if (status === 'completed') return 'succeeded';
+  if (status === 'stopping') return 'cancelling';
+  if (status === 'settling') return 'publishing_terminal';
+  if (status === 'starting' || status === 'running' || status === 'failed' || status === 'denied'
+    || status === 'cancelled' || status === 'timed_out' || status === 'outcome_unknown') return status;
+}
+const string = (value: unknown) => typeof value === 'string' ? value : undefined;
 export function bashOutput(value: unknown): string | undefined {
   const data = object(value);
-  return typeof data?.combined === 'string' ? data.combined : undefined;
+  if (typeof data?.output !== 'string') return;
+  return [data.output, string(data.full_output_path), string(data.full_output_error)].filter(Boolean).join('\n');
 }
-/** The native acceptance receipt proves dispatch, never process exit. */
 export function backgroundLaunch(value: unknown, name: string): BackgroundLaunch | undefined {
-  const data = object(value);
-  if (typeof data?.job_id !== 'string' || data.tool !== name || typeof data.output_path !== 'string') return;
-  const outputPath = data.output_path;
-  const seconds = data.promoted_after_seconds;
-  const promotion = typeof seconds === 'number' || isJsonNumber(seconds) ? {
-    outputPath,
-    output: typeof data.output_so_far === 'string' ? data.output_so_far : undefined,
-    truncated: data.output_so_far_truncated === true,
-  } : undefined;
-  return { jobId: data.job_id, outputPath, promotion };
+  const data = object(value), state = snapshotState(data?.status);
+  if (name !== 'bash' || !state || typeof data?.job_id !== 'string' || !data.job_id
+    || data.background_reason !== 'requested' && data.background_reason !== 'foreground_timeout') return;
+  return { jobId: data.job_id, promoted: data.background_reason === 'foreground_timeout', state,
+    output: string(data.output), outputPath: string(data.full_output_path), outputError: string(data.full_output_error), truncated: data.truncated === true };
 }
 export function launchResult(result: ToolExecutionResult | undefined, name: string): BackgroundLaunch | undefined {
-  if (result?.status.type !== 'success' || result.exit_code != null) return;
-  const content = result.content;
-  return content?.length === 1 && content[0]?.type === 'json' ? backgroundLaunch(content[0].value, name) : undefined;
+  if (result?.status.type !== 'success') return;
+  const block = result.content?.find(item => item.type === 'json');
+  return block && backgroundLaunch(block.value, name);
 }
-export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; output?: string }
+export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; output?: string; owner?: string; label?: string }
 export function jobResultOutput(value: unknown): string | undefined {
   const result = object(value), status = object(result?.status);
   const diagnostic = status?.error ?? status?.detail ?? status?.reason;
   const lines = Array.isArray(result?.content) ? result.content.flatMap(block => {
     const item = object(block);
     if (item?.type === 'text' && typeof item.text === 'string') return [item.text];
-    if (item?.type === 'json') { const data = object(item.value); return [typeof data?.combined === 'string' ? data.combined : JSON.stringify(item.value, null, 2)]; }
+    if (item?.type === 'json') { const data = object(item.value); return [bashOutput(data) ?? JSON.stringify(item.value, null, 2)]; }
     return [];
   }) : [];
   return [typeof diagnostic === 'string' ? diagnostic : undefined, ...lines].filter(Boolean).join('\n') || undefined;
 }
 export function jobResultItems(value: unknown): JobResultItem[] | undefined {
   const data = object(value);
-  const entries = Array.isArray(data?.jobs) ? data.jobs : [data];
+  const list = Array.isArray(data?.jobs);
+  const entries = Array.isArray(data?.jobs) ? data.jobs : [data?.job];
   const rows: JobResultItem[] = [];
   for (const entry of entries) {
-    const row = object(entry), state = jobState(row?.state);
-    if (typeof row?.job_id !== 'string' || typeof row.tool !== 'string' || !state) return;
-    rows.push({ jobId: row.job_id, tool: row.tool, state, output: jobResultOutput(row.result) });
+    const row = object(entry), state = snapshotState(row?.status);
+    if (typeof row?.id !== 'string' || typeof row.kind !== 'string' || !state) return;
+    const output = [!list && string(data?.output), string(row.detail), string(data?.full_output_path) ?? string(row.full_output_path),
+      string(data?.full_output_error)].filter(Boolean).join('\n');
+    rows.push({ jobId: row.id, tool: row.kind, state, owner: string(row.owner_agent_id), label: string(row.label), output: output || undefined });
   }
   return rows;
 }
 /** Harness job output/list layout, populated only by the recorded native snapshot. */
 export function jobDetails(items: readonly JobResultItem[], tx: Translate): ToolDetailsModel {
-  return { items: items.map(item => ({ title: item.jobId,
+  return { items: items.map(item => ({ title: item.jobId, subtitle: item.label,
+    fields: [{ label: tx('tools:detail.type'), value: item.tool }, ...(item.owner ? [{ label: tx('tools:detail.owner'), value: item.owner }] : [])],
     badge: { label: jobStateLabel(tx, item.state), tone: item.state === 'succeeded' ? 'success' : ['failed', 'denied', 'timed_out'].includes(item.state) ? 'error' : ['cancelled', 'outcome_unknown', 'cancelling'].includes(item.state) ? 'warning' : 'info' },
     code: item.output,
   })), empty: tx('common:activity.no-jobs') };

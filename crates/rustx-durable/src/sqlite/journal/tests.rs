@@ -289,6 +289,36 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
 }
 
 #[test]
+fn agent_catalog_is_private_and_immutable_across_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    let catalog = r#"{"tools":[{"name":"echo"}]}"#;
+    assert_eq!(store.agent_catalog("fixture").unwrap(), None);
+    store
+        .bind_agent_catalog("fixture".into(), catalog.into())
+        .unwrap();
+    drop(store);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    assert!(
+        reopened
+            .bind_agent_catalog("fixture".into(), "{}".into())
+            .is_err()
+    );
+    assert_eq!(
+        reopened.agent_catalog("fixture").unwrap().as_deref(),
+        Some(catalog)
+    );
+    assert_eq!(
+        reopened.agent_catalog("plugin:other:fixture").unwrap(),
+        None
+    );
+    assert_eq!(reopened.read_events(None, 10).unwrap().events, []);
+}
+
+#[test]
 fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets() {
     use rustx_types::runtime::identity::SubagentId;
     let directory = tempfile::tempdir().unwrap();
@@ -310,7 +340,9 @@ fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets
             child_conversation_id: child_id,
             admitted_authority: None,
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("private-call"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("private-call"),
+                },
             },
             agent: "explore".into(),
             definition_digest: "sha256:definition".into(),
@@ -393,6 +425,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
                 tool_call_id: ToolCallId::new("create-call"),
                 tool_id: ToolId::new("subagent"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: vec![],
                     status: ToolExecutionStatus::Success,
                     content: vec![],
@@ -431,7 +464,9 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     let (creation, authority) = admit_agent(admission(
         1,
         AgentActivationOrigin::CreationTool {
-            tool_call_id: ToolCallId::new("create-call"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("create-call"),
+            },
         },
     ));
     store.append_agent_admission(creation, &authority).unwrap();
@@ -485,7 +520,9 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     resume(
         2,
         AgentActivationOrigin::MessageTool {
-            tool_call_id: ToolCallId::new("message-call"),
+            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("message-call"),
+            },
         },
     );
     settle(2);
@@ -513,10 +550,14 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
         origins,
         vec![
             AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("create-call")
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("create-call")
+                }
             },
             AgentActivationOrigin::MessageTool {
-                tool_call_id: ToolCallId::new("message-call")
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("message-call")
+                }
             },
             AgentActivationOrigin::ClientControl,
         ]
@@ -706,7 +747,9 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
                 other.as_str(),
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-other"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-other"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
@@ -1107,6 +1150,59 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
 }
 
 #[test]
+fn programmatic_agent_ownership_requires_the_exact_committed_parent_occurrence() {
+    use rustx_types::message::types::ToolCallOccurrenceRef;
+    use rustx_types::runtime::identity::SubagentId;
+    use rustx_types::runtime::subagent::{AgentActivationOrigin, SubagentName};
+    use rustx_types::tools::types::ToolInvocationId;
+    let (store, attempt, proposal, _) = original_tool_before_result();
+    let activation = SubagentId::for_conversation(store.conversation_id(), 1);
+    let child = ConversationId::generate();
+    let origin = |attempt_id, block| AgentActivationOrigin::CreationTool {
+        invocation_id: ToolInvocationId::Programmatic {
+            attempt_id,
+            parent: ToolCallOccurrenceRef::new(
+                proposal.id().clone(),
+                ContentBlockIndex::new(block),
+            ),
+            child_sequence: 7,
+        },
+    };
+    let commit = |origin: &AgentActivationOrigin| {
+        let (event, authority) = admit_agent(crate::subagent_facts::ownership_event(
+            &AgentId::new("parent"),
+            store.conversation_id(),
+            &activation,
+            &AgentId::new("child"),
+            &child,
+            origin,
+            &SubagentName::parse("explore").unwrap(),
+            "sha256:definition",
+            "sha256:profile",
+            rustx_types::events::types::SubagentOwnershipKind::Normal,
+            std::path::Path::new("/shared-workspace"),
+            Utc::now(),
+        ));
+        store.append_agent_admission(event, &authority)
+    };
+    for invalid in [
+        origin(AttemptId::new("another-attempt"), 0),
+        origin(attempt.clone(), 1),
+    ] {
+        assert!(matches!(
+            commit(&invalid),
+            Err(ConversationStoreError::InvalidReference(_))
+        ));
+    }
+    let valid = origin(attempt, 0);
+    assert!(valid.tool_call_id().is_none());
+    commit(&valid).unwrap();
+    assert!(store.read_events(None, 10).unwrap().events.iter().any(|event|
+        matches!(&event.event, RuntimeEvent::SubagentOwnershipCommitted { origin, .. } if origin == &valid)
+    ));
+}
+
+#[test]
 fn normal_agent_creation_and_resume_ownership_keep_their_native_admission_paths() {
     let store = store();
     let first =
@@ -1302,7 +1398,9 @@ fn subagent_ownership_rejects_a_relative_session_workspace_binding() {
                     subagent_id.as_str(),
                 ),
                 origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                    tool_call_id: rustx_types::runtime::identity::ToolCallId::new("call-sub"),
+                    invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                        call_id: rustx_types::runtime::identity::ToolCallId::new("call-sub"),
+                    },
                 },
                 agent: "worker".to_owned(),
                 definition_digest: "sha256:definition".to_owned(),
@@ -1346,7 +1444,9 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
                 "conv_4761f81f-3cff-7c88-84c5-21410a0b63f3",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
@@ -1382,7 +1482,9 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
                 "conv_4761f81f-3cff-7c88-84c5-21410a0b63f3",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: rustx_types::runtime::identity::ToolCallId::new("call-a"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
@@ -1425,7 +1527,9 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
                 "conv_027fd54f-460d-7e47-84f4-ffff3ee8af4a",
             ),
             origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: rustx_types::runtime::identity::ToolCallId::new("call-b"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: rustx_types::runtime::identity::ToolCallId::new("call-b"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
@@ -1892,6 +1996,7 @@ fn issue136_cancellation_phases_survive_durable_reload() {
             tool_call_id: ToolCallId::new(call_id),
             tool_id: ToolId::new(tool_id),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled { reason, phase },
                 content: Vec::new(),

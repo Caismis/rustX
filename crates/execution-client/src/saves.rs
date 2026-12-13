@@ -1,4 +1,4 @@
-//! Client-owned physical storage for normalized result imports.
+//! Client-owned physical storage for bounded transfers of text and binary output.
 
 use std::{
     collections::HashMap,
@@ -11,12 +11,12 @@ use std::{
 use rusqlite::{Connection, OptionalExtension as _, params};
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::{
-    Admission, MAX_RAW_CHUNK_BYTES, OPTIONAL_SAVE_DEADLINE,
+    Admission, MAX_RAW_CHUNK_BYTES,
     process::OperationId,
     save::{
-        CandidateId, Cleanup, ConversationId, Locator, MAX_ACTIVE_SAVES, MAX_SAVE_BYTES,
-        Readability, SaveCapture, SaveCode, SaveKey, SaveOwner, SaveReply, SaveRequest,
-        SaveSelection, SaveStorage, SealRecord,
+        CandidateId, Cleanup, ConversationId, Locator, MAX_ACTIVE_SAVES, Readability,
+        SAVE_DIRECTORY_PREFIX, SaveCapture, SaveCode, SaveKey, SaveOwner, SaveReply, SaveRequest,
+        SaveStorage, SealRecord,
     },
 };
 use sha2::{Digest, Sha256};
@@ -39,7 +39,7 @@ impl Retired {
 
     fn insert(&self, reply: &SaveReply, identity: Option<&str>) -> io::Result<()> {
         let (key, locator) = match reply {
-            SaveReply::Published { key, locator, .. } => (key, Some(locator.file_name())),
+            SaveReply::Published { key, locator, .. } => (key, Some(locator.as_str())),
             SaveReply::Aborted { key, .. } => (key, None),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
@@ -78,7 +78,7 @@ impl Retired {
             .0
             .query_row(
                 "SELECT receipt, identity FROM saves WHERE locator=?",
-                [locator.file_name()],
+                [locator.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
@@ -120,13 +120,15 @@ impl Retired {
             .map_err(io::Error::other)?
         {
             cursor = locator;
-            let SaveReply::Published { key, .. } =
+            let SaveReply::Published { key, locator, .. } =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?
             else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
-            let operation = key.owner.operation;
-            let removed = files.with_retired(operation, &identity, |root, name, file| {
+            if locator.as_str() != cursor || !locator.belongs_to(key.owner.operation) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let removed = files.with_retired(&locator, &identity, |root, name, file| {
                 if file.metadata()?.nlink() != 1 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
@@ -159,7 +161,6 @@ pub(crate) struct Saves {
 struct Entry {
     key: SaveKey,
     capture: SaveCapture,
-    expires: Instant,
     storage: Storage,
 }
 
@@ -172,7 +173,7 @@ impl Saves {
     pub(crate) fn new(admission: Admission) -> Self {
         Self {
             admission,
-            files: Captures::with_capacity("rustx-save-", MAX_ACTIVE_SAVES),
+            files: Captures::with_capacity(SAVE_DIRECTORY_PREFIX, MAX_ACTIVE_SAVES),
             entries: HashMap::new(),
             retired: Retired::new()
                 .map_err(|error| tracing::error!(%error, "Save identity index unavailable"))
@@ -187,7 +188,9 @@ impl Saves {
         }
         let Some(retired) = &self.retired else { return };
         self.entries.retain(|_, entry| {
-            if now < entry.expires || entry.storage.published.is_some() {
+            // Only an indexed receipt commits the publication. On a failed
+            // index write the staged file is still ours to reap after idle.
+            if !entry.capture.deadline_passed(now) {
                 return true;
             }
             let key = entry.key.clone();
@@ -244,6 +247,18 @@ impl Saves {
                     if (length.get(), *sha256, *extent) != (seal.length, seal.sha256, seal.extent) {
                         return refused(SaveCode::DigestMismatch);
                     }
+                    if entry.capture.deadline_passed(now) {
+                        return refused(SaveCode::Deadline);
+                    }
+                    let Some(file) = &entry.storage.file else {
+                        return refused(SaveCode::StorageUnavailable);
+                    };
+                    if !matches!(
+                        file.read_verified(|_, _, file| matches_seal(file, seal)),
+                        Ok(Ok(true))
+                    ) {
+                        return refused(SaveCode::StorageUnavailable);
+                    }
                     SaveReply::Published {
                         key: key.clone(),
                         locator: locator.clone(),
@@ -298,11 +313,18 @@ impl Saves {
                     extent: kind,
                     ..
                 } => {
-                    if (len, hash, kind) == (length, sha256, extent) {
-                        receipt
-                    } else {
-                        refused(SaveCode::DigestMismatch)
+                    if (len, hash, kind) != (length, sha256, extent) {
+                        return refused(SaveCode::DigestMismatch);
                     }
+                    // Reconcile an ambiguous reply only while the indexed file is
+                    // still the same sealed output. Never recreate missing bytes.
+                    if self
+                        .with_published(locator, &key.owner.conversation, |_, _| ())
+                        .is_err()
+                    {
+                        return refused(SaveCode::StorageUnavailable);
+                    }
+                    receipt
                 }
                 SaveRequest::Probe { .. } => {
                     let outcome =
@@ -365,26 +387,23 @@ impl Saves {
         if self.entries.len() >= MAX_ACTIVE_SAVES {
             return refused(SaveCode::Capacity);
         }
-        let file = match self.files.create(owner.operation) {
+        let SaveRequest::Begin { content_format, .. } = request else {
+            return refused(SaveCode::Conflict);
+        };
+        let file = match self.files.allocate_save(owner.operation, *content_format) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return refused(SaveCode::Capacity);
             }
             Err(_) => return refused(SaveCode::StorageUnavailable),
         };
-        let expires = now + OPTIONAL_SAVE_DEADLINE;
-        let mut selection = SaveSelection::new(0);
-        selection
-            .observe(1, now, expires, || Some(owner.clone()))
-            .expect("one byte cannot overflow the selection");
         let candidate = CandidateId::generate();
         let mut entry = Entry {
             key: SaveKey {
                 owner: owner.clone(),
                 candidate,
             },
-            capture: SaveCapture::new(selection, candidate),
-            expires,
+            capture: SaveCapture::admitted(owner.clone(), candidate, now),
             storage: Storage {
                 file: Some(file),
                 published: None,
@@ -393,6 +412,100 @@ impl Saves {
         let reply = entry.capture.apply(request, now, &mut entry.storage);
         self.entries.insert(owner.operation, entry);
         reply
+    }
+
+    /// Publish one already selected search through this binding's capture
+    /// allocator, seal verification and receipt index. The local producer
+    /// streams raw chunks without the hosted-import envelope's size limit.
+    pub(crate) fn publish_search(
+        &mut self,
+        conversation: &ConversationId,
+        source: std::fs::File,
+        length: u64,
+        partial: bool,
+        arbitration: &crate::mutation::Arbitration,
+    ) -> Result<std::path::PathBuf, SaveCode> {
+        use rustx_execution_protocol::save::ContentFormat;
+        let owner = SaveOwner {
+            incarnation: self.admission.server_incarnation,
+            session: self.admission.session.clone(),
+            instance: self.admission.instance.clone(),
+            generation: self.admission.generation,
+            conversation: conversation.clone(),
+            operation: OperationId::new(),
+        };
+        if arbitration.is_revoked() {
+            return Err(SaveCode::StaleOwner);
+        }
+        let operation = owner.operation;
+        let begin = SaveRequest::Begin {
+            owner,
+            content_format: ContentFormat::NormalizedUtf8V1,
+        };
+        let key = match self.dispatch(&begin, Instant::now()) {
+            SaveReply::Begun { key } => key,
+            SaveReply::Refused { code } => return Err(code),
+            _ => return Err(SaveCode::Conflict),
+        };
+        let unavailable = SaveCode::StorageUnavailable;
+        let storage = &mut self
+            .entries
+            .get_mut(&operation)
+            .expect("begun search capture")
+            .storage;
+        let result = (|| {
+            let file = storage.file.as_ref().ok_or(unavailable)?.clone();
+            let seal = seal_search(&file, source, length, partial, arbitration)?;
+            let locator = storage.publish(&key, &seal)?;
+            let directory = self
+                .files
+                .path()
+                .ok_or(unavailable)?
+                .canonicalize()
+                .map_err(|_| unavailable)?;
+            let (path, identity) = file
+                .read_verified(|_, name, file| {
+                    rustx_confined_fs::FileMetadata::of(&file)
+                        .map(|stamp| (directory.join(name), stamp.identity))
+                })
+                .map_err(|_| unavailable)?
+                .map_err(|_| unavailable)?;
+            if path.to_str().is_none()
+                || path.as_os_str().len() > rustx_execution_protocol::MAX_RESOURCE_PATH_BYTES
+            {
+                return Err(unavailable);
+            }
+            if arbitration.is_revoked() {
+                return Err(SaveCode::StaleOwner);
+            }
+            let receipt = SaveReply::Published {
+                key,
+                locator,
+                length: length.into(),
+                sha256: seal.sha256,
+                extent: seal.extent,
+            };
+            let retired = self.retired.as_ref().ok_or(unavailable)?;
+            arbitration
+                .with_grant(|| retired.insert(&receipt, Some(&identity)))
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::PermissionDenied {
+                        SaveCode::StaleOwner
+                    } else {
+                        unavailable
+                    }
+                })?;
+            Ok(path)
+        })();
+        // Keep a failed unlink owned so the normal reaper can retry it.
+        if result.is_err() {
+            storage.published = None;
+        }
+        if result.is_ok() || matches!(storage.remove(), Cleanup::Removed | Cleanup::AlreadyRemoved)
+        {
+            self.entries.remove(&operation);
+        }
+        result
     }
 
     pub(crate) fn with_published<T>(
@@ -419,11 +532,11 @@ impl Saves {
         else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        if key.owner.conversation != *conversation {
+        if key.owner.conversation != *conversation || !locator.belongs_to(key.owner.operation) {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.files
-            .with_retired(key.owner.operation, &identity, |root, path, file| {
+            .with_retired(locator, &identity, |root, path, file| {
                 let seal = SealRecord {
                     length: length.get(),
                     sha256,
@@ -467,6 +580,43 @@ impl Saves {
     }
 }
 
+fn seal_search(
+    file: &CaptureFile,
+    source: std::fs::File,
+    length: u64,
+    partial: bool,
+    arbitration: &crate::mutation::Arbitration,
+) -> Result<SealRecord, SaveCode> {
+    use rustx_execution_protocol::save::{SaveExtent, Sha256Hex};
+    let unavailable = SaveCode::StorageUnavailable;
+    let mut input = source.take(length);
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; MAX_RAW_CHUNK_BYTES];
+    let mut offset = 0;
+    while offset < length {
+        if arbitration.is_revoked() {
+            return Err(SaveCode::StaleOwner);
+        }
+        let count = input.read(&mut buffer).map_err(|_| unavailable)?;
+        if count == 0 {
+            return Err(SaveCode::DigestMismatch);
+        }
+        file.append_at(offset, &buffer[..count])
+            .map_err(|_| unavailable)?;
+        digest.update(&buffer[..count]);
+        offset += count as u64;
+    }
+    Ok(SealRecord {
+        length,
+        sha256: Sha256Hex::from_digest(digest.finalize().into()),
+        extent: if partial {
+            SaveExtent::ContiguousPrefix
+        } else {
+            SaveExtent::Complete
+        },
+    })
+}
+
 impl Storage {
     fn remove(&mut self) -> Cleanup {
         let Some(file) = self.file.as_ref() else {
@@ -482,9 +632,6 @@ impl Storage {
 
 impl SaveStorage for Storage {
     fn append(&mut self, _key: &SaveKey, offset: u64, data: &[u8]) -> Result<(), SaveCode> {
-        if offset.saturating_add(data.len() as u64) > MAX_SAVE_BYTES {
-            return Err(SaveCode::Capacity);
-        }
         self.file
             .as_ref()
             .ok_or(SaveCode::StorageUnavailable)?
@@ -493,23 +640,16 @@ impl SaveStorage for Storage {
     }
 
     fn publish(&mut self, _key: &SaveKey, seal: &SealRecord) -> Result<Locator, SaveCode> {
-        self.file
-            .as_ref()
-            .ok_or(SaveCode::StorageUnavailable)?
-            .sync_for_publication(seal.length)
+        let file = self.file.as_ref().ok_or(SaveCode::StorageUnavailable)?;
+        file.sync_for_publication(seal.length)
             .map_err(|_| SaveCode::StorageUnavailable)?;
         if !matches!(
-            self.file
-                .as_ref()
-                .expect("synced capture")
-                .read_verified(|_, _, file| matches_seal(file, seal)),
+            file.read_verified(|_, _, file| matches_seal(file, seal)),
             Ok(Ok(true))
         ) {
             return Err(SaveCode::DigestMismatch);
         }
-        let token = OperationId::new();
-        let locator = Locator::parse(&format!("save:{:032x}", token.as_u128()))
-            .expect("random hexadecimal output token");
+        let locator = file.save_locator().ok_or(SaveCode::StorageUnavailable)?;
         self.published = Some((locator.clone(), *seal));
         Ok(locator)
     }
@@ -565,8 +705,8 @@ fn refused(code: SaveCode) -> SaveReply {
 mod tests {
     use super::*;
     use rustx_execution_protocol::{
-        ClientInstanceId, EnvironmentId, Generation, PROTOCOL_VERSION, SessionId,
-        process::ServerIncarnation, save::ContentFormat,
+        ClientInstanceId, EnvironmentId, Generation, OPTIONAL_SAVE_DEADLINE, PROTOCOL_VERSION,
+        SessionId, process::ServerIncarnation, save::ContentFormat,
     };
 
     fn fixture_admission() -> Admission {
@@ -579,6 +719,36 @@ mod tests {
             generation: Generation::new(std::num::NonZeroU64::MIN),
             workspace: "/unused".into(),
         }
+    }
+
+    #[test]
+    fn search_publication_requires_a_complete_verified_source_and_live_owner() {
+        use std::io::{Seek, Write};
+        let mut saves = Saves::new(fixture_admission());
+        let conversation = ConversationId::parse("conv-1").unwrap();
+        let grant = crate::mutation::Arbitration::new();
+        let source = || {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"selected\nunverified").unwrap();
+            file.rewind().unwrap();
+            file
+        };
+        assert_eq!(
+            saves.publish_search(&conversation, source(), 99, false, &grant),
+            Err(SaveCode::DigestMismatch)
+        );
+        assert!(saves.entries.is_empty());
+        let path = saves
+            .publish_search(&conversation, source(), 8, true, &grant)
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"selected");
+        grant.revoke();
+        assert_eq!(
+            saves.publish_search(&conversation, source(), 8, false, &grant),
+            Err(SaveCode::StaleOwner)
+        );
+        assert!(saves.close());
+        assert!(!path.exists());
     }
 
     fn begin(saves: &mut Saves, now: Instant) -> SaveKey {
@@ -819,14 +989,48 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_receipt_never_recreates_missing_or_modified_output() {
+        use rustx_execution_protocol::save::{SaveExtent, Sha256Hex};
+        let mut saves = Saves::new(fixture_admission());
+        let now = Instant::now();
+        let (key, locator) = publish(&mut saves, now);
+        let retry = SaveRequest::Publish {
+            key: key.clone(),
+            length: 4_u64.into(),
+            sha256: Sha256Hex::of(b"done"),
+            extent: SaveExtent::Complete,
+        };
+        let path = std::path::Path::new(locator.as_str());
+        let moved = path.with_extension("moved");
+        std::fs::rename(path, &moved).unwrap();
+        assert_eq!(
+            saves.dispatch(&retry, now),
+            refused(SaveCode::StorageUnavailable)
+        );
+        assert!(!path.exists());
+        std::fs::rename(moved, path).unwrap();
+        std::fs::write(path, b"fake").unwrap();
+        assert_eq!(
+            saves.dispatch(&retry, now),
+            refused(SaveCode::StorageUnavailable)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"fake");
+        assert!(
+            saves
+                .with_published(&locator, &key.owner.conversation, |_, _| ())
+                .is_err()
+        );
+        assert!(saves.close());
+    }
+
+    #[test]
     fn repeated_close_retries_only_unconfirmed_published_outputs() {
         let mut saves = Saves::new(fixture_admission());
         let now = Instant::now();
         let (first, _) = publish(&mut saves, now);
         let (second, _) = publish(&mut saves, now);
         let root = saves.files.path().unwrap();
-        let path =
-            |key: &SaveKey| root.join(format!("{:032x}.output", key.owner.operation.as_u128()));
+        let path = |key: &SaveKey| root.join(format!("{:032x}.txt", key.owner.operation.as_u128()));
         let outside = tempfile::tempdir().unwrap();
         let moved = outside.path().join("moved");
         std::fs::rename(path(&first), &moved).unwrap();

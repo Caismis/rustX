@@ -124,9 +124,7 @@ fn history(store: &SqliteConversationStore, image: &ImageReference) -> ModelInpu
         ])
         .unwrap();
     raw.content[1] = ToolResultContent::Text(TextBlock {
-        text:
-            "[Image artifact art_unavailable; image omitted from this request: image count budget]"
-                .into(),
+        text: "[image omitted from this request: image count budget]".into(),
     });
     ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::Tool {

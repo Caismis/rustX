@@ -3,7 +3,7 @@ import {editMcpConnection,openResourceModule,newSubagent} from './shell-actions'
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import {
-  chooseWorkspace, returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
+  choose, chooseWorkspace, returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
 } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -95,19 +95,62 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await settings.getByRole('button', { name: 'Use latest setting', exact: true }).first().click();
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(installedMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('preserved-draft');
+    const permissions = installedMcp.getByRole('button', { name: 'Permissions local-fixture', exact: true });
+    await permissions.click();
+    const rules = settings.getByRole('form', { name: 'Permissions', exact: true });
+    await choose(rules, 'Plan', 'Ask');
+    await choose(rules, 'Automatic', 'Allow');
+    await choose(rules, 'Full Access', 'Deny');
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => readFileSync(workspaceMcpFile, 'utf8')).toContain('full_access = "deny"');
+    expect(readFileSync(globalMcpFile, 'utf8')).not.toContain('full_access = "deny"');
+    await settings.getByRole('button', { name: 'MCP servers', exact: true }).click();
+    await permissions.click();
+    await expect(rules.getByRole('combobox', { name: 'Plan' })).toHaveText('Ask');
+    await expect(rules.getByRole('combobox', { name: 'Automatic' })).toHaveText('Allow');
+    await expect(rules.getByRole('combobox', { name: 'Full Access' })).toHaveText('Deny');
+    await expect(settings.getByRole('combobox', { name: 'Root Agent exposure for local-fixture' })).toHaveText('Disabled');
     settings=await openResourceModule(page,'subagents','Workspace A');
     await newSubagent(settings,'reviewer');
     await settings.getByLabel('Description', { exact: true }).fill('Independent review profile');
     await settings.getByLabel('System prompt', { exact: true }).fill('Review the requested change and report concrete findings.');
     await settings.getByRole('tab', { name: 'Advanced', exact: true }).click();
     await expect(settings.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
-    await expect(settings.getByRole('switch', { name: 'Todo', exact: true })).not.toBeChecked();
-    await settings.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
-    await settings.getByRole('checkbox', { name: 'read', exact: true }).check();
+    const todo = settings.getByRole('switch', { name: 'Todo', exact: true });
+    await expect(todo).not.toBeChecked();
+    await todo.check();
+    await choose(settings, 'Exposure for Todo', 'Code Mode');
+    await expect(settings.getByRole('switch', { name: /Goal|Scheduler/ })).toHaveCount(0);
+    const toolsTab = settings.getByRole('tab', { name: 'Tools & skills', exact: true });
+    await toolsTab.click();
+    const builtin = (name: string) => settings.getByRole('checkbox', { name, exact: true });
+    await settings.getByRole('button', { name: 'Copy tools', exact: true }).click();
+    await expect(builtin('bash')).toBeChecked();
+    await expect(settings.getByRole('combobox', { name: 'Agent controls' })).toHaveCount(0);
+    await choose(settings, 'Code Mode', 'Only');
+    await settings.getByRole('button', { name: 'Clear tools', exact: true }).click();
+    await expect(builtin('bash')).not.toBeChecked();
+    await expect(builtin('read')).not.toBeChecked();
+    await settings.getByRole('button', { name: 'Read-only builtins' }).click();
+    for (const name of ['read', 'grep', 'find', 'ls']) await expect(builtin(name)).toBeChecked();
+    await expect(builtin('write')).not.toBeChecked();
+    await choose(settings, 'Exposure for read', 'Code Mode');
+    await expect(settings.getByRole('combobox', { name: 'Code Mode', exact: true })).toHaveAttribute('data-value', 'only');
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     // A committed save closes the editor; the catalog entry opens it again.
     await settings.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
     await expect(settings.getByLabel('Description',{exact:true})).toHaveValue('Independent review profile');
+    const profile = readFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'utf8');
+    expect(profile).toContain('codemode = "only"');
+    expect(profile).toContain('read = "code_mode"');
+    expect(profile).not.toMatch(/^(bash|write|agents|approval_mode|workflows) =/m);
+    await toolsTab.click();
+    await expect(settings.getByRole('combobox', { name: 'Exposure for read' })).toHaveAttribute('data-value', 'code_mode');
+    await expect(settings.getByRole('combobox', { name: 'Code Mode', exact: true })).toHaveAttribute('data-value', 'only');
+    await expect(builtin('bash')).not.toBeChecked();
+    await settings.getByRole('tab', { name: 'Advanced', exact: true }).click();
+    await expect(todo).toBeChecked();
+    await expect(settings.getByRole('combobox', { name: 'Exposure for Todo' })).toHaveAttribute('data-value', 'code_mode');
     // A clean editor's footer Cancel is disabled; leaving is the breadcrumb.
     await settings.getByRole('button',{name:'Subagents',exact:true}).click();
     await settings.screenshot({ path: test.info().outputPath('cfg3-named-agent.png') });

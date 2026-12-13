@@ -6,7 +6,9 @@ use super::super::authoring::{
 };
 use super::super::settings::{AdmittedSource, SourceDirectory, SourceReread};
 use super::{LaunchFailure, UserConfigManager};
-use crate::capabilities::selection::SourcePolicyDocument;
+use crate::capabilities::selection::{
+    CodeMode, DerivedToolPreferences, SourceExposure, SourcePolicyDocument,
+};
 use crate::model::authoring::{Model, Provider};
 use crate::model::catalog::{CredentialSource, CredentialSourceView};
 use crate::runtime::agent_profile::AgentSkillSelection;
@@ -265,7 +267,13 @@ pub enum ConfigMutation {
         authored: Option<ModelLayer>,
     },
     NativeTools {
-        authored: Option<Vec<String>>,
+        authored: Option<BTreeMap<String, SourceExposure>>,
+    },
+    CodeMode {
+        authored: Option<CodeMode>,
+    },
+    DerivedTools {
+        authored: Option<DerivedToolPreferences>,
     },
     SourceTools {
         id: crate::capabilities::ToolSourceId,
@@ -293,6 +301,9 @@ pub enum ConfigMutation {
     },
     Goal {
         authored: Option<crate::extensions::GoalExtensionDocument>,
+    },
+    Scheduler {
+        authored: Option<crate::extensions::SchedulerExtensionDocument>,
     },
     AgentStatus {
         authored: Option<crate::extensions::AgentStatusExtensionDocument>,
@@ -850,6 +861,22 @@ pub(in crate::local_runtime) fn apply(
                 .get_or_insert_default()
                 .builtin = authored;
         }
+        M::CodeMode { authored } => {
+            document
+                .agent
+                .get_or_insert_default()
+                .tools
+                .get_or_insert_default()
+                .codemode = authored;
+        }
+        M::DerivedTools { authored } => {
+            document
+                .agent
+                .get_or_insert_default()
+                .tools
+                .get_or_insert_default()
+                .derived = authored;
+        }
         M::SourceTools { id, authored } => {
             let local = document
                 .agent
@@ -948,6 +975,14 @@ pub(in crate::local_runtime) fn apply(
                 .plugins
                 .get_or_insert_default()
                 .goal = authored;
+        }
+        M::Scheduler { authored } => {
+            document
+                .agent
+                .get_or_insert_default()
+                .plugins
+                .get_or_insert_default()
+                .scheduler = authored;
         }
         M::AgentStatus { authored } => {
             document
@@ -1708,8 +1743,22 @@ impl UserConfigManager {
                 .map_or_default(|path| authored_plugins(path, workspace_bytes.as_deref(), true)),
             None,
         );
-        let prospective_resources =
-            Some(self.authoring_inventory(target, skills, &plugin_catalogs, &plugin_bindings));
+        let mut inventory =
+            self.authoring_inventory(target, skills, &plugin_catalogs, &plugin_bindings);
+        if let Some(config) = resolved
+            .as_ref()
+            .ok()
+            .and_then(|layer| layer.clone().resolve().ok())
+        {
+            self.inspect_authoring_profiles(
+                target,
+                config,
+                &plugin_catalogs,
+                &plugin_bindings,
+                &mut inventory,
+            );
+        }
+        let prospective_resources = Some(inventory);
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
         let result = SourceSettings {
             target: target.clone(),

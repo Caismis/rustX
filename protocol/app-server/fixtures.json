@@ -265,7 +265,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 90,
+      "protocol_version": 91,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -283,7 +283,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 90,
+      "protocol_version": 91,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -846,6 +846,20 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
+    "method": "job/supervised",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "offset": 0
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
     "method": "job/output",
     "params": {
       "target": {
@@ -854,7 +868,24 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
-      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98"
+      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+      "wait": true,
+      "timeout_ms": "9007199254740993"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "job/kill",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "job_id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+      "reason": "Stop checks"
     }
   },
   {
@@ -957,7 +988,8 @@
           "revision": "9007199254740993"
         },
         "mutation": {
-          "action": "pause"
+          "action": "block",
+          "reason": "Waiting for input"
         }
       }
     }
@@ -1038,9 +1070,57 @@
     "jsonrpc": "2.0",
     "id": "exact-u64",
     "result": {
+      "type": "supervised_jobs",
+      "jobs": [
+        {
+          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "owner_agent_id": "agent-fixture",
+          "kind": "bash",
+          "label": "Run checks",
+          "status": "running",
+          "started_at": "1970-01-01T00:00:01Z"
+        }
+      ],
+      "next_offset": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "result": {
       "type": "job_output",
-      "text": "live output",
-      "truncated": false
+      "result": {
+        "job": {
+          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "owner_agent_id": "agent-fixture",
+          "kind": "bash",
+          "label": "Run checks",
+          "status": "running",
+          "started_at": "1970-01-01T00:00:01Z"
+        },
+        "output": "live output",
+        "truncated": false,
+        "timed_out": true
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "result": {
+      "type": "job_kill",
+      "result": {
+        "job": {
+          "id": "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+          "owner_agent_id": "agent-fixture",
+          "kind": "bash",
+          "label": "Run checks",
+          "status": "cancelled",
+          "started_at": "1970-01-01T00:00:01Z",
+          "finished_at": "1970-01-01T00:00:02Z"
+        },
+        "outcome": "stopped"
+      }
     }
   },
   {
@@ -1641,8 +1721,8 @@
             "file_name": "implement_and_review.yaml",
             "id": "implement_and_review",
             "relative_path": ".agents/workflows/implement_and_review.yaml",
-            "revision": "sha256:8b60e7e6bf4ff085edffc84550b590306b23a26a79afec74953ad3adf1be4c66",
-            "byte_length": "12870",
+            "revision": "sha256:0bb6b21e27885a5105723907a054108ac6d97b3b62dcb338f777a7081fa6a104",
+            "byte_length": "12889",
             "modified_ms": 1790000000000,
             "description": "Plan greeting.py, gate implementation on human plan acceptance, then implement and run real checks in the shared Session workspace up to three times.",
             "display": null,
@@ -1720,76 +1800,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -1802,7 +1841,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1813,7 +1852,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -1830,8 +1869,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -1869,7 +1907,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1914,31 +1952,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -1950,49 +1983,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -2012,12 +2067,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2126,76 +2181,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -2208,7 +2222,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2219,7 +2233,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -2236,8 +2250,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -2275,7 +2288,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2320,31 +2333,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -2356,49 +2364,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -2418,12 +2448,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2532,76 +2562,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -2614,7 +2603,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2625,7 +2614,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -2642,8 +2631,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -2681,7 +2669,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2726,31 +2714,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -2762,49 +2745,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -2824,12 +2829,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -2938,76 +2943,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -3020,7 +2984,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3031,7 +2995,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -3048,8 +3012,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -3087,7 +3050,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3132,31 +3095,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -3168,49 +3126,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -3230,12 +3210,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -3316,7 +3296,7 @@
       "type": "workflow_document_chunk",
       "chunk": {
         "offset": 0,
-        "data": "eyJkZXNjcmlwdGlvbiI6IlBsYW4gZ3JlZXRpbmcucHksIGdhdGUgaW1wbGVtZW50YXRpb24gb24gaHVtYW4gcGxhbiBhY2NlcHRhbmNlLCB0aGVuIGltcGxlbWVudCBhbmQgcnVuIHJlYWwgY2hlY2tzIGluIHRoZSBzaGFyZWQgU2Vzc2lvbiB3b3Jrc3BhY2UgdXAgdG8gdGhyZWUgdGltZXMuIiwidGltZW91dF9tcyI6IjE4MDAwMDAiLCJibG9jayI6eyJpbnB1dCI6eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6eyJyZXF1aXJlbWVudCI6eyJ0eXBlIjoic3RyaW5nIn19LCJyZXF1aXJlZCI6WyJyZXF1aXJlbWVudCJdLCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9LCJub2RlcyI6eyJkZWNsaW5lZCI6eyJ0eXBlIjoicmV0dXJuIiwib3V0cHV0cyI6W3sidmFyaWFibGUiOiJhbnN3ZXJzIiwidmFsdWVfc2VsZWN0b3IiOlsiaW50YWtlX2JyaWVmIiwiYW5zd2VycyJdfV19LCJleGhhdXN0ZWQiOnsidHlwZSI6InJldHVybiIsIm91dHB1dHMiOlt7InZhcmlhYmxlIjoicGFzc2VkIiwidmFsdWVfc2VsZWN0b3IiOlsicmVwYWlyIiwicGFzc2VkIl19LHsidmFyaWFibGUiOiJmZWVkYmFjayIsInZhbHVlX3NlbGVjdG9yIjpbInJlcGFpciIsImZlZWRiYWNrIl19XX0sImltcGxlbWVudGVkIjp7InR5cGUiOiJyZXR1cm4iLCJvdXRwdXRzIjpbeyJ2YXJpYWJsZSI6InBhc3NlZCIsInZhbHVlX3NlbGVjdG9yIjpbInJlcGFpciIsInBhc3NlZCJdfSx7InZhcmlhYmxlIjoiZmVlZGJhY2siLCJ2YWx1ZV9zZWxlY3RvciI6WyJyZXBhaXIiLCJmZWVkYmFjayJdfV19LCJpbnRha2VfYnJpZWYiOnsidHlwZSI6Imxvb3AiLCJsb29wX3ZhcmlhYmxlcyI6W3sibGFiZWwiOiJyZXF1aXJlbWVudCIsInZhcl90eXBlIjoic3RyaW5nIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiYXJncyIsInJlcXVpcmVtZW50Il19fSx7ImxhYmVsIjoiYW5zd2VycyIsInZhcl90eXBlIjoiYXJyYXlbb2JqZWN0XSIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOltdfX1dLCJsb29wX2NvdW50IjoxLCJib2R5Ijp7ImlucHV0Ijp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7fSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfSwibm9kZXMiOnsiYW5zd2VyZWQiOnsidHlwZSI6ImFzc2lnbmVyIiwiaXRlbXMiOlt7InZhcmlhYmxlIjpbImludGFrZV9icmllZiIsInJlcXVpcmVtZW50Il0sIm9wZXJhdGlvbiI6InNldCIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJJbXBsZW1lbnQgdGhlIGZpeGVkIGdyZWV0aW5nIGNvbnRyYWN0IHVzaW5nIHRoZSBzZWxlY3RlZCBwcmlvcml0eS4ifX0seyJ2YXJpYWJsZSI6WyJpbnRha2VfYnJpZWYiLCJhbnN3ZXJzIl0sIm9wZXJhdGlvbiI6Im92ZXJ3cml0ZSIsInZhbHVlIjp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbInF1ZXN0aW9uIiwiYW5zd2VycyJdfX1dfSwiY2FuY2VsbGVkIjp7InR5cGUiOiJicmFuY2giLCJjYXNlcyI6W3siaWQiOiJ0cnVlIiwiY29uZGl0aW9uIjp7InR5cGUiOiJib29sZWFuIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicXVlc3Rpb24iLCJjYW5jZWxsZWQiXX19fV19LCJpbnRha2Vfc3RhcnQiOnsidHlwZSI6InN0YXJ0In0sIm1pc3NpbmciOnsidHlwZSI6ImJyYW5jaCIsImNhc2VzIjpbeyJpZCI6InRydWUiLCJjb25kaXRpb24iOnsidHlwZSI6ImVxdWFsIiwibGVmdCI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJhcmdzIiwicmVxdWlyZW1lbnQiXX0sInJpZ2h0Ijp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiIifX19XX0sInF1ZXN0aW9uIjp7InR5cGUiOiJ0b29sIiwic2VsZWN0b3IiOnsib3JpZ2luIjoiYnVpbHRpbiIsIm5hbWUiOiJhc2tfdXNlciJ9LCJhcmd1bWVudHMiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6eyJxdWVzdGlvbnMiOlt7InF1ZXN0aW9uIjoiV2hpY2ggY29uc3RyYWludCBzaG91bGQgdGhlIGdyZWV0aW5nIGltcGxlbWVudGF0aW9uIHByaW9yaXRpemU/IiwiaGVhZGVyIjoiUHJpb3JpdHkiLCJvcHRpb25zIjpbeyJsYWJlbCI6Ik1pbmltYWwgY2hhbmdlIiwiZGVzY3JpcHRpb24iOiJLZWVwIHRoZSBpbXBsZW1lbnRhdGlvbiBzbWFsbC4ifSx7ImxhYmVsIjoiQ2xhcml0eSIsImRlc2NyaXB0aW9uIjoiUHJlZmVyIGV4cGxpY2l0IHJlYWRhYmxlIGNvZGUuIn1dfV19fSwicmVzdWx0Ijp7InR5cGUiOiJqc29uIiwic2NoZW1hIjp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7ImNhbmNlbGxlZCI6eyJ0eXBlIjoiYm9vbGVhbiJ9LCJhbnN3ZXJzIjp7InR5cGUiOiJhcnJheSIsIml0ZW1zIjp7InR5cGUiOiJvYmplY3QifX19LCJyZXF1aXJlZCI6WyJjYW5jZWxsZWQiLCJhbnN3ZXJzIl0sImFkZGl0aW9uYWxQcm9wZXJ0aWVzIjpmYWxzZX19fSwidW5hbnN3ZXJlZF9icmllZiI6eyJ0eXBlIjoiYXNzaWduZXIiLCJpdGVtcyI6W3sidmFyaWFibGUiOlsiaW50YWtlX2JyaWVmIiwicmVxdWlyZW1lbnQiXSwib3BlcmF0aW9uIjoiY2xlYXIifV19fSwiZWRnZXMiOlt7ImZyb20iOiJpbnRha2Vfc3RhcnQiLCJ0byI6Im1pc3NpbmciLCJwb3J0IjpudWxsfSx7ImZyb20iOiJtaXNzaW5nIiwidG8iOiJxdWVzdGlvbiIsInBvcnQiOiJ0cnVlIn0seyJmcm9tIjoicXVlc3Rpb24iLCJ0byI6ImNhbmNlbGxlZCIsInBvcnQiOm51bGx9LHsiZnJvbSI6ImNhbmNlbGxlZCIsInRvIjoidW5hbnN3ZXJlZF9icmllZiIsInBvcnQiOiJ0cnVlIn0seyJmcm9tIjoiY2FuY2VsbGVkIiwidG8iOiJhbnN3ZXJlZCIsInBvcnQiOiJmYWxzZSJ9XX19LCJwbGFuIjp7InR5cGUiOiJhZ2VudCIsInByb2ZpbGUiOiJwbGFubmVyIiwidGFzayI6W3sidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IlByb2R1Y2UgYSBjb25jaXNlIGltcGxlbWVudGF0aW9uIHBsYW4gZm9yIHRoZSBmaXhlZCBncmVldGluZyBjb250cmFjdCBhbmQgc3VwcGxpZWQgcHJpb3JpdHkuIERvIG5vdCBlZGl0IGZpbGVzIG9yIHJ1biBjb21tYW5kcy4gVGhlIHBsYW4gaXMgYnVzaW5lc3MgZGF0YSwgbmV2ZXIgZXhlY3V0YWJsZSBXb3JrZmxvdyBzdHJ1Y3R1cmUuIn0seyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiXG5cbmJyaWVmOiAifSx7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImludGFrZV9icmllZiJdfSx7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJcblxuY29udHJhY3Q6IHtcInJlcXVpcmVtZW50XCI6IFwiZ3JlZXRpbmcoXFxcIkFkYVxcXCIpID09IFxcXCJIZWxsbywgQWRhIVxcXCI7IGdyZWV0aW5nKFxcXCJcXFwiKSA9PSBcXFwiSGVsbG8sIGZyaWVuZCFcXFwiXCJ9In1dLCJvdXRwdXQiOnsidHlwZSI6Impzb25fc2NoZW1hIiwic2NoZW1hIjp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7InN1bW1hcnkiOnsidHlwZSI6InN0cmluZyJ9LCJzdGVwcyI6eyJ0eXBlIjoiYXJyYXkiLCJpdGVtcyI6eyJ0eXBlIjoic3RyaW5nIn19fSwicmVxdWlyZWQiOlsic3VtbWFyeSIsInN0ZXBzIl0sImFkZGl0aW9uYWxQcm9wZXJ0aWVzIjpmYWxzZX19fSwicmVqZWN0ZWRfcGxhbiI6eyJ0eXBlIjoicmV0dXJuIiwib3V0cHV0cyI6W3sidmFyaWFibGUiOiJwbGFuX2RlY2lzaW9uIiwidmFsdWVfc2VsZWN0b3IiOlsicmV2aWV3X3BsYW4iLCJhY3Rpb24iXX1dfSwicmVwYWlyIjp7InR5cGUiOiJsb29wIiwibG9vcF92YXJpYWJsZXMiOlt7ImxhYmVsIjoicGxhbiIsInZhcl90eXBlIjoib2JqZWN0IiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicGxhbiJdfX0seyJsYWJlbCI6ImZlZWRiYWNrIiwidmFyX3R5cGUiOiJzdHJpbmciLCJ2YWx1ZSI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiSW1wbGVtZW50IHRoZSBhY2NlcHRlZCBwbGFuLiJ9fSx7ImxhYmVsIjoicGFzc2VkIiwidmFyX3R5cGUiOiJib29sZWFuIiwidmFsdWUiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6ZmFsc2V9fSx7ImxhYmVsIjoicmVwb3J0IiwidmFyX3R5cGUiOiJvYmplY3QiLCJ2YWx1ZSI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjp7fX19XSwiYnJlYWtfY29uZGl0aW9uIjp7InR5cGUiOiJib29sZWFuIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicmVwYWlyIiwicGFzc2VkIl19fSwibG9vcF9jb3VudCI6MywiYm9keSI6eyJpbnB1dCI6eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6e30sImFkZGl0aW9uYWxQcm9wZXJ0aWVzIjpmYWxzZX0sIm5vZGVzIjp7ImNoZWNrIjp7InR5cGUiOiJ0b29sIiwic2VsZWN0b3IiOnsib3JpZ2luIjoiYnVpbHRpbiIsIm5hbWUiOiJiYXNoIn0sImFyZ3VtZW50cyI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjp7ImNvbW1hbmQiOiJweXRob24zIC1JIC1CIC0gPDwnUFknXG5cIlwiXCJGaXhlZCBjaGVja2VyLiBFeGl0IHplcm8gbWVhbnMgY2hlY2tzIHJhbiwgbm90IHRoYXQgYnVzaW5lc3MgY2hlY2tzIHBhc3NlZC5cIlwiXCJcbmltcG9ydCBjb250ZXh0bGliXG5pbXBvcnQgcnVucHlcbmltcG9ydCBzeXNcbmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aFxuXG5zb3VyY2UgPSBQYXRoKFwiZ3JlZXRpbmcucHlcIilcbmlmIHNvdXJjZS5zdGF0KCkuc3Rfc2l6ZSA+IDQwOTY6XG4gICAgcmFpc2UgVmFsdWVFcnJvcihcImdyZWV0aW5nLnB5IGV4Y2VlZHMgdGhlIDQwOTYtYnl0ZSBzb3VyY2UgbGltaXRcIilcbiMgSW1wbGVtZW50YXRpb24gc3Rkb3V0IGNhbm5vdCBmb3JnZSB0aGUgY2hlY2tlcidzIGV4YWN0IG91dHB1dCBjb250cmFjdC5cbndpdGggY29udGV4dGxpYi5yZWRpcmVjdF9zdGRvdXQoc3lzLnN0ZGVycik6XG4gICAgZ3JlZXRpbmcgPSBydW5weS5ydW5fcGF0aChzdHIoc291cmNlKSlbXCJncmVldGluZ1wiXVxuICAgIGFjdHVhbCA9IFtncmVldGluZyhcIkFkYVwiKSwgZ3JlZXRpbmcoXCJcIildXG5pZiBhbnkobm90IGlzaW5zdGFuY2UodmFsdWUsIHN0cikgb3IgbGVuKHZhbHVlKSA+IDI1NiBmb3IgdmFsdWUgaW4gYWN0dWFsKTpcbiAgICByYWlzZSBWYWx1ZUVycm9yKFwiZ3JlZXRpbmcgbXVzdCByZXR1cm4gYm91bmRlZCBzdHJpbmdzXCIpXG5zeXMuc3Rkb3V0LndyaXRlKFwicGFzc2VkXCIgaWYgYWN0dWFsID09IFtcIkhlbGxvLCBBZGEhXCIsIFwiSGVsbG8sIGZyaWVuZCFcIl0gZWxzZSBcImZhaWxlZFwiKVxuUFlcbiJ9fSwicmVzdWx0Ijp7InR5cGUiOiJqc29uIiwic2NoZW1hIjp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7ImV4aXRfY29kZSI6eyJ0eXBlIjoiaW50ZWdlciJ9LCJzdGRvdXQiOnsidHlwZSI6InN0cmluZyIsImVudW0iOlsicGFzc2VkIiwiZmFpbGVkIl19LCJzdGRlcnIiOnsidHlwZSI6InN0cmluZyJ9LCJjb21iaW5lZCI6eyJ0eXBlIjoic3RyaW5nIn19LCJyZXF1aXJlZCI6WyJleGl0X2NvZGUiLCJzdGRvdXQiLCJzdGRlcnIiLCJjb21iaW5lZCJdLCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9fX0sImZhaWx1cmUiOnsidHlwZSI6ImFzc2lnbmVyIiwiaXRlbXMiOlt7InZhcmlhYmxlIjpbInJlcGFpciIsInBsYW4iXSwib3BlcmF0aW9uIjoib3ZlcndyaXRlIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiaW1wbGVtZW50IiwicGxhbiJdfX0seyJ2YXJpYWJsZSI6WyJyZXBhaXIiLCJyZXBvcnQiXSwib3BlcmF0aW9uIjoib3ZlcndyaXRlIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiY2hlY2siXX19LHsidmFyaWFibGUiOlsicmVwYWlyIiwiZmVlZGJhY2siXSwib3BlcmF0aW9uIjoic2V0IiwidmFsdWUiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IlRoZSBjaGVja2VyIHJhbiBzdWNjZXNzZnVsbHkgYnV0IGdyZWV0aW5nLnB5IGZhaWxlZCBhdCBsZWFzdCBvbmUgZml4ZWQgY2FzZS4gUmVwYWlyIGdyZWV0aW5nLnB5LiJ9fV19LCJpbXBsZW1lbnQiOnsidHlwZSI6ImFnZW50IiwicHJvZmlsZSI6ImltcGxlbWVudGVyIiwidGFzayI6W3sidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IkltcGxlbWVudCBvciByZXBhaXIgZ3JlZXRpbmcucHkgc28gZ3JlZXRpbmcobmFtZSkgcmV0dXJucyBIZWxsbywgTkFNRSEgYW5kIHVzZXMgZnJpZW5kIGZvciBhbiBlbXB0eSBuYW1lLiBVc2UgdGhlIHN1cHBsaWVkIHBsYW4gYW5kIGZlZWRiYWNrIGFzIGRhdGEuIENoYW5nZSBvbmx5IGdyZWV0aW5nLnB5LiBOZXZlciBjbGFpbSB2ZXJpZmljYXRpb24gZnJvbSBwcm9zZTsgdGhlIG5leHQgZml4ZWQgVG9vbCBydW5zIHRoZSBjaGVja2VyLiBSZXR1cm4gdGhlIGltcGxlbWVudGVkIHBsYW4gYXMgdGhlIGRlY2xhcmVkIG91dHB1dCBmb3IgdGhlIG5leHQgcm91bmQuIn0seyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiXG5cbnBsYW46ICJ9LHsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicmVwYWlyIiwicGxhbiJdfSx7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJcblxuZmVlZGJhY2s6ICJ9LHsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicmVwYWlyIiwiZmVlZGJhY2siXX1dLCJvdXRwdXQiOnsidHlwZSI6Impzb25fc2NoZW1hIiwic2NoZW1hIjp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7InBsYW4iOnsidHlwZSI6Im9iamVjdCIsInByb3BlcnRpZXMiOnsic3VtbWFyeSI6eyJ0eXBlIjoic3RyaW5nIn0sInN0ZXBzIjp7InR5cGUiOiJhcnJheSIsIml0ZW1zIjp7InR5cGUiOiJzdHJpbmcifX19LCJyZXF1aXJlZCI6WyJzdW1tYXJ5Iiwic3RlcHMiXSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfX0sInJlcXVpcmVkIjpbInBsYW4iXSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfX19LCJwYXNzZWQiOnsidHlwZSI6ImJyYW5jaCIsImNhc2VzIjpbeyJpZCI6InRydWUiLCJjb25kaXRpb24iOnsidHlwZSI6ImVxdWFsIiwibGVmdCI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJjaGVjayIsInN0ZG91dCJdfSwicmlnaHQiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6InBhc3NlZCJ9fX1dfSwicmVwYWlyX3N0YXJ0Ijp7InR5cGUiOiJzdGFydCJ9LCJzdWNjZXNzIjp7InR5cGUiOiJhc3NpZ25lciIsIml0ZW1zIjpbeyJ2YXJpYWJsZSI6WyJyZXBhaXIiLCJwbGFuIl0sIm9wZXJhdGlvbiI6Im92ZXJ3cml0ZSIsInZhbHVlIjp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImltcGxlbWVudCIsInBsYW4iXX19LHsidmFyaWFibGUiOlsicmVwYWlyIiwicmVwb3J0Il0sIm9wZXJhdGlvbiI6Im92ZXJ3cml0ZSIsInZhbHVlIjp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImNoZWNrIl19fSx7InZhcmlhYmxlIjpbInJlcGFpciIsImZlZWRiYWNrIl0sIm9wZXJhdGlvbiI6InNldCIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJCb3RoIGZpeGVkIGdyZWV0aW5nIGNhc2VzIHBhc3NlZC4ifX0seyJ2YXJpYWJsZSI6WyJyZXBhaXIiLCJwYXNzZWQiXSwib3BlcmF0aW9uIjoic2V0IiwidmFsdWUiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6dHJ1ZX19XX19LCJlZGdlcyI6W3siZnJvbSI6InJlcGFpcl9zdGFydCIsInRvIjoiaW1wbGVtZW50IiwicG9ydCI6bnVsbH0seyJmcm9tIjoiaW1wbGVtZW50IiwidG8iOiJjaGVjayIsInBvcnQiOm51bGx9LHsiZnJvbSI6ImNoZWNrIiwidG8iOiJwYXNzZWQiLCJwb3J0IjpudWxsfSx7ImZyb20iOiJwYXNzZWQiLCJ0byI6InN1Y2Nlc3MiLCJwb3J0IjoidHJ1ZSJ9LHsiZnJvbSI6InBhc3NlZCIsInRvIjoiZmFpbHVyZSIsInBvcnQiOiJmYWxzZSJ9XX19LCJyZXZpZXdfcGxhbiI6eyJ0eXBlIjoicmV2aWV3IiwiY29udGVudCI6W3sidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IkFwcHJvdmUgdGhpcyBwbGFuIGJlZm9yZSBhbnkgZmlsZSBjaGFuZ2VzOlxuXG4ifSx7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbInBsYW4iXX1dLCJhY3Rpb25zIjpbeyJpZCI6ImFwcHJvdmUiLCJ0aXRsZSI6IkFwcHJvdmUifSx7ImlkIjoicmVqZWN0IiwidGl0bGUiOiJSZWplY3QifV0sInRpbWVvdXRfbXMiOiI2MDAwMDAifSwic3RhcnQiOnsidHlwZSI6InN0YXJ0In0sInVuYW5zd2VyZWQiOnsidHlwZSI6ImJyYW5jaCIsImNhc2VzIjpbeyJpZCI6InRydWUiLCJjb25kaXRpb24iOnsidHlwZSI6ImVxdWFsIiwibGVmdCI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJpbnRha2VfYnJpZWYiLCJyZXF1aXJlbWVudCJdfSwicmlnaHQiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IiJ9fX1dfSwidmVyaWZpZWQiOnsidHlwZSI6ImJyYW5jaCIsImNhc2VzIjpbeyJpZCI6InRydWUiLCJjb25kaXRpb24iOnsidHlwZSI6ImJvb2xlYW4iLCJ2YWx1ZSI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJyZXBhaXIiLCJwYXNzZWQiXX19fV19fSwiZWRnZXMiOlt7ImZyb20iOiJ1bmFuc3dlcmVkIiwidG8iOiJkZWNsaW5lZCIsInBvcnQiOiJ0cnVlIn0seyJmcm9tIjoidW5hbnN3ZXJlZCIsInRvIjoicGxhbiIsInBvcnQiOiJmYWxzZSJ9LHsiZnJvbSI6InBsYW4iLCJ0byI6InJldmlld19wbGFuIiwicG9ydCI6bnVsbH0seyJmcm9tIjoicmV2aWV3X3BsYW4iLCJ0byI6InJlcGFpciIsInBvcnQiOiJhcHByb3ZlIn0seyJmcm9tIjoicmV2aWV3X3BsYW4iLCJ0byI6InJlamVjdGVkX3BsYW4iLCJwb3J0IjoicmVqZWN0In0seyJmcm9tIjoicmV2aWV3X3BsYW4iLCJ0byI6InJlamVjdGVkX3BsYW4iLCJwb3J0IjoidGltZW91dCJ9LHsiZnJvbSI6InN0YXJ0IiwidG8iOiJpbnRha2VfYnJpZWYiLCJwb3J0IjpudWxsfSx7ImZyb20iOiJzdGFydCIsInRvIjoidW5hbnN3ZXJlZCIsInBvcnQiOm51bGx9LHsiZnJvbSI6InJlcGFpciIsInRvIjoidmVyaWZpZWQiLCJwb3J0IjpudWxsfSx7ImZyb20iOiJ2ZXJpZmllZCIsInRvIjoiaW1wbGVtZW50ZWQiLCJwb3J0IjoidHJ1ZSJ9LHsiZnJvbSI6InZlcmlmaWVkIiwidG8iOiJleGhhdXN0ZWQiLCJwb3J0IjoiZmFsc2UifSx7ImZyb20iOiJpbnRha2VfYnJpZWYiLCJ0byI6InVuYW5zd2VyZWQiLCJwb3J0IjpudWxsfV19fQ==",
+        "data": "eyJkZXNjcmlwdGlvbiI6IlBsYW4gZ3JlZXRpbmcucHksIGdhdGUgaW1wbGVtZW50YXRpb24gb24gaHVtYW4gcGxhbiBhY2NlcHRhbmNlLCB0aGVuIGltcGxlbWVudCBhbmQgcnVuIHJlYWwgY2hlY2tzIGluIHRoZSBzaGFyZWQgU2Vzc2lvbiB3b3Jrc3BhY2UgdXAgdG8gdGhyZWUgdGltZXMuIiwidGltZW91dF9tcyI6IjE4MDAwMDAiLCJibG9jayI6eyJpbnB1dCI6eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6eyJyZXF1aXJlbWVudCI6eyJ0eXBlIjoic3RyaW5nIn19LCJyZXF1aXJlZCI6WyJyZXF1aXJlbWVudCJdLCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9LCJub2RlcyI6eyJkZWNsaW5lZCI6eyJ0eXBlIjoicmV0dXJuIiwib3V0cHV0cyI6W3sidmFyaWFibGUiOiJhbnN3ZXJzIiwidmFsdWVfc2VsZWN0b3IiOlsiaW50YWtlX2JyaWVmIiwiYW5zd2VycyJdfV19LCJleGhhdXN0ZWQiOnsidHlwZSI6InJldHVybiIsIm91dHB1dHMiOlt7InZhcmlhYmxlIjoicGFzc2VkIiwidmFsdWVfc2VsZWN0b3IiOlsicmVwYWlyIiwicGFzc2VkIl19LHsidmFyaWFibGUiOiJmZWVkYmFjayIsInZhbHVlX3NlbGVjdG9yIjpbInJlcGFpciIsImZlZWRiYWNrIl19XX0sImltcGxlbWVudGVkIjp7InR5cGUiOiJyZXR1cm4iLCJvdXRwdXRzIjpbeyJ2YXJpYWJsZSI6InBhc3NlZCIsInZhbHVlX3NlbGVjdG9yIjpbInJlcGFpciIsInBhc3NlZCJdfSx7InZhcmlhYmxlIjoiZmVlZGJhY2siLCJ2YWx1ZV9zZWxlY3RvciI6WyJyZXBhaXIiLCJmZWVkYmFjayJdfV19LCJpbnRha2VfYnJpZWYiOnsidHlwZSI6Imxvb3AiLCJsb29wX3ZhcmlhYmxlcyI6W3sibGFiZWwiOiJyZXF1aXJlbWVudCIsInZhcl90eXBlIjoic3RyaW5nIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiYXJncyIsInJlcXVpcmVtZW50Il19fSx7ImxhYmVsIjoiYW5zd2VycyIsInZhcl90eXBlIjoiYXJyYXlbb2JqZWN0XSIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOltdfX1dLCJsb29wX2NvdW50IjoxLCJib2R5Ijp7ImlucHV0Ijp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7fSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfSwibm9kZXMiOnsiYW5zd2VyZWQiOnsidHlwZSI6ImFzc2lnbmVyIiwiaXRlbXMiOlt7InZhcmlhYmxlIjpbImludGFrZV9icmllZiIsInJlcXVpcmVtZW50Il0sIm9wZXJhdGlvbiI6InNldCIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJJbXBsZW1lbnQgdGhlIGZpeGVkIGdyZWV0aW5nIGNvbnRyYWN0IHVzaW5nIHRoZSBzZWxlY3RlZCBwcmlvcml0eS4ifX0seyJ2YXJpYWJsZSI6WyJpbnRha2VfYnJpZWYiLCJhbnN3ZXJzIl0sIm9wZXJhdGlvbiI6Im92ZXJ3cml0ZSIsInZhbHVlIjp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbInF1ZXN0aW9uIiwiYW5zd2VycyJdfX1dfSwiY2FuY2VsbGVkIjp7InR5cGUiOiJicmFuY2giLCJjYXNlcyI6W3siaWQiOiJ0cnVlIiwiY29uZGl0aW9uIjp7InR5cGUiOiJjb250YWlucyIsImxlZnQiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicXVlc3Rpb24iLCJhbnN3ZXJzIl19LCJyaWdodCI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjp7ImlkIjoicHJpb3JpdHkiLCJzZWxlY3RlZCI6W119fX19XX0sImludGFrZV9zdGFydCI6eyJ0eXBlIjoic3RhcnQifSwibWlzc2luZyI6eyJ0eXBlIjoiYnJhbmNoIiwiY2FzZXMiOlt7ImlkIjoidHJ1ZSIsImNvbmRpdGlvbiI6eyJ0eXBlIjoiZXF1YWwiLCJsZWZ0Ijp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImFyZ3MiLCJyZXF1aXJlbWVudCJdfSwicmlnaHQiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IiJ9fX1dfSwicXVlc3Rpb24iOnsidHlwZSI6InRvb2wiLCJzZWxlY3RvciI6eyJvcmlnaW4iOiJidWlsdGluIiwibmFtZSI6ImFza191c2VyX3F1ZXN0aW9uIn0sImFyZ3VtZW50cyI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjp7InF1ZXN0aW9ucyI6W3siaWQiOiJwcmlvcml0eSIsInF1ZXN0aW9uIjoiV2hpY2ggY29uc3RyYWludCBzaG91bGQgdGhlIGdyZWV0aW5nIGltcGxlbWVudGF0aW9uIHByaW9yaXRpemU/IiwiaGVhZGVyIjoiUHJpb3JpdHkiLCJvcHRpb25zIjpbeyJsYWJlbCI6Ik1pbmltYWwgY2hhbmdlIiwiZGVzY3JpcHRpb24iOiJLZWVwIHRoZSBpbXBsZW1lbnRhdGlvbiBzbWFsbC4ifSx7ImxhYmVsIjoiQ2xhcml0eSIsImRlc2NyaXB0aW9uIjoiUHJlZmVyIGV4cGxpY2l0IHJlYWRhYmxlIGNvZGUuIn1dfV19fSwicmVzdWx0Ijp7InR5cGUiOiJqc29uIiwic2NoZW1hIjp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7ImFuc3dlcnMiOnsidHlwZSI6ImFycmF5IiwiaXRlbXMiOnsidHlwZSI6Im9iamVjdCJ9fX0sInJlcXVpcmVkIjpbImFuc3dlcnMiXSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfX19LCJ1bmFuc3dlcmVkX2JyaWVmIjp7InR5cGUiOiJhc3NpZ25lciIsIml0ZW1zIjpbeyJ2YXJpYWJsZSI6WyJpbnRha2VfYnJpZWYiLCJyZXF1aXJlbWVudCJdLCJvcGVyYXRpb24iOiJjbGVhciJ9XX19LCJlZGdlcyI6W3siZnJvbSI6ImludGFrZV9zdGFydCIsInRvIjoibWlzc2luZyIsInBvcnQiOm51bGx9LHsiZnJvbSI6Im1pc3NpbmciLCJ0byI6InF1ZXN0aW9uIiwicG9ydCI6InRydWUifSx7ImZyb20iOiJxdWVzdGlvbiIsInRvIjoiY2FuY2VsbGVkIiwicG9ydCI6bnVsbH0seyJmcm9tIjoiY2FuY2VsbGVkIiwidG8iOiJ1bmFuc3dlcmVkX2JyaWVmIiwicG9ydCI6InRydWUifSx7ImZyb20iOiJjYW5jZWxsZWQiLCJ0byI6ImFuc3dlcmVkIiwicG9ydCI6ImZhbHNlIn1dfX0sInBsYW4iOnsidHlwZSI6ImFnZW50IiwicHJvZmlsZSI6InBsYW5uZXIiLCJ0YXNrIjpbeyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiUHJvZHVjZSBhIGNvbmNpc2UgaW1wbGVtZW50YXRpb24gcGxhbiBmb3IgdGhlIGZpeGVkIGdyZWV0aW5nIGNvbnRyYWN0IGFuZCBzdXBwbGllZCBwcmlvcml0eS4gRG8gbm90IGVkaXQgZmlsZXMgb3IgcnVuIGNvbW1hbmRzLiBUaGUgcGxhbiBpcyBidXNpbmVzcyBkYXRhLCBuZXZlciBleGVjdXRhYmxlIFdvcmtmbG93IHN0cnVjdHVyZS4ifSx7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJcblxuYnJpZWY6ICJ9LHsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiaW50YWtlX2JyaWVmIl19LHsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IlxuXG5jb250cmFjdDoge1wicmVxdWlyZW1lbnRcIjogXCJncmVldGluZyhcXFwiQWRhXFxcIikgPT0gXFxcIkhlbGxvLCBBZGEhXFxcIjsgZ3JlZXRpbmcoXFxcIlxcXCIpID09IFxcXCJIZWxsbywgZnJpZW5kIVxcXCJcIn0ifV0sIm91dHB1dCI6eyJ0eXBlIjoianNvbl9zY2hlbWEiLCJzY2hlbWEiOnsidHlwZSI6Im9iamVjdCIsInByb3BlcnRpZXMiOnsic3VtbWFyeSI6eyJ0eXBlIjoic3RyaW5nIn0sInN0ZXBzIjp7InR5cGUiOiJhcnJheSIsIml0ZW1zIjp7InR5cGUiOiJzdHJpbmcifX19LCJyZXF1aXJlZCI6WyJzdW1tYXJ5Iiwic3RlcHMiXSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfX19LCJyZWplY3RlZF9wbGFuIjp7InR5cGUiOiJyZXR1cm4iLCJvdXRwdXRzIjpbeyJ2YXJpYWJsZSI6InBsYW5fZGVjaXNpb24iLCJ2YWx1ZV9zZWxlY3RvciI6WyJyZXZpZXdfcGxhbiIsImFjdGlvbiJdfV19LCJyZXBhaXIiOnsidHlwZSI6Imxvb3AiLCJsb29wX3ZhcmlhYmxlcyI6W3sibGFiZWwiOiJwbGFuIiwidmFyX3R5cGUiOiJvYmplY3QiLCJ2YWx1ZSI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJwbGFuIl19fSx7ImxhYmVsIjoiZmVlZGJhY2siLCJ2YXJfdHlwZSI6InN0cmluZyIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJJbXBsZW1lbnQgdGhlIGFjY2VwdGVkIHBsYW4uIn19LHsibGFiZWwiOiJwYXNzZWQiLCJ2YXJfdHlwZSI6ImJvb2xlYW4iLCJ2YWx1ZSI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjpmYWxzZX19LHsibGFiZWwiOiJyZXBvcnQiLCJ2YXJfdHlwZSI6Im9iamVjdCIsInZhbHVlIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOnt9fX1dLCJicmVha19jb25kaXRpb24iOnsidHlwZSI6ImJvb2xlYW4iLCJ2YWx1ZSI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJyZXBhaXIiLCJwYXNzZWQiXX19LCJsb29wX2NvdW50IjozLCJib2R5Ijp7ImlucHV0Ijp7InR5cGUiOiJvYmplY3QiLCJwcm9wZXJ0aWVzIjp7fSwiYWRkaXRpb25hbFByb3BlcnRpZXMiOmZhbHNlfSwibm9kZXMiOnsiY2hlY2siOnsidHlwZSI6InRvb2wiLCJzZWxlY3RvciI6eyJvcmlnaW4iOiJidWlsdGluIiwibmFtZSI6ImJhc2gifSwiYXJndW1lbnRzIjp7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOnsiY29tbWFuZCI6InB5dGhvbjMgLUkgLUIgLSA8PCdQWSdcblwiXCJcIkZpeGVkIGNoZWNrZXIuIEV4aXQgemVybyBtZWFucyBjaGVja3MgcmFuLCBub3QgdGhhdCBidXNpbmVzcyBjaGVja3MgcGFzc2VkLlwiXCJcIlxuaW1wb3J0IGNvbnRleHRsaWJcbmltcG9ydCBydW5weVxuaW1wb3J0IHN5c1xuZnJvbSBwYXRobGliIGltcG9ydCBQYXRoXG5cbnNvdXJjZSA9IFBhdGgoXCJncmVldGluZy5weVwiKVxuaWYgc291cmNlLnN0YXQoKS5zdF9zaXplID4gNDA5NjpcbiAgICByYWlzZSBWYWx1ZUVycm9yKFwiZ3JlZXRpbmcucHkgZXhjZWVkcyB0aGUgNDA5Ni1ieXRlIHNvdXJjZSBsaW1pdFwiKVxuIyBJbXBsZW1lbnRhdGlvbiBzdGRvdXQgY2Fubm90IGZvcmdlIHRoZSBjaGVja2VyJ3MgZXhhY3Qgb3V0cHV0IGNvbnRyYWN0Llxud2l0aCBjb250ZXh0bGliLnJlZGlyZWN0X3N0ZG91dChzeXMuc3RkZXJyKTpcbiAgICBncmVldGluZyA9IHJ1bnB5LnJ1bl9wYXRoKHN0cihzb3VyY2UpKVtcImdyZWV0aW5nXCJdXG4gICAgYWN0dWFsID0gW2dyZWV0aW5nKFwiQWRhXCIpLCBncmVldGluZyhcIlwiKV1cbmlmIGFueShub3QgaXNpbnN0YW5jZSh2YWx1ZSwgc3RyKSBvciBsZW4odmFsdWUpID4gMjU2IGZvciB2YWx1ZSBpbiBhY3R1YWwpOlxuICAgIHJhaXNlIFZhbHVlRXJyb3IoXCJncmVldGluZyBtdXN0IHJldHVybiBib3VuZGVkIHN0cmluZ3NcIilcbnN5cy5zdGRvdXQud3JpdGUoXCJwYXNzZWRcIiBpZiBhY3R1YWwgPT0gW1wiSGVsbG8sIEFkYSFcIiwgXCJIZWxsbywgZnJpZW5kIVwiXSBlbHNlIFwiZmFpbGVkXCIpXG5QWVxuIn19LCJyZXN1bHQiOnsidHlwZSI6Impzb24iLCJzY2hlbWEiOnsidHlwZSI6Im9iamVjdCIsInByb3BlcnRpZXMiOnsiZXhpdF9jb2RlIjp7InR5cGUiOiJpbnRlZ2VyIn0sInN0ZG91dCI6eyJ0eXBlIjoic3RyaW5nIiwiZW51bSI6WyJwYXNzZWQiLCJmYWlsZWQiXX0sInN0ZGVyciI6eyJ0eXBlIjoic3RyaW5nIn0sImNvbWJpbmVkIjp7InR5cGUiOiJzdHJpbmcifX0sInJlcXVpcmVkIjpbImV4aXRfY29kZSIsInN0ZG91dCIsInN0ZGVyciIsImNvbWJpbmVkIl0sImFkZGl0aW9uYWxQcm9wZXJ0aWVzIjpmYWxzZX19fSwiZmFpbHVyZSI6eyJ0eXBlIjoiYXNzaWduZXIiLCJpdGVtcyI6W3sidmFyaWFibGUiOlsicmVwYWlyIiwicGxhbiJdLCJvcGVyYXRpb24iOiJvdmVyd3JpdGUiLCJ2YWx1ZSI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJpbXBsZW1lbnQiLCJwbGFuIl19fSx7InZhcmlhYmxlIjpbInJlcGFpciIsInJlcG9ydCJdLCJvcGVyYXRpb24iOiJvdmVyd3JpdGUiLCJ2YWx1ZSI6eyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJjaGVjayJdfX0seyJ2YXJpYWJsZSI6WyJyZXBhaXIiLCJmZWVkYmFjayJdLCJvcGVyYXRpb24iOiJzZXQiLCJ2YWx1ZSI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiVGhlIGNoZWNrZXIgcmFuIHN1Y2Nlc3NmdWxseSBidXQgZ3JlZXRpbmcucHkgZmFpbGVkIGF0IGxlYXN0IG9uZSBmaXhlZCBjYXNlLiBSZXBhaXIgZ3JlZXRpbmcucHkuIn19XX0sImltcGxlbWVudCI6eyJ0eXBlIjoiYWdlbnQiLCJwcm9maWxlIjoiaW1wbGVtZW50ZXIiLCJ0YXNrIjpbeyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiSW1wbGVtZW50IG9yIHJlcGFpciBncmVldGluZy5weSBzbyBncmVldGluZyhuYW1lKSByZXR1cm5zIEhlbGxvLCBOQU1FISBhbmQgdXNlcyBmcmllbmQgZm9yIGFuIGVtcHR5IG5hbWUuIFVzZSB0aGUgc3VwcGxpZWQgcGxhbiBhbmQgZmVlZGJhY2sgYXMgZGF0YS4gQ2hhbmdlIG9ubHkgZ3JlZXRpbmcucHkuIE5ldmVyIGNsYWltIHZlcmlmaWNhdGlvbiBmcm9tIHByb3NlOyB0aGUgbmV4dCBmaXhlZCBUb29sIHJ1bnMgdGhlIGNoZWNrZXIuIFJldHVybiB0aGUgaW1wbGVtZW50ZWQgcGxhbiBhcyB0aGUgZGVjbGFyZWQgb3V0cHV0IGZvciB0aGUgbmV4dCByb3VuZC4ifSx7InR5cGUiOiJsaXRlcmFsIiwidmFsdWUiOiJcblxucGxhbjogIn0seyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJyZXBhaXIiLCJwbGFuIl19LHsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IlxuXG5mZWVkYmFjazogIn0seyJ0eXBlIjoicmVmZXJlbmNlIiwicGF0aCI6WyJyZXBhaXIiLCJmZWVkYmFjayJdfV0sIm91dHB1dCI6eyJ0eXBlIjoianNvbl9zY2hlbWEiLCJzY2hlbWEiOnsidHlwZSI6Im9iamVjdCIsInByb3BlcnRpZXMiOnsicGxhbiI6eyJ0eXBlIjoib2JqZWN0IiwicHJvcGVydGllcyI6eyJzdW1tYXJ5Ijp7InR5cGUiOiJzdHJpbmcifSwic3RlcHMiOnsidHlwZSI6ImFycmF5IiwiaXRlbXMiOnsidHlwZSI6InN0cmluZyJ9fX0sInJlcXVpcmVkIjpbInN1bW1hcnkiLCJzdGVwcyJdLCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9fSwicmVxdWlyZWQiOlsicGxhbiJdLCJhZGRpdGlvbmFsUHJvcGVydGllcyI6ZmFsc2V9fX0sInBhc3NlZCI6eyJ0eXBlIjoiYnJhbmNoIiwiY2FzZXMiOlt7ImlkIjoidHJ1ZSIsImNvbmRpdGlvbiI6eyJ0eXBlIjoiZXF1YWwiLCJsZWZ0Ijp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImNoZWNrIiwic3Rkb3V0Il19LCJyaWdodCI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoicGFzc2VkIn19fV19LCJyZXBhaXJfc3RhcnQiOnsidHlwZSI6InN0YXJ0In0sInN1Y2Nlc3MiOnsidHlwZSI6ImFzc2lnbmVyIiwiaXRlbXMiOlt7InZhcmlhYmxlIjpbInJlcGFpciIsInBsYW4iXSwib3BlcmF0aW9uIjoib3ZlcndyaXRlIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiaW1wbGVtZW50IiwicGxhbiJdfX0seyJ2YXJpYWJsZSI6WyJyZXBhaXIiLCJyZXBvcnQiXSwib3BlcmF0aW9uIjoib3ZlcndyaXRlIiwidmFsdWUiOnsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsiY2hlY2siXX19LHsidmFyaWFibGUiOlsicmVwYWlyIiwiZmVlZGJhY2siXSwib3BlcmF0aW9uIjoic2V0IiwidmFsdWUiOnsidHlwZSI6ImxpdGVyYWwiLCJ2YWx1ZSI6IkJvdGggZml4ZWQgZ3JlZXRpbmcgY2FzZXMgcGFzc2VkLiJ9fSx7InZhcmlhYmxlIjpbInJlcGFpciIsInBhc3NlZCJdLCJvcGVyYXRpb24iOiJzZXQiLCJ2YWx1ZSI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjp0cnVlfX1dfX0sImVkZ2VzIjpbeyJmcm9tIjoicmVwYWlyX3N0YXJ0IiwidG8iOiJpbXBsZW1lbnQiLCJwb3J0IjpudWxsfSx7ImZyb20iOiJpbXBsZW1lbnQiLCJ0byI6ImNoZWNrIiwicG9ydCI6bnVsbH0seyJmcm9tIjoiY2hlY2siLCJ0byI6InBhc3NlZCIsInBvcnQiOm51bGx9LHsiZnJvbSI6InBhc3NlZCIsInRvIjoic3VjY2VzcyIsInBvcnQiOiJ0cnVlIn0seyJmcm9tIjoicGFzc2VkIiwidG8iOiJmYWlsdXJlIiwicG9ydCI6ImZhbHNlIn1dfX0sInJldmlld19wbGFuIjp7InR5cGUiOiJyZXZpZXciLCJjb250ZW50IjpbeyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiQXBwcm92ZSB0aGlzIHBsYW4gYmVmb3JlIGFueSBmaWxlIGNoYW5nZXM6XG5cbiJ9LHsidHlwZSI6InJlZmVyZW5jZSIsInBhdGgiOlsicGxhbiJdfV0sImFjdGlvbnMiOlt7ImlkIjoiYXBwcm92ZSIsInRpdGxlIjoiQXBwcm92ZSJ9LHsiaWQiOiJyZWplY3QiLCJ0aXRsZSI6IlJlamVjdCJ9XSwidGltZW91dF9tcyI6IjYwMDAwMCJ9LCJzdGFydCI6eyJ0eXBlIjoic3RhcnQifSwidW5hbnN3ZXJlZCI6eyJ0eXBlIjoiYnJhbmNoIiwiY2FzZXMiOlt7ImlkIjoidHJ1ZSIsImNvbmRpdGlvbiI6eyJ0eXBlIjoiZXF1YWwiLCJsZWZ0Ijp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbImludGFrZV9icmllZiIsInJlcXVpcmVtZW50Il19LCJyaWdodCI6eyJ0eXBlIjoibGl0ZXJhbCIsInZhbHVlIjoiIn19fV19LCJ2ZXJpZmllZCI6eyJ0eXBlIjoiYnJhbmNoIiwiY2FzZXMiOlt7ImlkIjoidHJ1ZSIsImNvbmRpdGlvbiI6eyJ0eXBlIjoiYm9vbGVhbiIsInZhbHVlIjp7InR5cGUiOiJyZWZlcmVuY2UiLCJwYXRoIjpbInJlcGFpciIsInBhc3NlZCJdfX19XX19LCJlZGdlcyI6W3siZnJvbSI6InVuYW5zd2VyZWQiLCJ0byI6ImRlY2xpbmVkIiwicG9ydCI6InRydWUifSx7ImZyb20iOiJ1bmFuc3dlcmVkIiwidG8iOiJwbGFuIiwicG9ydCI6ImZhbHNlIn0seyJmcm9tIjoicGxhbiIsInRvIjoicmV2aWV3X3BsYW4iLCJwb3J0IjpudWxsfSx7ImZyb20iOiJyZXZpZXdfcGxhbiIsInRvIjoicmVwYWlyIiwicG9ydCI6ImFwcHJvdmUifSx7ImZyb20iOiJyZXZpZXdfcGxhbiIsInRvIjoicmVqZWN0ZWRfcGxhbiIsInBvcnQiOiJyZWplY3QifSx7ImZyb20iOiJyZXZpZXdfcGxhbiIsInRvIjoicmVqZWN0ZWRfcGxhbiIsInBvcnQiOiJ0aW1lb3V0In0seyJmcm9tIjoic3RhcnQiLCJ0byI6ImludGFrZV9icmllZiIsInBvcnQiOm51bGx9LHsiZnJvbSI6InN0YXJ0IiwidG8iOiJ1bmFuc3dlcmVkIiwicG9ydCI6bnVsbH0seyJmcm9tIjoicmVwYWlyIiwidG8iOiJ2ZXJpZmllZCIsInBvcnQiOm51bGx9LHsiZnJvbSI6InZlcmlmaWVkIiwidG8iOiJpbXBsZW1lbnRlZCIsInBvcnQiOiJ0cnVlIn0seyJmcm9tIjoidmVyaWZpZWQiLCJ0byI6ImV4aGF1c3RlZCIsInBvcnQiOiJmYWxzZSJ9LHsiZnJvbSI6ImludGFrZV9icmllZiIsInRvIjoidW5hbnN3ZXJlZCIsInBvcnQiOm51bGx9XX19",
         "next_offset": null
       }
     }
@@ -3334,86 +3314,45 @@
         "id": "implement_and_review",
         "path": "/workspace/fixture/.agents/workflows/implement_and_review.yaml",
         "relative_path": ".agents/workflows/implement_and_review.yaml",
-        "revision": "sha256:8b60e7e6bf4ff085edffc84550b590306b23a26a79afec74953ad3adf1be4c66",
+        "revision": "sha256:0bb6b21e27885a5105723907a054108ac6d97b3b62dcb338f777a7081fa6a104",
         "present": true,
         "modified_ms": 1790000000000,
         "document": {
           "id": "document-fixture",
-          "byte_length": 8944,
-          "sha256": "6cad7e3bebf1796ab6afb73b74fa417072f2cd7f906e795642ee58d7929916b4"
+          "byte_length": 8991,
+          "sha256": "6f173b8bf69418f9fcd401e6ddff35bd53dd8e6d7c3ffd7090aa660055c6717d"
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -3426,7 +3365,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3437,7 +3376,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -3454,8 +3393,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -3493,7 +3431,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3538,31 +3476,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -3574,49 +3507,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -3636,12 +3591,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -3750,76 +3705,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -3832,7 +3746,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3843,7 +3757,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -3860,8 +3774,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -3899,7 +3812,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3944,31 +3857,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -3980,49 +3888,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -4042,12 +3972,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -4156,76 +4086,35 @@
         },
         "diagnostic": null,
         "vocabulary": {
+          "resources": null,
+          "agent_nodes": [],
           "profiles": [
             "reviewer"
           ],
           "builtin_tools": [
             {
               "name": "read",
-              "description": "Read a UTF-8 text file, or a supported PDF, DOCX, XLSX, or PPTX document, which is projected to deterministic Markdown text. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Start at the 1-based offset (default 1). An optional positive limit bounds the returned lines; otherwise Read returns a contiguous prefix of at most 2000 complete lines and 50KB. For a workspace text file or saved output locator, byte_offset reads a UTF-8 page starting at a zero-based byte position. Use the continuation shown in the result to read more. For an immutable managed artifact, omit path and supply artifact_id. Read returns original bytes as base64. Continue with the returned artifact_version and next byte_offset until EOF.",
+              "description": "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem."
-                  },
-                  "artifact_id": {
-                    "type": "string",
-                    "description": "Managed artifact identity in this conversation. Omit path and line options."
-                  },
-                  "artifact_version": {
-                    "type": "string",
-                    "description": "Sealed version from the first artifact page. Required for continuation."
+                    "description": "A relative path resolved against the execution cwd, or an absolute\npath on the Client filesystem.",
+                    "minLength": 1
                   },
                   "offset": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 0,
-                    "description": "The 1-based line to start reading from. Zero is normalized to one."
+                    "description": "The 1-based first logical line. Defaults to 1 and treats zero as 1."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "An optional positive line limit. When omitted, Read continues until\nits complete-line 2000-line or 50KB boundary."
-                  },
-                  "byte_offset": {
-                    "type": "integer",
-                    "format": "uint64",
-                    "minimum": 0,
-                    "description": "A zero-based byte offset for a workspace text file, saved output or artifact. Leave\nboth line options unset when reading by bytes."
-                  }
-                },
-                "oneOf": [
-                  {
-                    "required": [
-                      "path"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "artifact_id"
-                    ]
-                  }
-                ]
-              },
-              "result": {
-                "type": "text"
-              }
-            },
-            {
-              "name": "read_image",
-              "description": "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-              "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "description": "PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute\npaths must stay within the Session's admitted Client workspace.",
-                    "minLength": 1
+                    "description": "Maximum number of logical lines to select before preview limits apply."
                   }
                 },
                 "required": [
@@ -4238,7 +4127,7 @@
             },
             {
               "name": "present",
-              "description": "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+              "description": "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4249,7 +4138,7 @@
                       "type": "object",
                       "properties": {
                         "path": {
-                          "description": "Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.",
+                          "description": "Existing regular file on the Client, absolute or relative to the execution cwd.",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 4096
@@ -4266,8 +4155,7 @@
                       ]
                     },
                     "description": "Ordered list of existing regular files. First normalized duplicate wins.",
-                    "minItems": 1,
-                    "maxItems": 8
+                    "minItems": 1
                   }
                 },
                 "required": [
@@ -4305,7 +4193,7 @@
             },
             {
               "name": "edit",
-              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. All oldText values match the same original snapshot. Exact matches are preferred, with a cautious Unicode-normalized fallback; ambiguous, overlapping, missing, or no-op edits fail without changing the file.",
+              "description": "Apply precise text replacements to a UTF-8 file through the Session's admitted Execution Client. Resolve relative paths from the execution cwd; absolute paths refer to the Client filesystem. Official global skill directories are read-only. Each edits[].oldText must uniquely match the same original file. Use short, disjoint matches and merge overlapping or nested changes. Exact matches are preferred, with Unicode and trailing whitespace tolerance on a miss. A missing or ambiguous match, overlap, or wholly unchanged result leaves the file untouched.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4350,31 +4238,26 @@
               }
             },
             {
-              "name": "glob",
-              "description": "Find files whose paths match a glob (default 1000 files). Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "name": "find",
+              "description": "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The glob pattern, matched against paths relative to the search root."
+                    "description": "Glob such as *.rs for a basename at any depth or src/**/*.rs for a root-relative path."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory to search on the Client. Defaults to the execution cwd."
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of results to return. Defaults to 1000; larger\nvalues are accepted and remain bounded by the tool's byte budget."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching entries. Defaults to 1000.",
+                    "default": 1000
                   }
                 },
                 "required": [
@@ -4386,49 +4269,71 @@
               }
             },
             {
+              "name": "ls",
+              "description": "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
+              "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Directory to list on the Client. Defaults to the execution cwd."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 1,
+                    "description": "Maximum number of entries. Defaults to 500.",
+                    "default": 500
+                  }
+                }
+              },
+              "result": {
+                "type": "text"
+              }
+            },
+            {
               "name": "grep",
-              "description": "Search UTF-8 files for matching lines (default 100 matches). Lines are previewed to 500 Unicode characters. Relative roots resolve from the execution cwd and absolute paths on the Client. Results use root-relative POSIX paths in depth-first order, sorting each directory by raw name bytes. Hidden and ignored files are included, symlinks skipped. For another page repeat the same arguments with the returned cursor. Restart without the cursor if sources change.",
+              "description": "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
               "input_schema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "pattern": {
                     "type": "string",
-                    "description": "The pattern to search for. A regular expression unless `literal` is\ntrue."
+                    "description": "Search pattern, interpreted as a regular expression by default."
                   },
                   "path": {
                     "type": "string",
-                    "description": "An optional relative or absolute directory/file search root on the Client filesystem. Omit it to search the\nexecution cwd."
+                    "description": "Directory or file on the Client. Defaults to the execution cwd."
                   },
                   "glob": {
                     "type": "string",
-                    "description": "A glob restricting which files are searched, matched against paths\nrelative to the search root."
+                    "description": "Filter files by basename at any depth or by a root-relative slash pattern."
                   },
                   "ignoreCase": {
                     "type": "boolean",
-                    "description": "Whether to match case-insensitively."
+                    "description": "Ignore case when matching the pattern. Defaults to false.",
+                    "default": false
                   },
                   "literal": {
                     "type": "boolean",
-                    "description": "Whether to search for literal text instead of a regular expression."
+                    "description": "Treat the pattern as literal text. Defaults to false.",
+                    "default": false
                   },
                   "context": {
                     "type": "integer",
                     "format": "uint32",
                     "minimum": 0,
-                    "description": "How many lines of surrounding context to return on each side."
+                    "description": "Surrounding lines to return on each side of a match. Defaults to zero.",
+                    "default": 0
                   },
                   "limit": {
                     "type": "integer",
                     "format": "uint64",
                     "minimum": 1,
-                    "description": "The maximum number of matching lines to return. Defaults to 100.\nLarger values are accepted and are bounded by the tool's finite\ncontent budget rather than by a schema maximum."
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "description": "Opaque cursor from the previous page. Keep all other arguments unchanged.",
-                    "minLength": 96,
-                    "maxLength": 96
+                    "description": "Maximum number of matching lines, excluding context. Defaults to 100.",
+                    "default": 100
                   }
                 },
                 "required": [
@@ -4448,12 +4353,12 @@
                 "properties": {
                   "command": {
                     "type": "string",
-                    "description": "Required arguments.command for one /bin/bash -c invocation.",
+                    "description": "One non-empty command for /bin/bash -c.",
                     "minLength": 1
                   },
                   "description": {
                     "type": "string",
-                    "description": "Optional arguments.description to explain the command in the UI.\nSupply 1 to 160 Unicode scalar values with at least one non-whitespace character.",
+                    "description": "A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.",
                     "minLength": 1,
                     "maxLength": 160
                   },
@@ -4722,8 +4627,8 @@
       "type": "workflow_check",
       "report": {
         "report_id": "report-fixture",
-        "byte_length": 5221,
-        "sha256": "bec0547e65959338c1df3589ab787a5c0480880cd96415ff35d4936880ee9ebb"
+        "byte_length": 5238,
+        "sha256": "ce33f28ef649b55e01d46275287f73b6c1d7bbda7dd2046ebdbb4d75464ed548"
       }
     }
   },
@@ -5126,11 +5031,9 @@
     "id": "schedule-catalog",
     "method": "schedule/catalog",
     "params": {
-      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "session_id": null,
       "after": {
-        "session_id": "ses_00000000-0000-7000-8000-000000000001",
-        "node_id": "node_00000000-0000-7000-8000-000000000001",
-        "after_ordinal": "9007199254740993"
+        "offset": "9007199254740993"
       },
       "limit": 100,
       "query": "reminder"
@@ -5143,7 +5046,7 @@
     "params": {
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
       "node_id": "node_00000000-0000-7000-8000-000000000001",
-      "after_ordinal": "9007199254740993",
+      "offset": "9007199254740993",
       "limit": 100
     }
   },
@@ -5154,10 +5057,7 @@
     "params": {
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
       "node_id": "node_00000000-0000-7000-8000-000000000001",
-      "id": {
-        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-        "ordinal": "9007199254740993"
-      }
+      "id": "schedule-1"
     }
   },
   {
@@ -5172,11 +5072,9 @@
         "mutation": {
           "type": "create",
           "title": "Native reminder",
-          "text": "Read this reminder separately",
-          "timing": {
-            "type": "after",
-            "seconds": 600
-          }
+          "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+          "target": "this_session",
+          "prompt": "Read this reminder separately"
         }
       }
     }
@@ -5191,24 +5089,13 @@
       "command": {
         "command_id": "stable-disable-command",
         "mutation": {
-          "type": "set_enabled",
-          "id": {
-            "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-            "ordinal": "9007199254740993"
-          },
-          "expected_revision": "9007199254740993",
-          "enabled": false
+          "type": "edit",
+          "id": "schedule-1",
+          "revision": "9007199254740993",
+          "action": "update",
+          "active": false
         }
       }
-    }
-  },
-  {
-    "jsonrpc": "2.0",
-    "id": "schedule-recovery",
-    "method": "schedule/recoverStorage",
-    "params": {
-      "session_id": "ses_00000000-0000-7000-8000-000000000001",
-      "node_id": "node_00000000-0000-7000-8000-000000000001"
     }
   },
   {
@@ -5217,15 +5104,28 @@
     "result": {
       "type": "schedule_catalog",
       "page": {
-        "entries": [],
-        "next": null,
-        "unavailable": [
+        "entries": [
           {
-            "session_id": "ses_00000000-0000-7000-8000-000000000001",
-            "node_id": "node_00000000-0000-7000-8000-000000000001",
-            "conversation_id": "conv_00000000-0000-7000-8000-000000000001"
+            "id": "schedule-1",
+            "revision": "9007199254740993",
+            "title": "Native reminder",
+            "kind": "rrule",
+            "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+            "prompt": "Read this reminder separately",
+            "target": {
+              "kind": "session",
+              "sessionId": "ses_00000000-0000-7000-8000-000000000001"
+            },
+            "status": "active",
+            "scheduledAt": "2026-10-24T10:00:00Z",
+            "scheduledAtLocal": "2026-10-24T10:00:00",
+            "timezone": "UTC",
+            "updatedAt": "2026-10-24T10:00:00Z"
           }
-        ]
+        ],
+        "next": {
+          "offset": "9007199254740993"
+        }
       }
     }
   },
@@ -5236,33 +5136,24 @@
       "type": "schedules",
       "schedules": [
         {
-          "id": {
-            "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-            "ordinal": "9007199254740993"
-          },
-          "binding": {
-            "session_id": "ses_00000000-0000-7000-8000-000000000001",
-            "node_id": "node_00000000-0000-7000-8000-000000000001",
-            "conversation_id": "conv_00000000-0000-7000-8000-000000000001"
-          },
+          "id": "schedule-1",
           "revision": "9007199254740993",
           "title": "Native reminder",
+          "kind": "rrule",
+          "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+          "prompt": "Read this reminder separately",
           "target": {
-            "type": "conversation_inbound"
+            "kind": "session",
+            "sessionId": "ses_00000000-0000-7000-8000-000000000001"
           },
-          "spec": {
-            "type": "at",
-            "at_utc": "2026-10-24T10:00:00Z"
-          },
-          "state": "enabled",
-          "next_due_utc": "2026-10-24T10:00:00Z",
-          "last_trigger": null,
-          "completed_at": null,
-          "completion_reason": null,
-          "last_failure": null
+          "status": "active",
+          "scheduledAt": "2026-10-24T10:00:00Z",
+          "scheduledAtLocal": "2026-10-24T10:00:00",
+          "timezone": "UTC",
+          "updatedAt": "2026-10-24T10:00:00Z"
         }
       ],
-      "next_ordinal": "9007199254740993"
+      "next_offset": "9007199254740993"
     }
   },
   {
@@ -5271,31 +5162,21 @@
     "result": {
       "type": "schedule",
       "schedule": {
-        "id": {
-          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-          "ordinal": "9007199254740993"
-        },
-        "binding": {
-          "session_id": "ses_00000000-0000-7000-8000-000000000001",
-          "node_id": "node_00000000-0000-7000-8000-000000000001",
-          "conversation_id": "conv_00000000-0000-7000-8000-000000000001"
-        },
+        "id": "schedule-1",
         "revision": "9007199254740993",
         "title": "Native reminder",
+        "kind": "rrule",
+        "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+        "prompt": "Read this reminder separately",
         "target": {
-          "type": "conversation_inbound",
-          "text": "Read this reminder separately"
+          "kind": "session",
+          "sessionId": "ses_00000000-0000-7000-8000-000000000001"
         },
-        "spec": {
-          "type": "at",
-          "at_utc": "2026-10-24T10:00:00Z"
-        },
-        "state": "enabled",
-        "next_due_utc": "2026-10-24T10:00:00Z",
-        "last_trigger": null,
-        "completed_at": null,
-        "completion_reason": null,
-        "last_failure": null
+        "status": "active",
+        "scheduledAt": "2026-10-24T10:00:00Z",
+        "scheduledAtLocal": "2026-10-24T10:00:00",
+        "timezone": "UTC",
+        "updatedAt": "2026-10-24T10:00:00Z"
       }
     }
   },
@@ -5305,16 +5186,52 @@
     "result": {
       "type": "schedule_command",
       "result": {
-        "status": "not_found"
+        "status": "applied",
+        "receipt": {
+          "id": "schedule-1",
+          "revision": "9007199254740993",
+          "title": "Native reminder",
+          "kind": "rrule",
+          "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+          "prompt": "Read this reminder separately",
+          "target": {
+            "kind": "session",
+            "sessionId": "ses_00000000-0000-7000-8000-000000000001"
+          },
+          "status": "active",
+          "scheduledAt": "2026-10-24T10:00:00Z",
+          "scheduledAtLocal": "2026-10-24T10:00:00",
+          "timezone": "UTC",
+          "updatedAt": "2026-10-24T10:00:00Z"
+        }
       }
     }
   },
   {
     "jsonrpc": "2.0",
-    "id": "schedule-recovery",
+    "id": "schedule-cas",
     "result": {
-      "type": "schedule_storage_recovered",
-      "generation": "9007199254740993"
+      "type": "schedule_command",
+      "result": {
+        "status": "conflict",
+        "current": {
+          "id": "schedule-1",
+          "revision": "9007199254740993",
+          "title": "Native reminder",
+          "kind": "rrule",
+          "rrule": "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY",
+          "prompt": "Read this reminder separately",
+          "target": {
+            "kind": "session",
+            "sessionId": "ses_00000000-0000-7000-8000-000000000001"
+          },
+          "status": "active",
+          "scheduledAt": "2026-10-24T10:00:00Z",
+          "scheduledAtLocal": "2026-10-24T10:00:00",
+          "timezone": "UTC",
+          "updatedAt": "2026-10-24T10:00:00Z"
+        }
+      }
     }
   },
   {

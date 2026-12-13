@@ -1,6 +1,6 @@
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
-import type { McpIcon, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v90';
+import type { McpIcon, SourceExposure, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v91';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -47,10 +47,7 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
         ['code_mode', tx('resources:source-policy.code_mode')],
         ['disabled', tx('resources:source-policy.disabled')],
       ]} onChange={exposure => change({ ...value, exposure })} />
-    <Collapsible onOpenChange={open => {
-      if (open && catalog) list();
-      else request.current?.abort();
-    }}>
+    <Collapsible onOpenChange={open => { if (!open) request.current?.abort(); }}>
       <CollapsibleTrigger render={<Button variant="ghost" size="coss-sm" />} type="button"
         aria-label={tx('resources:source-policy.tools-for', { p0: name })}>
         {tx('resources:source-policy.tool-scope')} · {scope}<ChevronDownIcon aria-hidden="true" />
@@ -86,20 +83,34 @@ function PolicySelection({ name, value, change, disabled, tools }: {
   const [rawName, setRawName] = useState('');
   const exact: readonly string[] = Array.isArray(value.selection) ? value.selection : [];
   const options = new Map<string, ToolOption>(tools?.map(tool => [tool.name, tool]));
-  for (const tool of exact) {
+  const overrides = new Map(Object.entries(value.tool_exposure ?? {}));
+  for (const tool of [...exact, ...overrides.keys()]) {
     if (!options.has(tool)) options.set(tool, { name: tool, description: tools ? tx('resources:mcp.tool-not-listed') : undefined });
   }
+  const saveOverrides = (selection: SourcePolicyDocument['selection']) => {
+    const next = { ...value, selection };
+    if (overrides.size) next.tool_exposure = Object.fromEntries(overrides);
+    else delete next.tool_exposure;
+    change(next);
+  };
   const setExact = ([first, ...rest]: string[]) => {
-    if (first) change({ ...value, selection: [first, ...rest] });
+    if (first) {
+      const selected = new Set([first, ...rest]);
+      for (const key of overrides.keys()) if (!selected.has(key)) overrides.delete(key);
+      saveOverrides([first, ...rest]);
+    }
     else if (value.exposure !== 'disabled') change({ ...value, exposure: 'disabled' });
   };
-  const canAdd = !disabled && rawName.length > 0 && !exact.includes(rawName);
+  const mode = choosingExact || Array.isArray(value.selection) ? 'exact' : 'all';
+  const [extra, setExtra] = useState<string[]>([]);
+  const names = mode === 'all' ? [...new Set([...options.keys(), ...extra])] : exact;
+  const canAdd = !disabled && rawName.length > 0 && !names.includes(rawName);
   const add = () => {
     if (!canAdd) return;
-    setExact([...exact, rawName]);
+    if (mode === 'all') setExtra([...extra, rawName]);
+    else setExact([...exact, rawName]);
     setRawName('');
   };
-  const mode = choosingExact || Array.isArray(value.selection) ? 'exact' : 'all';
   return <fieldset className="m-0 grid min-w-0 gap-2 border-0 p-0" disabled={disabled}>
     <legend className="sr-only">{tx('resources:source-policy.tools-for', { p0: name })}</legend>
     <Choice label={tx('settings:controls.selection')} value={mode} disabled={disabled}
@@ -114,14 +125,27 @@ function PolicySelection({ name, value, change, disabled, tools }: {
       {value.selection === 'all' && <p className="m-0 text-xs text-muted-foreground">{tx('resources:source-policy.exact-draft')}</p>}
       {!!options.size && <ResourceChoices compactTools label={tx('resources:subagents.mcp-tool-list', { p0: name })}
         options={[...options.values()]} selected={exact} change={setExact} />}
-      <div className="flex flex-wrap gap-2 items-end">
+    </>}
+    {!name.startsWith('python:') && <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.resources-help')}</p>}
+    <div className="flex flex-wrap gap-2 items-end">
         <label className="grid gap-1 text-xs font-medium min-w-0">{tx('resources:plugins.raw-tool')}
           <Input size="sm" autoCapitalize="none" spellCheck={false} autoCorrect="off" value={rawName} onChange={event => setRawName(event.target.value)} onKeyDown={event => {
             if (event.key === 'Enter') { event.preventDefault(); add(); }
           }} />
         </label>
-        <Button type="button" size="coss-sm" variant="outline" disabled={!canAdd} onClick={add}>{tx('resources:plugins.select-tool')}</Button>
-      </div>
-    </>}
+      <Button type="button" size="coss-sm" variant="outline" disabled={!canAdd} onClick={add}>
+        {tx(mode === 'all' ? 'settings:tools-page.override' : 'resources:plugins.select-tool')}
+      </Button>
+    </div>
+    {names.map(tool => <Choice<SourceExposure | ''> key={tool} label={tx('settings:tools-page.exposure', { name: tool })}
+      disabled={disabled} value={overrides.get(tool) ?? ''} options={[
+        ['', tx('settings:tools-page.follow', { value: tx(`resources:source-policy.${value.exposure}`) })],
+        ['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')],
+        ['disabled', tx('resources:source-policy.disabled')],
+      ]} onChange={next => {
+        if (next) overrides.set(tool, next);
+        else overrides.delete(tool);
+        saveOverrides(value.selection);
+      }} />)}
   </fieldset>;
 }

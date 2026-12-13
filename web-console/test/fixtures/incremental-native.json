@@ -176,8 +176,12 @@
             "binding_revision": "1"
           },
           "todos": {
-            "tasks": [],
-            "next_id": "1"
+            "todos": [],
+            "counts": {
+              "pending": 0,
+              "inProgress": 0,
+              "completed": 0
+            }
           },
           "goal": {
             "current": null
@@ -1487,8 +1491,12 @@
                     "binding_revision": "1"
                   },
                   "todos": {
-                    "tasks": [],
-                    "next_id": "1"
+                    "todos": [],
+                    "counts": {
+                      "pending": 0,
+                      "inProgress": 0,
+                      "completed": 0
+                    }
                   },
                   "goal": {
                     "current": null
@@ -4196,8 +4204,12 @@
               },
               "occupancy": null,
               "todos": {
-                "tasks": [],
-                "next_id": "1"
+                "todos": [],
+                "counts": {
+                  "pending": 0,
+                  "inProgress": 0,
+                  "completed": 0
+                }
               }
             }
           ],
@@ -15890,8 +15902,12 @@
               },
               "occupancy": null,
               "todos": {
-                "tasks": [],
-                "next_id": "1"
+                "todos": [],
+                "counts": {
+                  "pending": 0,
+                  "inProgress": 0,
+                  "completed": 0
+                }
               }
             }
           ],
@@ -18329,8 +18345,12 @@
             "binding_revision": "1"
           },
           "todos": {
-            "tasks": [],
-            "next_id": "1"
+            "todos": [],
+            "counts": {
+              "pending": 0,
+              "inProgress": 0,
+              "completed": 0
+            }
           },
           "goal": {
             "current": null

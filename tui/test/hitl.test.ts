@@ -149,7 +149,7 @@ describe("human-input surface", () => {
       "[implement]",
       "[reviewer]",
       "Approval · bash",
-      "Question · ask_user · Environment",
+      "Question · ask_user_question · Environment",
     ]) {
       assert.ok(text.includes(marker), `queue must show ${marker}`);
     }
@@ -162,10 +162,28 @@ describe("human-input surface", () => {
     assert.ok(text.includes("Approval from reviewer"), "child source context");
     assert.ok(text.includes("conv_01900000-0000-7000-8000-000000000001"), "child conversation context");
     assert.ok(text.includes("bash"));
-    assert.ok(text.includes("foreground · native · call call-1"));
+    assert.ok(text.includes("automatic · foreground · native · call call-1"));
     assert.ok(text.includes("native policy requires approval"));
     assert.ok(text.includes("printf original"), "bounded arguments");
     assert.ok(text.includes("conv_01900000-0000-7000-8000-000000000001::attempt-1-interaction-approval-1"));
+  });
+
+  it('reviews the entire script and options under the captured child permission mode', () => {
+    const approval = childApprovalInteraction();
+    const kind = approval.request.kind;
+    if (kind.type !== 'approval') throw new Error('fixture');
+    kind.approval_mode = 'plan';
+    kind.cwd = '/bound/client';
+    kind.elevation_reason = 'Review generated report';
+    kind.tool_name = 'codemode';
+    kind.arguments = { code: 'const result = await tools.read({ path: "report" });', timeout_ms: 12345 };
+    const { overlay, recorded } = surface({ interactions: [approval],
+      preferences: withExpandedInteractions(defaultPreferences(), [approval.interaction]) });
+    const view = rendered(overlay, 160);
+    assert.ok(view.includes('plan · foreground'));
+    assert.ok(view.includes(`Target · ${approval.interaction.conversation_id}`));
+    for (const field of ['/bound/client', 'Review generated report', 'await tools.read', 'timeout_ms', '12345']) assert.ok(view.includes(field));
+    assert.equal(recorded.decisions.length, 0);
   });
 
   it("opens with Deny preselected so a generic Enter can never allow", () => {
@@ -322,8 +340,11 @@ describe("human-input surface", () => {
       withExpandedInteractions(defaultPreferences(), [approval.interaction]),
     );
     const expanded = rendered(overlay);
+    assert.ok(expanded.includes(approval.interaction.conversation_id));
+    assert.ok(expanded.includes("key-20"));
+    overlay.handleInput(PAGE_DOWN);
     assert.ok(
-      expanded.includes("key-28"),
+      rendered(overlay).includes("key-28"),
       "expanded detail goes far beyond the collapsed budget",
     );
     assert.ok(!collapsed.includes("key-8"), "collapsed detail stops early");
@@ -530,7 +551,7 @@ describe("human-input surface", () => {
     const tail = rendered(overlay);
     assert.ok(tail.includes("key-99"), "the final argument line is reachable");
     assert.ok(tail.includes("}"), "the closing line of the invocation shows");
-    assert.ok(tail.includes("of 103"), "the position line reports the full length");
+    assert.ok(tail.includes("of 104"), "the position line reports the full length");
     // PageUp walks back to the head.
     overlay.handleInput(PAGE_UP);
     overlay.handleInput(PAGE_UP);
@@ -917,7 +938,7 @@ it("T15 partial interaction viewport eviction cannot settle an in-flight identit
 
 it("T15 finite approval metadata remains actionable while arguments stay deferred",()=>{
  const approval=approvalInteraction('deferred-approval');
- const header={...nativeInteraction(approval),body:null,body_complete:false,approval:{tool_id:'tool-bash',tool_name:'bash',reason:'Native prepared permission',mode:'foreground' as const,deferred_fields:[['request','kind','arguments']]}};
+ const header={...nativeInteraction(approval),body:null,body_complete:false,approval:{tool_id:'tool-bash',tool_name:'bash',reason:'Native prepared permission',mode:'foreground' as const,approval_mode:'plan' as const,deferred_fields:[['request','kind','arguments']]}};
  const denied=surface({interactions:[header]});
  assert.match(rendered(denied.overlay),/Arguments deferred/);
  denied.overlay.handleInput(ENTER);

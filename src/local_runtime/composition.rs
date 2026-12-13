@@ -1011,7 +1011,7 @@ impl LocalConversationCore {
                         )
                         .await
                         .map_err(|error| LocalRuntimeError::Capability {
-                            detail: format!("{error:?}"),
+                            detail: error.to_string(),
                         })?;
                     validate_workflow_tool_name_collisions(&candidate, &workflows).map_err(
                         |error| LocalRuntimeError::Capability {

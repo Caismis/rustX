@@ -1,5 +1,4 @@
-//! Explicit references to mutable files in a native Conversation filesystem.
-//! No artifact storage, path guessing, or browser-supplied filesystem authority.
+//! Native delivery snapshots and descriptor-verified source locations.
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -15,8 +14,6 @@ pub mod preview;
 pub const SESSION_FILE_MAX_BYTES: usize = 512 * 1024;
 /// File bodies are never retained in canonical history.
 pub const SESSION_FILE_MAX_READS: usize = 2;
-/// A declaration is small enough for ordinary Tool-result history.
-pub const PRESENT_MAX_FILES: usize = 8;
 
 /// The original native filesystem root, independent of the viewing lineage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -30,13 +27,24 @@ pub struct SessionFileScope {
     pub inode: String,
 }
 
-/// An explicit delivery fact. Bytes and the leaf inode remain mutable.
+/// A sealed file and its actual originating invocation, including nested calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeliverySnapshot {
+    pub artifact_id: rustx_identity::ArtifactId,
+    pub invocation: super::types::ToolInvocationId,
+}
+
+/// Native source metadata. Only a sealed snapshot authorizes delivery bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionFileReference {
     /// Immutable historical resolution scope.
     pub scope: SessionFileScope,
-    /// Normalized relative path under that root, never an `ArtifactId`.
+    /// Populated only after the complete source has been sealed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Box<DeliverySnapshot>>,
+    /// Normalized Client source, relative to the workspace when inside it.
     pub path: String,
     /// Original filename, including spaces and Unicode.
     pub name: String,
@@ -74,6 +82,13 @@ fn invalid(reason: SessionFileReadFailure, message: &'static str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         AccessFailure { reason, message },
+    )
+}
+#[must_use]
+pub fn inline_too_large() -> io::Error {
+    invalid(
+        SessionFileReadFailure::TooLarge,
+        "File exceeds the inline response budget",
     )
 }
 #[must_use]
@@ -295,6 +310,7 @@ pub fn declare(
         .expect("UTF-8 path")
         .to_owned();
     Ok(SessionFileReference {
+        snapshot: None,
         scope: SessionFileScope {
             conversation_id: conversation_id.clone(),
             device: device.to_string(),
@@ -354,10 +370,7 @@ fn read_with_hook(
 ) -> io::Result<Vec<u8>> {
     let (mut opened, _) = open_file(root, &reference.path, Some(&reference.scope), before_leaf)?;
     if opened.file.metadata()?.len() > SESSION_FILE_MAX_BYTES as u64 {
-        return Err(invalid(
-            SessionFileReadFailure::TooLarge,
-            "Session file exceeds 512 KiB",
-        ));
+        return Err(inline_too_large());
     }
     let mut bytes = Vec::new();
     authorized()?;
@@ -365,17 +378,15 @@ fn read_with_hook(
         .take((SESSION_FILE_MAX_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > SESSION_FILE_MAX_BYTES {
-        return Err(invalid(
-            SessionFileReadFailure::TooLarge,
-            "Session file exceeds 512 KiB",
-        ));
+        return Err(inline_too_large());
     }
     opened.verify()?;
     authorized()?;
     Ok(bytes)
 }
 
-fn mime_type(name: &str) -> &'static str {
+#[must_use]
+pub fn mime_type(name: &str) -> &'static str {
     match name
         .rsplit('.')
         .next()
@@ -437,11 +448,9 @@ mod tests {
             vec![b'x'; SESSION_FILE_MAX_BYTES + 1],
         )
         .unwrap();
-        assert!(
-            read_authorized(&root, &file, || Ok(()))
-                .unwrap_err()
-                .to_string()
-                .contains("512 KiB")
+        assert_eq!(
+            read_failure(&read_authorized(&root, &file, || Ok(())).unwrap_err()),
+            SessionFileReadFailure::TooLarge,
         );
         std::fs::remove_file(root.join(&file.path)).unwrap();
         assert_eq!(

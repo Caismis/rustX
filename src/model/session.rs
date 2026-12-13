@@ -799,12 +799,6 @@ impl SessionModelReadSource {
             _ => None,
         }
     }
-    pub(crate) fn capabilities(&self) -> Option<&crate::model::catalog::ModelCapabilities> {
-        self.state
-            .resolved
-            .as_deref()
-            .map(|(primary, _)| primary.capabilities())
-    }
     pub(crate) fn catalog_source(&self) -> ModelCatalogReadSource {
         ModelCatalogReadSource(self.state.authority.clone())
     }
