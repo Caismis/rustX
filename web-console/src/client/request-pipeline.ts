@@ -119,7 +119,10 @@ export class RequestPipeline {
     }
     if ((operation.method.startsWith('artifact/') || operation.method === 'agent/artifactRead') && [...this.pending.values()].filter(item => (item.request.method.startsWith('artifact/') || item.request.method === 'agent/artifactRead')).length >= 2) throw new RequestNotDispatched('Artifact transfer capacity reached. Retry after current transfers finish.');
     const lane = requestLane(operation.method);
-    if ((lane === 'control' || lane === 'attachment') && [...this.pending.values()].filter(item => requestLane(item.request.method) === lane).length >= DOMAIN_CAPACITY[lane]) {
+    if (lane === 'control' && operation.method !== 'session/detach' && !this.controlAvailable(operation.method)) {
+      throw new RequestNotDispatched('Client control capacity reached. Inspect current operations before issuing another.');
+    }
+    if (lane === 'attachment' && [...this.pending.values()].filter(item => requestLane(item.request.method) === lane).length >= DOMAIN_CAPACITY[lane]) {
       throw new RequestNotDispatched(`Client ${lane} capacity reached. Inspect current operations before issuing another.`);
     }
     if (this.pending.size >= 64) throw new RequestAdmissionDeferred(this.admissionRevision);
@@ -177,6 +180,18 @@ export class RequestPipeline {
       && other.request.params.agent_id === request.params.agent_id
       && sameTarget(other.request.params.target, request.params.target));
   }
+  private controlAvailable(method: Request1['method']): boolean {
+    let used = 0;
+    for (const item of this.pending.values()) {
+      if (requestLane(item.request.method) !== 'control') continue;
+      if (item.request.method === 'session/detach') {
+        if (!item.sent && !item.validation) continue;
+        if (method === 'session/detach') return false;
+      }
+      if (++used >= DOMAIN_CAPACITY.control) return false;
+    }
+    return true;
+  }
   pump() {
     // An obsolete proof releases its reservation now, never after its Host read.
     for (const pending of this.pending.values()) if (pending.validation && !this.dispatchAllowed(pending)) this.refuse(pending);
@@ -191,6 +206,7 @@ export class RequestPipeline {
       if (pending.sent || pending.validation || (lane === 'rpc' && occupied >= RPC_CAPACITY) || (lane === 'observation' && observing >= DOMAIN_CAPACITY.observation) || (lane === 'metadata' && metadata >= DOMAIN_CAPACITY.metadata) || (lane === 'attachment' && attaching >= DOMAIN_CAPACITY.attachment)) continue;
       if (!this.dispatchAllowed(pending)) { this.refuse(pending); continue; }
       if (this.observeOccupied(pending)) continue;
+      if (pending.request.method === 'session/detach' && !this.controlAvailable(pending.request.method)) continue;
       const proof = typeof pending.dispatchCurrent === 'object' ? pending.dispatchCurrent : undefined;
       // A waiting validation holds nothing, so later requests are never blocked behind it.
       if (proof && validating >= VALIDATION_CAPACITY) continue;

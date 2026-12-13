@@ -148,6 +148,21 @@ it.each(['agent/wait', 'job/wait', 'context/compact'] as const)('%s at full capa
   for (const { request } of s.requests.filter(row => row.request.method === method)) s.socket.success(request, response);
   const queuedRequest=await s.waitFor(method,7);s.socket.success(queuedRequest,response);await Promise.all([...waits,queued,inspect]);expect(settled).toHaveBeenCalledTimes(6);
 });
+it('keeps initialization retry available while multiple Sessions detach', async () => {
+  const s = new Server(); servers.push(s);
+  s.snapshots.set('C', snapshot('C'));
+  await s.attached('A', 'B', 'C');
+  s.held.add('session/detach');
+  const releases = Promise.all([s.client.release('A'), s.client.release('B')]);
+  const first = await s.waitFor('session/detach', 1);
+  await s.client.retryInitialization('C');
+  expect(s.requests.filter(row => row.request.method === 'session/detach')).toHaveLength(1);
+  s.reply(first);
+  s.reply(await s.waitFor('session/detach', 2));
+  await releases;
+  expect(s.claims()).toEqual([s.target('C')]);
+});
+
 it('T20 six ordinary waits leave both finite control slots independent',async()=>{
  const s=await connected();s.held.add('agent/wait');s.held.add('turn/interrupt');
  const work=Array.from({length:6},()=>s.client.request(operation(s,'agent/wait'),'agent_wait'));
