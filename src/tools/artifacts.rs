@@ -22,8 +22,6 @@ pub(crate) fn result_json(
         artifact_id: id,
         name: Some(name.into()),
         mime_type: Some("application/json".into()),
-        description: Some(
-            "Preview only. Use Read with artifact_id for the complete ordered JSON result.".into(),
-        ),
+        description: None,
     })
 }

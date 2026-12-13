@@ -1,23 +1,21 @@
-//! Descriptor-relative, paged Glob and Grep. Search never retains a tree or
-//! trusts a cursor as a path. It replays the ordered metadata prefix to check
-//! revisions, then reads only the current and subsequent selected files.
+//! Descriptor-relative Client search. A query selects records exactly once,
+//! independently of the size of their display preview.
 
+mod ignores;
 mod traversal;
 
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
 
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::{
-    ClientReply, DecimalU64, MAX_SEARCH_BUFFER_BYTES, MAX_TEXT_BYTES, ReadError,
-    SEARCH_PREVIEW_SCALARS, SearchIncomplete, SearchSpec, SearchStop,
+    ClientReply, ReadError, SearchIncomplete, SearchSpec, SearchStop,
     transport::PAGE_REQUEST_TIMEOUT,
 };
-use sha2::{Digest, Sha256};
 
 use crate::{read_error, relative_entry};
+use rustx_search::{Collector, Grep};
 use traversal::Filter;
 
 // Leave time inside the exchange deadline to verify and send partial results.
@@ -53,106 +51,43 @@ impl<R: Read> Read for DeadlineReader<R> {
     }
 }
 
-/// Index of the selected file and number of emitted rows in that file. A
-/// deadline between files can resume after the last completed file.
-const AFTER_FILE: u64 = u64::MAX;
-
-struct Progress<'a> {
-    digest: Sha256,
-    resume: Option<&'a str>,
-    file: u64,
-    completed: u64,
-    last_complete: Option<(u64, Sha256)>,
+/// Verified records plus the reason for any interruption before publication.
+pub(super) struct Selection {
+    page: Collector,
+    incomplete: Option<SearchIncomplete>,
 }
 
-impl<'a> Progress<'a> {
-    fn new(
-        spec: &'a SearchSpec,
-        relative: &Path,
-        display: Option<&str>,
-        root: &FileMetadata,
-    ) -> Self {
-        let mut query = spec.clone();
-        match &mut query {
-            SearchSpec::Glob { cursor, .. } | SearchSpec::Grep { cursor, .. } => *cursor = None,
-        }
-        let mut digest = Sha256::new();
-        digest.update(serde_json::to_vec(&(query, display)).expect("serializable search query"));
-        let mut progress = Self {
-            digest,
-            resume: spec.cursor(),
-            file: 0,
-            completed: 0,
-            last_complete: None,
-        };
-        progress.stamp(relative, root);
-        progress
-    }
-
-    fn stamp(&mut self, path: &Path, metadata: &FileMetadata) {
-        let raw = path.as_os_str().as_bytes();
-        self.digest.update((raw.len() as u64).to_be_bytes());
-        self.digest.update(raw);
-        self.digest.update(metadata.revision.as_bytes());
-    }
-
-    fn cursor(digest: &Sha256, file: u64, rows: u64) -> String {
-        let hash = digest
-            .clone()
-            .chain_update(file.to_be_bytes())
-            .chain_update(rows.to_be_bytes())
-            .finalize();
-        format!("{file:016x}{rows:016x}{hash:x}")
-    }
-
-    fn begin_file(&mut self) -> Result<Option<u64>, ReadError> {
-        self.file = self
-            .file
-            .checked_add(1)
-            .ok_or(ReadError::SearchBudgetExceeded)?;
-        let Some(cursor) = self.resume else {
-            return Ok(Some(0));
-        };
-        // Fixed lower-case hex shape checked at admission. Replay prior files
-        // by stamp only, without reading any of their contents.
-        let file = u64::from_str_radix(&cursor[..16], 16).map_err(|_| ReadError::Invalid)?;
-        if self.file < file {
-            return Ok(None);
-        }
-        let rows = u64::from_str_radix(&cursor[16..32], 16).map_err(|_| ReadError::Invalid)?;
-        if cursor != Self::cursor(&self.digest, self.file, rows) {
-            return Err(ReadError::Conflict);
-        }
-        self.resume = None;
-        Ok((rows != AFTER_FILE).then_some(rows))
-    }
-
-    fn finish_file(&mut self) {
-        self.completed += 1;
-        self.last_complete = Some((self.file, self.digest.clone()));
-    }
-}
-
-pub fn search(
-    root: &PackageDirectory,
-    relative_root: &Path,
+/// Saved outputs are searched under their owner's lock. Settle the new
+/// publication only after that read (and its lock) have been released.
+pub(super) fn reply(
+    selection: Result<Selection, ReadError>,
     spec: &SearchSpec,
-    deadline: Instant,
+    saves: &std::sync::Mutex<crate::saves::Saves>,
+    arbitration: &crate::mutation::Arbitration,
 ) -> ClientReply {
-    search_as(root, relative_root, None, spec, deadline)
+    let selection = match selection {
+        Ok(selection) => selection,
+        Err(kind) => return ClientReply::Error { kind },
+    };
+    selection.page.finish(selection.incomplete, |file, bytes| {
+        saves.lock().expect("managed output").publish_search(
+            spec.conversation(),
+            file,
+            bytes,
+            selection.incomplete.is_some(),
+            arbitration,
+        )
+    })
 }
 
-pub(crate) fn search_as(
+pub(super) fn search(
     root: &PackageDirectory,
     relative_root: &Path,
     display_name: Option<&str>,
     spec: &SearchSpec,
-    deadline: Instant,
-) -> ClientReply {
-    run(root, relative_root, display_name, spec, deadline, |_| {
-        deadline
-    })
-    .unwrap_or_else(|kind| ClientReply::Error { kind })
+) -> Result<Selection, ReadError> {
+    let cutoff = deadline();
+    run(root, relative_root, display_name, spec, cutoff, |_| cutoff)
 }
 
 fn run(
@@ -162,26 +97,21 @@ fn run(
     spec: &SearchSpec,
     deadline: Instant,
     mut file_deadline: impl FnMut(&Path) -> Instant,
-) -> Result<ClientReply, ReadError> {
+) -> Result<Selection, ReadError> {
     let relative = relative_entry(relative_root)?;
     if !spec.is_valid() {
         return Err(ReadError::Invalid);
     }
-    let (filter, limit, mut grep) = match spec {
-        SearchSpec::Glob { pattern, limit, .. } => (Filter::new(Some(pattern))?, limit, None),
+    let filter = Filter::new(spec)?;
+    let mut grep = match spec {
         SearchSpec::Grep {
             pattern,
-            glob,
             literal,
             ignore_case,
             context,
-            limit,
             ..
-        } => (
-            Filter::new(glob.as_deref())?,
-            limit,
-            Some(Grep::new(pattern, *literal, *ignore_case, *context)?),
-        ),
+        } => Some(Grep::new(pattern, *literal, *ignore_case, *context)?),
+        SearchSpec::Find { .. } | SearchSpec::Ls { .. } => None,
     };
     let metadata = root
         .entry_metadata(relative)
@@ -189,51 +119,34 @@ fn run(
     if metadata.is_symlink {
         return Err(ReadError::Denied);
     }
-    let mut progress = Progress::new(spec, relative, display_name, &metadata);
-    let mut page = Collector::new(limit.get());
+    let mut page = Collector::new(spec.limit());
+    let mut completed = 0u64;
     let mut cutoff = deadline;
     let mut visit =
         |suffix: &Path, display: &str, stamp: &FileMetadata| -> Result<bool, ReadError> {
-            progress.stamp(suffix, stamp);
-            if stamp.is_directory {
-                return Ok(true);
-            }
-            let Some(skip) = progress.begin_file()? else {
-                return Ok(true);
-            };
             cutoff = deadline.min(file_deadline(suffix));
             check_deadline(cutoff)?;
-            page.rows = 0;
             if let Some(engine) = &mut grep {
                 let real = if metadata.is_file {
                     relative.to_owned()
                 } else {
                     relative.join(suffix)
                 };
-                // No row from an unverified or interrupted file is published.
-                let checkpoint = (page.body.len(), page.matches, page.lines_truncated);
+                let checkpoint = page.selected;
                 if let Err(error) =
-                    engine.search_file(root, &real, display, stamp, &mut page, skip, cutoff)
+                    search_file(engine, root, &real, display, stamp, &mut page, cutoff)
                 {
-                    page.body.truncate(checkpoint.0);
-                    page.matches = checkpoint.1;
-                    page.lines_truncated = checkpoint.2;
+                    page.rollback(checkpoint);
                     return Err(error);
                 }
-            } else {
-                if skip != 0 {
-                    return Err(ReadError::Conflict);
-                }
-                page.push(display, true, false);
-            }
-            if page.exhausted() {
+            } else if !page.entry(display, stamp.is_directory) {
                 return Ok(false);
             }
-            progress.finish_file();
-            Ok(true)
+            completed += 1;
+            Ok(!page.selected.hit_limit)
         };
     let outcome = if metadata.is_file {
-        if matches!(spec, SearchSpec::Glob { .. }) {
+        if !matches!(spec, SearchSpec::Grep { .. }) {
             return Err(ReadError::SearchNeedsDirectory);
         }
         let name = relative.file_name().ok_or(ReadError::Invalid)?;
@@ -245,109 +158,80 @@ fn run(
             Ok(())
         }
     } else if metadata.is_directory {
-        let dir = root.descend(relative).map_err(|error| read_error(&error))?;
-        traversal::walk(dir, metadata.revision.clone(), &filter, deadline, visit)
+        traversal::walk(
+            root,
+            relative,
+            metadata.revision.clone(),
+            &filter,
+            deadline,
+            visit,
+        )
     } else {
         return Err(ReadError::NotFound);
     };
-    page.finish(&progress, outcome, cutoff)
+    let incomplete = outcome.err().map(|error| SearchIncomplete {
+        files: completed.into(),
+        reason: match error {
+            ReadError::Conflict | ReadError::NotFound => SearchStop::Changed,
+            ReadError::Denied => SearchStop::Denied,
+            ReadError::SearchBudgetExceeded => SearchStop::WorkingBudget,
+            ReadError::Unavailable if Instant::now() >= cutoff => SearchStop::Deadline,
+            _ => SearchStop::Unavailable,
+        },
+    });
+    Ok(Selection { page, incomplete })
 }
 
-struct Grep {
-    matcher: grep_regex::RegexMatcher,
-    searcher: grep_searcher::Searcher,
-}
-
-impl Grep {
-    fn new(
-        pattern: &str,
-        literal: bool,
-        ignore_case: bool,
-        context: u32,
-    ) -> Result<Self, ReadError> {
-        let matcher = grep_regex::RegexMatcherBuilder::new()
-            .fixed_strings(literal)
-            .case_insensitive(ignore_case)
-            .multi_line(false)
-            .size_limit(MAX_SEARCH_BUFFER_BYTES)
-            .dfa_size_limit(MAX_SEARCH_BUFFER_BYTES)
-            .build(pattern)
-            .map_err(|_| ReadError::Invalid)?;
-        let searcher = grep_searcher::SearcherBuilder::new()
-            .line_number(true)
-            .multi_line(false)
-            .binary_detection(grep_searcher::BinaryDetection::none())
-            .before_context(context as usize)
-            .after_context(context as usize)
-            .heap_limit(Some(MAX_SEARCH_BUFFER_BYTES))
-            .build();
-        Ok(Self { matcher, searcher })
+fn search_file(
+    engine: &mut Grep,
+    root: &PackageDirectory,
+    real: &Path,
+    display: &str,
+    stamp: &FileMetadata,
+    collector: &mut Collector,
+    deadline: Instant,
+) -> Result<(), ReadError> {
+    let handle = root.file(real).map_err(|error| read_error(&error))?;
+    let before = FileMetadata::of(&handle).map_err(|_| ReadError::Unavailable)?;
+    if before != *stamp {
+        return Err(ReadError::Conflict);
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn search_file(
-        &mut self,
-        root: &PackageDirectory,
-        real: &Path,
-        display: &str,
-        stamp: &FileMetadata,
-        collector: &mut Collector,
-        skip: u64,
-        deadline: Instant,
-    ) -> Result<(), ReadError> {
-        let handle = root.file(real).map_err(|error| read_error(&error))?;
-        let before = FileMetadata::of(&handle).map_err(|_| ReadError::Unavailable)?;
-        if before != *stamp {
-            return Err(ReadError::Conflict);
+    let validating = DeadlineReader {
+        inner: (&handle).take(before.size),
+        deadline,
+    };
+    match rustx_confined_fs::validate_utf8(validating) {
+        Ok(observed) if observed == before.size => {}
+        Ok(_) => return Err(ReadError::Conflict),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return recheck(root, &handle, &before, real);
         }
-        let validating = DeadlineReader {
-            inner: (&handle).take(before.size),
-            deadline,
-        };
-        match rustx_confined_fs::validate_utf8(validating) {
-            Ok(observed) if observed == before.size => {}
-            Ok(_) => return Err(ReadError::Conflict),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return recheck(root, &handle, &before, real);
-            }
-            Err(error) => return Err(read_error(&error)),
-        }
-        // The same descriptor rewinds: the match reads the bytes the
-        // validation pass proved, bounded again at the stamped size.
-        (&handle)
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| read_error(&error))?;
-        let mut sink = FileSink {
-            path: display,
-            revision: &before.revision,
-            skip,
-            collector,
-        };
-        let matching = DeadlineReader {
-            inner: (&handle).take(before.size),
-            deadline,
-        };
-        self.searcher
-            .search_reader(&self.matcher, matching, &mut sink)
-            .map_err(|error| {
-                // A deadline refusal surfaces as its own kind; the searcher
-                // routes its own internal failures — a line the heap bound
-                // cannot stage, a pattern budget the match engine exceeds —
-                // through the sink error without an OS cause; the wire
-                // reports them as the typed budget refusal they are.
-                if error.kind() == std::io::ErrorKind::TimedOut {
-                    ReadError::Unavailable
-                } else if error.raw_os_error().is_none() {
-                    ReadError::SearchBudgetExceeded
-                } else {
-                    read_error(&error)
-                }
-            })?;
-        if sink.collector.rows < skip {
-            return Err(ReadError::Conflict);
-        }
-        recheck(root, &handle, &before, real)
+        Err(error) => return Err(read_error(&error)),
     }
+    // The same descriptor rewinds: the match reads the bytes the
+    // validation pass proved, bounded again at the stamped size.
+    (&handle)
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| read_error(&error))?;
+    let matching = DeadlineReader {
+        inner: (&handle).take(before.size),
+        deadline,
+    };
+    engine.scan(matching, display, collector).map_err(|error| {
+        // A deadline refusal surfaces as its own kind; the searcher
+        // routes its own internal failures — a line the heap bound
+        // cannot stage, a pattern budget the match engine exceeds —
+        // through the sink error without an OS cause; the wire
+        // reports them as the typed budget refusal they are.
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            ReadError::Unavailable
+        } else if error.raw_os_error().is_none() {
+            ReadError::SearchBudgetExceeded
+        } else {
+            read_error(&error)
+        }
+    })?;
+    recheck(root, &handle, &before, real)
 }
 
 /// The descriptor and named-reopen stamp recheck every selected file —
@@ -370,192 +254,35 @@ fn recheck(
     }
 }
 
-struct Collector {
-    body: String,
-    matches: u64,
-    limit: u64,
-    // All accepted records in the current file, including replay and context.
-    rows: u64,
-    byte_limit_reached: bool,
-    match_limit_reached: bool,
-    lines_truncated: bool,
-}
-
-impl Collector {
-    fn new(limit: u64) -> Self {
-        Self {
-            body: String::new(),
-            matches: 0,
-            limit,
-            rows: 0,
-            byte_limit_reached: false,
-            match_limit_reached: false,
-            lines_truncated: false,
-        }
-    }
-
-    fn exhausted(&self) -> bool {
-        self.byte_limit_reached || self.match_limit_reached
-    }
-
-    fn push(&mut self, row: &str, matched: bool, shortened: bool) -> bool {
-        if matched && self.matches >= self.limit {
-            self.match_limit_reached = true;
-            return false;
-        }
-        if self.body.len() + row.len() + usize::from(!self.body.is_empty()) > MAX_TEXT_BYTES {
-            self.byte_limit_reached = true;
-            return false;
-        }
-        if !self.body.is_empty() {
-            self.body.push('\n');
-        }
-        self.body.push_str(row);
-        self.rows += 1;
-        self.matches += u64::from(matched);
-        self.lines_truncated |= shortened;
-        true
-    }
-
-    fn finish(
-        self,
-        progress: &Progress<'_>,
-        outcome: Result<(), ReadError>,
-        deadline: Instant,
-    ) -> Result<ClientReply, ReadError> {
-        if progress.resume.is_some() {
-            // A missing anchor, changed query or inaccessible prefix must never
-            // silently move the caller to a different position.
-            outcome?;
-            return Err(ReadError::Conflict);
-        }
-        let mut next_cursor = None;
-        let mut incomplete = None;
-        if let Err(error) = outcome {
-            let reason = match error {
-                ReadError::Conflict | ReadError::NotFound => SearchStop::Changed,
-                ReadError::Denied => SearchStop::Denied,
-                ReadError::SearchBudgetExceeded if self.body.is_empty() => return Err(error),
-                ReadError::SearchBudgetExceeded => SearchStop::WorkingBudget,
-                ReadError::Unavailable if Instant::now() >= deadline => {
-                    next_cursor = progress
-                        .last_complete
-                        .as_ref()
-                        .map(|(file, hash)| Progress::cursor(hash, *file, AFTER_FILE));
-                    SearchStop::Deadline
-                }
-                _ => SearchStop::Unavailable,
-            };
-            incomplete = Some(SearchIncomplete {
-                reason,
-                files: DecimalU64::new(progress.completed),
-            });
-        } else if self.exhausted() {
-            if self.body.is_empty() {
-                return Err(ReadError::SearchBudgetExceeded);
-            }
-            next_cursor = Some(Progress::cursor(&progress.digest, progress.file, self.rows));
-        }
-        Ok(ClientReply::SearchPage {
-            body: self.body,
-            matches: DecimalU64::new(self.matches),
-            hit_limit: incomplete.is_none() && self.match_limit_reached,
-            byte_limit: incomplete.is_none() && self.byte_limit_reached,
-            short_lines: self.lines_truncated,
-            next_cursor,
-            incomplete,
-        })
-    }
-}
-
-struct FileSink<'a> {
-    path: &'a str,
-    revision: &'a str,
-    skip: u64,
-    collector: &'a mut Collector,
-}
-
-impl FileSink<'_> {
-    fn record(&mut self, line_number: u64, line: &str, matched: bool) -> bool {
-        if self.collector.rows < self.skip {
-            self.collector.rows += 1;
-            return true;
-        }
-        let (mut text, shortened) = bounded_line(line);
-        if shortened {
-            use std::fmt::Write as _;
-            write!(text, " [revision {}]", self.revision).expect("writing a string");
-        }
-        self.collector.push(
-            &format_line(self.path, line_number, &text, matched),
-            matched,
-            shortened,
-        )
-    }
-}
-
-impl grep_searcher::Sink for FileSink<'_> {
-    type Error = std::io::Error;
-
-    fn matched(
-        &mut self,
-        _searcher: &grep_searcher::Searcher,
-        mat: &grep_searcher::SinkMatch<'_>,
-    ) -> Result<bool, Self::Error> {
-        let Some(line_number) = mat.line_number() else {
-            return Ok(true);
-        };
-        let Ok(line) = std::str::from_utf8(trim_line_terminator(mat.bytes())) else {
-            return Ok(true);
-        };
-        Ok(self.record(line_number, line, true))
-    }
-
-    fn context(
-        &mut self,
-        _searcher: &grep_searcher::Searcher,
-        context: &grep_searcher::SinkContext<'_>,
-    ) -> Result<bool, Self::Error> {
-        match context.kind() {
-            grep_searcher::SinkContextKind::Before | grep_searcher::SinkContextKind::After => {}
-            grep_searcher::SinkContextKind::Other => return Ok(true),
-        }
-        let Some(line_number) = context.line_number() else {
-            return Ok(true);
-        };
-        let Ok(line) = std::str::from_utf8(trim_line_terminator(context.bytes())) else {
-            return Ok(true);
-        };
-        Ok(self.record(line_number, line, false))
-    }
-}
-
-fn format_line(path: &str, line: u64, text: &str, matched: bool) -> String {
-    if matched {
-        format!("{path}:{line}: {text}")
-    } else {
-        format!("{path}-{line}- {text}")
-    }
-}
-
-fn trim_line_terminator(bytes: &[u8]) -> &[u8] {
-    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    bytes.strip_suffix(b"\r").unwrap_or(bytes)
-}
-
-fn bounded_line(line: &str) -> (String, bool) {
-    let mut chars = line.chars();
-    let bounded: String = chars.by_ref().take(SEARCH_PREVIEW_SCALARS).collect();
-    if chars.next().is_some() {
-        (format!("{bounded}... [truncated]"), true)
-    } else {
-        (bounded, false)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use rustx_execution_protocol::{
+        DecimalU64, MAX_SEARCH_BUFFER_BYTES, MAX_TEXT_BYTES, SearchOutput,
+        save::{ConversationId, SaveCode},
+    };
+    use std::os::unix::ffi::OsStrExt;
+
+    fn conversation() -> ConversationId {
+        ConversationId::parse("conv-1").unwrap()
+    }
+
+    fn without_storage(selection: Selection) -> ClientReply {
+        selection.page.finish(selection.incomplete, |_, _| {
+            Err(SaveCode::StorageUnavailable)
+        })
+    }
+
+    fn search(
+        root: &PackageDirectory,
+        path: &Path,
+        spec: &SearchSpec,
+        deadline: Instant,
+    ) -> ClientReply {
+        run(root, path, None, spec, deadline, |_| deadline)
+            .map_or_else(|kind| ClientReply::Error { kind }, without_storage)
+    }
 
     fn workspace() -> (tempfile::TempDir, PackageDirectory) {
         let dir = tempfile::tempdir().expect("temp workspace");
@@ -583,9 +310,9 @@ mod tests {
         (body, matches.get(), hit_limit, byte_limit, short_lines)
     }
 
-    fn glob_spec(pattern: &str, limit: u64) -> SearchSpec {
-        SearchSpec::Glob {
-            cursor: None,
+    fn find_spec(pattern: &str, limit: u64) -> SearchSpec {
+        SearchSpec::Find {
+            conversation: conversation(),
             pattern: pattern.to_owned(),
             limit: DecimalU64::new(limit),
         }
@@ -593,7 +320,7 @@ mod tests {
 
     fn grep_spec(pattern: &str, limit: u64) -> SearchSpec {
         SearchSpec::Grep {
-            cursor: None,
+            conversation: conversation(),
             pattern: pattern.to_owned(),
             glob: None,
             literal: false,
@@ -604,7 +331,232 @@ mod tests {
     }
 
     #[test]
-    fn glob_enumerates_the_shared_universe_in_component_order() {
+    fn ignore_precedence_hidden_entries_and_repository_boundaries_apply_to_both_searches() {
+        let (dir, root) = workspace();
+        for path in [".git/info", "nested/.git", "nested/sub", "src"] {
+            std::fs::create_dir_all(dir.path().join(path)).unwrap();
+        }
+        for (path, contents) in [
+            (".gitignore", "*.tmp\n*.log\n"),
+            (".git/info/exclude", "excluded.txt\n"),
+            (".ignore", "!keep.tmp\nblocked.txt\n"),
+            (".fdignore", "finder.txt\n"),
+            (".rgignore", "grep.txt\n"),
+            ("nested/.gitignore", "sub/*.log\n"),
+        ] {
+            std::fs::write(dir.path().join(path), contents).unwrap();
+        }
+        for path in [
+            ".hidden.txt",
+            "keep.tmp",
+            "nested/keep.log",
+            "nested/sub/skip.log",
+            "src/skip.log",
+            "src/blocked.txt",
+            "src/excluded.txt",
+            "src/finder.txt",
+            "src/grep.txt",
+        ] {
+            std::fs::write(dir.path().join(path), "needle").unwrap();
+        }
+        let body = page(search(
+            &root,
+            Path::new(""),
+            &find_spec("*.{tmp,log,txt}", 100),
+            later(),
+        ))
+        .0;
+        assert_eq!(body, ".hidden.txt\nkeep.tmp\nnested/keep.log\nsrc/grep.txt");
+        let body = page(search(
+            &root,
+            Path::new(""),
+            &grep_spec("needle", 100),
+            later(),
+        ))
+        .0;
+        assert_eq!(
+            body,
+            ".hidden.txt:1: needle\nkeep.tmp:1: needle\nnested/keep.log:1: needle\nsrc/finder.txt:1: needle"
+        );
+        // An explicit subdirectory root still inherits ancestor ignore files.
+        let body = page(search(
+            &root,
+            Path::new("src"),
+            &find_spec("*", 100),
+            later(),
+        ))
+        .0;
+        assert_eq!(body, "grep.txt");
+    }
+
+    #[test]
+    fn find_smart_case_basename_anchoring_and_directory_suffix() {
+        let (dir, root) = workspace();
+        for path in ["Src", "pkg/src"] {
+            std::fs::create_dir_all(dir.path().join(path)).unwrap();
+        }
+        std::fs::write(dir.path().join("Src/Example.TS"), "hit").unwrap();
+        std::fs::write(dir.path().join("pkg/src/other.ts"), "hit").unwrap();
+        let find = |pattern| {
+            page(search(
+                &root,
+                Path::new(""),
+                &find_spec(pattern, 1000),
+                later(),
+            ))
+            .0
+        };
+        assert_eq!(find("*.ts"), "Src/Example.TS\npkg/src/other.ts");
+        assert_eq!(find("*.TS"), "Src/Example.TS");
+        assert_eq!(find("././src/*.ts"), "Src/Example.TS");
+        assert_eq!(find("src/**"), "Src/Example.TS");
+        assert_eq!(find("src"), "Src/\npkg/src/");
+        assert_eq!(find("**/src/*.ts"), find("*.ts"));
+        let mut spec = grep_spec("hit", 10);
+        let SearchSpec::Grep { glob, .. } = &mut spec else {
+            unreachable!()
+        };
+        *glob = Some("!./pkg/**".into());
+        assert_eq!(
+            page(search(&root, Path::new(""), &spec, later())).0,
+            "Src/Example.TS:1: hit"
+        );
+    }
+
+    #[test]
+    fn ls_is_nonrecursive_case_folded_and_includes_ignored_entries() {
+        let (dir, root) = workspace();
+        std::fs::create_dir(dir.path().join("Beta")).unwrap();
+        for name in ["Beta/nested", ".hidden", "alpha", "zulu"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        std::fs::write(dir.path().join(".ignore"), "alpha\n").unwrap();
+        let spec = SearchSpec::Ls {
+            conversation: conversation(),
+            limit: 500.into(),
+        };
+        let (body, count, hit, ..) = page(search(&root, Path::new(""), &spec, later()));
+        assert_eq!(body, ".hidden\n.ignore\nalpha\nBeta/\nzulu");
+        assert_eq!((count, hit), (5, false));
+    }
+
+    #[test]
+    fn clipped_find_and_ls_publish_every_selected_entry_and_no_extra_entry() {
+        let (dir, root) = workspace();
+        let mut names = Vec::new();
+        for index in 0..=240 {
+            let name = format!("{index:03}-{}", "n".repeat(220));
+            let path = dir.path().join(&name);
+            if index == 239 {
+                std::fs::create_dir(path).unwrap();
+                names.push(format!("{name}/"));
+            } else {
+                std::fs::write(path, "").unwrap();
+                names.push(name);
+            }
+        }
+        let selected = names[..240].join("\n");
+        assert!(selected.len() > MAX_TEXT_BYTES);
+        for spec in [
+            find_spec("*", 240),
+            SearchSpec::Ls {
+                conversation: conversation(),
+                limit: 240.into(),
+            },
+        ] {
+            let selection = super::search(&root, Path::new(""), None, &spec).unwrap();
+            let mut saved = String::new();
+            let reply = selection.page.finish(selection.incomplete, |file, bytes| {
+                file.take(bytes).read_to_string(&mut saved).unwrap();
+                Ok("/client/output".into())
+            });
+            let (preview, count, hit, clipped, short) = page(reply);
+            assert_eq!((count, hit, clipped, short), (240, true, true, false));
+            assert!(selected.starts_with(&preview) && preview.len() <= MAX_TEXT_BYTES);
+            assert_eq!(saved, selected);
+        }
+    }
+
+    #[test]
+    fn a_failed_file_cannot_extend_a_previous_spill_or_prove_an_extra_hit() {
+        let mut page = Collector::new(2);
+        let long = "n".repeat(550);
+        page.push("first:1: ", &long, true);
+        let verified = page.selected;
+        page.push("second:1: ", "unverified", true);
+        page.selected.hit_limit = true;
+        page.rollback(verified);
+        let stop = SearchIncomplete {
+            files: 1.into(),
+            reason: SearchStop::Changed,
+        };
+        let reply = page.finish(Some(stop), |file, bytes| {
+            let mut saved = String::new();
+            file.take(bytes).read_to_string(&mut saved).unwrap();
+            assert_eq!(saved, format!("first:1: {long}"));
+            Ok("/client/output".into())
+        });
+        assert!(matches!(reply, ClientReply::SearchPage {
+            body, matches, hit_limit: false, short_lines: true,
+            full_output: Some(SearchOutput::Published { .. }), incomplete: Some(coverage), ..
+        } if !body.contains("second") && matches.get() == 1 && coverage == stop));
+    }
+
+    #[test]
+    fn defaults_require_one_more_primary_result_for_a_limit_notice() {
+        let (dir, root) = workspace();
+        let here = Path::new("");
+        let check = |spec: &SearchSpec, more| {
+            let (_, count, hit, ..) = page(search(&root, here, spec, later()));
+            assert_eq!((count, hit), (spec.limit(), more));
+        };
+        let grep = grep_spec("hit", 100);
+        let listing = SearchSpec::Ls {
+            conversation: conversation(),
+            limit: 500.into(),
+        };
+        let find = find_spec("*", 1000);
+        std::fs::write(dir.path().join("0"), "hit\n".repeat(100)).unwrap();
+        check(&grep, false);
+        std::fs::write(dir.path().join("0"), "hit\n".repeat(101)).unwrap();
+        check(&grep, true);
+        for i in 1..=1000 {
+            std::fs::write(dir.path().join(i.to_string()), "").unwrap();
+            match i {
+                499 => check(&listing, false),
+                500 => check(&listing, true),
+                999 => check(&find, false),
+                1000 => check(&find, true),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_matches_after_limit_are_only_context_within_the_same_file() {
+        let (dir, root) = workspace();
+        std::fs::write(
+            dir.path().join("a"),
+            "before\r\nhit\r\nhit\r\nafter\r\noutside\n",
+        )
+        .unwrap();
+        let mut spec = grep_spec("hit", 1);
+        let SearchSpec::Grep { context, .. } = &mut spec else {
+            unreachable!()
+        };
+        *context = 2;
+        let (body, count, hit, ..) = page(search(&root, Path::new(""), &spec, later()));
+        assert_eq!(body, "a-1- before\na:2: hit\na-3- hit\na-4- after");
+        assert_eq!((count, hit), (1, true));
+        std::fs::write(dir.path().join("a"), "hit\nafter\n").unwrap();
+        std::fs::write(dir.path().join("b"), "before\nhit\n").unwrap();
+        let (body, count, hit, ..) = page(search(&root, Path::new(""), &spec, later()));
+        assert_eq!(body, "a:1: hit\na-2- after");
+        assert_eq!((count, hit), (1, true));
+    }
+
+    #[test]
+    fn find_enumerates_the_shared_universe_in_component_order() {
         let (dir, root) = workspace();
         std::fs::create_dir_all(dir.path().join("z/sub")).unwrap();
         std::fs::write(dir.path().join("z/sub/b.txt"), "b").unwrap();
@@ -613,7 +565,7 @@ mod tests {
         let (body, matches, hit, byte, short) = page(search(
             &root,
             Path::new(""),
-            &glob_spec("**/*.txt", 100),
+            &find_spec("**/*.txt", 100),
             later(),
         ));
         assert_eq!(body, ".hidden.txt\na.txt\nz/sub/b.txt");
@@ -621,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn glob_under_a_subdirectory_root_reports_root_relative_names() {
+    fn find_under_a_subdirectory_root_reports_root_relative_names() {
         let (dir, root) = workspace();
         std::fs::create_dir_all(dir.path().join("inside/nested")).unwrap();
         std::fs::write(dir.path().join("inside/inside.txt"), "i").unwrap();
@@ -630,7 +582,7 @@ mod tests {
         let (body, ..) = page(search(
             &root,
             Path::new("inside"),
-            &glob_spec("**/*.txt", 100),
+            &find_spec("**/*.txt", 100),
             later(),
         ));
         assert_eq!(body, "inside.txt\nnested/deep.txt");
@@ -652,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn glob_never_follows_symlinks() {
+    fn find_never_follows_symlinks() {
         let (dir, root) = workspace();
         let outside = tempfile::tempdir().expect("outside");
         std::fs::write(outside.path().join("escape.txt"), "escape").unwrap();
@@ -665,10 +617,10 @@ mod tests {
         let (body, ..) = page(search(
             &root,
             Path::new(""),
-            &glob_spec("**/*.txt", 100),
+            &find_spec("**/*.txt", 100),
             later(),
         ));
-        assert_eq!(body, "real.txt");
+        assert_eq!(body, "linked.txt\nreal.txt");
     }
 
     #[test]
@@ -677,7 +629,7 @@ mod tests {
         let outside = tempfile::tempdir().expect("outside");
         std::fs::create_dir_all(dir.path().join("real")).unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
-        let reply = search(&root, Path::new("link"), &glob_spec("*", 10), later());
+        let reply = search(&root, Path::new("link"), &find_spec("*", 10), later());
         assert_eq!(
             reply,
             ClientReply::Error {
@@ -687,10 +639,10 @@ mod tests {
     }
 
     #[test]
-    fn glob_on_a_file_root_needs_a_directory() {
+    fn find_on_a_file_root_needs_a_directory() {
         let (dir, root) = workspace();
         std::fs::write(dir.path().join("one.txt"), "one").unwrap();
-        let reply = search(&root, Path::new("one.txt"), &glob_spec("*", 10), later());
+        let reply = search(&root, Path::new("one.txt"), &find_spec("*", 10), later());
         assert_eq!(
             reply,
             ClientReply::Error {
@@ -717,7 +669,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "before\nhit\nafter\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
         let spec = SearchSpec::Grep {
-            cursor: None,
+            conversation: conversation(),
             pattern: "hit".to_owned(),
             glob: None,
             literal: false,
@@ -791,8 +743,7 @@ mod tests {
         // Deterministic: a ~600-byte display name prefixes 20 context
         // rows of 500 four-byte scalars each — the context alone crosses
         // MAX_TEXT_BYTES, so the matching line's own record never fits.
-        // The honest page is a nonempty body of context rows, zero
-        // matches, and byte_limit — never a fabricated "no matches".
+        // The primary record is still selected even when only context fits.
         let (dir, root) = workspace();
         let nested = dir.path().join("x".repeat(250)).join("y".repeat(250));
         std::fs::create_dir_all(&nested).unwrap();
@@ -805,7 +756,7 @@ mod tests {
         file.push_str("needle\n");
         std::fs::write(nested.join(format!("{}.txt", "z".repeat(80))), file).unwrap();
         let spec = SearchSpec::Grep {
-            cursor: None,
+            conversation: conversation(),
             pattern: "needle".to_owned(),
             glob: None,
             literal: false,
@@ -814,23 +765,18 @@ mod tests {
             limit: DecimalU64::new(100),
         };
         let reply = search(&root, Path::new(""), &spec, later());
-        let second = resume(&spec, &reply);
         let (body, matches, hit, byte, _short) = page(reply);
-        let (tail, count, _, more, _) = page(search(&root, Path::new(""), &second, later()));
-        assert_eq!(count, 1);
-        assert!(!more);
-        assert!(tail.ends_with(":21: needle"));
-        assert_eq!(body.lines().count() + tail.lines().count(), 21);
+        assert!(!body.contains(":21: needle"));
         assert_ne!(body, "");
         assert!(body.len() <= MAX_TEXT_BYTES);
         assert!(body.contains('-'), "context rows use the path-line- form");
-        assert_eq!(matches, 0);
+        assert_eq!(matches, 1);
         assert!(!hit);
         assert!(byte);
     }
 
     #[test]
-    fn trailing_context_can_finish_on_its_own_page() {
+    fn trailing_context_is_selected_even_when_publication_fails() {
         let (dir, root) = workspace();
         let line = "🦀".repeat(500);
         std::fs::write(
@@ -844,41 +790,27 @@ mod tests {
         };
         *context = 30;
         let reply = search(&root, Path::new(""), &spec, later());
-        let next = resume(&spec, &reply);
+        assert!(matches!(
+            reply,
+            ClientReply::SearchPage {
+                full_output: Some(SearchOutput::Unavailable(SaveCode::StorageUnavailable)),
+                ..
+            }
+        ));
         let (body, matches, _, byte, short) = page(reply);
         assert_eq!((matches, byte, short), (1, true, false));
-        let (tail, matches, hit, byte, short) = page(search(&root, Path::new(""), &next, later()));
-        assert_eq!((matches, hit, byte, short), (0, false, false, false));
-        assert_eq!(body.lines().count() + tail.lines().count(), 31);
-        assert!(tail.ends_with(&format!("a-31- {line}")));
-    }
-
-    fn resume(spec: &SearchSpec, reply: &ClientReply) -> SearchSpec {
-        let ClientReply::SearchPage {
-            next_cursor: Some(next),
-            ..
-        } = reply
-        else {
-            panic!("expected continuation: {reply:?}")
-        };
-        assert!(rustx_execution_protocol::valid_search_cursor(next));
-        let mut spec = spec.clone();
-        match &mut spec {
-            SearchSpec::Glob { cursor, .. } | SearchSpec::Grep { cursor, .. } => {
-                *cursor = Some(next.clone());
-            }
-        }
-        spec
+        assert!(body.starts_with("a:1: hit"));
+        assert!(body.len() <= MAX_TEXT_BYTES);
     }
 
     #[test]
-    fn glob_parser_budget_is_independent_of_grep_context_and_regex() {
+    fn find_parser_budget_is_independent_of_grep_context_and_regex() {
         let (dir, root) = workspace();
         let max = rustx_execution_protocol::MAX_SEARCH_GLOB_BYTES;
         let big = "x".repeat(max + 1);
-        assert!(glob_spec(&big[..max], 10).is_valid());
+        assert!(find_spec(&big[..max], 10).is_valid());
         assert_eq!(
-            search(&root, Path::new(""), &glob_spec(&big, 10), later()),
+            search(&root, Path::new(""), &find_spec(&big, 10), later()),
             ClientReply::Error {
                 kind: ReadError::Invalid
             }
@@ -900,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn large_directory_pages_cross_name_windows_without_gaps() {
+    fn large_selections_cross_name_windows_without_gaps() {
         let (dir, root) = workspace();
         for index in (0..4097).rev() {
             std::fs::write(
@@ -909,14 +841,10 @@ mod tests {
             )
             .unwrap();
         }
-        let mut spec = glob_spec("*", 2050);
-        let first = search(&root, Path::new(""), &spec, later());
-        spec = resume(&spec, &first);
-        let (body, count, hit, ..) = page(first);
-        assert_eq!((count, hit), (2050, true));
-        let (tail, count, hit, ..) = page(search(&root, Path::new(""), &spec, later()));
-        assert_eq!((count, hit), (2047, false));
-        for (index, name) in body.lines().chain(tail.lines()).enumerate() {
+        let spec = find_spec("*", 4097);
+        let (body, count, hit, ..) = page(search(&root, Path::new(""), &spec, later()));
+        assert_eq!((count, hit), (4097, false));
+        for (index, name) in body.lines().enumerate() {
             assert_eq!(name, format!("{index:04}"));
         }
         assert_eq!(
@@ -960,7 +888,7 @@ mod tests {
             page(search(
                 &root,
                 Path::new(""),
-                &glob_spec(pattern, 10),
+                &find_spec(pattern, 10),
                 later()
             ))
             .0,
@@ -974,18 +902,25 @@ mod tests {
             page(search(
                 &root,
                 Path::new(""),
-                &glob_spec("**/hit.txt", 1),
+                &find_spec("**/hit.txt", 1),
                 later()
             ))
             .0,
             target
         );
-        let filter = Filter::new(Some(pattern)).unwrap();
+        let filter = Filter::new(&find_spec(pattern, 10)).unwrap();
         let revision = root.entry_metadata(Path::new("")).unwrap().revision;
-        traversal::walk(root, revision, &filter, later(), |path, _, _| {
-            assert!(path.starts_with("src"), "unexpected descent: {path:?}");
-            Ok(true)
-        })
+        traversal::walk(
+            &root,
+            Path::new(""),
+            revision,
+            &filter,
+            later(),
+            |path, _, _| {
+                assert!(path.starts_with("src"), "unexpected descent: {path:?}");
+                Ok(true)
+            },
+        )
         .unwrap();
     }
 
@@ -995,19 +930,26 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src/nested.rs/deeper")).unwrap();
         std::fs::write(dir.path().join("src/file.rs"), "hit").unwrap();
         std::fs::write(dir.path().join("src/nested.rs/deeper/file.rs"), "hit").unwrap();
-        let filter = Filter::new(Some("src/*.rs")).unwrap();
+        let filter = Filter::new(&find_spec("src/*.rs", 10)).unwrap();
         let revision = root.entry_metadata(Path::new("")).unwrap().revision;
         let mut paths = Vec::new();
-        traversal::walk(root, revision, &filter, later(), |_, display, _| {
-            paths.push(display.to_owned());
-            Ok(true)
-        })
+        traversal::walk(
+            &root,
+            Path::new(""),
+            revision,
+            &filter,
+            later(),
+            |_, display, _| {
+                paths.push(display.to_owned());
+                Ok(true)
+            },
+        )
         .unwrap();
-        assert_eq!(paths, ["src", "src/file.rs"]);
+        assert_eq!(paths, ["src/file.rs", "src/nested.rs"]);
     }
 
     #[test]
-    fn raw_component_order_survives_lossy_name_collisions_and_paging() {
+    fn raw_component_order_survives_lossy_name_collisions() {
         use std::ffi::OsStr;
         let (dir, root) = workspace();
         std::fs::create_dir(dir.path().join("a")).unwrap();
@@ -1019,49 +961,9 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(OsStr::from_bytes(name)), text).unwrap();
         }
-        let spec = grep_spec("hit", 3);
-        let first = search(&root, Path::new(""), &spec, later());
-        let second = resume(&spec, &first);
-        assert_eq!(page(first).0, "a/b:1: hit0\na.txt:1: hit1\n�:1: hit2");
-        assert_eq!(
-            page(search(&root, Path::new(""), &second, later())).0,
-            "�:1: hit3"
-        );
-    }
-
-    #[test]
-    fn grep_pages_inside_a_file_and_rejects_changed_query_or_source() {
-        let (dir, root) = workspace();
-        let source = dir.path().join("file");
-        std::fs::write(&source, "hit\nbetween\nhit\nafter\n").unwrap();
-        let mut first = grep_spec("hit", 1);
-        let SearchSpec::Grep { context, .. } = &mut first else {
-            unreachable!()
-        };
-        *context = 1;
-        let reply = search(&root, Path::new("file"), &first, later());
-        let second = resume(&first, &reply);
-        assert_eq!(page(reply).0, "file:1: hit\nfile-2- between");
-        let tail = search(&root, Path::new("file"), &second, later());
-        assert!(matches!(
-            tail,
-            ClientReply::SearchPage {
-                next_cursor: None,
-                ..
-            }
-        ));
-        assert_eq!(page(tail).0, "file:3: hit\nfile-4- after");
-        let mut other = second.clone();
-        let SearchSpec::Grep { pattern, .. } = &mut other else {
-            unreachable!()
-        };
-        *pattern = "between".into();
-        let conflict = ClientReply::Error {
-            kind: ReadError::Conflict,
-        };
-        assert_eq!(search(&root, Path::new("file"), &other, later()), conflict);
-        std::fs::write(source, "hit\nchanged\n").unwrap();
-        assert_eq!(search(&root, Path::new("file"), &second, later()), conflict);
+        let result = page(search(&root, Path::new(""), &grep_spec("hit", 4), later()));
+        assert_eq!(result.0, "a/b:1: hit0\na.txt:1: hit1\n�:1: hit2\n�:1: hit3");
+        assert!(!result.2);
     }
 
     #[test]
@@ -1083,11 +985,11 @@ mod tests {
                     later()
                 })
                 .unwrap();
+                let reply = without_storage(reply);
                 let ClientReply::SearchPage {
                     ref body,
                     matches,
                     incomplete: Some(stop),
-                    ref next_cursor,
                     ..
                 } = reply
                 else {
@@ -1104,21 +1006,12 @@ mod tests {
                 assert_eq!(stop.files.get(), u64::from(target == "b"));
                 assert_eq!(matches.get(), stop.files.get());
                 assert_eq!(body, if target == "a" { "" } else { "a:1: hit" });
-                if target == "b" && expired {
-                    let next = resume(&spec, &reply);
-                    assert_eq!(
-                        page(search(&root, Path::new(""), &next, later())).0,
-                        "b:1: hit"
-                    );
-                } else {
-                    assert!(next_cursor.is_none());
-                }
             }
         }
     }
 
     #[test]
-    fn a_deadline_after_a_quiet_file_can_resume_with_an_empty_body() {
+    fn a_deadline_after_a_quiet_file_reports_verified_coverage() {
         let (dir, root) = workspace();
         std::fs::write(dir.path().join("a"), "quiet").unwrap();
         std::fs::write(dir.path().join("b"), "hit").unwrap();
@@ -1131,14 +1024,9 @@ mod tests {
             }
         })
         .unwrap();
-        let next = resume(&spec, &reply);
-        assert!(matches!(reply, ClientReply::SearchPage {
+        assert!(matches!(without_storage(reply), ClientReply::SearchPage {
             body, matches, incomplete: Some(SearchIncomplete { reason: SearchStop::Deadline, files }), ..
         } if body.is_empty() && matches.get() == 0 && files.get() == 1));
-        assert_eq!(
-            page(search(&root, Path::new(""), &next, later())).0,
-            "b:1: hit"
-        );
     }
 
     #[test]
@@ -1151,11 +1039,9 @@ mod tests {
         file.extend_from_slice(b"needle\n");
         std::fs::write(dir.path().join("huge.txt"), file).unwrap();
         let reply = search(&root, Path::new(""), &grep_spec("needle", 10), later());
-        assert_eq!(
-            reply,
-            ClientReply::Error {
-                kind: ReadError::SearchBudgetExceeded
-            }
-        );
+        assert!(matches!(reply, ClientReply::SearchPage {
+            incomplete: Some(SearchIncomplete { reason: SearchStop::WorkingBudget, files }),
+            matches, full_output: None, ..
+        } if files.get() == 0 && matches.get() == 0));
     }
 }

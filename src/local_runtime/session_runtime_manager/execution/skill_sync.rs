@@ -1026,7 +1026,7 @@ impl LocalExecutionEndpoint {
         reason = "one pair of fixed User roots and its bounded package proof"
     )]
     fn shared_skill_collection(
-        &self,
+        self: &std::sync::Arc<Self>,
         host_home: &Path,
         host_collection: &Path,
         client_root: &Path,
@@ -1178,7 +1178,7 @@ impl LocalExecutionEndpoint {
     /// physical standing root as the Host's. Remote roots require a fresh
     /// probe; local Unix peers can compare opened objects in the same kernel.
     fn shared_user_skill_root(
-        &self,
+        self: &std::sync::Arc<Self>,
         host_home: &Path,
         deadline: Instant,
     ) -> io::Result<(PathBuf, Option<SharedRoot>)> {
@@ -1214,7 +1214,7 @@ impl LocalExecutionEndpoint {
             Err(error) => return Err(error),
         };
         let local_kernel = matches!(
-            &self.authority,
+            &self.machine_pair_owner().authority,
             super::EndpointAuthority::Reserved(reserved)
                 if matches!(&reserved.listener, super::ExecutionListener::Unix(_))
         );

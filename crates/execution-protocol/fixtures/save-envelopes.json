@@ -70,7 +70,7 @@
           }
         },
         "length": "22",
-        "locator": "save:alpha-1",
+        "locator": "/tmp/rustx-save-fixture/00000000000000000000000000000002.txt",
         "sha256": "02d606fe6abb801e6aca220c7223eaf02328233b65999bc66f23efdab4a6e9d6"
       }
     }

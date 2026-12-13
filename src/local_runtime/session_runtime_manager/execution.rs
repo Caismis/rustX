@@ -14,6 +14,7 @@
 //! exchange runs at a time and a concurrent dispatch is refused as busy,
 //! never queued.
 
+mod delivery;
 pub(super) mod local_sessions;
 mod machine_environment;
 mod mcp;
@@ -782,6 +783,7 @@ impl LocalExecutionEndpoint {
                 | ProcessRequest::Query { .. }
                 | ProcessRequest::OutputPage { .. }
                 | ProcessRequest::BashCapture { .. }
+                | ProcessRequest::BashOutputPath { .. }
                 | ProcessRequest::BashOutputTail { .. }
                 | ProcessRequest::ReleaseOutput { .. }
         ) && rustx_execution_protocol::transport::recoverable_lane_loss(error)
@@ -1752,7 +1754,7 @@ impl LocalExecutionEndpoint {
         cancellation: &ExecutionCancellation,
     ) -> io::Result<Vec<u8>> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = workspace_relative(self.workspace(), path)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             connection
                 .read_bounded_file(
                     &relative,
@@ -3232,39 +3234,6 @@ impl SessionExecutionScope {
         .await
     }
 
-    pub(crate) async fn read_workspace_text_range(
-        &self,
-        path: &Path,
-        offset: u64,
-        cancellation: &ExecutionCancellation,
-    ) -> io::Result<RangeRead> {
-        let path = path.to_owned();
-        self.dispatch_data(
-            cancellation,
-            DataCapacity::Immediate,
-            move |endpoint, data, _writer, deadline, signal| {
-                let relative = workspace_relative(endpoint.workspace(), &path)?;
-                endpoint.with_connection(Some(data), true, |connection| {
-                    connection.read_range_admitted(
-                        &relative,
-                        offset,
-                        u32::try_from(rustx_execution_protocol::MAX_TEXT_BYTES)
-                            .expect("bounded workspace text page"),
-                        None,
-                        deadline,
-                        || {
-                            signal
-                                .with_active(|| ())
-                                .ok_or_else(cancelled_before_dispatch)
-                        },
-                        || (),
-                    )
-                })
-            },
-        )
-        .await
-    }
-
     pub(crate) async fn prepare_workspace_python(
         &self,
         cancellation: &ExecutionCancellation,
@@ -3327,7 +3296,7 @@ impl SessionExecutionScope {
     }
 
     /// The Session's bounded whole-file bytes for `path` — the physical
-    /// backing of native `read_image`, assembled from pinned, bounded
+    /// image path of native `read`, assembled from pinned, bounded
     /// [`ReadRange`](rustx_execution_protocol::ClientRequest::ReadRange)
     /// exchanges under the image source budget. The connection checks the
     /// stamp and size via `read_bounded_file`. The Agent validates the image.
@@ -3362,13 +3331,9 @@ impl SessionExecutionScope {
         .await
     }
 
-    /// One bounded workspace search through the Session's admitted
-    /// Client — the physical backing of native `glob` and `grep`. `root`
-    /// is the already-interpreted absolute search root — the workspace
-    /// root itself included; `spec` is the typed wire spec with its
-    /// bounds pre-validated. The shared file universe, traversal
-    /// budgets, and record projection are the Client's contract; the
-    /// Server owns the model-facing notices over the verified page.
+    /// The admitted Client runs `find`, `ls` and `grep` from an absolute root.
+    /// It controls traversal and projects the records. The Server derives
+    /// model-facing notices from the verified page.
     ///
     /// # Errors
     ///
@@ -7596,13 +7561,13 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             };
             assert!(matches!(
                 spec,
-                rustx_execution_protocol::SearchSpec::Glob { .. }
+                rustx_execution_protocol::SearchSpec::Find { .. }
             ));
             write_record(
                 &mut client,
                 &ClientReply::SearchPage {
                     body: "a.txt".to_owned(),
-                    next_cursor: None,
+                    full_output: None,
                     incomplete: None,
                     matches: DecimalU64::new(1),
                     hit_limit: false,
@@ -7619,7 +7584,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 &mut client,
                 &ClientReply::SearchPage {
                     body: "x".to_owned(),
-                    next_cursor: None,
+                    full_output: None,
                     incomplete: None,
                     matches: DecimalU64::new(5),
                     hit_limit: false,
@@ -7631,8 +7596,11 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             client
         });
         let scope = scope_for(&registry, &session);
-        let spec = |limit| rustx_execution_protocol::SearchSpec::Glob {
-            cursor: None,
+        let spec = |limit| rustx_execution_protocol::SearchSpec::Find {
+            conversation: rustx_execution_protocol::save::ConversationId::parse(
+                "conv_70c3904d-66d8-7921-b642-648830cff4b0",
+            )
+            .unwrap(),
             pattern: "*.txt".to_owned(),
             limit: DecimalU64::new(limit),
         };
@@ -7701,7 +7669,10 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         use rustx_execution_protocol::{SearchIncomplete, SearchStop};
 
         let grep = |context: u32| rustx_execution_protocol::SearchSpec::Grep {
-            cursor: None,
+            conversation: rustx_execution_protocol::save::ConversationId::parse(
+                "conv_70c3904d-66d8-7921-b642-648830cff4b0",
+            )
+            .unwrap(),
             pattern: "needle".to_owned(),
             glob: None,
             literal: false,
@@ -7716,79 +7687,53 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 hit_limit: hit,
                 byte_limit: byte,
                 short_lines: short,
-                next_cursor: (hit || byte).then(|| "1".repeat(96)),
+                full_output: (short || byte).then_some(
+                    rustx_execution_protocol::SearchOutput::Unavailable(
+                        rustx_execution_protocol::save::SaveCode::Capacity,
+                    ),
+                ),
                 incomplete: None,
             }
         };
         let cases: &[(u32, ClientReply, bool)] = &[
-            // Honest before-context overflow: context rows, zero matches.
-            (20, page("d-1- ctx", 0, false, true, false), true),
-            // An empty byte-limited page cannot make progress.
+            (20, page("d-1- ctx", 1, false, true, false), true),
             (20, page("", 0, false, true, false), false),
-            // A nonempty body without a match is impossible for context=0.
             (0, page("d-1- ctx", 0, false, true, false), false),
-            // Glob has no context rows at all.
             (0, page("d:1: hit", 0, false, false, false), false),
-            // Mutually exclusive limits.
-            (0, page("x", 10, true, true, false), false),
-            // A count past the body's own byte length.
+            (0, page("x", 10, true, true, false), true),
             (0, page("x", 3, false, false, false), false),
+            (0, page("x", 1, true, false, false), false),
         ];
         for (context, reply, accepted) in cases {
             search_case(grep(*context), reply.clone(), *accepted).await;
         }
-        for (reason, files, resume, accepted) in [
-            (SearchStop::Deadline, 0, false, true),
-            (SearchStop::Deadline, 1, true, true),
-            (SearchStop::Deadline, 1, false, false),
-            (SearchStop::Deadline, 0, true, false),
-            (SearchStop::Changed, 1, false, true),
-            (SearchStop::Denied, 1, true, false),
+        for reason in [
+            SearchStop::Deadline,
+            SearchStop::Changed,
+            SearchStop::Denied,
         ] {
             let mut reply = page("", 0, false, false, false);
-            let ClientReply::SearchPage {
-                next_cursor,
-                incomplete,
-                ..
-            } = &mut reply
-            else {
+            let ClientReply::SearchPage { incomplete, .. } = &mut reply else {
                 unreachable!()
             };
             *incomplete = Some(SearchIncomplete {
                 reason,
-                files: DecimalU64::new(files),
+                files: DecimalU64::new(1),
             });
-            *next_cursor = resume.then(|| "1".repeat(96));
-            search_case(grep(0), reply, accepted).await;
+            search_case(grep(0), reply, true).await;
         }
-        let mut continuation = grep(1);
-        let rustx_execution_protocol::SearchSpec::Grep { cursor, .. } = &mut continuation else {
+        let mut clipped = page("x", 1, false, true, false);
+        let ClientReply::SearchPage { full_output, .. } = &mut clipped else {
             unreachable!()
         };
-        *cursor = Some("1".repeat(96));
+        *full_output = None;
+        search_case(grep(0), clipped, false).await;
         search_case(
-            continuation,
-            page("d-2- after", 0, false, false, false),
-            true,
-        )
-        .await;
-        for token in [None, Some("bad".into()), Some("1".repeat(96))] {
-            let mut spec = grep(0);
-            let rustx_execution_protocol::SearchSpec::Grep { cursor, .. } = &mut spec else {
-                unreachable!()
-            };
-            *cursor = Some("1".repeat(96));
-            let mut reply = page("d:1: hit", 1, false, true, false);
-            let ClientReply::SearchPage { next_cursor, .. } = &mut reply else {
-                unreachable!()
-            };
-            *next_cursor = token;
-            search_case(spec, reply, false).await;
-        }
-        // A Glob `short_lines` flag is impossible on its own request.
-        search_case(
-            rustx_execution_protocol::SearchSpec::Glob {
-                cursor: None,
+            rustx_execution_protocol::SearchSpec::Find {
+                conversation: rustx_execution_protocol::save::ConversationId::parse(
+                    "conv_70c3904d-66d8-7921-b642-648830cff4b0",
+                )
+                .unwrap(),
                 pattern: "*.txt".to_owned(),
                 limit: DecimalU64::new(10),
             },

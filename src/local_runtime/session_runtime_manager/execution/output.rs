@@ -66,6 +66,7 @@ impl SessionExecutionScope {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn read_saved_output_range(
         &self,
         locator: Locator,

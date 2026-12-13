@@ -31,7 +31,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 14;
+pub const PROTOCOL_VERSION: u16 = 15;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -84,28 +84,12 @@ pub const MAX_SEARCH_GLOB_BYTES: usize = 8 * 1024;
 /// before the `... [truncated]` marker, which `short_lines` reports.
 pub const SEARCH_PREVIEW_SCALARS: usize = 500;
 
-/// Search cursors contain two fixed-width u64 positions and a SHA-256 digest.
-/// Only the Client interprets them. They never grant access to a path.
-#[must_use]
-pub fn valid_search_cursor(cursor: &str) -> bool {
-    cursor.len() == 96
-        && cursor
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// The bounded grep working buffer per file — the searcher's heap limit
 /// and the regex compiled/determinization budgets share this wire policy.
 pub const MAX_SEARCH_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
-/// The aggregate old+new byte cap of one `PrepareEdit`'s replacements.
-pub const MAX_EDIT_REQUEST_BYTES: usize = 64 * 1024;
-
-/// The maximum number of replacements in one `PrepareEdit`.
-pub const MAX_EDIT_REPLACEMENTS: usize = 128;
-
-/// The byte cap on a conditional write's planned content. A whole-file
-/// write can carry a Workflow document up to its authoring limit.
+/// Resident write buffer budget per execution context. Anonymous stages
+/// reserve a transfer buffer regardless of the complete payload length.
 pub const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Live ticketed preparations per connection — writes and edits share
@@ -206,9 +190,8 @@ pub const MAX_DATA_RECORDS_PER_CONNECTION: usize = 8;
 /// progress is independent of data-record saturation.
 pub const MAX_CONTROL_RECORDS_PER_CONNECTION: usize = 4;
 
-/// Absolute deadline for one optional Server → Client managed-output save.
-/// The save budget is independent of the business-receive budget and never
-/// extends the calling operation's remaining deadline.
+/// Idle budget for one optional Server → Client managed-output save.
+/// Only confirmed progress extends staging. Never extend the caller's deadline.
 pub const OPTIONAL_SAVE_DEADLINE: Duration = Duration::from_secs(5);
 
 macro_rules! identity_newtype {
@@ -451,11 +434,11 @@ pub enum Capability {
     WorkspaceChanges,
     /// The bound Client prepares Workspace Python for native Agent Bash.
     WorkspacePython,
-    /// The implemented conditional write: one staged `PrepareWrite` plus a
+    /// A single-frame or chunked conditional write, with a private stage and a
     /// ticketed `CommitWrite`/`AbortWrite` per request, carried out by the
     /// private commit kernel under the binding workspace.
     ConditionalWrite,
-    /// The implemented conditional edit: one `PrepareEdit` that reads the
+    /// A single-frame or chunked conditional edit that reads the
     /// retained original, applies the bounded text-edit algorithm, and
     /// stages the result privately, published by the same ticketed
     /// `CommitWrite`/`AbortWrite` machinery as `ConditionalWrite`.
@@ -467,9 +450,7 @@ pub enum Capability {
     /// under the binding workspace decoded by the shared parser policy
     /// into bounded logical-text pages.
     DocumentPages,
-    /// The implemented bounded workspace search: one `Search` request
-    /// carries the shared file-universe traversal and the selected
-    /// glob/grep record projection under the binding workspace.
+    /// Client-side find, grep and directory listings with bounded previews.
     BoundedSearch,
     /// Managed processes under Server-assigned `OperationId`s.
     Process,
@@ -1223,6 +1204,15 @@ pub enum ClientRequest {
         /// The revision the file must still hold, when checked.
         expected_revision: Option<String>,
     },
+    /// One revision-pinned chunk of a Present source on the bound Client.
+    ReadDeliveryRange {
+        /// Workspace-relative or an absolute Client file path.
+        path: PathBuf,
+        /// First byte to read, starting at zero.
+        offset: DecimalU64,
+        /// Required after the first chunk.
+        expected_revision: Option<String>,
+    },
     /// The metadata of one entry under the binding workspace, stat'ed
     /// without following a final symlink.
     GetMetadata {
@@ -1302,8 +1292,7 @@ pub enum ClientRequest {
     /// The chunked first phase of one conditional write: retains the
     /// target and opens a live ticket whose planned bytes then arrive in
     /// [`MAX_RAW_CHUNK_BYTES`] `WriteChunk` exchanges at deterministic
-    /// absolute offsets. `total` is the declared complete length, at
-    /// most [`MAX_WRITE_BYTES`].
+    /// absolute offsets. `total` is the declared complete length.
     BeginWrite {
         /// The exact named target, as on `PrepareWrite`.
         relative_path: PathBuf,
@@ -1312,7 +1301,24 @@ pub enum ClientRequest {
         /// The declared complete payload length in bytes.
         total: DecimalU64,
     },
-    /// One bounded payload chunk for the live ticketed `BeginWrite`
+    /// Retain one existing target for a streamed JSON replacement list.
+    /// The returned `WritePrepared` ticket only accepts `WriteChunk`,
+    /// `FinishEdit` or abort until the entire batch has been validated.
+    BeginEdit {
+        /// The exact named target, as on `PrepareEdit`.
+        relative_path: PathBuf,
+        /// An existing original, either current or at a specified revision.
+        expectation: WriteExpectation,
+    },
+    /// Verify the submitted byte count and plan all replacements against
+    /// the retained original. Only `EditPrepared` enables publication.
+    FinishEdit {
+        /// The ticket that received the replacement list.
+        ticket: DecimalU64,
+        /// Size of the complete JSON array in UTF-8 bytes before base64 encoding.
+        total: DecimalU64,
+    },
+    /// One bounded payload chunk for a live `BeginWrite` or `BeginEdit`
     /// preparation: `offset` must equal the bytes received so far —
     /// chunks append deterministically, never out of order.
     WriteChunk {
@@ -1320,7 +1326,7 @@ pub enum ClientRequest {
         ticket: DecimalU64,
         /// The absolute byte offset this chunk lands at.
         offset: DecimalU64,
-        /// The chunk, base64-encoded; never staged raw.
+        /// The next payload bytes, base64-encoded for transport.
         data_base64: String,
     },
     /// Publish the staged payload of a live write or edit ticket. The crossing is
@@ -1347,8 +1353,7 @@ pub enum ClientRequest {
         /// What the named leaf must be at retain time. An edit always
         /// names an existing original: `Absent` is malformed.
         expectation: WriteExpectation,
-        /// At most [`MAX_EDIT_REPLACEMENTS`] replacements whose aggregate
-        /// old+new bytes stay under [`MAX_EDIT_REQUEST_BYTES`].
+        /// A nonempty batch with nonempty anchors, matched against one snapshot.
         replacements: Vec<TextReplacement>,
     },
     /// One bounded logical-text page of a Client file, using the contract the native Read tool
@@ -1381,12 +1386,8 @@ pub enum ClientRequest {
         /// The revision the file must still hold, when checked.
         expected_revision: Option<String>,
     },
-    /// One bounded Client file search using the shared file-universe traversal
-    /// rooted at `relative_root` — the workspace root itself when empty —
-    /// narrowed by `spec` into one selected-records page. The universe is
-    /// descriptor-relative the whole way: hidden and ignored files are
-    /// visible, symlinks and special entries are never part of it, and no
-    /// unselected file body ever crosses the wire.
+    /// One Client search. The query limits selected results, independently
+    /// of preview clipping or managed output publication.
     Search {
         /// A Client absolute or workspace-relative search root. Empty selects the workspace.
         relative_root: PathBuf,
@@ -1395,67 +1396,91 @@ pub enum ClientRequest {
     },
 }
 
-/// The kind of one bounded `Search` request and its wire bounds.
-///
-/// Both variants enumerate the same shared file universe; the pattern and
-/// optional `glob` filter only narrow it — they never widen it. The
-/// caller is the sole authority for compiling the pattern for
-/// diagnostics; the Client compiles the same text for the physical match.
+/// Client search parameters. The Conversation owns any output publication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SearchSpec {
-    /// Select the universe files whose root-relative path matches
-    /// `pattern`, in depth-first, component-wise byte order. The root must be a
-    /// directory — a file root is [`ReadError::SearchNeedsDirectory`].
-    Glob {
+    /// Select paths by basename or by a root-relative slash pattern.
+    Find {
         /// The glob, at most [`MAX_SEARCH_GLOB_BYTES`] bytes.
         pattern: String,
-        /// The selected-record bound; never zero.
+        /// Maximum selected entries, including directories and symlinks.
         limit: DecimalU64,
-        /// Resume the same query at the first omitted record.
-        cursor: Option<String>,
+        /// Owner of any managed output.
+        conversation: save::ConversationId,
     },
-    /// Select the matching lines of every universe file — narrowed by
-    /// `glob`, when present — with `context` lines on each side. The root
-    /// may name one file, which is then the whole universe.
+    /// List the immediate directory entries, including ignored names.
+    Ls {
+        /// Maximum selected entries.
+        limit: DecimalU64,
+        /// Owner of any managed output.
+        conversation: save::ConversationId,
+    },
+    /// Match lines in a directory tree or a single named file.
     Grep {
         /// The regex or literal text, subject to the regex working budget.
         pattern: String,
-        /// The file filter, at most [`MAX_SEARCH_GLOB_BYTES`] bytes.
+        /// Optional file filter, relative to the search root.
         glob: Option<String>,
-        /// Match `pattern` literally rather than as a regex.
+        /// Match literal text instead of a regex.
         literal: bool,
         /// Match without regard to case.
         ignore_case: bool,
-        /// Surrounding lines on each side, paged with the matching lines.
+        /// Lines before and after each selected match.
         context: u32,
-        /// The selected-match bound; never zero.
+        /// Maximum matching lines, excluding surrounding context.
         limit: DecimalU64,
-        /// Resume the same query, including context rows.
-        cursor: Option<String>,
+        /// Owner of any managed output.
+        conversation: save::ConversationId,
     },
 }
 
 impl SearchSpec {
-    /// The opaque continuation supplied by the caller.
+    /// The selected record bound.
     #[must_use]
-    pub fn cursor(&self) -> Option<&str> {
+    pub fn limit(&self) -> u64 {
         match self {
-            Self::Glob { cursor, .. } | Self::Grep { cursor, .. } => cursor.as_deref(),
+            Self::Find { limit, .. } | Self::Ls { limit, .. } | Self::Grep { limit, .. } => {
+                limit.get()
+            }
+        }
+    }
+
+    /// The Conversation to which a clipped result belongs.
+    #[must_use]
+    pub fn conversation(&self) -> &save::ConversationId {
+        match self {
+            Self::Find { conversation, .. }
+            | Self::Ls { conversation, .. }
+            | Self::Grep { conversation, .. } => conversation,
         }
     }
 
     /// Validate on both sides of every search exchange, including saved outputs.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let (glob, limit) = match self {
-            Self::Glob { pattern, limit, .. } => (Some(pattern), limit),
-            Self::Grep { glob, limit, .. } => (glob.as_ref(), limit),
+        let glob = match self {
+            Self::Find { pattern, .. } => Some(pattern),
+            Self::Grep { glob, .. } => glob.as_ref(),
+            Self::Ls { .. } => None,
         };
-        limit.get() != 0
-            && glob.is_none_or(|g| g.len() <= MAX_SEARCH_GLOB_BYTES)
-            && self.cursor().is_none_or(valid_search_cursor)
+        self.limit() != 0 && glob.is_none_or(|g| g.len() <= MAX_SEARCH_GLOB_BYTES)
     }
+}
+
+/// Publication of a selection that exceeded the display budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SearchOutput {
+    /// The Client verified and published every selected row.
+    Published {
+        /// Absolute path in the Client's managed directory.
+        path: PathBuf,
+        /// Byte length of the unclipped selection.
+        bytes: DecimalU64,
+    },
+    /// No complete result file could be published.
+    Unavailable(save::SaveCode),
 }
 
 /// Why search coverage ended before the requested scope was exhausted.
@@ -1474,13 +1499,13 @@ pub enum SearchStop {
     WorkingBudget,
 }
 
-/// Coverage of an interrupted page. Only fully verified files are counted.
+/// Coverage of an interrupted search, excluding any unverified file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchIncomplete {
     /// The physical reason traversal stopped.
     pub reason: SearchStop,
-    /// Completed selected files on this page, excluding replay.
+    /// Completed files for grep or verified entries for find and ls.
     pub files: DecimalU64,
 }
 
@@ -1503,9 +1528,6 @@ impl std::fmt::Display for EditRefusal {
                 write!(f, "unsafe fuzzy normalization at index {index}")
             }
             Self::NoChange => f.write_str("edits produced identical content"),
-            Self::RequestTooLarge => {
-                f.write_str("edit exceeds the replacement count or byte budget")
-            }
             Self::FuzzyCapacity => f.write_str("fuzzy edit projection exhausted its scalar budget"),
         }
     }
@@ -1526,19 +1548,10 @@ pub struct TextReplacement {
 /// Validate the unnormalized replacement list before copying or scanning.
 ///
 /// # Errors
-/// Returns the malformed anchor or request budget violation.
+/// Returns the empty request or empty anchor violation.
 pub fn validate_edit_request(edits: &[TextReplacement]) -> Result<(), EditRefusal> {
     if edits.is_empty() {
         return Err(EditRefusal::EmptyEdits);
-    }
-    if edits.len() > MAX_EDIT_REPLACEMENTS
-        || edits.iter().fold(0_usize, |bytes, edit| {
-            bytes
-                .saturating_add(edit.old_text.len())
-                .saturating_add(edit.new_text.len())
-        }) > MAX_EDIT_REQUEST_BYTES
-    {
-        return Err(EditRefusal::RequestTooLarge);
     }
     if let Some(at) = edits.iter().position(|edit| edit.old_text.is_empty()) {
         return Err(EditRefusal::EmptyAnchor {
@@ -1572,8 +1585,6 @@ pub enum EditRefusal {
     UnsafeNormalization { index: u32 },
     /// The edits produced byte-identical content.
     NoChange,
-    /// The replacement count or aggregate old + new request bytes exceeded policy.
-    RequestTooLarge,
     /// An exact miss required more fuzzy provenance entries than permitted.
     FuzzyCapacity,
 }
@@ -1696,7 +1707,7 @@ pub enum ClientReply {
     /// A `PrepareWrite` staged privately and verified: the ticket is a
     /// Client-assigned nonzero scalar unique to this connection, `original`
     /// is the retained target's verified stamp, `None` for a create-only
-    /// target. At most one ticket is live per connection at a time.
+    /// target. The same ticket is used for a chunked transfer.
     WritePrepared {
         ticket: DecimalU64,
         original: Option<FileStamp>,
@@ -1722,7 +1733,7 @@ pub enum ClientReply {
     /// crossed: the private stage was dropped unpublished. The ticket is
     /// consumed; nothing named by it was written.
     WriteCancelled { ticket: DecimalU64 },
-    /// A `PrepareEdit` staged privately and verified: `ticket` is a
+    /// A single-frame or chunked edit staged privately and verified. `ticket` is a
     /// Client-assigned nonzero scalar unique to this connection,
     /// `original` is the retained source's verified stamp (an edit always
     /// names an existing file), and `published_size` is the exact byte
@@ -1733,7 +1744,7 @@ pub enum ClientReply {
         original: FileStamp,
         published_size: DecimalU64,
     },
-    /// A `PrepareEdit` refused for one stable typed semantic reason —
+    /// An edit refused for one stable typed semantic reason —
     /// the request was well-formed but the edits did not apply. No stage
     /// exists and the connection stays live.
     EditRefused { reason: EditRefusal },
@@ -1758,30 +1769,20 @@ pub enum ClientReply {
         /// Why the page ended.
         end: LineEnd,
     },
-    /// The bounded search's selected records: `body` is the already
-    /// projected record text — newline-joined tool records only, never
-    /// notices — and `matches` counts the selected primary records. The
-    /// limit flags are proofs, not hints: `hit_limit` asserts at least
-    /// one further match was seen and excluded past `matches` (which
-    /// then equals the request's bound), and `byte_limit` asserts the
-    /// joined-body budget stopped the selection. `short_lines` reports
-    /// at least one grep record preview shortened to
-    /// [`SEARCH_PREVIEW_SCALARS`] scalars — always false for a glob.
+    /// Selected search results, with independent coverage and display facts.
     SearchPage {
-        /// The selected records, at most [`MAX_TEXT_BYTES`] joined bytes.
+        /// Newline-joined preview records, at most `MAX_TEXT_BYTES`.
         body: String,
-        /// The selected primary record count — matched files for a glob,
-        /// matched lines for a grep.
+        /// Primary records selected, including those outside the preview.
         matches: DecimalU64,
-        /// At least one match was excluded because `matches` reached the
-        /// requested bound.
+        /// At least one additional match was observed and excluded.
         hit_limit: bool,
-        /// The joined-body byte budget stopped the selection.
+        /// Some records did not fit into the joined preview.
         byte_limit: bool,
-        /// At least one record preview was shortened — grep only.
+        /// Some grep lines exceeded `SEARCH_PREVIEW_SCALARS`.
         short_lines: bool,
-        /// Opaque position for the next page of this same search.
-        next_cursor: Option<String>,
+        /// Present exactly when the preview is clipped.
+        full_output: Option<SearchOutput>,
         /// An interrupted traversal, including when no match was verified.
         incomplete: Option<SearchIncomplete>,
     },
@@ -1910,8 +1911,7 @@ pub enum ReadError {
     NoTextLayer,
     /// A record or the grep engine exceeded the search working budget.
     SearchBudgetExceeded,
-    /// A `Search` glob root named a file — its universe is directories
-    /// only.
+    /// A find or ls request named a file instead of a directory.
     SearchNeedsDirectory,
     /// The requested page cannot be accounted for by the u32 directory cursor.
     DirectoryEntryLimit,

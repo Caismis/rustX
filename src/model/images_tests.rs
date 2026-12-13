@@ -158,7 +158,11 @@ fn image_occurrences_pay_each_route_dimension_and_only_selected_bindings_survive
         assert_eq!(selected.len(), 1);
         assert!(selected.contains_key(&ArtifactId::new("new")));
         let rendered = serde_json::to_string(&input).unwrap();
-        assert!(rendered.contains("Image artifact old") && rendered.contains(reason));
+        assert!(
+            !rendered.contains("old")
+                && rendered.contains("image omitted from this request")
+                && rendered.contains(reason)
+        );
         budget.validate(&input, &selected).unwrap();
         assert!(budget.validate(&input, &all).is_err());
     }
@@ -181,6 +185,7 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
     let id = store.put_bounded(&bytes).unwrap();
     std::fs::remove_file(source).unwrap();
     let mut result = ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: Vec::new(),
@@ -224,11 +229,10 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             .iter()
             .all(|block| matches!(block, UserContentBlock::Text(_)))
     );
-    assert!(
-        serde_json::to_string(&summary.messages)
-            .unwrap()
-            .contains(id.as_str())
-    );
+    let text = serde_json::to_string(&summary.messages).unwrap();
+    assert!(text.contains("[Tool result call (success)]"));
+    assert!(text.contains("[image]"));
+    assert!(!text.contains(id.as_str()));
     let resolved = resolve_and_project(&mut messages, ImageRequestBudget::default(), |id| {
         store.read_bounded(id).map_err(|error| error.to_string())
     })
@@ -257,7 +261,7 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             .result
             .model_facing_projection()
             .as_text()
-            .contains("Image artifact")
+            .contains("image omitted from this request")
     );
     assert!(
         matches!(&canonical[0], crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool)) if matches!(tool.result.content[0], ToolResultContent::Image(_)))

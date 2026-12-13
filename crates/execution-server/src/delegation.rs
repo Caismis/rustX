@@ -47,6 +47,7 @@ impl DelegatedWork {
             ClientRequest::ReadLines { .. }
                 | ClientRequest::ReadDocument { .. }
                 | ClientRequest::ReadRange { .. }
+                | ClientRequest::ReadDeliveryRange { .. }
                 | ClientRequest::Search { .. }
                 | ClientRequest::GetMetadata { .. }
                 | ClientRequest::ReadDirectory { .. }
@@ -257,7 +258,8 @@ impl LocalConnection {
         }
         match request {
             ClientRequest::PrepareWrite { expectation, .. }
-            | ClientRequest::BeginWrite { expectation, .. } => {
+            | ClientRequest::BeginWrite { expectation, .. }
+            | ClientRequest::BeginEdit { expectation, .. } => {
                 // The child still validates and tracks the chunk stream. The
                 // parent must verify the ticket it will use for cleanup.
                 self.verify_write_prepared(reply.clone(), expectation)?;

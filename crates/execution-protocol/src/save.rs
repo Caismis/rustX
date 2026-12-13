@@ -1,10 +1,11 @@
 //! The optional save contract (EXEC-01): the wire vocabulary and an executable
-//! pure reference for one normalized import.
+//! pure reference for one text or binary import.
 //!
 //! The state machine owns validation and delegates physical operations to its
 //! Client storage owner. Requests carry no Server or Host path; the locator
 //! first becomes visible on successful publication.
 
+use std::path::Path;
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -21,14 +22,11 @@ use crate::{
 /// Maximum simultaneous captures. Settled receipts do not consume slots.
 pub const MAX_ACTIVE_SAVES: usize = 16;
 
-/// Budget for one normalized result, including its formatting overhead.
-pub const MAX_SAVE_BYTES: u64 = 17 * 1024 * 1024;
-
 /// The longest opaque conversation identifier the owner binding carries.
 pub const MAX_CONVERSATION_ID_BYTES: usize = 128;
 
-/// The longest opaque locator token a publish may name.
-pub const MAX_LOCATOR_TOKEN_BYTES: usize = 128;
+/// The private Client directory prefix shared by allocation and path validation.
+pub const SAVE_DIRECTORY_PREFIX: &str = "rustx-save-";
 
 /// One opaque, bounded conversation identifier: `[A-Za-z0-9._-]`, 1–128 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -113,39 +111,78 @@ impl From<Sha256Hex> for String {
     }
 }
 
-/// The Client-opaque locator of a published candidate: `save:` plus one bounded
-/// token. It names storage the Client owns, never a Server or Host path.
+/// Absolute path received from the Client after successful publication.
+/// A path alone never authorizes access to a retained receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Locator(String);
 
 impl Locator {
-    /// Parses a locator; `None` for anything else.
+    /// Accept only the canonical shape of files allocated by the Client.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        value
-            .strip_prefix("save:")
-            .filter(|token| is_token(token, MAX_LOCATOR_TOKEN_BYTES))
-            .map(|token| Self(token.to_owned()))
+        let path = Path::new(value);
+        let dir = path
+            .parent()?
+            .file_name()?
+            .to_str()?
+            .strip_prefix(SAVE_DIRECTORY_PREFIX)?;
+        let (stem, extension) = path.file_name()?.to_str()?.split_once('.')?;
+        (value.len() <= crate::MAX_RESOURCE_PATH_BYTES
+            && is_token(dir, 128)
+            && stem.len() == 32
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && matches!(
+                extension,
+                "txt"
+                    | "bin"
+                    | "png"
+                    | "jpg"
+                    | "gif"
+                    | "webp"
+                    | "bmp"
+                    | "pdf"
+                    | "docx"
+                    | "xlsx"
+                    | "pptx"
+            )
+            && !value.chars().any(char::is_control)
+            && crate::is_normalized_absolute_path(path))
+        .then(|| Self(value.to_owned()))
     }
 
-    /// The filename displayed to callers of the saved-output locator.
+    /// Exact Client path, including its private directory.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The physical filename used by the Client's directory-relative reads.
     #[must_use]
     pub fn file_name(&self) -> &str {
-        &self.0
+        self.0.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// The Client owns the directory and names one file per save operation.
+    #[must_use]
+    pub fn belongs_to(&self, operation: OperationId) -> bool {
+        self.file_name()
+            .starts_with(&format!("{:032x}.", operation.as_u128()))
     }
 }
 
 impl TryFrom<String> for Locator {
     type Error = String;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value).ok_or_else(|| String::from("invalid locator"))
+        Self::parse(&value).ok_or_else(|| String::from("invalid Client output path"))
     }
 }
 
 impl From<Locator> for String {
     fn from(value: Locator) -> Self {
-        format!("save:{}", value.0)
+        value.0
     }
 }
 
@@ -197,11 +234,52 @@ pub struct SaveKey {
 
 /// The content format of a candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ContentFormat {
     /// Normalized UTF-8 text, version 1: valid UTF-8 at every accepted chunk
     /// boundary, with at most three incomplete scalar bytes carried across.
     #[serde(rename = "normalized-utf8-v1")]
     NormalizedUtf8V1,
+    /// Arbitrary bytes without a recognized decoder.
+    Bytes,
+    /// PNG image bytes.
+    Png,
+    /// JPEG image bytes.
+    Jpeg,
+    /// GIF image bytes.
+    Gif,
+    /// WebP image bytes.
+    Webp,
+    /// BMP image bytes.
+    Bmp,
+    /// PDF document bytes.
+    Pdf,
+    /// Word document bytes.
+    Docx,
+    /// Excel document bytes.
+    Xlsx,
+    /// `PowerPoint` document bytes.
+    Pptx,
+}
+
+impl ContentFormat {
+    /// A fixed Client suffix selects the same native decoder as an ordinary file.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::NormalizedUtf8V1 => ".txt",
+            Self::Bytes => ".bin",
+            Self::Png => ".png",
+            Self::Jpeg => ".jpg",
+            Self::Gif => ".gif",
+            Self::Webp => ".webp",
+            Self::Bmp => ".bmp",
+            Self::Pdf => ".pdf",
+            Self::Docx => ".docx",
+            Self::Xlsx => ".xlsx",
+            Self::Pptx => ".pptx",
+        }
+    }
 }
 
 /// How much of the candidate a seal claims.
@@ -415,7 +493,7 @@ pub enum Decision {
     Bound {
         /// The selected owner.
         owner: SaveOwner,
-        /// The one deadline tagged at the crossing.
+        /// Idle deadline, bounded by the calling operation's hard deadline.
         deadline: Instant,
     },
 }
@@ -440,6 +518,7 @@ pub struct SaveSelection {
     threshold: u64,
     total: u64,
     decision: Decision,
+    call_deadline: Option<Instant>,
 }
 
 impl SaveSelection {
@@ -450,6 +529,7 @@ impl SaveSelection {
             threshold,
             total: 0,
             decision: Decision::NotCrossed,
+            call_deadline: None,
         }
     }
 
@@ -469,7 +549,8 @@ impl SaveSelection {
     /// A total exactly equal to the threshold does not cross. At the first
     /// crossing `lookup` runs once; its owner (or its absence) is final. The
     /// deadline is `min(now + OPTIONAL_SAVE_DEADLINE, call_deadline)`, tagged
-    /// once and never renewed.
+    /// once. Selection observations never renew it. Only a new, physically
+    /// accepted chunk can advance the idle deadline of an active transfer.
     ///
     /// # Errors
     ///
@@ -491,6 +572,7 @@ impl SaveSelection {
                 return Ok(Step::NotCrossed);
             }
             self.total = total;
+            self.call_deadline = Some(call_deadline);
             self.decision = match lookup() {
                 Some(owner) => {
                     let window = now
@@ -619,6 +701,7 @@ struct LastChunk {
 /// trailing incomplete scalar, and the last chunk's identity. Never the bytes.
 #[derive(Debug, Clone)]
 struct Stream {
+    format: ContentFormat,
     phase: Phase,
     next_sequence: u64,
     count: u64,
@@ -636,8 +719,9 @@ enum ChunkOutcome {
 }
 
 impl Stream {
-    fn new() -> Self {
+    fn new(format: ContentFormat) -> Self {
         Self {
+            format,
             phase: Phase::Open,
             next_sequence: 1,
             count: 0,
@@ -686,7 +770,11 @@ impl Stream {
         if offset != self.count {
             return Err(SaveCode::OutOfOrder);
         }
-        let (pending, pending_len) = utf8_tail(&self.pending[..self.pending_len], data)?;
+        let (pending, pending_len) = if self.format == ContentFormat::NormalizedUtf8V1 {
+            utf8_tail(&self.pending[..self.pending_len], data)?
+        } else {
+            ([0; 3], 0)
+        };
         let count = self.count.checked_add(length).ok_or(SaveCode::Capacity)?;
         let next_sequence = self
             .next_sequence
@@ -737,7 +825,7 @@ impl Stream {
     }
 }
 
-/// The lifecycle of the one candidate a normalized import may own. It is bound
+/// The lifecycle of the one candidate an import may own. It is bound
 /// to one selection and one client-allocated candidate. Every request carries
 /// the instant it is applied at; a bound selection's deadline gates every
 /// upload step before any state changes, and only physical storage can
@@ -762,6 +850,20 @@ impl SaveCapture {
         }
     }
 
+    /// A Begin already admitted by the Client. The Server independently enforces
+    /// the calling operation's hard deadline. The Client reaps idle transfers.
+    #[must_use]
+    pub fn admitted(owner: SaveOwner, candidate: CandidateId, now: Instant) -> Self {
+        let selection = SaveSelection {
+            decision: Decision::Bound {
+                owner,
+                deadline: now + OPTIONAL_SAVE_DEADLINE,
+            },
+            ..SaveSelection::new(0)
+        };
+        Self::new(selection, candidate)
+    }
+
     /// The selection this capture is bound to.
     #[must_use]
     pub const fn selection(&self) -> &SaveSelection {
@@ -775,7 +877,9 @@ impl SaveCapture {
         }
     }
 
-    fn deadline_passed(&self, now: Instant) -> bool {
+    /// Whether a staged, unpublished capture is eligible for cleanup.
+    #[must_use]
+    pub fn deadline_passed(&self, now: Instant) -> bool {
         matches!(
             self.selection.decision(),
             Decision::Bound { deadline, .. } if now >= *deadline
@@ -813,22 +917,39 @@ impl SaveCapture {
             },
             SaveRequest::Begin {
                 owner,
-                content_format: ContentFormat::NormalizedUtf8V1,
-            } => self.begin(owner),
+                content_format,
+            } => self.begin(owner, *content_format),
             SaveRequest::Chunk {
                 key,
                 sequence,
                 offset,
                 data_base64,
                 sha256,
-            } => self.chunk(
-                key,
-                sequence.get(),
-                offset.get(),
-                data_base64,
-                sha256,
-                storage,
-            ),
+            } => {
+                let reply = self.chunk(
+                    key,
+                    sequence.get(),
+                    offset.get(),
+                    data_base64,
+                    sha256,
+                    storage,
+                );
+                if matches!(
+                    reply,
+                    SaveReply::Chunked {
+                        duplicate: false,
+                        ..
+                    }
+                ) && let Decision::Bound { deadline, .. } = &mut self.selection.decision
+                {
+                    let idle = now + OPTIONAL_SAVE_DEADLINE;
+                    *deadline = self
+                        .selection
+                        .call_deadline
+                        .map_or(idle, |hard| hard.min(idle));
+                }
+                reply
+            }
             SaveRequest::Seal {
                 key,
                 length,
@@ -844,7 +965,7 @@ impl SaveCapture {
         }
     }
 
-    fn begin(&mut self, owner: &SaveOwner) -> SaveReply {
+    fn begin(&mut self, owner: &SaveOwner, format: ContentFormat) -> SaveReply {
         let key = SaveKey {
             owner: owner.clone(),
             candidate: self.candidate,
@@ -855,7 +976,7 @@ impl SaveCapture {
             };
         }
         if self.stream.is_none() {
-            self.stream = Some((owner.clone(), Stream::new()));
+            self.stream = Some((owner.clone(), Stream::new(format)));
             return SaveReply::Begun { key };
         }
         let Some((existing, stream)) = &self.stream else {
@@ -863,7 +984,7 @@ impl SaveCapture {
                 code: SaveCode::Conflict,
             };
         };
-        if existing != owner {
+        if existing != owner || stream.format != format {
             return SaveReply::Refused {
                 code: SaveCode::Conflict,
             };
@@ -1111,8 +1232,7 @@ mod tests {
         capture.apply(&save, Instant::now(), &mut FixtureStorage)
     }
 
-    /// Fixture storage double: the locator it returns is a fixture token,
-    /// distinct from the candidate identifier, and it is never production.
+    /// Fixture storage returns a Client path for the test operation.
     #[derive(Default)]
     struct FixtureStorage;
 
@@ -1122,7 +1242,10 @@ mod tests {
         }
 
         fn publish(&mut self, _key: &SaveKey, _seal: &SealRecord) -> Result<Locator, SaveCode> {
-            Ok(Locator::parse("save:fixture-locator").unwrap())
+            Ok(
+                Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt")
+                    .unwrap(),
+            )
         }
         fn readability(&mut self, _locator: &Locator) -> Readability {
             Readability::Readable
@@ -1254,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn the_deadline_is_min_of_now_plus_five_seconds_and_the_call_deadline_and_never_renews() {
+    fn selection_alone_never_extends_the_initial_idle_or_call_deadline() {
         let start = Instant::now();
         // A call deadline shorter than the five-second window wins.
         let mut shorter = SaveSelection::new(0);
@@ -1410,7 +1533,7 @@ mod tests {
         else {
             panic!("approved publish succeeds");
         };
-        assert!(String::from(locator.clone()).starts_with("save:"));
+        assert!(locator.belongs_to(key.owner.operation));
         assert_eq!(length.get(), whole.len() as u64);
     }
 
@@ -1545,6 +1668,31 @@ mod tests {
             ),
             SaveReply::Sealed { .. }
         ));
+    }
+
+    #[test]
+    fn only_normalized_client_paths_can_name_a_published_operation() {
+        let name = "00000000000000000000000000000002.png";
+        let path = format!("/private/tmp/client work/rustx-save-example/{name}");
+        let locator = Locator::parse(&path).unwrap();
+        assert_eq!(locator.file_name(), name);
+        assert!(locator.belongs_to(owner().operation));
+        assert!(!locator.belongs_to(other_owner().operation));
+        for invalid in [
+            format!("rustx-save-example/{name}"),
+            format!("/tmp/other/{name}"),
+            format!("/tmp/../rustx-save-example/{name}"),
+            format!("/tmp//rustx-save-example/{name}"),
+            format!("/tmp/rustx-save-example/{name}.sh"),
+            format!("/tmp/line\nbreak/rustx-save-example/{name}"),
+            format!(
+                "/{}/rustx-save-example/{name}",
+                "a".repeat(crate::MAX_RESOURCE_PATH_BYTES)
+            ),
+            "save:fixture".into(),
+        ] {
+            assert!(Locator::parse(&invalid).is_none(), "{invalid:?}");
+        }
     }
 
     #[test]
@@ -1683,6 +1831,63 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn only_new_binary_chunks_extend_idle_time_and_never_the_call_deadline() {
+        let start = Instant::now();
+        let mut selection = SaveSelection::new(0);
+        let hard = start + Duration::from_secs(11);
+        selection.observe(1, start, hard, || Some(owner())).unwrap();
+        let mut capture = SaveCapture::new(selection, key().candidate);
+        let mut storage = Recording::default();
+        let begin = |content_format| SaveRequest::Begin {
+            owner: owner(),
+            content_format,
+        };
+        assert!(matches!(
+            capture.apply(&begin(ContentFormat::Bytes), start, &mut storage),
+            SaveReply::Begun { .. }
+        ));
+        assert_eq!(
+            capture.apply(&begin(ContentFormat::NormalizedUtf8V1), start, &mut storage),
+            SaveReply::Refused {
+                code: SaveCode::Conflict
+            }
+        );
+        let first = chunk(1, 0, &[0, 255]);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(matches!(
+            capture.apply(&first, at(4), &mut storage),
+            SaveReply::Chunked {
+                duplicate: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            capture.apply(&first, at(7), &mut storage),
+            SaveReply::Chunked {
+                duplicate: true,
+                ..
+            }
+        ));
+        assert!(
+            capture.deadline_passed(at(9)),
+            "duplicates cannot keep staging alive"
+        );
+        assert!(matches!(
+            capture.apply(&chunk(2, 2, &[128]), at(8), &mut storage),
+            SaveReply::Chunked {
+                duplicate: false,
+                ..
+            }
+        ));
+        assert!(!capture.deadline_passed(at(10)));
+        assert!(capture.deadline_passed(hard));
+        assert!(matches!(
+            capture.apply(&seal(&[0, 255, 128]), at(10), &mut storage),
+            SaveReply::Sealed { .. }
+        ));
+    }
+
+    #[test]
     fn a_publish_without_a_physical_receipt_never_reports_published() {
         let start = Instant::now();
         let mut capture = bound(start);
@@ -1721,7 +1926,8 @@ mod lifecycle_tests {
      {
         let start = Instant::now();
         let mut capture = bound(start);
-        let receipt = Locator::parse("save:fixture-receipt").unwrap();
+        let receipt =
+            Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt").unwrap();
         let mut storage = Recording {
             receipt: Some(receipt.clone()),
             readable: Some(Readability::Readable),
@@ -1746,7 +1952,7 @@ mod lifecycle_tests {
         };
         assert_eq!(locator, receipt);
         assert!(
-            !String::from(locator).contains("00000000"),
+            locator.belongs_to(owner().operation),
             "not derived from the candidate id"
         );
         // Probe reports whatever storage observes, independently of any verdict.
@@ -1824,7 +2030,10 @@ mod lifecycle_tests {
         let start = Instant::now();
         let mut capture = bound(start);
         let mut storage = Recording {
-            receipt: Some(Locator::parse("save:fixture-receipt").unwrap()),
+            receipt: Some(
+                Locator::parse("/tmp/rustx-save-fixture/00000000000000000000000000000002.txt")
+                    .unwrap(),
+            ),
             ..Recording::default()
         };
         let data = b"late";
@@ -1900,7 +2109,9 @@ mod lifecycle_tests {
             SaveReply::Refused { .. }
         ));
         // No later success: the publish keeps failing without a receipt.
-        storage.receipt = Some(Locator::parse("save:late").unwrap());
+        storage.receipt = Some(
+            Locator::parse("/tmp/rustx-save-late/00000000000000000000000000000002.txt").unwrap(),
+        );
         assert!(matches!(
             capture.apply(&publish(b"other"), start, &mut storage),
             SaveReply::Refused { .. }

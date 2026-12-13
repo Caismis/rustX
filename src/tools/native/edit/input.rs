@@ -60,54 +60,26 @@ impl EditInput {
     }
 }
 
-/// Normalizes known model-output deviations into the one canonical Edit
-/// object before schema validation. The malformed spellings are deliberately
-/// not part of the generated provider schema.
-pub(super) fn normalize_arguments(
-    arguments: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let Some(object) = arguments.as_object() else {
-        return Ok(arguments.clone());
-    };
-    let mut normalized = object.clone();
+#[cfg(test)]
+mod tests {
+    use super::EditInput;
+    use serde_json::json;
 
-    if let Some(edits) = normalized.get("edits").cloned() {
-        let canonical_edits = match edits {
-            serde_json::Value::String(encoded) => serde_json::from_str(&encoded).map_err(|_| {
-                "invalid edit arguments: edits must be a JSON array or edit object".to_owned()
-            })?,
-            value => value,
-        };
-        let canonical_edits = match canonical_edits {
-            serde_json::Value::Object(_) => serde_json::Value::Array(vec![canonical_edits]),
-            _ => canonical_edits,
-        };
-        normalized.insert("edits".to_owned(), canonical_edits);
+    #[test]
+    fn only_canonical_nonempty_replacement_arrays_are_accepted() {
+        let edit = json!({"oldText": "a", "newText": ""});
+        for invalid in [
+            json!({"path":"file", "oldText":"a", "newText":"b"}),
+            json!({"path":"file", "edits": edit}),
+            json!({"path":"file", "edits": json!([edit]).to_string()}),
+            json!({"path":"file", "edits": [edit], "oldText":"a", "newText":"b"}),
+            json!({"path":"file", "edits": []}),
+            json!({"path":"file", "edits": [{"oldText":"", "newText":"b"}]}),
+            json!({"path":"file", "edits": [{"oldText":"a"}]}),
+            json!({"path":"file", "edits": [{"oldText":"a", "newText":"", "extra":false}]}),
+        ] {
+            assert!(EditInput::parse(&invalid).is_err(), "{invalid}");
+        }
+        assert!(EditInput::parse(&json!({"path":"file", "edits":[edit]})).is_ok());
     }
-
-    let top_level_edit = normalized
-        .get("oldText")
-        .and_then(serde_json::Value::as_str)
-        .zip(
-            normalized
-                .get("newText")
-                .and_then(serde_json::Value::as_str),
-        )
-        .map(|(old_text, new_text)| serde_json::json!({"oldText": old_text, "newText": new_text}));
-    if let Some(edit) = top_level_edit {
-        let edits = normalized
-            .remove("edits")
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let mut edits = match edits {
-            serde_json::Value::Array(edits) => edits,
-            serde_json::Value::Object(edit) => vec![serde_json::Value::Object(edit)],
-            other => vec![other],
-        };
-        edits.push(edit);
-        normalized.insert("edits".to_owned(), serde_json::Value::Array(edits));
-        normalized.remove("oldText");
-        normalized.remove("newText");
-    }
-
-    Ok(serde_json::Value::Object(normalized))
 }

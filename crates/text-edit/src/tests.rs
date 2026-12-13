@@ -72,6 +72,15 @@ fn fuzzy_matching_normalizes_quotes_dashes_spaces_and_trailing_whitespace() {
 }
 
 #[test]
+fn fuzzy_line_trimming_matches_ecmascript_whitespace() {
+    assert_eq!(apply("a\u{feff}\nb", &[edit("a\nb", "c")]).unwrap(), "c");
+    assert_eq!(
+        apply("a\u{85}\nb", &[edit("a\nb", "c")]),
+        Err(EditFailure::Missing { index: 0 })
+    );
+}
+
+#[test]
 fn exact_matching_wins_even_when_the_fuzzy_view_would_be_ambiguous() {
     let updated = apply("\u{2018}same\u{2019}\n'same'", &[edit("'same'", "changed")]).unwrap();
     assert_eq!(updated, "\u{2018}same\u{2019}\nchanged");
@@ -170,23 +179,49 @@ fn fuzzy_ambiguity_is_reported_with_its_occurrence_count() {
 }
 
 #[test]
-fn raw_request_limits_count_all_replacements_and_utf8_bytes() {
-    let mut edits: Vec<_> = (0..MAX_EDIT_REPLACEMENTS)
-        .map(|i| edit(&format!("[{i}]"), "b"))
-        .collect();
+fn large_batches_and_large_individual_replacements_are_not_frame_limited() {
+    let edits: Vec<_> = (0..257).map(|i| edit(&format!("[{i}]"), "b")).collect();
     let source: String = edits.iter().map(|edit| edit.old_text.as_str()).collect();
-    assert_eq!(
-        apply(&source, &edits).unwrap(),
-        "b".repeat(MAX_EDIT_REPLACEMENTS)
-    );
-    edits.push(edit("extra", ""));
-    assert_eq!(apply(&source, &edits), Err(EditFailure::RequestTooLarge));
-
-    let new = "x".repeat(MAX_EDIT_REQUEST_BYTES - "界".len());
+    assert_eq!(apply(&source, &edits).unwrap(), "b".repeat(edits.len()));
+    let new = "界".repeat(CHUNK * 6);
     assert_eq!(apply("界", &[edit("界", &new)]).unwrap(), new);
+}
+
+#[test]
+fn mixed_endings_are_local_to_each_edit_and_preserved_between_matches() {
+    let source = "\u{feff}a\r\nb\nkeep\rc\r\nd\nlast";
+    let edits = [
+        edit("last", "last\nline"),
+        edit("c\r\n", "C\nnext\n"),
+        edit("b", "B\r\nmore"),
+    ];
     assert_eq!(
-        apply("界", &[edit("界", &(new + "x"))]),
-        Err(EditFailure::RequestTooLarge)
+        apply(source, &edits).unwrap(),
+        "\u{feff}a\r\nB\nmore\nkeep\rC\r\nnext\r\nd\nlast\nline"
+    );
+    assert_eq!(
+        apply(source, &[edit("a\nb\n", "a\nb\n")]),
+        Err(EditFailure::NoChange)
+    );
+    assert_eq!(apply("a\rb\n", &[edit("b", "")]).unwrap(), "a\r\n\n");
+    assert_eq!(
+        apply("a\rb\n", &[edit("a", "first\nline")]).unwrap(),
+        "first\rline\rb\n"
+    );
+}
+
+#[test]
+fn a_later_edit_cannot_match_the_result_of_an_earlier_edit() {
+    assert_eq!(
+        apply("one", &[edit("one", "two"), edit("two", "three")]),
+        Err(EditFailure::Missing { index: 1 })
+    );
+    assert_eq!(
+        apply("‘abc’", &[edit("'abc'", "x"), edit("b", "y")]),
+        Err(EditFailure::Overlap {
+            first: 0,
+            second: 1
+        })
     );
 }
 
@@ -265,7 +300,7 @@ fn chunk_edges_preserve_bom_first_ending_and_split_utf8() {
         let source = format!("{prefix}A\r\n🦀B\nlast\r");
         assert_eq!(
             apply(&source, &[edit("A\n🦀B", "C\rD")]).unwrap(),
-            format!("{prefix}C\r\nD\r\nlast\r\n")
+            format!("{prefix}C\r\nD\nlast\r")
         );
     }
     // A held CR followed by an incomplete UTF-8 scalar needs four carry bytes.
@@ -305,7 +340,7 @@ fn rolling_windows_count_each_non_overlapping_hit_once() {
 
 #[test]
 fn request_sized_anchor_can_span_multiple_normalized_windows() {
-    let anchor = "a\n".repeat((MAX_EDIT_REQUEST_BYTES - 2) / 2) + "!";
+    let anchor = "a\n".repeat(CHUNK * 2) + "!";
     let original = "z".repeat(CHUNK - 1) + &anchor.replace('\n', "\r\n") + "tail";
     assert_eq!(
         apply(&original, &[edit(&anchor, "y")]).unwrap(),

@@ -50,15 +50,21 @@ impl Drop for Finished {
     fn drop(&mut self) {
         #[cfg(all(target_os = "linux", feature = "test-support"))]
         if let Some((descriptor, socket)) = self.retirement_gate.take() {
-            use std::io::{Read as _, Write as _};
-            if let Ok(mut gate) = std::os::unix::net::UnixStream::connect(socket) {
-                let _ = gate.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = gate.set_write_timeout(Some(Duration::from_secs(10)));
-                if gate.write_all(b"retiring").is_ok() {
-                    let _ = gate.read_exact(&mut [0]);
+            // Linux drops the handler on the polling thread. Only the cleanup receipt may wait.
+            let receipt = self.receipt.clone();
+            std::thread::spawn(move || {
+                use std::io::{Read as _, Write as _};
+                if let Ok(mut gate) = std::os::unix::net::UnixStream::connect(socket) {
+                    let _ = gate.set_read_timeout(Some(Duration::from_secs(10)));
+                    let _ = gate.set_write_timeout(Some(Duration::from_secs(10)));
+                    if gate.write_all(b"retiring").is_ok() {
+                        let _ = gate.read_exact(&mut [0]);
+                    }
                 }
-            }
-            drop(descriptor);
+                drop(descriptor);
+                let _ = receipt.send(());
+            });
+            return;
         }
         let _ = self.receipt.send(());
     }

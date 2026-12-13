@@ -1,170 +1,129 @@
-//! Read one pinned image source, retaining a managed original and a bounded model view.
 use std::io::Write as _;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use tokio::sync::Semaphore;
-
-use schemars::JsonSchema;
-use serde::Deserialize;
 
 use crate::message::content::{FileReference, ImageReference};
 use crate::model::images::{PreparedImage, prepare_image};
 use crate::tools::artifacts::{ArtifactError, ArtifactStore};
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::native::registration::{NativeToolRegistration, native_definition};
-use crate::tools::native::support::{
-    cancelled_result, failed_result, interpret_path, success_text,
-};
-use crate::tools::types::{
-    ToolDefinition, ToolExecutionResult, ToolInvocation, ToolInvocationPolicy, ToolResultContent,
-};
+use crate::tools::executor::ToolExecutionContext;
+use crate::tools::native::support::{cancelled_result, failed_result, success_text};
+use crate::tools::types::{ToolExecutionResult, ToolResultContent};
 
 static IMAGE_SLOTS: Semaphore = Semaphore::const_new(2);
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    /// PNG, JPEG or WebP file path. Relative paths resolve from the execution cwd; absolute
-    /// paths must stay within the Session's admitted Client workspace.
-    #[schemars(length(min = 1))]
-    path: String,
+pub(super) fn supports(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+            .iter()
+            .any(|format| ext.eq_ignore_ascii_case(format))
+    })
 }
 
-pub(super) fn definition() -> ToolDefinition {
-    use crate::tools::types::ToolExecutionPolicy;
-    native_definition::<Input>(
-        "tool-read-image",
-        "read_image",
-        "Read a static PNG, JPEG or WebP image. Returns a bounded PNG view, resized and oriented as needed, and preserves the original. Animated images and images exceeding decoder budgets are unsupported. Relative paths resolve from the execution cwd; absolute paths must stay within the Session's admitted Client workspace.",
-        ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
-    )
-}
-pub(super) fn registration() -> NativeToolRegistration {
-    NativeToolRegistration::new(definition(), Arc::new(ReadImage))
-}
-struct ReadImage;
-impl ToolExecutor for ReadImage {
-    fn start<'a>(
-        &'a self,
-        invocation: ToolInvocation,
-        context: ToolExecutionContext<'a>,
-    ) -> ToolExecutionHandle<'a> {
-        Self::start_inner(
-            invocation,
-            context,
-            #[cfg(test)]
-            || {},
-            #[cfg(test)]
-            || {},
-        )
+pub(super) async fn read(
+    path: PathBuf,
+    context: &ToolExecutionContext<'_>,
+    #[cfg(test)] before_commit: impl FnOnce() + Send + 'static,
+    #[cfg(test)] after_commit: impl FnOnce() + Send + 'static,
+) -> ToolExecutionResult {
+    if context.programmatic_output.is_none()
+        && !context.model_invocation.is_some_and(|model| {
+            model
+                .capabilities()
+                .input_modalities
+                .contains(&crate::model::catalog::Modality::Image)
+        })
+    {
+        return failed_result("Reading an image requires an image-capable model");
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    let Some(scope) = context.workspace.execution_scope() else {
+        return failed_result("Session execution unavailable: no admitted Execution Client");
+    };
+    let permit = tokio::select! {
+        biased;
+        () = context.cancellation.cancelled() => return cancelled_result(context.cancellation.reason()),
+        permit = IMAGE_SLOTS.acquire() => permit.expect("image semaphore never closes"),
+    };
+    let bytes = match scope.image_bytes(&path, &context.cancellation).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+            return cancelled_result(context.cancellation.reason());
+        }
+        Err(error) => {
+            return failed_result(super::read_failure(&path, None, &error));
+        }
+    };
+    let artifacts = context.artifacts.clone();
+    let script = context.programmatic_output.is_some();
+    let worker = context.cancellation.clone();
+    let committed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if worker.is_cancelled() {
+            return (cancelled_result(worker.reason()), None);
+        }
+        let prepared = prepare_image(bytes.clone(), path.extension());
+        let view = prepared.as_ref().ok().map(|source| source.image.clone());
+        #[cfg(test)]
+        before_commit();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let result = match worker.with_active(|| match prepared {
+            Ok(prepared) => commit_image(&artifacts, prepared, name),
+            Err(error) => {
+                let mut result = failed_result(format!(
+                    "Image unavailable for vision: {error}. Original attached."
+                ));
+                result.artifacts.push(store_original(
+                    &artifacts,
+                    &bytes,
+                    name,
+                    "application/octet-stream",
+                    "Original file without a vision preview".into(),
+                )?);
+                Ok(result)
+            }
+        }) {
+            Some(Ok(result)) => {
+                #[cfg(test)]
+                after_commit();
+                result
+            }
+            Some(Err(_)) => failed_result("image artifact storage failed"),
+            None => cancelled_result(worker.reason()),
+        };
+        let value = if script
+            && let Some(view) = view
+            && let [ToolResultContent::Text(note), ToolResultContent::Image(_)] =
+                result.content.as_slice()
+        {
+            Some(script_image(view.as_bytes(), &note.text))
+        } else {
+            None
+        };
+        (result, value)
+    })
+    .await;
+    if context.cancellation.is_cancelled() {
+        return cancelled_result(context.cancellation.reason());
     }
+    let Ok((result, value)) = committed else {
+        return failed_result("image worker failed");
+    };
+    if let (Some(output), Some(value)) = (context.programmatic_output, value) {
+        super::publish_value(output, value);
+    }
+    result
 }
 
-impl ReadImage {
-    fn start_inner(
-        invocation: ToolInvocation,
-        context: ToolExecutionContext<'_>,
-        #[cfg(test)] before_commit: impl FnOnce() + Send + 'static,
-        #[cfg(test)] after_commit: impl FnOnce() + Send + 'static,
-    ) -> ToolExecutionHandle<'_> {
-        let cancellation = context.cancellation.clone();
-        ToolExecutionHandle::settled_by_operation(
-            Box::pin(async move {
-                // Admission authority is supplied by the owning Attempt, never a catalog lookup.
-                if !context.model_invocation.is_some_and(|model| {
-                    model
-                        .capabilities()
-                        .input_modalities
-                        .contains(&crate::model::catalog::Modality::Image)
-                }) {
-                    return failed_result(
-                        "read_image requires an image-capable admitted invocation",
-                    );
-                }
-                let input: Input = match super::input::decode("read_image", &invocation.arguments) {
-                    Ok(input) => input,
-                    Err(error) => return failed_result(error),
-                };
-                if input.path.trim().is_empty() {
-                    return failed_result("read_image requires a non-empty path");
-                }
-                if context.cancellation.is_cancelled() {
-                    return cancelled_result(context.cancellation.reason());
-                }
-                let path = interpret_path(context.workspace.root(), &input.path);
-                let Some(scope) = context.workspace.execution_scope().cloned() else {
-                    return failed_result(
-                        "Session execution unavailable: no admitted Execution Client",
-                    );
-                };
-                // Admit before fetching source bytes. The blocking worker owns the
-                // permit until conversion and artifact settlement actually finish.
-                let permit = tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => return cancelled_result(context.cancellation.reason()),
-                    permit = IMAGE_SLOTS.acquire() => permit.expect("image semaphore never closes"),
-                };
-                let bytes = match scope.image_bytes(&path, &context.cancellation).await {
-                    Ok(bytes) => bytes,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                        return cancelled_result(context.cancellation.reason());
-                    }
-                    Err(error) => {
-                        return failed_result(format!("cannot read {}: {error}", path.display()));
-                    }
-                };
-                let artifacts = context.artifacts.clone();
-                let worker = context.cancellation.clone();
-                let committed = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    if worker.is_cancelled() {
-                        return cancelled_result(worker.reason());
-                    }
-                    let prepared = prepare_image(bytes.clone(), path.extension());
-                    #[cfg(test)]
-                    before_commit();
-                    // Both identities are published together in the Tool result.
-                    // Only settled files may be referenced, even on cancellation.
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned());
-                    match worker.with_active(|| match prepared {
-                        Ok(prepared) => commit_image(&artifacts, prepared, name),
-                        Err(error) => {
-                            let mut result = failed_result(format!(
-                                "Image unavailable for vision: {error}. Original attached."
-                            ));
-                            result.artifacts.push(store_original(
-                                &artifacts,
-                                &bytes,
-                                name,
-                                "application/octet-stream",
-                                "Original file without a vision preview".into(),
-                            )?);
-                            Ok(result)
-                        }
-                    }) {
-                        Some(Ok(result)) => {
-                            #[cfg(test)]
-                            after_commit();
-                            result
-                        }
-                        Some(Err(_)) => failed_result("image artifact storage failed"),
-                        None => cancelled_result(worker.reason()),
-                    }
-                })
-                .await;
-                if context.cancellation.is_cancelled() {
-                    return cancelled_result(context.cancellation.reason());
-                }
-                committed.unwrap_or_else(|_| failed_result("image worker failed"))
-            }),
-            cancellation,
-        )
-    }
+fn script_image(bytes: &[u8], note: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "mimeType": "image/png",
+        "note": note,
+    })
 }
 
 fn store_original(
@@ -236,13 +195,16 @@ fn commit_image(
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
+    use std::sync::Arc;
 
     use super::*;
-    use crate::model::catalog::{Modality, ModelCapabilities, ModelRef};
-    use crate::model::invocation::{ModelSelection, effective_capabilities};
+    use crate::model::catalog::ModelRef;
+    use crate::model::invocation::ModelSelection;
     use crate::model::types::ModelProtocol;
+    use crate::runtime::identity::ToolId;
     use crate::scripted_suites::{common, support::model};
     use crate::tools::executor::PreflightOutcome;
+    use crate::tools::native::read::{NAME, TOOL_ID};
     use crate::tools::types::{ToolCall, ToolExecutionStatus};
 
     fn invocation(image: bool) -> crate::model::invocation::ResolvedModelInvocation {
@@ -280,11 +242,9 @@ mod tests {
     ) -> crate::tools::types::ToolExecutionResult {
         let call = ToolCall {
             id: crate::runtime::identity::ToolCallId::new("image"),
-            tool_id: definition().id,
-            name: "read_image".into(),
-            arguments: crate::scripted_suites::common::tool_call_envelope(
-                serde_json::json!({"path":path}),
-            ),
+            tool_id: ToolId::new(TOOL_ID),
+            name: NAME.into(),
+            arguments: serde_json::json!({"path":path}),
             arguments_error: None,
         };
         let PreflightOutcome::Ready(prepared) = fixture.registry.preflight(&call).unwrap() else {
@@ -309,19 +269,25 @@ mod tests {
             fixture.runtime.environment(),
         );
         context.model_invocation = Some(model);
+        if !cancel_before_commit && !cancel_after_commit {
+            return fixture
+                .registry
+                .executor(&call.tool_id)
+                .start(prepared.invocation, context)
+                .completion
+                .await;
+        }
         let before_signal = signal.clone();
         let artifacts = fixture.runtime.artifacts().clone();
-        ReadImage::start_inner(
-            prepared.invocation,
-            context,
+        read(
+            context.workspace.root().join(path),
+            &context,
             move || {
                 if cancel_before_commit {
                     before_signal.cancel();
                 }
             },
             move || {
-                // put_bounded returned: the durable snapshot is already
-                // readable through the settled-writer admission boundary.
                 let count = crate::tools::artifacts::ArtifactStore::visit_archive(
                     artifacts.root(),
                     || Ok(()),
@@ -337,64 +303,35 @@ mod tests {
                 }
             },
         )
-        .completion
         .await
     }
 
     #[test]
-    fn catalog_requires_effective_image_and_selected_implementation() {
-        let fixture = common::native_fixture();
-        let mut declared = ModelCapabilities::text_only();
-        declared.input_modalities.insert(Modality::Image);
-        for protocol in [
-            ModelProtocol::AnthropicMessages,
-            ModelProtocol::OpenAiChatCompletions,
-            ModelProtocol::OpenAiResponses,
-        ] {
-            let caps = effective_capabilities(&declared, protocol);
-            assert!(
-                fixture
-                    .registry
-                    .for_model(&caps)
-                    .definitions()
-                    .iter()
-                    .any(|tool| tool.name == "read_image")
-            );
-            let text = effective_capabilities(&ModelCapabilities::text_only(), protocol);
-            assert!(
-                !fixture
-                    .registry
-                    .for_model(&text)
-                    .definitions()
-                    .iter()
-                    .any(|tool| tool.name == "read_image")
-            );
+    fn image_extensions_route_to_the_shared_normalizer() {
+        for name in ["a.png", "a.JPG", "a.jpeg", "a.GiF", "a.webp", "a.BMP"] {
+            assert!(supports(Path::new(name)), "{name}");
         }
-        let text = ModelCapabilities::text_only();
-        assert!(
-            !fixture
-                .registry
-                .for_model(&text)
-                .definitions()
-                .iter()
-                .any(|tool| tool.name == "read_image")
+        for name in ["plain", "notes.txt", "photo.jpg.docx", "book.pdf"] {
+            assert!(!supports(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn scripts_receive_only_the_normalized_image_and_note() {
+        assert_eq!(
+            script_image(b"\x89PNG", "image note"),
+            serde_json::json!({
+                "type": "image", "data": "iVBORw==", "mimeType": "image/png", "note": "image note"
+            })
         );
-        assert!(
-            crate::tools::executor::ToolRegistry::new()
-                .for_model(&declared)
-                .definitions()
-                .is_empty(),
-            "absent or disabled implementation is never synthesized"
-        );
-        assert!(
-            !fixture
-                .registry
-                .for_model(&declared.intersect(&text))
-                .definitions()
-                .iter()
-                .any(|tool| tool.name == "read_image"),
-            "unavailable runtime image path narrows the admitted intersection"
-        );
+    }
+
+    #[test]
+    fn only_the_combined_reader_is_registered() {
+        let fixture = common::native_fixture();
+        let tools = fixture.registry.definitions();
+        assert!(tools.iter().any(|tool| tool.name == NAME));
+        assert!(!tools.iter().any(|tool| tool.name == "read_image"));
     }
 
     #[tokio::test]
@@ -461,9 +398,6 @@ mod tests {
         }
     }
 
-    /// A Session with no admitted Execution Client has no Server-local
-    /// fallback: even a physically valid workspace PNG is refused before
-    /// any artifact is allocated, and the refusal leaks no file bytes.
     #[tokio::test]
     async fn an_unbound_session_refuses_image_reads_without_touching_artifacts() {
         let fixture = common::native_fixture();
@@ -504,9 +438,6 @@ mod tests {
         );
     }
 
-    /// A valid PNG larger than one 64 KiB wire chunk is assembled from
-    /// bounded `ReadRange` exchanges on the real admitted Client and
-    /// committed byte-exact; the immutable snapshot outlives the source and Client.
     #[tokio::test]
     async fn a_multichunk_png_commits_exact_artifact_bytes() {
         let mut fixture = common::native_fixture_with_execution(Vec::new());
@@ -566,6 +497,106 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires the Linux mount-view proof harness"]
+    async fn image_and_document_reads_use_the_client_mount_for_both_path_forms() {
+        assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
+        let physical = tempfile::tempdir().unwrap();
+        let fixture = common::native_fixture_with_mount_view(physical.path());
+        let model = invocation(true);
+        let documents = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/read/documents");
+        for (source, expected) in [
+            ("pdf/small-text.pdf", "Hello from a text-layer PDF."),
+            ("docx/small.docx", "Quarterly Report"),
+            ("xlsx/small.xlsx", "Total revenue"),
+            ("pptx/small.pptx", "Project Kickoff"),
+            ("client.bmp", ""),
+        ] {
+            let name = Path::new(source).file_name().unwrap();
+            let client = physical.path().join(name);
+            let server = fixture.runtime.workspace().root().join(name);
+            std::fs::write(&server, "server decoy").unwrap();
+            if source == "client.bmp" {
+                image::DynamicImage::new_rgb8(2, 3).save(&client).unwrap();
+            } else {
+                std::fs::copy(documents.join(source), &client).unwrap();
+            }
+            for path in [Path::new(name), server.as_path()] {
+                let result = run(&fixture, &model, path.to_str().unwrap(), false).await;
+                assert_eq!(result.status, ToolExecutionStatus::Success, "{path:?}");
+                if source == "client.bmp" {
+                    let [original] = result.artifacts.as_slice() else {
+                        panic!("missing original for {path:?}");
+                    };
+                    assert_eq!(
+                        fixture
+                            .runtime
+                            .artifacts()
+                            .read_bounded(&original.artifact_id)
+                            .unwrap(),
+                        std::fs::read(&client).unwrap()
+                    );
+                } else {
+                    assert!(
+                        result.content.iter().any(|item| matches!(item,
+                            ToolResultContent::Text(block) if block.text.contains(expected)
+                        )),
+                        "{path:?}: {result:?}"
+                    );
+                }
+            }
+            assert_eq!(std::fs::read_to_string(server).unwrap(), "server decoy");
+        }
+    }
+
+    #[tokio::test]
+    async fn absolute_client_image_paths_outside_the_workspace_use_the_same_normalizer() {
+        use image::{DynamicImage, ImageFormat};
+
+        let fixture = common::native_fixture_with_execution(Vec::new());
+        let model = invocation(true);
+        let external = tempfile::tempdir().unwrap();
+        let root = external.path().canonicalize().unwrap();
+        for (name, format) in [
+            ("sample.gif", ImageFormat::Gif),
+            ("sample.bmp", ImageFormat::Bmp),
+            ("sample.webp", ImageFormat::WebP),
+        ] {
+            let path = root.join(name);
+            let mut source = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(2, 2)
+                .write_to(&mut source, format)
+                .unwrap();
+            std::fs::write(&path, source.get_ref()).unwrap();
+            let result = run(&fixture, &model, path.to_str().unwrap(), false).await;
+            assert_eq!(result.status, ToolExecutionStatus::Success, "{name}");
+            let [ToolResultContent::Text(_), ToolResultContent::Image(view)] =
+                result.content.as_slice()
+            else {
+                panic!("missing normalized image for {name}");
+            };
+            let png = fixture
+                .runtime
+                .artifacts()
+                .read_bounded(&view.artifact_id)
+                .unwrap();
+            let size = crate::model::images::measure_png(&png).unwrap();
+            assert_eq!((size.width, size.height), (2, 2));
+            let [original] = result.artifacts.as_slice() else {
+                panic!("missing original for {name}");
+            };
+            assert_eq!(
+                fixture
+                    .runtime
+                    .artifacts()
+                    .read_bounded(&original.artifact_id)
+                    .unwrap(),
+                source.into_inner()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn twelve_megapixel_jpeg_preserves_source_and_freezes_only_the_model_view() {
         use crate::message::types::{
@@ -578,8 +609,6 @@ mod tests {
 
         let fixture = common::native_fixture_with_execution(Vec::new());
         let path = fixture.runtime.workspace().root().join("photo.JPG");
-        // Deterministic RGB stripes exercise an actual 12 MP entropy stream,
-        // without a checked-in binary fixture or padding after the JPEG end.
         let row: Vec<_> = (0..4000_u32)
             .flat_map(|x| {
                 let value = x.to_le_bytes()[0].wrapping_mul(9);
@@ -635,7 +664,7 @@ mod tests {
                 ),
                 id: MessageId::new("result"),
                 tool_call_id: ToolCallId::new("call"),
-                tool_id: definition().id,
+                tool_id: ToolId::new(TOOL_ID),
                 result: result.into(),
             },
         ))];
@@ -728,8 +757,6 @@ mod tests {
                 .unwrap(),
             bytes
         );
-        // Use an unavailable isolated store so this check is independent of
-        // any lifetime artifact quota and leaves the active runtime intact.
         let dir = tempfile::tempdir().unwrap();
         let unavailable =
             ArtifactStore::new(fixture.runtime.conversation_id().clone(), dir.path()).unwrap();

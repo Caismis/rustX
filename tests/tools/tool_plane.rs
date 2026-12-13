@@ -1,4 +1,4 @@
-//! Deterministic Issue #91 coverage for the native Read/Write/Edit/Grep/Glob
+//! Deterministic Issue #91 coverage for the native Read/Write/Edit/Grep/Find
 //! contract convergence.
 //!
 //! Each test uses an isolated temporary runtime. The five tools resolve
@@ -119,7 +119,7 @@ async fn file_tools_use_the_client_only_external_mount() {
     assert_eq!(text_content(&result), "client-only.txt:1: needle updated");
     let result = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({
             "path": fixture.mount_scratch(), "pattern": "client-only.txt"
         }),
@@ -375,16 +375,16 @@ async fn native_tools_interpret_dot_and_dotdot_lexically_before_filesystem_acces
     )
     .await;
     assert_eq!(text_content(&grep), "hit.txt:1: needle");
-    let glob = run_tool(
+    let find = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({
             "pattern": "*.txt",
             "path": "./missing/../search"
         }),
     )
     .await;
-    assert_eq!(text_content(&glob), "hit.txt");
+    assert_eq!(text_content(&find), "hit.txt");
 }
 
 #[tokio::test]
@@ -422,7 +422,7 @@ async fn relative_file_paths_never_traverse_above_the_workspace() {
             serde_json::json!({"path": escape, "pattern": "needle"}),
         ),
         (
-            "glob",
+            "find",
             serde_json::json!({"path": "existing/../..", "pattern": "*.txt"}),
         ),
     ] {
@@ -527,7 +527,7 @@ async fn read_uses_contiguous_complete_line_head_for_line_and_byte_limits() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
+async fn write_creates_parents_accepts_absolute_paths_and_preserves_utf8() {
     let fixture = native_fixture_with_execution(Vec::new());
     let relative = run_tool(
         &fixture,
@@ -537,7 +537,7 @@ async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
     .await;
     assert_eq!(
         text_content(&relative),
-        "Successfully wrote 6 bytes to deep/nested/file.txt"
+        "Successfully wrote to deep/nested/file.txt"
     );
     assert_eq!(
         std::fs::read_to_string(workspace_path(&fixture, "deep/nested/file.txt")).unwrap(),
@@ -558,7 +558,7 @@ async fn write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes() {
     .await;
     assert_eq!(
         text_content(&absolute),
-        format!("Successfully wrote 6 bytes to {}", inside.display())
+        format!("Successfully wrote to {}", inside.display())
     );
     assert_eq!(std::fs::read_to_string(&inside).unwrap(), "inside");
 
@@ -1359,34 +1359,20 @@ async fn edit_rejects_missing_later_edits_overlap_and_noop_without_partial_commi
 }
 
 #[tokio::test]
-async fn edit_accepts_known_model_argument_variants_but_keeps_one_canonical_execution_shape() {
+async fn edit_rejects_non_array_replacements_without_writing_and_accepts_absolute_client_paths() {
     let fixture = native_fixture_with_execution(Vec::new());
-    let variants = [
-        serde_json::json!({"path": "one.txt", "edits": [edit("a", "b")]}),
-        serde_json::json!({"path": "two.txt", "edits": serde_json::to_string(&vec![edit("a", "b")]).unwrap()}),
-        serde_json::json!({"path": "three.txt", "edits": edit("a", "b")}),
-        serde_json::json!({"path": "four.txt", "oldText": "a", "newText": "b"}),
-    ];
-    for (index, arguments) in variants.into_iter().enumerate() {
-        std::fs::write(
-            workspace_path(
-                &fixture,
-                &format!("{}.txt", ["one", "two", "three", "four"][index]),
-            ),
-            "a",
-        )
-        .expect("fixture");
-        let result = run_tool(&fixture, "edit", arguments).await;
-        assert!(matches!(result.status, ToolExecutionStatus::Success));
-    }
-    for name in ["one", "two", "three", "four"] {
-        assert_eq!(
-            std::fs::read_to_string(workspace_path(&fixture, &format!("{name}.txt"))).unwrap(),
-            "b"
-        );
+    let path = workspace_path(&fixture, "unchanged.txt");
+    std::fs::write(&path, "a").unwrap();
+    for arguments in [
+        serde_json::json!({"path": path, "edits": serde_json::json!([edit("a", "b")]).to_string()}),
+        serde_json::json!({"path": path, "edits": edit("a", "b")}),
+        serde_json::json!({"path": path, "oldText": "a", "newText": "b"}),
+    ] {
+        let result = run_tool_unchecked(&fixture, "edit", arguments).await;
+        assert_failed_contains(&result, "invalid edit arguments");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
     }
 
-    // An absolute edit outside the workspace is performed on the Client.
     let outside = fixture
         .dir()
         .path()
@@ -1457,15 +1443,37 @@ async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
     assert_eq!(text_content(&file), "a.txt:2: hit");
 }
 
-fn search_cursor(output: &str) -> &str {
-    let cursor = output
-        .rsplit_once("cursor=")
-        .expect("continuation notice")
-        .1
-        .strip_suffix(']')
-        .unwrap();
-    assert!(rustx_execution_protocol::valid_search_cursor(cursor));
-    cursor
+async fn saved_search(fixture: &NativeFixture, result: &ToolExecutionResult) -> String {
+    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+        result.managed_output.as_deref()
+    else {
+        panic!("expected complete search output: {result:?}");
+    };
+    let mut rows = Vec::new();
+    loop {
+        let page = run_tool(
+            fixture,
+            "read",
+            serde_json::json!({"path":locator, "offset":rows.len()+1}),
+        )
+        .await;
+        assert!(matches!(page.status, ToolExecutionStatus::Success));
+        let text = text_content(&page);
+        let Some((body, notice)) = text.rsplit_once("\n\n[Showing lines ") else {
+            rows.push(text);
+            break;
+        };
+        let before = rows.len();
+        rows.extend(body.lines().map(str::to_owned));
+        assert!(rows.len() > before, "the search continuation must advance");
+        assert!(notice.contains(&format!("Use offset={} to continue", rows.len() + 1)));
+    }
+    let full = rows.join("\n");
+    assert_eq!(
+        result.truncation.as_ref().unwrap().original_bytes,
+        Some(full.len() as u64)
+    );
+    full
 }
 
 #[tokio::test]
@@ -1481,22 +1489,9 @@ async fn grep_default_and_large_limits_are_actionable_and_safe() {
     let limited = run_tool(&fixture, "grep", serde_json::json!({"pattern": "hit"})).await;
     let limited_text = text_content(&limited);
     assert!(limited_text.contains("100 matches limit reached"));
-    let cursor = search_cursor(&limited_text);
-    let tail = run_tool(
-        &fixture,
-        "grep",
-        serde_json::json!({"pattern":"hit", "cursor":cursor}),
-    )
-    .await;
-    assert_eq!(text_content(&tail), "file-100.txt:1: hit");
-    std::fs::write(workspace_path(&fixture, "file-000.txt"), "changed").unwrap();
-    let stale = run_tool(
-        &fixture,
-        "grep",
-        serde_json::json!({"pattern":"hit", "cursor":cursor}),
-    )
-    .await;
-    assert_failed_contains(&stale, "Restart without a cursor");
+    assert!(limited_text.contains("Increase limit or refine the pattern"));
+    assert_eq!(limited_text.matches(":1: hit").count(), 100);
+    assert!(limited.managed_output.is_none());
     assert!(!limited_text.contains("file-100.txt:1:"));
 
     let large = run_tool(
@@ -1507,6 +1502,8 @@ async fn grep_default_and_large_limits_are_actionable_and_safe() {
     .await;
     assert!(matches!(large.status, ToolExecutionStatus::Success));
     assert!(!text_content(&large).contains("matches limit reached"));
+    assert_eq!(text_content(&large).matches(":1: hit").count(), 101);
+    assert!(text_content(&large).ends_with("file-100.txt:1: hit"));
 
     let huge = run_tool(
         &fixture,
@@ -1524,8 +1521,11 @@ async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
     std::fs::write(workspace_path(&fixture, "long.txt"), &long).expect("fixture");
     let result = run_tool(&fixture, "grep", serde_json::json!({"pattern": "hit"})).await;
     let output = text_content(&result);
-    assert!(output.contains("Some lines truncated to 500 chars. Use read tool with offset=<line>"));
-    assert!(output.contains("[revision "));
+    assert!(output.contains("Some lines truncated to 500 characters in the preview"));
+    assert_eq!(
+        saved_search(&fixture, &result).await,
+        format!("long.txt:1: {long}")
+    );
     let source = run_tool(
         &fixture,
         "read",
@@ -1550,19 +1550,15 @@ async fn grep_bounds_long_utf8_lines_and_the_50kb_projection() {
     )
     .await;
     let first = text_content(&result);
-    assert!(first.contains("50KB limit reached"));
-    let tail = run_tool(
-        &fixture,
-        "grep",
-        serde_json::json!({"pattern":"hit", "limit":u64::MAX, "cursor":search_cursor(&first)}),
-    )
-    .await;
-    let second = text_content(&tail);
-    assert!(second.contains("long.txt:1: "));
-    assert_eq!(
-        first.matches(":1: ").count() + second.matches(":1: ").count(),
-        101
-    );
+    assert!(first.contains("50 KiB preview limit reached"));
+    assert!(!first.contains("long.txt:1: "));
+    let full = saved_search(&fixture, &result).await;
+    let expected = (0..100)
+        .map(|index| format!("large-{index:03}.txt:1: {} hit", "x".repeat(900)))
+        .chain(std::iter::once(format!("long.txt:1: {long}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(full, expected);
 }
 
 #[tokio::test]
@@ -1649,7 +1645,7 @@ async fn grep_preserves_regex_literal_case_context_and_binary_skip_semantics() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn grep_and_glob_keep_hidden_and_ignore_file_behavior_and_never_follow_symlinks() {
+async fn grep_and_find_keep_hidden_and_ignore_file_behavior_and_never_follow_symlinks() {
     use std::os::unix::fs::symlink;
 
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1664,25 +1660,25 @@ async fn grep_and_glob_keep_hidden_and_ignore_file_behavior_and_never_follow_sym
     let grep = run_tool(&fixture, "grep", serde_json::json!({"pattern": "needle"})).await;
     let grep_text = text_content(&grep);
     assert!(grep_text.contains(".hidden.txt:1: needle"));
-    assert!(grep_text.contains("ignored.txt:1: needle"));
+    assert!(!grep_text.contains("ignored.txt:1: needle"));
     assert!(!grep_text.contains("linked.txt"));
 
-    let glob = run_tool(&fixture, "glob", serde_json::json!({"pattern": "**/*"})).await;
-    let glob_text = text_content(&glob);
-    assert!(glob_text.contains(".hidden.txt"));
-    assert!(glob_text.contains("ignored.txt"));
-    assert!(!glob_text.contains("linked.txt"));
+    let find = run_tool(&fixture, "find", serde_json::json!({"pattern": "**/*"})).await;
+    let find_text = text_content(&find);
+    assert!(find_text.contains(".hidden.txt"));
+    assert!(!find_text.contains("ignored.txt"));
+    assert!(find_text.contains("linked.txt"));
 }
 
 /// An unbound Session never falls back to Server-local traversal: the
-/// files exist on disk, yet glob and grep both refuse honestly and
+/// files exist on disk, yet find and grep both refuse honestly and
 /// report no names and no matches.
 #[tokio::test]
 async fn unbound_sessions_refuse_search_without_server_traversal() {
     let fixture = native_fixture();
     std::fs::write(workspace_path(&fixture, "present.txt"), "needle\n").expect("fixture");
     for (tool, arguments) in [
-        ("glob", serde_json::json!({"pattern": "*.txt"})),
+        ("find", serde_json::json!({"pattern": "*.txt"})),
         ("grep", serde_json::json!({"pattern": "needle"})),
     ] {
         let result = run_tool(&fixture, tool, arguments).await;
@@ -1769,16 +1765,16 @@ async fn grep_no_matches_is_exact_plain_text() {
 }
 
 // ---------------------------------------------------------------------------
-// Glob
+// Find
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
+async fn find_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     let fixture = native_fixture_with_execution(Vec::new());
     std::fs::create_dir_all(workspace_path(&fixture, "z/sub")).expect("directories");
     std::fs::write(workspace_path(&fixture, "z/sub/b.txt"), "b").expect("fixture");
     std::fs::write(workspace_path(&fixture, "a.txt"), "a").expect("fixture");
-    let result = run_tool(&fixture, "glob", serde_json::json!({"pattern": "**/*.txt"})).await;
+    let result = run_tool(&fixture, "find", serde_json::json!({"pattern": "**/*.txt"})).await;
     assert_eq!(text_content(&result), "a.txt\nz/sub/b.txt");
 
     // An absolute root inside the admitted workspace resolves exactly.
@@ -1787,7 +1783,7 @@ async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     std::fs::write(inside.join("inside.txt"), "inside").expect("inside fixture");
     let result = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({"pattern": "*.txt", "path": inside.to_str().unwrap()}),
     )
     .await;
@@ -1799,7 +1795,7 @@ async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
     std::fs::write(outside.join("outside.txt"), "outside").expect("outside fixture");
     let result = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({"pattern": "*.txt", "path": outside.to_str().unwrap()}),
     )
     .await;
@@ -1807,7 +1803,7 @@ async fn glob_is_cwd_oriented_sorted_posix_text_and_supports_absolute_roots() {
 }
 
 #[tokio::test]
-async fn glob_default_and_large_limits_have_continuation_guidance() {
+async fn find_default_and_large_limits_have_selection_guidance() {
     let fixture = native_fixture_with_execution(Vec::new());
     for index in 0..1001 {
         std::fs::write(
@@ -1816,29 +1812,27 @@ async fn glob_default_and_large_limits_have_continuation_guidance() {
         )
         .expect("fixture");
     }
-    let limited = run_tool(&fixture, "glob", serde_json::json!({"pattern": "*.txt"})).await;
+    let limited = run_tool(&fixture, "find", serde_json::json!({"pattern": "*.txt"})).await;
     let output = text_content(&limited);
     assert!(output.contains("1000 results limit reached"));
-    let tail = run_tool(
-        &fixture,
-        "glob",
-        serde_json::json!({"pattern":"*.txt", "cursor":search_cursor(&output)}),
-    )
-    .await;
-    assert_eq!(text_content(&tail), "file-1000.txt");
-    assert!(!output.contains("file-1000.txt\n"));
+    assert!(output.contains("Increase limit or refine the pattern"));
+    assert_eq!(output.matches(".txt").count(), 1000);
+    assert!(!output.contains("file-1000.txt"));
+    assert!(limited.managed_output.is_none());
 
     let huge = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({"pattern": "*.txt", "limit": u64::MAX}),
     )
     .await;
     assert!(matches!(huge.status, ToolExecutionStatus::Success));
+    assert_eq!(text_content(&huge).lines().count(), 1001);
+    assert!(text_content(&huge).ends_with("file-1000.txt"));
 }
 
 #[tokio::test]
-async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
+async fn find_byte_limit_and_no_match_contract_are_plain_text() {
     let fixture = native_fixture_with_execution(Vec::new());
     for index in 0..200 {
         let directory = workspace_path(&fixture, &format!("dir-{index:03}"));
@@ -1848,32 +1842,20 @@ async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
     }
     let result = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({"pattern": "**/*.txt", "limit": u64::MAX}),
     )
     .await;
     let first = text_content(&result);
-    assert!(first.contains("50KB limit reached"));
-    let tail = run_tool(
-        &fixture,
-        "glob",
-        serde_json::json!({"pattern":"**/*.txt", "limit":u64::MAX, "cursor":search_cursor(&first)}),
-    )
-    .await;
-    let second = text_content(&tail);
-    let rows = first
-        .split_once("\n\n[")
-        .unwrap()
-        .0
-        .lines()
-        .chain(second.lines())
-        .collect::<Vec<_>>();
+    assert!(first.contains("50 KiB preview limit reached"));
+    let full = saved_search(&fixture, &result).await;
+    let rows = full.lines().collect::<Vec<_>>();
     assert_eq!(rows.len(), 200);
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
 
     let none = run_tool(
         &fixture,
-        "glob",
+        "find",
         serde_json::json!({"pattern": "does-not-exist"}),
     )
     .await;
@@ -1882,7 +1864,7 @@ async fn glob_byte_limit_and_no_match_contract_are_plain_text() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn glob_does_not_follow_symlinks_and_keeps_hidden_files_visible() {
+async fn find_does_not_follow_symlinks_and_keeps_hidden_files_visible() {
     use std::os::unix::fs::symlink;
 
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1893,9 +1875,15 @@ async fn glob_does_not_follow_symlinks_and_keeps_hidden_files_visible() {
     let outside = fixture.dir().path().join("outside.txt");
     std::fs::write(&outside, "outside").expect("outside");
     symlink(&outside, workspace_path(&fixture, "link.txt")).expect("symlink");
-    let result = run_tool(&fixture, "glob", serde_json::json!({"pattern": "**/*"})).await;
+    let external_dir = fixture.dir().path().join("external-directory");
+    std::fs::create_dir(&external_dir).unwrap();
+    std::fs::write(external_dir.join("must-not-traverse.txt"), "external").unwrap();
+    symlink(&external_dir, workspace_path(&fixture, "link-dir")).unwrap();
+    let result = run_tool(&fixture, "find", serde_json::json!({"pattern": "**/*"})).await;
     let output = text_content(&result);
+    assert!(output.lines().any(|line| line == "link-dir"));
+    assert!(!output.contains("must-not-traverse.txt"));
     assert!(output.contains(".hidden.txt"));
-    assert!(output.contains("ignored.txt"));
-    assert!(!output.contains("link.txt"));
+    assert!(!output.contains("ignored.txt"));
+    assert!(output.contains("link.txt"));
 }

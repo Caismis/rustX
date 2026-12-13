@@ -140,20 +140,15 @@ pub async fn bind_invocation_mutation_target(
     };
     let prepared = match tool_name {
         "write" => {
-            let Some(content) = arguments.get("content").and_then(serde_json::Value::as_str) else {
-                // The tool's parser owns the canonical argument
-                // error — prepare nothing.
+            let Ok(input) = super::write::WriteInput::parse(arguments) else {
                 return Ok(None);
             };
-            // Bounded before the payload is copied: the wire cap is the
-            // same constant the Server would refuse at.
-            if content.len() > rustx_execution_protocol::MAX_WRITE_BYTES {
-                return Err(format!(
-                    "cannot persist {requested}: file write exceeds the write cap"
-                ));
-            }
             scope
-                .prepare_write(&interpreted, content.as_bytes().to_vec(), cancellation)
+                .prepare_write(
+                    &interpreted,
+                    input.content.as_bytes().to_vec(),
+                    cancellation,
+                )
                 .await
                 .map_err(|error| format!("cannot persist {requested}: {error}"))
         }
@@ -164,15 +159,9 @@ pub async fn bind_invocation_mutation_target(
             let Some(edits) = arguments.get("edits").and_then(serde_json::Value::as_array) else {
                 return Ok(None);
             };
-            // The request caps gate the copy itself: an over-cap array
-            // is refused before more old/new texts are cloned, not after.
-            if edits.is_empty() || edits.len() > rustx_execution_protocol::MAX_EDIT_REPLACEMENTS {
-                return Err(format!(
-                    "cannot read {requested}: edit requires 1 to {} replacements",
-                    rustx_execution_protocol::MAX_EDIT_REPLACEMENTS
-                ));
+            if edits.is_empty() {
+                return Ok(None);
             }
-            let mut request_bytes = 0_usize;
             let mut replacements = Vec::with_capacity(edits.len());
             for edit in edits {
                 let (Some(old), Some(new)) = (
@@ -181,15 +170,6 @@ pub async fn bind_invocation_mutation_target(
                 ) else {
                     return Ok(None);
                 };
-                request_bytes = request_bytes
-                    .saturating_add(old.len())
-                    .saturating_add(new.len());
-                if request_bytes > rustx_execution_protocol::MAX_EDIT_REQUEST_BYTES {
-                    return Err(format!(
-                        "cannot read {requested}: combined oldText and newText exceed {} UTF-8 bytes",
-                        rustx_execution_protocol::MAX_EDIT_REQUEST_BYTES
-                    ));
-                }
                 replacements.push(rustx_execution_protocol::TextReplacement {
                     old_text: old.to_owned(),
                     new_text: new.to_owned(),
@@ -237,6 +217,7 @@ fn edit_prepare_error(error: &std::io::Error, requested: &str, total: usize) -> 
 #[must_use]
 pub fn failed_result(error: impl Into<String>) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Failed {
             error: error.into(),
@@ -257,6 +238,7 @@ pub fn failed_result(error: impl Into<String>) -> ToolExecutionResult {
 #[must_use]
 pub fn cancelled_result(reason: CancellationReason) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
             reason,
@@ -277,6 +259,7 @@ pub fn cancelled_result(reason: CancellationReason) -> ToolExecutionResult {
 #[must_use]
 pub fn success_json(value: serde_json::Value) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: vec![ToolResultContent::Json { value }],
@@ -296,6 +279,7 @@ pub fn success_text(
     truncation: Option<crate::tools::types::TruncationState>,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: vec![ToolResultContent::Text(
@@ -308,6 +292,66 @@ pub fn success_text(
         workflow: None,
         managed_output: None,
     }
+}
+
+pub(super) fn capture_result(
+    mut result: ToolExecutionResult,
+    complete: bool,
+) -> ToolExecutionResult {
+    if !complete && let [ToolResultContent::Text(text)] = result.content.as_mut_slice() {
+        text.text.push_str(
+            "\n\n[Partial capture. The saved log does not contain the entire command output.]",
+        );
+        result.truncation = Some(crate::tools::types::TruncationState {
+            truncated: true,
+            original_bytes: None,
+        });
+    }
+    result
+}
+
+pub(super) async fn render_list(
+    list: impl serde::Serialize + Send + 'static,
+    mut save: crate::tools::managed_import::BufferedImport,
+) -> Result<ToolExecutionResult, String> {
+    use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+    use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
+    use crate::tools::types::{ManagedOutputContinuation, TruncationState};
+    let (preview, save) = tokio::task::spawn_blocking(move || {
+        let mut preview = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
+        let mut writer = ToolOutputWriter::over_sink(|text| {
+            preview.push(text);
+            save.push(text);
+            Ok(())
+        });
+        serde_json::to_writer_pretty(&mut writer, &list).map_err(|error| error.to_string())?;
+        writer.finish()?;
+        Ok::<_, String>((preview, save))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let original_bytes = Some(preview.total());
+    let (text, truncated) = preview.finish();
+    if !truncated {
+        return serde_json::from_str(&text)
+            .map(success_json)
+            .map_err(|error| error.to_string());
+    }
+    let mut result = success_text(
+        text,
+        Some(TruncationState {
+            truncated,
+            original_bytes,
+        }),
+    );
+    result.managed_output = Some(Box::new(match save.finish().await {
+        Some(Ok(locator)) => ManagedOutputContinuation::Complete { locator },
+        Some(Err(diagnostic)) => ManagedOutputContinuation::Unavailable { diagnostic },
+        None => ManagedOutputContinuation::Unavailable {
+            diagnostic: "The complete list could not be saved".into(),
+        },
+    }));
+    Ok(result)
 }
 
 #[cfg(test)]
