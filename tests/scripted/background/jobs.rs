@@ -10,6 +10,19 @@ use rustx::tools::background::BackgroundDispatchOutcome;
 use rustx::tools::executor::ToolExecutor;
 use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 
+fn job_fixture() -> common::NativeFixture {
+    let fixture = common::native_fixture();
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("jobs-owner"),
+            Vec::new,
+        )
+        .unwrap();
+    fixture
+}
+
 struct GatedSettlement {
     started: tokio::sync::watch::Sender<bool>,
     release: tokio::sync::watch::Receiver<bool>,
@@ -43,8 +56,8 @@ impl ToolExecutor for GatedSettlement {
 }
 
 #[tokio::test]
-async fn job_status_is_immediate_and_wait_captures_one_finite_job() {
-    let fixture = common::native_fixture();
+async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
+    let fixture = job_fixture();
     let registry = fixture.runtime.background();
     let mut ids = Vec::new();
     let mut releases = Vec::new();
@@ -74,51 +87,155 @@ async fn job_status_is_immediate_and_wait_captures_one_finite_job() {
     }
 
     let target = serde_json::json!({"job_id": ids[0]});
-    let status = common::run_tool(&fixture, "job_status", target.clone());
-    tokio::pin!(status);
-    let std::task::Poll::Ready(status) = futures_util::poll!(&mut status) else {
-        panic!("status must not wait for progress or settlement")
-    };
-    assert_eq!(json_content(&status)["state"], "running");
+    let immediate = json_content(&common::run_tool(&fixture, "job_output", target.clone()).await);
+    assert_eq!(immediate["job"]["status"], "running");
+    assert!(immediate["job"]["started_at"].is_string());
+    assert!(immediate["job"].get("finished_at").is_none());
+    assert_eq!(immediate["timed_out"], false);
+    let timed = common::run_tool(
+        &fixture,
+        "job_output",
+        serde_json::json!({
+            "job_id": ids[0], "wait": true, "timeout_ms": 1,
+        }),
+    )
+    .await;
+    let timed = json_content(&timed);
+    assert_eq!(timed["timed_out"], true);
+    assert_eq!(timed["job"], immediate["job"]);
 
-    let wait = common::run_tool(&fixture, "job_wait", target.clone());
+    let wait = common::run_tool(
+        &fixture,
+        "job_output",
+        serde_json::json!({"job_id":ids[0],"wait":true}),
+    );
     tokio::pin!(wait);
     assert!(futures_util::poll!(&mut wait).is_pending());
     releases[1].send_replace(true);
     registry.wait_until_terminal(&ids[1]).await.unwrap();
     assert!(
         futures_util::poll!(&mut wait).is_pending(),
-        "a different terminal job cannot satisfy this wait"
+        "a sibling cannot satisfy this wait"
     );
     releases[0].send_replace(true);
     let terminal = json_content(&wait.await);
-    assert_eq!(terminal["job_id"], ids[0].as_str());
-    assert_eq!(terminal["state"], "succeeded");
-
-    let cancelled = common::run_tool(&fixture, "job_cancel", target).await;
+    assert_eq!(terminal["job"]["id"], ids[0].as_str());
+    assert_eq!(terminal["job"]["status"], "completed");
+    assert!(terminal["job"]["finished_at"].is_string());
+    assert_eq!(terminal["output"], "done");
+    assert_eq!(terminal["timed_out"], false);
     assert_eq!(
-        json_content(&cancelled),
         terminal,
-        "terminal is irreversible"
+        json_content(&common::run_tool(&fixture, "job_output", target.clone()).await)
     );
-    let list = common::run_tool(&fixture, "job_list", serde_json::json!({})).await;
-    let list = json_content(&list);
-    assert_eq!(list["jobs"][0]["job_id"], ids[1].as_str());
-    assert_eq!(list["jobs"][1]["job_id"], ids[0].as_str());
-    assert_eq!(list["returned"], 2);
-    assert_eq!(list["truncated"], false);
+    let receipt = json_content(&common::run_tool(&fixture, "job_kill", target).await);
+    assert_eq!(receipt["job"], terminal["job"]);
+    assert_eq!(receipt["outcome"], "already_finished");
+    let list = json_content(&common::run_tool(&fixture, "job_list", serde_json::json!({})).await);
+    assert_eq!(list["jobs"][0]["id"], ids[1].as_str());
+    assert_eq!(list["jobs"][1], terminal["job"]);
+    assert_eq!(list["jobs"][0]["owner_agent_id"], "jobs-owner");
     assert!(list["jobs"][0].get("result").is_none());
 
-    let foreign = common::native_fixture();
-    for name in ["job_status", "job_wait", "job_cancel"] {
+    let foreign = job_fixture();
+    for name in ["job_output", "job_kill"] {
         let result = common::run_tool(&foreign, name, serde_json::json!({"job_id": ids[0]})).await;
-        assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
+        assert_eq!(failure_json(&result)["error"]["kind"], "unknown_job");
     }
 }
 
 #[tokio::test]
+async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
+    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx::runtime::identity::{AgentId, AttemptId, MessageId};
+    use rustx::tools::background::{JobControlError, JobKillOutcome};
+    use rustx::tools::types::ToolInvocationId;
+
+    let root = common::native_fixture();
+    let child = job_fixture();
+    let sibling = common::native_fixture();
+    let owner = child.runtime.background();
+    let peer = sibling.runtime.background();
+    peer.bind_job_owner(AgentId::new("sibling"), Vec::new)
+        .unwrap();
+    let descendants = [owner.clone(), peer.clone()];
+    let parent = root.runtime.background();
+    parent
+        .bind_job_owner(AgentId::new("root"), move || descendants.to_vec())
+        .unwrap();
+    assert!(
+        owner
+            .bind_job_owner(AgentId::new("another"), Vec::new)
+            .is_err()
+    );
+
+    let (started, mut starts) = tokio::sync::watch::channel(false);
+    let (release, released) = tokio::sync::watch::channel(false);
+    let executor: Arc<dyn ToolExecutor> = Arc::new(GatedSettlement {
+        started,
+        release: released,
+    });
+    let mut invocation = background_invocation("bash");
+    invocation.id = ToolInvocationId::Programmatic {
+        attempt_id: AttemptId::new("attempt-script"),
+        parent: ToolCallOccurrenceRef::new(
+            MessageId::new("assistant-script"),
+            ContentBlockIndex::new(1),
+        ),
+        child_sequence: 7,
+    };
+    let prepared = owner
+        .prepare_dispatch(
+            &invocation,
+            &executor,
+            rustx::tools::environment::ToolEnvironment::new(),
+        )
+        .unwrap();
+    let BackgroundDispatchOutcome::Accepted {
+        execution_id,
+        result,
+    } = owner
+        .commit_dispatch(prepared, &CancellationSignal::new())
+        .unwrap()
+    else {
+        panic!("accepted")
+    };
+    let launch = json_content(&result);
+    let note = launch["note"].as_str().unwrap();
+    assert!(note.contains("await tools.job_output("));
+    assert!(note.contains("await tools.job_kill("));
+    starts.wait_for(|started| *started).await.unwrap();
+    let events = child.store.read_events(None, 10).unwrap().events;
+    assert!(events.iter().any(|entry| matches!(&entry.event,
+        rustx::events::RuntimeEvent::BackgroundExecutionCommitted { invocation_id, .. } if invocation_id == &invocation.id)));
+    assert_eq!(peer.job_list().unwrap().jobs.len(), 0);
+    assert_eq!(
+        peer.job_output(&execution_id, None).await,
+        Err(JobControlError::UnknownJob)
+    );
+    assert_eq!(
+        peer.job_kill(&execution_id, None).await,
+        Err(JobControlError::UnknownJob)
+    );
+    let list = parent.job_list().unwrap();
+    assert_eq!(list, owner.job_list().unwrap());
+    assert_eq!(list.jobs[0].owner_agent_id, AgentId::new("jobs-owner"));
+    assert_eq!(
+        parent.job_output(&execution_id, None).await.unwrap().job,
+        list.jobs[0]
+    );
+    let kill = parent.job_kill(&execution_id, None);
+    tokio::pin!(kill);
+    assert!(futures_util::poll!(&mut kill).is_pending());
+    release.send_replace(true);
+    assert_eq!(kill.await.unwrap().outcome, JobKillOutcome::Stopped);
+    assert_eq!(root.store.load_pending().unwrap().len(), 0);
+    assert_eq!(child.store.load_pending().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn unknown_job_wait_returns_without_subscribing_forever() {
-    let fixture = common::native_fixture();
+    let fixture = job_fixture();
     let id =
         rustx::runtime::identity::ToolExecutionId::new("exec_215a03ee-2332-70b6-8e2d-634da8066f98");
     let wait = fixture.runtime.background().wait_until_terminal(&id);
@@ -132,10 +249,10 @@ async fn unknown_job_wait_returns_without_subscribing_forever() {
 }
 
 /// The executor acknowledges cancellation only after the explicit settlement
-/// gate. Merely emitting a cancellation signal cannot satisfy `job_cancel`.
+/// gate. Merely emitting a cancellation signal cannot satisfy `job_kill`.
 #[tokio::test]
-async fn job_cancel_waits_for_physical_settlement_and_preserves_one_notification() {
-    let fixture = common::native_fixture();
+async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification() {
+    let fixture = job_fixture();
     let registry = fixture.runtime.background();
     let (started, mut starts) = tokio::sync::watch::channel(false);
     let (release, released) = tokio::sync::watch::channel(false);
@@ -157,17 +274,17 @@ async fn job_cancel_waits_for_physical_settlement_and_preserves_one_notification
         panic!("admission must commit")
     };
     starts.wait_for(|started| *started).await.unwrap();
-    let cancel = common::run_tool(
-        &fixture,
-        "job_cancel",
-        serde_json::json!({"job_id": execution_id}),
-    );
-    tokio::pin!(cancel);
-    assert!(futures_util::poll!(&mut cancel).is_pending());
-    assert_eq!(
-        registry.snapshot(&execution_id).unwrap().state,
-        rustx::tools::background::BackgroundLifecycle::Cancelling
-    );
+    let target = serde_json::json!({"job_id":execution_id,"reason":"stop after validation"});
+    {
+        let cancel = common::run_tool(&fixture, "job_kill", target.clone());
+        tokio::pin!(cancel);
+        assert!(futures_util::poll!(&mut cancel).is_pending());
+        assert_eq!(
+            registry.snapshot(&execution_id).unwrap().state,
+            rustx::tools::background::BackgroundLifecycle::Cancelling
+        );
+    }
+    // The first waiter was dropped while the executor still owned settlement.
     assert!(
         fixture
             .runtime
@@ -176,25 +293,31 @@ async fn job_cancel_waits_for_physical_settlement_and_preserves_one_notification
             .unwrap()
             .is_none()
     );
+    let second = common::run_tool(&fixture, "job_kill", target);
+    tokio::pin!(second);
+    assert!(futures_util::poll!(&mut second).is_pending());
     release.send_replace(true);
-    assert_eq!(json_content(&cancel.await)["state"], "cancelled");
+    let receipt = json_content(&second.await);
+    assert_eq!(receipt["job"]["status"], "cancelled");
+    assert_eq!(receipt["outcome"], "stopped");
     let mailbox = fixture.runtime.mailbox();
     let batch = mailbox.select_pending_batch().unwrap().unwrap();
     assert_eq!(batch.items().len(), 1);
     let _ = mailbox.adopt_pending_batch(&batch, None).unwrap();
     let repeated = common::run_tool(
         &fixture,
-        "job_cancel",
+        "job_kill",
         serde_json::json!({"job_id": execution_id}),
     )
     .await;
-    assert_eq!(json_content(&repeated)["state"], "cancelled");
+    assert_eq!(json_content(&repeated)["job"], receipt["job"]);
+    assert_eq!(json_content(&repeated)["outcome"], "already_finished");
     assert!(mailbox.select_pending_batch().unwrap().is_none());
 }
 
 #[tokio::test]
-async fn abandoned_publication_finishes_job_wait_and_cancel_with_typed_failure() {
-    let fixture = common::native_fixture();
+async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
+    let fixture = job_fixture();
     let registry = fixture.runtime.background();
     let (started, mut starts) = tokio::sync::watch::channel(false);
     let (release, released) = tokio::sync::watch::channel(false);
@@ -218,8 +341,12 @@ async fn abandoned_publication_finishes_job_wait_and_cancel_with_typed_failure()
     starts.wait_for(|started| *started).await.unwrap();
 
     let input = serde_json::json!({ "job_id": execution_id });
-    let wait = common::run_tool(&fixture, "job_wait", input.clone());
-    let cancel = common::run_tool(&fixture, "job_cancel", input.clone());
+    let wait = common::run_tool(
+        &fixture,
+        "job_output",
+        serde_json::json!({ "job_id": execution_id, "wait": true }),
+    );
+    let cancel = common::run_tool(&fixture, "job_kill", input.clone());
     tokio::pin!(wait, cancel);
     assert!(futures_util::poll!(&mut wait).is_pending());
     assert!(futures_util::poll!(&mut cancel).is_pending());
@@ -265,7 +392,14 @@ async fn abandoned_publication_finishes_job_wait_and_cancel_with_typed_failure()
                 rustx::events::RuntimeEvent::BackgroundTerminalPublished { .. }
             ))
     );
-    let repeated = common::run_tool(&fixture, "job_cancel", input).await;
+    assert!(registry.snapshot(&execution_id).unwrap().result.is_none());
+    let listing = registry.job_list().unwrap();
+    assert_eq!(
+        listing.jobs[0].status,
+        rustx::tools::background::JobStatus::Settling
+    );
+    assert!(listing.jobs[0].finished_at.is_none());
+    let repeated = common::run_tool(&fixture, "job_kill", input).await;
     assert_eq!(
         failure_json(&repeated)["error"]["kind"],
         "job_publication_abandoned"
@@ -273,8 +407,16 @@ async fn abandoned_publication_finishes_job_wait_and_cancel_with_typed_failure()
 }
 
 #[tokio::test]
-async fn job_list_reports_newest_bounded_results_and_all_omission_metadata() {
-    let fixture = common::native_fixture();
+async fn job_list_preserves_membership_beyond_one_native_page_and_spills() {
+    let fixture = common::native_fixture_with_execution(Vec::new());
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("jobs-owner"),
+            Vec::new,
+        )
+        .unwrap();
     let registry = fixture.runtime.background();
     let mut ids = Vec::new();
     for _ in 0..129 {
@@ -300,52 +442,23 @@ async fn job_list_reports_newest_bounded_results_and_all_omission_metadata() {
         registry.wait_until_terminal(&execution_id).await.unwrap();
         ids.push(execution_id);
     }
-    let list = json_content(&common::run_tool(&fixture, "job_list", serde_json::json!({})).await);
-    let limit = rustx::tools::background::MAX_JOB_LIST_LIMIT;
-    assert_eq!(list["returned"], limit);
-    assert_eq!(list["matched"], ids.len());
-    assert_eq!(list["limit"], limit);
-    assert_eq!(list["truncated"], true);
-    let jobs = list["jobs"].as_array().unwrap();
-    assert_eq!(jobs.len(), limit);
-    for (job, id) in jobs.iter().zip(ids.iter().rev()) {
-        assert_eq!(job["job_id"], id.as_str());
+    let list = registry.job_list().unwrap();
+    assert_eq!(list.jobs.len(), ids.len());
+    for (job, id) in list.jobs.iter().zip(ids.iter().rev()) {
+        assert_eq!(&job.id, id);
     }
-    let cursor = list["next_cursor"].as_str().unwrap();
-    let rejected = common::run_tool(
-        &fixture,
-        "job_list",
-        serde_json::json!({"active_only": true, "cursor": cursor}),
-    )
-    .await;
+    let result = common::run_tool(&fixture, "job_list", serde_json::json!({})).await;
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    assert!(
+        result
+            .truncation
+            .as_ref()
+            .is_some_and(|state| state.truncated)
+    );
     assert!(matches!(
-        rejected.status,
-        ToolExecutionStatus::Failed { .. }
+        result.managed_output.as_deref(),
+        Some(rustx::tools::types::ManagedOutputContinuation::Complete { .. })
     ));
-    let mut page = list;
-    for offset in [64, 128] {
-        let cursor = page["next_cursor"].as_str().unwrap();
-        page = json_content(
-            &common::run_tool(&fixture, "job_list", serde_json::json!({"cursor": cursor})).await,
-        );
-        assert_eq!(page["returned"], (ids.len() - offset).min(limit));
-        assert_eq!(page["matched"], ids.len());
-        assert_eq!(page["truncated"], offset + limit < ids.len());
-        assert!(
-            page["jobs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|job| job["job_id"].as_str().unwrap())
-                .eq(ids
-                    .iter()
-                    .rev()
-                    .skip(offset)
-                    .take(limit)
-                    .map(rustx_identity::ToolExecutionId::as_str))
-        );
-    }
-    assert_eq!(page.get("next_cursor"), Some(&serde_json::Value::Null));
 }
 
 fn failure_json(result: &rustx::tools::types::ToolExecutionResult) -> &serde_json::Value {

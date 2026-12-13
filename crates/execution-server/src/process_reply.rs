@@ -84,7 +84,10 @@ fn validate_answer(request: &ProcessRequest, reply: &ProcessReply) -> Result<(),
             | ProcessReply::Conflict { .. }
             | ProcessReply::Unknown { .. },
         )
-        | (ProcessRequest::BashOutputTail { .. }, ProcessReply::Unknown { .. })
+        | (
+            ProcessRequest::BashOutputTail { .. } | ProcessRequest::BashOutputPath { .. },
+            ProcessReply::Unknown { .. },
+        )
         | (
             ProcessRequest::BashCapture { .. },
             ProcessReply::Unknown { .. } | ProcessReply::Conflict { .. },
@@ -97,6 +100,9 @@ fn validate_answer(request: &ProcessRequest, reply: &ProcessReply) -> Result<(),
             },
             ProcessReply::StdinStaged { next_offset, .. },
         ) if *next_offset == staged_end(*offset, delta_base64)? => Ok(()),
+        (ProcessRequest::BashOutputPath { key, .. }, ProcessReply::BashOutputPath { path, .. }) => {
+            validate_bash_path(key, path)
+        }
         (ProcessRequest::BashOutputTail { .. }, ProcessReply::BashOutputTail { text, .. })
             if text.len() <= rustx_execution_protocol::process::BASH_PREVIEW_BYTES =>
         {
@@ -105,6 +111,15 @@ fn validate_answer(request: &ProcessRequest, reply: &ProcessReply) -> Result<(),
         (ProcessRequest::BashCapture { .. }, ProcessReply::BashCapture { capture, .. }) => {
             validate_bash_capture(capture.as_ref())
         }
+        _ => validate_output_or_input_receipt(request, reply),
+    }
+}
+
+fn validate_output_or_input_receipt(
+    request: &ProcessRequest,
+    reply: &ProcessReply,
+) -> Result<(), &'static str> {
+    match (request, reply) {
         (
             ProcessRequest::OutputPage {
                 cursor, max_bytes, ..
@@ -147,6 +162,27 @@ fn validate_answer(request: &ProcessRequest, reply: &ProcessReply) -> Result<(),
             },
         ) => echoes(*sequence, *echoed),
         _ => Err("process reply variant does not answer its request"),
+    }
+}
+
+fn validate_bash_path(
+    key: &rustx_execution_protocol::process::ProcessOperationKey,
+    path: &std::path::Path,
+) -> Result<(), &'static str> {
+    if path.is_absolute()
+        && path.file_name().and_then(|name| name.to_str()) == Some(key.bash_output_name().as_str())
+        && path
+            .parent()
+            .and_then(std::path::Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&key.bash_output_prefix()))
+        && !path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        Ok(())
+    } else {
+        Err("invalid Bash output path")
     }
 }
 
@@ -196,8 +232,7 @@ fn validate_bash_capture(
         !matches!(
             capture.output,
             BashCaptureState::Complete | BashCaptureState::Partial
-        ) || seal.length.get() > rustx_execution_protocol::process::MAX_BASH_CAPTURE_BYTES
-            || capture.total.is_some_and(|total| total != seal.length)
+        ) || capture.total.is_some_and(|total| total != seal.length)
     }) || capture.output == BashCaptureState::Complete && capture.text_seal.is_none()
     {
         return Err("Bash text seal contradicts the capture");
@@ -353,6 +388,34 @@ mod tests {
             validate(&request, &reply),
             Err("process reply echoes a foreign key")
         );
+    }
+
+    #[test]
+    fn bash_path_must_name_the_requested_operation_in_a_client_capture_directory() {
+        let id = key();
+        let request = ProcessRequest::BashOutputPath {
+            key: id.clone(),
+            conversation: "conversation".into(),
+            seal: None,
+        };
+        let check = |path| {
+            validate(
+                &request,
+                &ProcessReply::BashOutputPath {
+                    key: id.clone(),
+                    path,
+                },
+            )
+        };
+        let name = id.bash_output_name();
+        let directory = format!("{}test", id.bash_output_prefix());
+        let root = PathBuf::from("/tmp").join(&directory);
+        assert_eq!(check(root.join(&name)), Ok(()));
+        assert!(check(root.join(key().bash_output_name())).is_err());
+        assert!(check(PathBuf::from(&directory).join(&name)).is_err());
+        assert!(check(PathBuf::from("/tmp/rustx-bash-foreign").join(&name)).is_err());
+        assert!(check(PathBuf::from("/tmp/other").join(&name)).is_err());
+        assert!(check(root.join("..").join(&directory).join(&name)).is_err());
     }
 
     #[test]

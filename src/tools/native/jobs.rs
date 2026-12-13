@@ -1,52 +1,68 @@
-//! Model-facing controls for finite detached Tool jobs.
-//!
-//! The conversation's background registry owns identity, ordering, cancellation,
-//! physical settlement and completion publication. These adapters never create a
-//! job and never suppress its canonical completion notification.
-
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::runtime::identity::{ToolExecutionId, ToolId};
-use crate::tools::background::{
-    BackgroundExecutionSnapshot, BackgroundWaitError, ConversationBackgroundRegistry,
-};
+use crate::tools::background::{ConversationBackgroundRegistry, JobControlError};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
+use crate::tools::managed_import::BufferedImport;
 use crate::tools::types::{
-    ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
-    ToolReplayPolicy,
+    ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolInvocationId,
+    ToolOrigin, ToolReplayPolicy, ToolResultContent,
 };
 
 use super::input::decode;
 use super::registration::{NativeToolRegistration, input_schema};
-use super::support::{cancelled_result, failed_result, success_json};
+use super::support::{cancelled_result, failed_result, render_list, success_json};
 
-pub(crate) const NAMES: [&str; 4] = ["job_list", "job_status", "job_wait", "job_cancel"];
+pub(crate) const NAMES: [&str; 3] = ["job_list", "job_output", "job_kill"];
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ListInput {
+struct ListInput {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OutputInput {
+    job_id: ToolExecutionId,
+    /// Wait for terminal publication. Defaults to an immediate snapshot.
     #[serde(default)]
-    active_only: bool,
-    /// Pass the previous `next_cursor` unchanged, keeping `active_only` the same.
-    cursor: Option<String>,
+    wait: bool,
+    /// Positive observation budget in milliseconds, used only when waiting.
+    #[serde(default = "default_timeout")]
+    timeout_ms: NonZeroU64,
+}
+
+fn default_timeout() -> NonZeroU64 {
+    NonZeroU64::new(30_000).unwrap()
+}
+
+impl OutputInput {
+    fn deadline(&self) -> Result<Option<tokio::time::Instant>, String> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(self.timeout_ms.get()))
+            .ok_or_else(|| "job_output timeout_ms exceeds the clock range".to_owned())?;
+        Ok(self.wait.then_some(deadline))
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TargetInput {
+struct KillInput {
     job_id: ToolExecutionId,
+    /// Logged reason for stopping this Job. Permission requests use `elevation_reason`.
+    reason: Option<String>,
 }
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List this conversation's finite background Tool jobs newest first. Pass next_cursor as cursor with the same active_only until next_cursor is null. Membership is fixed at the first page. Each page shows current states. Omit cursor to refresh. Excludes Agent conversations and foreground calls.", input_schema::<ListInput>()),
-        (NAMES[1], "Read the authoritative current snapshot of one background Tool job without waiting. Completion is delivered proactively in this conversation.", input_schema::<TargetInput>()),
-        (NAMES[2], "Wait for this exact finite background Tool job to reach terminal physical settlement or report typed publication failure. A terminal job never resumes. Does not consume or suppress its completion notification.", input_schema::<TargetInput>()),
-        (NAMES[3], "Cancel this exact background Tool job and wait for its terminal physical settlement or typed publication failure. Already-terminal jobs stay terminal. Does not suppress completion notification.", input_schema::<TargetInput>()),
+        (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>()),
+        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_ms (default 30000). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>()),
+        (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>()),
     ].into_iter().map(|(name, description, input_schema)| ToolDefinition {
         id: ToolId::new(format!("tool-{name}")),
         name: name.to_owned(),
@@ -58,7 +74,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     }).collect()
 }
 
-pub(super) fn registrations(
+pub(crate) fn registrations(
     background: &ConversationBackgroundRegistry,
 ) -> Vec<NativeToolRegistration> {
     definitions()
@@ -84,86 +100,112 @@ impl ToolExecutor for JobExecutor {
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                if invocation.tool_name == NAMES[0] {
-                    let input: ListInput = match decode(NAMES[0], &invocation.arguments) {
-                        Ok(input) => input,
-                        Err(error) => return failed_result(error),
-                    };
-                    let listing = match self
-                        .0
-                        .listing_page(input.active_only, input.cursor.as_deref())
-                    {
-                        Ok(page) => page,
-                        Err(error) => return failed_result(error),
-                    };
-                    let jobs: Vec<_> = listing
-                        .snapshots
-                        .iter()
-                        .map(|snapshot| {
-                            serde_json::json!({
-                                "job_id": snapshot.execution_id,
-                                "tool": snapshot.tool_name,
-                                "state": snapshot.state,
-                            })
-                        })
-                        .collect();
-                    return success_json(serde_json::json!({
-                        "returned": listing.returned, "matched": listing.matched,
-                        "truncated": listing.truncated, "limit": listing.limit,
-                        "next_cursor": listing.next_cursor,
-                        "jobs": jobs,
-                    }));
+                if let Some(client) = self.0.child_job_client() {
+                    return client
+                        .invoke(&invocation, None, &context.cancellation)
+                        .await;
                 }
-                let input: TargetInput = match decode(&invocation.tool_name, &invocation.arguments)
-                {
-                    Ok(input) => input,
-                    Err(error) => return failed_result(error),
-                };
-                let job_id = input.job_id;
-                let Some(snapshot) = self.0.snapshot(&job_id) else {
-                    return failed_result(format!("unknown job {job_id}"));
-                };
-                if invocation.tool_name == NAMES[1] {
-                    return snapshot_result(&snapshot);
-                }
-                if invocation.tool_name == NAMES[3] {
-                    let _ = self.0.cancel(&job_id);
-                }
-                // Cancelling this waiting Tool ends observation only. A job's
-                // cancellation authority is the explicit job_cancel operation.
-                // Subscribe-before-read inside the owner avoids missed wakes;
-                // the captured immutable ID can never name a later execution.
-                tokio::select! {
-                    biased;
-                    snapshot = self.0.wait_until_terminal(&job_id) => match snapshot {
-                        Ok(snapshot) => snapshot_result(&snapshot),
-                        Err(BackgroundWaitError::UnknownJob) => failed_result(format!("unknown job {job_id}")),
-                        Err(BackgroundWaitError::PublicationAbandoned) => publication_failed_result(&job_id),
-                    },
-                    () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-                }
+                execute(&self.0, invocation, context).await
             }),
-            context.cancellation.clone(),
+            cancellation,
         )
     }
 }
 
-fn snapshot_result(snapshot: &BackgroundExecutionSnapshot) -> ToolExecutionResult {
-    success_json(serde_json::json!({
-        "job_id": snapshot.execution_id,
-        "tool": snapshot.tool_name,
-        "state": snapshot.state,
-        "progress": snapshot.progress,
-        "result": snapshot.result,
-    }))
+pub(crate) async fn execute(
+    registry: &ConversationBackgroundRegistry,
+    invocation: ToolInvocation,
+    context: ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    let save = BufferedImport::new(&context);
+    let cancellation = context.cancellation;
+    let name = invocation.tool_name.as_str();
+    if name == NAMES[0] {
+        if let Err(error) = decode::<ListInput>(name, &invocation.arguments) {
+            return failed_result(error);
+        }
+        let list = match registry.job_list() {
+            Ok(list) => list,
+            Err(error) => return control_error(None, error),
+        };
+        if matches!(invocation.id, ToolInvocationId::Programmatic { .. }) {
+            return success_json(serde_json::json!(list));
+        }
+        return render_list(list, save).await.unwrap_or_else(failed_result);
+    }
+    if name == NAMES[1] {
+        let input: OutputInput = match decode(name, &invocation.arguments) {
+            Ok(input) => input,
+            Err(error) => return failed_result(error),
+        };
+        let deadline = match input.deadline() {
+            Ok(deadline) => deadline,
+            Err(error) => return failed_result(error),
+        };
+        return tokio::select! {
+            biased;
+            output = registry.job_output(&input.job_id, deadline) => match output {
+                Ok(output) => success_json(serde_json::json!(output)),
+                Err(error) => control_error(Some(&input.job_id), error),
+            },
+            () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+        };
+    }
+    let input: KillInput = match decode(name, &invocation.arguments) {
+        Ok(input) => input,
+        Err(error) => return failed_result(error),
+    };
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+        receipt = registry.job_kill(&input.job_id, input.reason.as_deref()) => match receipt {
+            Ok(receipt) => success_json(serde_json::json!(receipt)),
+            Err(error) => control_error(Some(&input.job_id), error),
+        },
+    }
 }
 
-fn publication_failed_result(job_id: &ToolExecutionId) -> ToolExecutionResult {
-    let mut result = failed_result(format!(
-        "Job {job_id} terminal publication was abandoned; no durable terminal result is available"
-    ));
-    result.content.push(crate::tools::types::ToolResultContent::Json {
-        value: serde_json::json!({ "error": { "kind": "job_publication_abandoned", "job_id": job_id } }),
+#[cfg(test)]
+#[test]
+fn observation_budget_is_positive_and_only_waiting_sets_a_deadline() {
+    let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000009");
+    let now: OutputInput = decode("job_output", &serde_json::json!({"job_id": id})).unwrap();
+    assert_eq!(now.timeout_ms.get(), 30_000);
+    assert!(now.deadline().unwrap().is_none());
+    for timeout in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+    ] {
+        assert!(
+            decode::<OutputInput>(
+                "job_output",
+                &serde_json::json!({"job_id": id, "timeout_ms": timeout})
+            )
+            .is_err()
+        );
+    }
+    let wait: OutputInput = decode(
+        "job_output",
+        &serde_json::json!({"job_id": id, "wait": true, "timeout_ms": 1}),
+    )
+    .unwrap();
+    assert!(wait.deadline().unwrap().is_some());
+}
+
+fn control_error(job_id: Option<&ToolExecutionId>, error: JobControlError) -> ToolExecutionResult {
+    let (kind, detail) = match error {
+        JobControlError::UnknownJob => ("unknown_job", "unknown job".to_owned()),
+        JobControlError::PublicationAbandoned => (
+            "job_publication_abandoned",
+            "Job terminal publication was abandoned".to_owned(),
+        ),
+        JobControlError::SettlementUnconfirmed(detail) => ("job_settlement_unconfirmed", detail),
+        JobControlError::Unavailable(detail) => ("job_unavailable", detail),
+    };
+    let mut result = failed_result(detail);
+    result.content.push(ToolResultContent::Json {
+        value: serde_json::json!({ "error": { "kind": kind, "job_id": job_id } }),
     });
     result
 }

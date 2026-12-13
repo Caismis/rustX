@@ -1,16 +1,19 @@
-//! Physical capture for Agent Bash. Only the Client ever opens these files.
+//! Client-owned capture files and retained logs for Agent Bash.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::process::{
     BASH_PREVIEW_BYTES, BashCaptureResult, BashCaptureState, MAX_BASH_CAPTURE_BYTES,
-    MAX_BASH_CAPTURES, OperationId, ProcessStream,
+    MAX_BASH_CAPTURES, OperationId, ProcessOperationKey, ProcessStream,
 };
+use rustx_execution_protocol::save::{ContentFormat, Locator};
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
@@ -35,7 +38,9 @@ pub(crate) struct Captures {
 
 struct Directory {
     root: PackageDirectory,
-    temporary: tempfile::TempDir,
+    canonical: PathBuf,
+    // Published logs retain a name and inode identity, never a descriptor or an active slot.
+    published: Mutex<BTreeMap<OsString, String>>,
 }
 
 pub(crate) struct CaptureFile {
@@ -78,19 +83,38 @@ impl Captures {
                 return Err(io::Error::other("Bash capture files still have an owner"));
             }
             directory.root.verify()?;
-            std::fs::remove_dir(directory.temporary.path())?;
+            let mut published = directory.published.lock().expect("published Bash logs");
+            while let Some((name, identity)) = published.first_key_value() {
+                match directory.root.file(Path::new(name)) {
+                    Ok(file) => {
+                        if rustx_confined_fs::FileMetadata::of(&file)?.identity != *identity {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        rustix::fs::unlinkat(
+                            directory.root.descriptor(),
+                            name.as_os_str(),
+                            rustix::fs::AtFlags::empty(),
+                        )?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                published.pop_first();
+            }
+            drop(published);
+            std::fs::remove_dir(&directory.canonical)?;
             *owned = None;
         }
         Ok(())
     }
 
-    #[cfg(test)]
+    /// Search publications expose the physical Client directory after sealing.
     pub(crate) fn path(&self) -> Option<std::path::PathBuf> {
         self.directory
             .lock()
             .unwrap()
             .as_ref()
-            .map(|directory| directory.temporary.path().to_path_buf())
+            .map(|directory| directory.canonical.clone())
     }
 
     #[cfg(test)]
@@ -113,11 +137,11 @@ impl Captures {
         *self.append_failure.lock().unwrap() = Some(operation);
     }
 
-    /// A settled Hosted Save no longer needs an open descriptor or capture
+    /// A settled Save no longer needs an open descriptor or capture
     /// permit. Reopen only its indexed inode under the retained private root.
     pub(crate) fn with_retired<T>(
         &self,
-        operation: OperationId,
+        locator: &Locator,
         identity: &str,
         read: impl FnOnce(&PackageDirectory, &Path, std::fs::File) -> io::Result<T>,
     ) -> io::Result<T> {
@@ -128,8 +152,10 @@ impl Captures {
             .clone()
             .ok_or(io::ErrorKind::NotFound)?;
         directory.root.verify()?;
-        let name = format!("{:032x}.output", operation.as_u128());
-        let path = Path::new(&name);
+        if Path::new(locator.as_str()).parent() != Some(directory.canonical.as_path()) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let path = Path::new(locator.file_name());
         let file = directory.root.file(path)?;
         if rustx_confined_fs::FileMetadata::of(&file)?.identity != identity {
             return Err(io::ErrorKind::InvalidData.into());
@@ -137,14 +163,42 @@ impl Captures {
         read(&directory.root, path, file)
     }
 
+    #[cfg(test)]
     pub(crate) fn create(&self, operation: OperationId) -> io::Result<Arc<CaptureFile>> {
-        self.allocate(operation, false)
+        self.allocate(operation, false, None)
     }
 
-    pub(crate) fn allocate(
+    pub(crate) fn allocate_bash(
+        &self,
+        key: &ProcessOperationKey,
+        raw_stdout: bool,
+    ) -> io::Result<Arc<CaptureFile>> {
+        self.allocate(key.operation, raw_stdout, Some(&key.bash_output_prefix()))
+    }
+
+    pub(crate) fn allocate_save(
+        &self,
+        operation: OperationId,
+        format: ContentFormat,
+    ) -> io::Result<Arc<CaptureFile>> {
+        self.allocate_file(operation, false, format.suffix(), None)
+    }
+
+    fn allocate(
         &self,
         operation: OperationId,
         raw_stdout: bool,
+        bash_prefix: Option<&str>,
+    ) -> io::Result<Arc<CaptureFile>> {
+        self.allocate_file(operation, raw_stdout, ".output", bash_prefix)
+    }
+
+    fn allocate_file(
+        &self,
+        operation: OperationId,
+        raw_stdout: bool,
+        suffix: &str,
+        bash_prefix: Option<&str>,
     ) -> io::Result<Arc<CaptureFile>> {
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
             io::Error::new(io::ErrorKind::WouldBlock, "capture file capacity exhausted")
@@ -169,25 +223,37 @@ impl Captures {
             retained
         } else {
             let mut temporary = tempfile::Builder::new()
-                .prefix(self.prefix)
+                .prefix(bash_prefix.unwrap_or(self.prefix))
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()?;
-            let root = PackageDirectory::open(&temporary.path().canonicalize()?)?;
+            let canonical = temporary.path().canonicalize()?;
+            let root = PackageDirectory::open(&canonical)?;
             let mut directory = self.directory.lock().expect("capture directory");
             if let Some(retained) = directory.as_ref() {
                 retained.clone()
             } else {
                 temporary.disable_cleanup(true);
                 directory
-                    .insert(Arc::new(Directory { root, temporary }))
+                    .insert(Arc::new(Directory {
+                        root,
+                        canonical,
+                        published: Mutex::default(),
+                    }))
                     .clone()
             }
         };
+        let text_log = bash_prefix.is_some() && !raw_stdout;
+        let name = format!("{:032x}", operation.as_u128());
         let file = tempfile::Builder::new()
-            .prefix(&format!("{:032x}", operation.as_u128()))
+            .prefix(&name)
             .rand_bytes(0)
-            .suffix(".output")
-            .tempfile_in(directory.temporary.path())?;
+            .suffix(suffix)
+            .tempfile_in(&directory.canonical)?;
+        if text_log {
+            // The already-open descriptor remains writable by the capture owner.
+            file.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o400))?;
+        }
         let (file, mut path) = file.into_parts();
         let name = path.file_name().expect("capture filename").to_owned();
         // The operation retains the handle through a confirmed unlink.
@@ -218,6 +284,12 @@ impl Captures {
 }
 
 impl CaptureFile {
+    /// The exact absolute name under the descriptor-verified Client directory.
+    /// Call only after verifying the seal and the named inode.
+    pub(crate) fn save_locator(&self) -> Option<Locator> {
+        Locator::parse(self.directory.canonical.join(&self.name).to_str()?)
+    }
+
     pub(crate) fn append_at(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::FileExt as _;
         let removed = self.removed.blocking_lock();
@@ -261,6 +333,28 @@ impl CaptureFile {
         .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()))
     }
 
+    /// Only a terminal, verified log may outlive its operation's capture slot.
+    pub(crate) fn output_path(&self, sealed_length: Option<u64>) -> io::Result<PathBuf> {
+        self.read_verified(|_, _, file| {
+            let path = self.directory.canonical.join(&self.name);
+            if self.raw_stdout || path.to_str().is_none() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let Some(length) = sealed_length {
+                if file.metadata()?.len() != length {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let identity = rustx_confined_fs::FileMetadata::of(&file)?.identity;
+                self.directory
+                    .published
+                    .lock()
+                    .expect("published Bash logs")
+                    .insert(self.name.clone(), identity);
+            }
+            Ok(path)
+        })?
+    }
+
     pub(crate) fn proves_empty(&self) -> bool {
         use std::os::unix::fs::MetadataExt as _;
 
@@ -279,6 +373,16 @@ impl CaptureFile {
 
         let mut removed = self.removed.blocking_lock();
         if *removed {
+            return Ok(());
+        }
+        if self
+            .directory
+            .published
+            .lock()
+            .expect("published Bash logs")
+            .contains_key(&self.name)
+        {
+            *removed = true;
             return Ok(());
         }
         let retained = fstat(&self.file)?;
@@ -455,7 +559,7 @@ impl Capture {
             .as_ref()
             .ok_or_else(|| io::Error::other("missing capture file"))?;
         let size = (prefix.len() + text.len()) as u64;
-        if self.stored + size > MAX_BASH_CAPTURE_BYTES {
+        if self.raw_stdout && self.stored + size > MAX_BASH_CAPTURE_BYTES {
             return Err(io::Error::other("Bash capture byte limit reached"));
         }
         let removed = file.removed.lock().await;
@@ -579,7 +683,7 @@ mod tests {
     #[test]
     fn workflow_stdout_capture_limit_is_physical_and_overflow_cannot_seal() {
         let captures = Captures::new();
-        let file = captures.allocate(OperationId::new(), true).unwrap();
+        let file = captures.allocate(OperationId::new(), true, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

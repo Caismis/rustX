@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::identity::{ToolExecutionId, ToolId};
+use crate::runtime::identity::{AgentId, ToolExecutionId, ToolId};
 use crate::tools::types::{BashPresentation, ToolExecutionResult, ToolProgress};
 
 /// The public lifecycle of one background execution.
@@ -78,6 +78,97 @@ pub enum BackgroundLifecycle {
     /// runtime is concerned, but its external outcome is genuinely unknown
     /// and is never collapsed into [`Self::Failed`].
     OutcomeUnknown,
+}
+
+/// The stable native Job vocabulary shared by direct and programmatic tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Starting,
+    Running,
+    Stopping,
+    Settling,
+    Completed,
+    Failed,
+    Denied,
+    Cancelled,
+    TimedOut,
+    OutcomeUnknown,
+}
+
+impl From<BackgroundLifecycle> for JobStatus {
+    fn from(state: BackgroundLifecycle) -> Self {
+        match state {
+            BackgroundLifecycle::Starting => Self::Starting,
+            BackgroundLifecycle::Running => Self::Running,
+            BackgroundLifecycle::Cancelling => Self::Stopping,
+            BackgroundLifecycle::PublishingTerminal => Self::Settling,
+            BackgroundLifecycle::Succeeded => Self::Completed,
+            BackgroundLifecycle::Failed => Self::Failed,
+            BackgroundLifecycle::Denied => Self::Denied,
+            BackgroundLifecycle::Cancelled => Self::Cancelled,
+            BackgroundLifecycle::TimedOut => Self::TimedOut,
+            BackgroundLifecycle::OutcomeUnknown => Self::OutcomeUnknown,
+        }
+    }
+}
+
+/// A Job never includes its invocation arguments or result body in a listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobSnapshot {
+    pub id: ToolExecutionId,
+    pub owner_agent_id: AgentId,
+    pub kind: String,
+    pub label: String,
+    pub status: JobStatus,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_output_path: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One finite discovery snapshot, without a model-facing cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobList {
+    pub jobs: Vec<JobSnapshot>,
+}
+
+/// A repeatable observation of the current log. Only this observation can time out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobOutput {
+    pub job: JobSnapshot,
+    pub output: String,
+    pub truncated: bool,
+    pub timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_output_path: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_output_error: Option<String>,
+}
+
+/// Stop receipts are issued only after physical settlement and durable publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKillOutcome {
+    Stopped,
+    AlreadyFinished,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobKill {
+    pub job: JobSnapshot,
+    pub outcome: JobKillOutcome,
 }
 
 /// The read-only observation seam of the background registry.
@@ -186,8 +277,8 @@ impl BackgroundLifecycle {
 
 /// The one canonical read-only snapshot of one background execution.
 ///
-/// The snapshot is reused by registry queries, `job_status`,
-/// `job_cancel`, Agent Status projection input, and
+/// The snapshot is reused by registry queries, native control,
+/// Agent Status projection input, and
 /// deterministic tests. It never exposes internal task handles or process
 /// ids.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

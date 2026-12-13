@@ -44,7 +44,7 @@ pub const MAX_PROCESS_OUTPUT_BYTES: usize = 256 * 1024;
 /// Maximum bytes in each Agent Bash preview.
 pub const BASH_PREVIEW_BYTES: usize = 16 * 1024;
 
-/// Maximum bytes retained in a Bash continuation.
+/// Maximum bytes of raw Workflow stdout. Decoded Bash Job logs have no size cutoff.
 pub const MAX_BASH_CAPTURE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum active Bash captures per binding, including those awaiting promotion.
@@ -135,6 +135,30 @@ pub struct ProcessOperationKey {
     pub generation: Generation,
     /// The Server-assigned operation identifier.
     pub operation: OperationId,
+}
+
+impl ProcessOperationKey {
+    /// Name of the Client-owned log within its binding's capture directory.
+    #[must_use]
+    pub fn bash_output_name(&self) -> String {
+        format!("{:032x}.output", self.operation.as_u128())
+    }
+
+    /// Keep logs from different Client bindings distinct even for a reused operation ID.
+    ///
+    /// # Panics
+    /// Panics if the fixed process identity cannot be serialized to JSON.
+    #[must_use]
+    pub fn bash_output_prefix(&self) -> String {
+        let binding = (
+            self.incarnation,
+            &self.session,
+            &self.instance,
+            self.generation,
+        );
+        let tag = Sha256::digest(serde_json::to_vec(&binding).expect("encoding binding identity"));
+        format!("rustx-bash-{tag:x}-")
+    }
 }
 
 /// Execution Client evidence for a command target before a hook may claim START.
@@ -739,6 +763,15 @@ pub enum ProcessRequest {
         /// The operation whose capture is requested.
         key: ProcessOperationKey,
     },
+    /// Resolve a live log or retain a verified, settled log through binding teardown.
+    BashOutputPath {
+        /// The physical registration.
+        key: ProcessOperationKey,
+        /// The authorized Conversation.
+        conversation: String,
+        /// Absent for a live lookup. A matching terminal seal transfers file ownership.
+        seal: Option<BashTextSeal>,
+    },
     /// Read the bounded tail of a live Agent Bash capture.
     BashOutputTail {
         /// The operation whose live output is requested.
@@ -854,6 +887,7 @@ impl ProcessRequest {
             | Self::RegisterAgentBash { key, .. }
             | Self::DiscardBashOutput { key }
             | Self::BashCapture { key }
+            | Self::BashOutputPath { key, .. }
             | Self::BashOutputTail { key, .. }
             | Self::Start { key }
             | Self::Query { key }
@@ -992,6 +1026,13 @@ pub enum ProcessReply {
         /// The bounded capture, absent for a pre-START terminal.
         capture: Option<BashCaptureResult>,
     },
+    /// The verified, ordinary absolute path on the Execution Client.
+    BashOutputPath {
+        /// The exact supplied key.
+        key: ProcessOperationKey,
+        /// A log inside the binding-owned capture directory.
+        path: PathBuf,
+    },
     /// The requested live Bash output tail.
     BashOutputTail {
         /// The exact supplied key.
@@ -1029,6 +1070,7 @@ impl ProcessReply {
             | Self::InputReceipt { key, .. }
             | Self::OutputReleased { key }
             | Self::BashCapture { key, .. }
+            | Self::BashOutputPath { key, .. }
             | Self::BashOutputTail { key, .. }
             | Self::Refused { key, .. } => key,
         }

@@ -392,14 +392,9 @@ async fn run_bash(
         }
     };
     let command = input.command.as_str();
-    // The executor-local kill deadline exists only when the caller passes one.
-    // The Agent Loop does not pass the model timeout here: that value is the
-    // foreground promotion budget (120 seconds by default, explicit timeout
-    // overrides it, capped at 600 seconds). A refused background admission
-    // falls back to this kill. Background executions are conversation-owned
-    // and unbounded. When cancellation or an executor kill wins, this executor
-    // proves physical settlement (process-group kill, wait, reap).
-    let timeout = input.explicit_timeout();
+    let timeout = (invocation.mode == ToolInvocationMode::Foreground && !input.run_in_background)
+        .then(|| input.explicit_timeout())
+        .flatten();
 
     #[cfg(not(unix))]
     {
@@ -446,6 +441,7 @@ fn failed_with_continuation(
     continuation: ManagedOutputContinuation,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Failed { error },
         content: Vec::new(),
@@ -814,6 +810,7 @@ async fn run_bash_unix(
         }),
     }];
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status,
         content: result_content,

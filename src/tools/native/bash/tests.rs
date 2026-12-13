@@ -58,6 +58,224 @@ fn invocation(command: &str) -> ToolInvocation {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
+    use crate::tools::background::BackgroundLifecycle;
+    use crate::tools::invocation::ForegroundHandoff;
+    use crate::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
+    use crate::tools::types::ToolResultContent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let execution = crate::session_execution_support::ExecutionFixture::new(&root);
+    let mut config = ConversationRuntimeConfig::new(&root, dir.path().join("artifacts"));
+    config.execution_scope = Some(execution.scope.clone());
+    let runtime = ConversationToolRuntime::from_config(
+        ConversationId::new("conv_f32a0bb9-e93c-71a0-9960-9337f986c1e5"),
+        config,
+    )
+    .unwrap();
+    let registry = runtime.background();
+    registry
+        .bind_job_owner(
+            crate::runtime::identity::AgentId::new("shell-owner"),
+            Vec::new,
+        )
+        .unwrap();
+    let signal = CancellationSignal::new();
+    let cancellation = crate::runtime::ExecutionCancellation::detached(
+        signal.clone(),
+        CancellationReason::UserRequested,
+    );
+    let hold = HoldFifoGuard::create(&root.join("release"));
+    let mut job = invocation_with_timeout(
+        "echo $$ >> started; echo before-$$; read -r _ < release; echo after-$$",
+        1,
+    );
+    job.mode = ToolInvocationMode::Background;
+    let prepared = super::PreparedBash::register(
+        &job,
+        runtime.workspace(),
+        runtime.conversation_id(),
+        runtime.environment(),
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    let path = prepared.output().to_path_buf();
+    let stage = registry
+        .stage_private_bash(
+            &job,
+            std::sync::Arc::new(prepared),
+            runtime.environment().clone(),
+            crate::tools::mcp::McpRuntimeLeaseSet::default(),
+            cancellation.clone(),
+        )
+        .unwrap();
+    let pid = written_pid(&root.join("started")).await;
+    assert_eq!(registry.listing(false, 16).matched, 0);
+    let budget = super::BashInput::parse(&job.arguments)
+        .unwrap()
+        .explicit_timeout()
+        .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(15),
+        super::handoff::drive_private_bash(
+            stage,
+            &ForegroundHandoff::new(budget),
+            &cancellation,
+            &NoopProgress,
+        ),
+    )
+    .await
+    .expect("handoff must not wait for the FIFO");
+    let ToolResultContent::Json { value } = &result.content[0] else {
+        panic!("expected a Job receipt")
+    };
+    let listed = registry.listing(true, 16);
+    assert_eq!(listed.matched, 1);
+    let id = &listed.snapshots[0].execution_id;
+    assert_eq!(value["job_id"], id.as_str());
+    assert_eq!(value["background_reason"], "foreground_timeout");
+    assert_eq!(value["status"], "running");
+    assert!(value.get("exit_code").is_none());
+    assert_eq!(value["full_output_path"], path.to_str().unwrap());
+    signal.cancel();
+    drop(hold);
+    let terminal = tokio::time::timeout(Duration::from_secs(15), registry.wait_until_terminal(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
+    assert_eq!(
+        std::fs::read_to_string(root.join("started")).unwrap(),
+        format!("{pid}\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("before-{pid}\nafter-{pid}\n")
+    );
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_log() {
+    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use crate::runtime::identity::{AttemptId, MessageId};
+    use crate::tools::types::{ToolInvocationId, ToolResultContent};
+
+    let (_dir, artifacts, tool_output, mut workspace) = fixture();
+    let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
+    workspace.bind_execution_scope(Some(execution.scope.clone()));
+    let environment = ToolEnvironment::new();
+    for size in [70_000, 1_100_000] {
+        let context = ToolExecutionContext::new(
+            artifacts.conversation_id(),
+            None,
+            crate::runtime::ExecutionCancellation::detached(
+                CancellationSignal::new(),
+                CancellationReason::UserRequested,
+            ),
+            &workspace,
+            &NoopProgress,
+            &artifacts,
+            &tool_output,
+            &environment,
+        );
+        let mut call = invocation(&format!("printf 'head%0{size}dtail' 0; exit 7"));
+        call.id = ToolInvocationId::Programmatic {
+            attempt_id: AttemptId::new("attempt"),
+            parent: ToolCallOccurrenceRef::new(
+                MessageId::new("assistant"),
+                ContentBlockIndex::new(0),
+            ),
+            child_sequence: 1,
+        };
+        let result = super::BashTool.start(call, context).completion.await;
+        let [ToolResultContent::Json { value }] = &result.content[..] else {
+            panic!("typed command result")
+        };
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["exit_code"], 7);
+        let preview = value["output"].as_str().unwrap();
+        assert!(preview.starts_with("head") && preview.ends_with("tail"));
+        let expected = format!("head{}tail", "0".repeat(size));
+        if size > 1024 * 1024 {
+            assert_eq!(preview.len(), 1024 * 1024);
+            assert_eq!(value["truncated"], true);
+            assert_eq!(
+                std::fs::read_to_string(value["full_output_path"].as_str().unwrap()).unwrap(),
+                expected
+            );
+        } else {
+            assert_eq!(preview, expected);
+            assert_eq!(value["truncated"], false);
+            assert!(value.get("full_output_path").is_none());
+        }
+    }
+    execution.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
+    let (_dir, artifacts, tool_output, workspace) = fixture();
+    let path = workspace.root().join(format!(
+        "rustx-bash-{}-log/{}.output",
+        "a".repeat(64),
+        "b".repeat(32)
+    ));
+    let mut publication = crate::tools::capture::Publication::start(artifacts.clone()).unwrap();
+    publication.append(b"first line\n").unwrap();
+    publication.finish(&path, None, false).unwrap();
+    let environment = ToolEnvironment::new();
+    for (tool, name, args) in [
+        (
+            &super::super::read::ReadTool as &dyn ToolExecutor,
+            "read",
+            serde_json::json!({"path": path}),
+        ),
+        (
+            &super::super::grep::GrepTool,
+            "grep",
+            serde_json::json!({"path": path, "pattern": "first"}),
+        ),
+    ] {
+        let context = ToolExecutionContext::new(
+            artifacts.conversation_id(),
+            None,
+            crate::runtime::ExecutionCancellation::detached(
+                CancellationSignal::new(),
+                CancellationReason::UserRequested,
+            ),
+            &workspace,
+            &NoopProgress,
+            &artifacts,
+            &tool_output,
+            &environment,
+        );
+        let result = tool
+            .start(
+                ToolInvocation {
+                    tool_id: ToolId::new(format!("tool-{name}")),
+                    tool_name: name.into(),
+                    arguments: args,
+                    ..invocation("")
+                },
+                context,
+            )
+            .completion
+            .await;
+        let text = result.model_facing_projection().as_text();
+        assert!(
+            text.contains("first line") && text.contains("Partial capture"),
+            "{text}"
+        );
+        assert!(result.truncation.unwrap().truncated);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thirty_three_sealed_bash_outputs_survive_client_shutdown() {
     use crate::tools::types::ManagedOutputContinuation;
@@ -119,7 +337,7 @@ async fn thirty_three_sealed_bash_outputs_survive_client_shutdown() {
             ToolInvocation {
                 tool_id: ToolId::new("tool-read"),
                 tool_name: "read".into(),
-                arguments: serde_json::json!({"path": paths[0], "byte_offset": 0}),
+                arguments: serde_json::json!({"path": paths[0], "offset": 1}),
                 ..invocation("")
             },
             context(),
@@ -191,11 +409,17 @@ async fn failed_session_promotion_preserves_the_command_verdict_without_a_locato
         result.managed_output.as_deref(),
         Some(crate::tools::types::ManagedOutputContinuation::Unavailable { .. })
     ));
+    let [crate::tools::types::ToolResultContent::Json { value }] = &result.content[..] else {
+        panic!("known command result")
+    };
+    assert_eq!(value["status"], "completed");
+    assert_eq!(value["exit_code"], 0);
+    assert_eq!(value["truncated"], true);
+    assert!(value["full_output_error"].is_string());
+    assert!(value.get("full_output_path").is_none());
     execution.settle().await;
 }
 
-/// The model-facing Bash deadline is measured in seconds; the tool
-/// boundary converts it to the internal `Duration`.
 fn invocation_with_timeout(command: &str, timeout_seconds: u64) -> ToolInvocation {
     ToolInvocation {
         id: crate::tools::types::ToolInvocationId::Agent {
@@ -267,6 +491,7 @@ async fn run_with_control(
         canonical_occurrence: None,
         code_mode: None,
         programmatic_output: None,
+        bash_route: crate::capabilities::selection::SourceExposure::Disabled,
         bound_mutation: None,
     };
     let invocation = match timeout_seconds {
@@ -657,7 +882,7 @@ async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() 
     // so the model learns the truth from the result.
     let note = result.model_facing_projection().as_text();
     assert!(
-        note.contains("did not complete"),
+        note.contains("Partial output only:") && note.contains(diagnostic),
         "the capture diagnostic reaches the model: {note}"
     );
     assert!(

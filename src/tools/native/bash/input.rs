@@ -11,23 +11,21 @@ use crate::tools::native::input::decode;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BashInput {
-    /// Required arguments.command for one /bin/bash -c invocation.
+    /// One non-empty command for /bin/bash -c.
     #[schemars(length(min = 1))]
     pub command: String,
-    /// Optional arguments.description to explain the command in the UI.
-    /// Supply 1 to 160 Unicode scalar values with at least one non-whitespace character.
+    /// A UI label only. Supply 1 to 160 Unicode characters, including non-whitespace.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     #[schemars(length(min = 1, max = 160))]
     pub description: Option<String>,
-    /// Optional arguments.timeout sets the foreground wait in seconds before promotion.
-    /// If omitted, the budget is 120 seconds or the configured hard deadline, whichever is shorter.
-    /// An explicit value sets the budget and is capped at 600 seconds.
-    /// Background launches ignore this field.
+    /// Positive seconds to wait in the foreground before the same process becomes a Job.
+    /// Defaults to 120. Ignored for immediate background launches.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     #[schemars(range(min = 1))]
     pub timeout: Option<u64>,
-    /// Optional `arguments.run_in_background`. Defaults to false (foreground).
-    /// Set true to start a job immediately. Completion is delivered automatically.
-    #[serde(default, rename = "run_in_background")]
-    pub _run_in_background: bool,
+    /// Start a Job immediately. Defaults to false. Completion is delivered automatically.
+    #[serde(default)]
+    pub run_in_background: bool,
 }
 
 impl BashInput {
@@ -58,16 +56,16 @@ impl BashInput {
         {
             return Err("bash description must contain 1 to 160 Unicode scalar values and must not be blank".to_owned());
         }
+        if let Some(wait) = self.explicit_timeout()
+            && (wait.is_zero() || std::time::Instant::now().checked_add(wait).is_none())
+        {
+            return Err(
+                "bash timeout must be a positive, representable number of whole seconds".to_owned(),
+            );
+        }
         Ok(())
     }
 
-    /// The explicitly requested invocation deadline, if any.
-    ///
-    /// This is the one unit boundary of the Bash tool: the model-facing
-    /// contract is measured in **seconds**, and it is converted to the
-    /// internal [`Duration`] representation here, at the tool boundary. The
-    /// executor, the supervisor, and the whole process plane below it keep
-    /// working in [`Duration`] and never see the model-facing unit.
     pub(super) fn explicit_timeout(&self) -> Option<Duration> {
         self.timeout.map(Duration::from_secs)
     }
@@ -76,6 +74,26 @@ impl BashInput {
 #[cfg(test)]
 mod tests {
     use super::BashInput;
+    #[test]
+    fn foreground_wait_is_positive_representable_and_uncapped() {
+        use serde_json::json;
+        for timeout in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+            json!(null),
+        ] {
+            assert!(BashInput::parse(&json!({"command":"true", "timeout":timeout})).is_err());
+        }
+        let input = BashInput::parse(&json!({"command":"true", "timeout":7200})).unwrap();
+        assert_eq!(
+            input.explicit_timeout(),
+            Some(std::time::Duration::from_secs(7200))
+        );
+        assert!(!input.run_in_background);
+    }
+
     #[test]
     fn description_is_bounded_unicode_presentation_only() {
         let command = "printf '%s' unchanged";

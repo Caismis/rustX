@@ -2,9 +2,9 @@
 //!
 //! Bash is Unix-first: `/bin/bash` semantics are never pretended to be
 //! portable, so every test is `#[cfg(unix)]`. Tests use controlled
-//! temporary workspaces and deterministic subprocess fixtures; wall-clock
-//! waits appear only as the configured TERM grace period and as deadlock
-//! guards — never as the proof of a concurrency invariant. The two tests
+//! temporary workspaces and deterministic subprocess fixtures. Tests use
+//! wall-clock waits for TERM grace, the requested foreground threshold,
+//! and deadlock guards. The two tests
 //! that inspect `/proc` and prove Linux orphan-adoption behavior are
 //! additionally Linux-only; macOS runs the shared process-group lifecycle
 //! suite.
@@ -82,15 +82,15 @@ async fn bash_uses_full_shell_semantics() {
     assert_eq!(result.status, ToolExecutionStatus::Success);
     assert_eq!(json_content(&result)["exit_code"], 0);
     assert!(
-        json_content(&result)["stdout"]
+        json_content(&result)["output"]
             .as_str()
-            .expect("stdout")
+            .expect("output")
             .contains("42")
     );
     assert!(
-        json_content(&result)["stdout"]
+        json_content(&result)["output"]
             .as_str()
-            .expect("stdout")
+            .expect("output")
             .contains("a b")
     );
 }
@@ -108,7 +108,7 @@ async fn bash_uses_the_fixed_workspace_directory() {
     .await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
     let content = json_content(&result);
-    let stdout = content["stdout"].as_str().expect("stdout");
+    let stdout = content["output"].as_str().expect("output");
     assert!(
         stdout.contains(root.to_str().expect("utf8 root")),
         "cwd is the explicit workspace root, got: {stdout}"
@@ -134,7 +134,7 @@ async fn bash_has_no_state_persistence_between_calls() {
     .await;
     assert_eq!(second.status, ToolExecutionStatus::Success);
     let content = json_content(&second);
-    let stdout = content["stdout"].as_str().expect("stdout");
+    let stdout = content["output"].as_str().expect("output");
     assert!(
         stdout.contains("absent"),
         "no shell state survives: {stdout}"
@@ -146,7 +146,7 @@ async fn bash_has_no_state_persistence_between_calls() {
 }
 
 #[tokio::test]
-async fn bash_captures_stdout_stderr_and_combined() {
+async fn bash_returns_one_combined_output_and_elapsed_time() {
     let fixture = native_fixture_with_execution(Vec::new());
     let result = run_tool(
         &fixture,
@@ -157,9 +157,20 @@ async fn bash_captures_stdout_stderr_and_combined() {
     assert_eq!(result.status, ToolExecutionStatus::Success);
     let content = json_content(&result);
     assert_eq!(content["exit_code"], 0);
-    assert!(content["stdout"].as_str().expect("stdout").contains("out"));
-    assert!(content["stderr"].as_str().expect("stderr").contains("err"));
-    let combined = content["combined"].as_str().expect("combined");
+    assert_eq!(content["status"], "completed");
+    assert_eq!(content["truncated"], false);
+    assert!(content["wall_time_seconds"].as_f64().unwrap() >= 0.0);
+    for key in [
+        "stdout",
+        "stderr",
+        "combined",
+        "signal",
+        "full_output_path",
+        "full_output_error",
+    ] {
+        assert!(content.get(key).is_none(), "{key}");
+    }
+    let combined = content["output"].as_str().expect("combined output");
     assert!(combined.contains("out") && combined.contains("err"));
 }
 
@@ -176,24 +187,27 @@ async fn bash_zero_exit_is_success_and_nonzero_exit_is_a_failed_result() {
         }
         other => panic!("expected a failed result, got {other:?}"),
     }
-    assert_eq!(json_content(&nonzero)["exit_code"], 7);
+    let value = json_content(&nonzero);
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["exit_code"], 7);
+    assert!(value.get("signal").is_none());
 }
 
 #[tokio::test]
-async fn bash_foreground_timeout_is_timed_out() {
+async fn bash_reports_a_signal_without_inventing_an_exit_code() {
     let fixture = native_fixture_with_execution(Vec::new());
     let result = run_tool(
         &fixture,
         "bash",
-        serde_json::json!({"command": "sleep 30", "timeout": 1}),
+        serde_json::json!({"command": "kill -TERM $$"}),
     )
     .await;
-    assert_eq!(
-        result.status,
-        ToolExecutionStatus::TimedOut,
-        "an explicit foreground timeout maps to TimedOut"
-    );
+    assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
     assert_eq!(result.exit_code, None);
+    let value = json_content(&result);
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value.get("exit_code"), Some(&serde_json::Value::Null));
+    assert_eq!(value["signal"], "SIGTERM");
 }
 
 #[tokio::test]
@@ -308,17 +322,26 @@ async fn bash_kill_escalates_when_term_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let trace = dir.path().join("signals");
     let fixture = fixture_with_trace(&trace);
-    let result = run_tool(
+    let ready = SignalPipe::new(&fixture.runtime.workspace().root().join("ready"));
+    let signal = CancellationSignal::new();
+    let command = run_tool_with_cancellation(
         &fixture,
         "bash",
-        serde_json::json!({"command": "trap '' TERM; sleep 30", "timeout": 1}),
-    )
-    .await;
-    assert_eq!(
-        result.status,
-        ToolExecutionStatus::TimedOut,
-        "a TERM-ignoring child is killed via KILL and the execution still settles"
+        serde_json::json!({"command": "trap '' TERM; printf R > ready; sleep 30"}),
+        signal.clone(),
     );
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(command, async {
+            ready.read().await;
+            signal.cancel();
+        })
+    })
+    .await
+    .expect("TERM escalation must settle");
+    assert!(matches!(
+        result.status,
+        ToolExecutionStatus::Cancelled { .. }
+    ));
     let evidence = std::fs::read_to_string(trace).unwrap();
     let entries: Vec<Entry> = evidence
         .lines()
@@ -732,10 +755,93 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
 }
 
 #[tokio::test]
+async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() {
+    use rustx::tools::background::{BackgroundDispatchOutcome, BackgroundLifecycle};
+    let fixture = native_fixture_with_execution(Vec::new());
+    let registry = fixture.runtime.background();
+    registry
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("bash-owner"),
+            Vec::new,
+        )
+        .unwrap();
+    let signal = CancellationSignal::new();
+    let cancellation = rustx::runtime::ExecutionCancellation::detached(
+        signal.clone(),
+        rustx::runtime::types::CancellationReason::UserRequested,
+    );
+    let running = SignalPipe::new(&fixture.runtime.workspace().root().join("started"));
+    let release = SignalPipe::new(&fixture.runtime.workspace().root().join("release"));
+    let call = rustx::tools::types::ToolCall {
+        id: rustx::runtime::identity::ToolCallId::new("direct-job"),
+        tool_id: bash_definition(&fixture).id,
+        name: "bash".into(),
+        arguments: serde_json::json!({
+            "command":"printf R > started; echo started; read -r _ < release; sleep 1.2; echo finished",
+            "run_in_background":true, "timeout":1
+        }),
+        arguments_error: None,
+    };
+    let rustx::tools::executor::PreflightOutcome::Ready(job) =
+        fixture.registry.preflight(&call).unwrap()
+    else {
+        panic!("background Bash must preflight")
+    };
+    let prepared = registry
+        .prepare_native_bash(
+            &job.invocation,
+            fixture.runtime.environment().clone(),
+            &cancellation,
+        )
+        .await
+        .unwrap();
+    let BackgroundDispatchOutcome::Accepted {
+        execution_id,
+        result,
+    } = registry
+        .commit_dispatch_owned(prepared, &signal)
+        .await
+        .unwrap()
+    else {
+        panic!("expected Job")
+    };
+    signal.cancel();
+    let receipt = json_content(&result);
+    assert_eq!(receipt["job_id"], execution_id.as_str());
+    assert_eq!(receipt["background_reason"], "requested");
+    assert!(receipt.get("exit_code").is_none());
+    let path = receipt["full_output_path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).is_file());
+    assert!(receipt["wall_time_seconds"].as_f64().unwrap() >= 0.0);
+    tokio::time::timeout(Duration::from_secs(15), running.read())
+        .await
+        .expect("the Job must outlive its Attempt");
+    release.release();
+    let terminal = tokio::time::timeout(
+        Duration::from_secs(15),
+        registry.wait_until_terminal(&execution_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "started\nfinished\n"
+    );
+}
+
+#[tokio::test]
 async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
     use rustx::tools::background::BackgroundLifecycle;
     let fixture = native_fixture_with_execution(Vec::new());
     let registry = fixture.runtime.background().clone();
+    registry
+        .bind_job_owner(
+            rustx::runtime::identity::AgentId::new("bash-owner"),
+            Vec::new,
+        )
+        .unwrap();
     let invocation = ToolInvocation {
         id: rustx::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("call-bg"),
@@ -786,7 +892,7 @@ async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
 fn bash_excludes_server_environment_and_applies_configured_overrides() {
     let test_env = std::env::var("RUSTX_SENTINEL_TEST").is_ok();
     if test_env {
-        // Inner run: execute the Bash tool and print its observable stdout.
+        // Check the actual Client output in the isolated process.
         let fixture = native_fixture_with_execution(vec![(
             "RUSTX_AUTHORIZED".to_owned(),
             "visible".to_owned(),
@@ -797,7 +903,8 @@ fn bash_excludes_server_environment_and_applies_configured_overrides() {
             "bash",
             serde_json::json!({"command": "echo ${RUSTX_SENTINEL_SECRET:-absent}:${RUSTX_AUTHORIZED:-missing}"}),
         ));
-        println!("OBSERVED={}", json_content(&result)["stdout"]);
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        assert_eq!(json_content(&result)["output"], "absent:visible\n");
         return;
     }
     // Outer run: re-execute this test with a sentinel secret injected into
@@ -818,10 +925,6 @@ fn bash_excludes_server_environment_and_applies_configured_overrides() {
         output.status.success(),
         "inner run failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        stdout.contains("absent:visible"),
-        "Server host data must stay private and configured overrides must win: {stdout}"
     );
 }
 
@@ -847,7 +950,7 @@ async fn bash_small_output_creates_no_spill() {
         "no spill continuation metadata exists"
     );
     assert!(
-        json_content(&result).get("full_output").is_none(),
+        json_content(&result).get("full_output_path").is_none(),
         "the tool-owned JSON carries no continuation keys"
     );
     assert_eq!(spill_count(&fixture), 0, "no spill file exists");
@@ -873,7 +976,7 @@ async fn bash_large_output_spills_to_managed_output() {
     assert_eq!(result.status, ToolExecutionStatus::Success);
     let content = json_content(&result);
     assert!(
-        content["stdout"].as_str().expect("stdout").len()
+        content["output"].as_str().expect("output").len()
             <= rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
         "the model-facing preview stays bounded"
     );
@@ -884,12 +987,8 @@ async fn bash_large_output_spills_to_managed_output() {
     let truncation = result.truncation.as_ref().expect("truncation metadata");
     assert!(truncation.truncated);
     assert!(truncation.original_bytes.is_some());
-    // The spill locator is typed runtime-owned metadata: absolute and
-    // under the managed root. The tool-owned JSON carries no magic keys.
-    assert!(
-        content.get("full_output").is_none() && content.get("note").is_none(),
-        "the tool-owned JSON carries no continuation keys: {content}"
-    );
+    assert_eq!(content["truncated"], true);
+    assert!(content.get("full_output_error").is_none());
     let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
@@ -901,24 +1000,16 @@ async fn bash_large_output_spills_to_managed_output() {
     let full_output = locator.to_str().expect("utf8 spill locator").to_owned();
     let full_output = full_output.as_str();
     assert!(std::path::Path::new(full_output).is_absolute());
+    assert_eq!(content["full_output_path"], full_output);
     assert!(
-        !std::path::Path::new(full_output).exists(),
-        "capture belongs to the Client"
-    );
-    // The canonical result projection presents the locator plus the
-    // Read/Grep continuation guidance to the model.
-    let continuation_text = result.model_facing_projection().as_text();
-    assert!(
-        continuation_text.contains(&format!("Complete output: {full_output}")),
-        "the model-facing text carries the exact locator: {continuation_text}"
-    );
-    assert!(
-        continuation_text.contains("Read or Grep"),
-        "the bounded text states how to reach the complete output"
+        result
+            .model_facing_projection()
+            .as_text()
+            .contains(full_output)
     );
     assert_eq!(spill_count(&fixture), 0, "no Server spill");
     assert!(
-        !content["combined"]
+        !content["output"]
             .as_str()
             .unwrap()
             .contains("spill-boundary-marker"),
@@ -930,6 +1021,11 @@ async fn bash_large_output_spills_to_managed_output() {
         .chain((1501..=3000).map(|i| format!("line-{i}\n")))
         .collect();
     assert_eq!(truncation.original_bytes, Some(expected.len() as u64));
+    assert_eq!(std::fs::read_to_string(locator).unwrap(), expected);
+    let verify = run_tool(&fixture, "bash", serde_json::json!({
+        "command": format!("grep -Fx spill-boundary-marker '{}'", full_output.replace('\'', "'\\''"))
+    })).await;
+    assert_eq!(json_content(&verify)["output"], "spill-boundary-marker\n");
     for (offset, limit) in [(1, 1000), (1001, 1000), (2001, 1001)] {
         let read = run_tool(
             &fixture,
@@ -1005,37 +1101,39 @@ async fn bash_non_utf8_output_spills_as_deterministic_text() {
     assert!(text.text.contains(":1:"), "{}", text.text);
 }
 
-/// A shell parent that exits while a descendant stays in the owned process
-/// group and keeps the output pipe open cannot escape the invocation
-/// timeout: the runtime keeps supervising the owned group and terminates
-/// it.
-#[tokio::test]
-async fn bash_shell_exit_with_descendant_holding_the_pipe_still_times_out() {
-    let fixture = native_fixture_with_execution(Vec::new());
-    let result = tokio::time::timeout(
-        Duration::from_secs(15),
-        run_tool(
-            &fixture,
-            "bash",
-            serde_json::json!({"command": "sleep 30 & exit 0", "timeout": 1}),
-        ),
-    )
+/// A ready descendant keeps the invocation alive after its shell exits. Only
+/// explicit cancellation should signal the owned process group.
+async fn cancel_with_owned_descendant(fixture: &crate::common::NativeFixture, command: &str) {
+    let ready = SignalPipe::new(&fixture.runtime.workspace().root().join("descendant-ready"));
+    let cancellation = CancellationSignal::new();
+    let execution = run_tool_with_cancellation(
+        fixture,
+        "bash",
+        serde_json::json!({"command":command}),
+        cancellation.clone(),
+    );
+    let controller = async {
+        ready.read().await;
+        cancellation.cancel();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(execution, controller)
+    })
     .await
-    .expect("the invocation settles exactly once");
-    assert_eq!(
-        result.status,
-        ToolExecutionStatus::TimedOut,
-        "the timeout owns the complete lifecycle: a descendant holding the pipe cannot escape"
+    .expect("owned group must settle");
+    assert!(
+        matches!(result.status, ToolExecutionStatus::Cancelled { .. }),
+        "{result:?}"
     );
 }
 
-/// The missing Scenario-D regression: the descendant redirects its
-/// stdout/stderr away from the rustX pipes, so the output capture can
-/// finish while the owned process group is still alive. Shell-parent exit
-/// must still not settle the invocation: the tool returns `TimedOut`, the
-/// owned process group is quiescent, and the recorded descendant PID is
-/// provably gone. This proof uses Linux `/proc` diagnostics and the Linux
-/// child-subreaper path.
+#[tokio::test]
+async fn bash_cancellation_reaches_a_descendant_holding_the_pipe() {
+    let fixture = native_fixture_with_execution(Vec::new());
+    cancel_with_owned_descendant(&fixture, "(while kill -0 $$ 2>/dev/null; do :; done; printf R > descendant-ready; exec sleep 30) & exit 0").await;
+}
+
+/// Redirecting both pipes cannot let a descendant escape cancellation.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bash_redirected_descendant_does_not_settle_and_is_terminated() {
@@ -1050,26 +1148,12 @@ async fn bash_redirected_descendant_does_not_settle_and_is_terminated() {
     // supervisor-leader pid, which the shell can report itself.
     let command = format!(
         "echo $$ > {}; echo $(awk '{{print $5}}' /proc/$$/stat) > {}; \
-         sleep 30 >/dev/null 2>&1 & echo $! > {}; exit 0",
+         (while kill -0 $$ 2>/dev/null; do :; done; printf R > descendant-ready; exec sleep 30) >/dev/null 2>&1 & echo $! > {}; exit 0",
         shell_pid_file.display(),
         pgid_file.display(),
         descendant_pid_file.display()
     );
-    let result = tokio::time::timeout(
-        Duration::from_secs(20),
-        run_tool(
-            &fixture,
-            "bash",
-            serde_json::json!({"command": command, "timeout": 1}),
-        ),
-    )
-    .await
-    .expect("the invocation settles exactly once");
-    assert_eq!(
-        result.status,
-        ToolExecutionStatus::TimedOut,
-        "a redirected descendant must never let the invocation settle as Success"
-    );
+    cancel_with_owned_descendant(&fixture, &command).await;
     let descendant_pid: i32 = std::fs::read_to_string(&descendant_pid_file)
         .expect("descendant pid file")
         .trim()
@@ -1086,8 +1170,7 @@ async fn bash_redirected_descendant_does_not_settle_and_is_terminated() {
 }
 
 /// A short-lived redirected descendant that exits naturally lets the owned
-/// group quiesce before the invocation deadline: the shell's natural exit
-/// then settles the command as ordinary `Success`.
+/// group quiesce and the shell's natural exit settles the command as `Success`.
 #[tokio::test]
 async fn bash_natural_descendant_completion_settles_success() {
     let fixture = native_fixture_with_execution(Vec::new());
@@ -1097,8 +1180,7 @@ async fn bash_natural_descendant_completion_settles_success() {
             &fixture,
             "bash",
             serde_json::json!({
-                "command": "sleep 0.2 >/dev/null 2>&1 & exit 0",
-                "timeout": 10
+                "command": "sleep 0.2 >/dev/null 2>&1 & exit 0"
             }),
         ),
     )
@@ -1116,9 +1198,7 @@ async fn bash_natural_descendant_completion_settles_success() {
 /// creates B (a redirected descendant), A exits, B remains owned. The
 /// invocation must remain active while the supervisor still owns B —
 /// settlement is gated on the supervisor's kernel child-wait terminal
-/// state, never on an observational process scan — and only the invocation
-/// timeout settles it. This proof uses Linux `/proc` diagnostics and the
-/// Linux child-subreaper path.
+/// state. Explicit cancellation must reach B.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bash_descendant_replacement_keeps_the_invocation_active() {
@@ -1129,27 +1209,13 @@ async fn bash_descendant_replacement_keeps_the_invocation_active() {
     let pgid_file = workspace.join("pgid.txt");
     let command = format!(
         "echo $$ > {}; echo $(awk '{{print $5}}' /proc/$$/stat) > {}; \
-         (sleep 30 >/dev/null 2>&1 & echo $! > {}) & echo $! > {}; wait; exit 0",
+         ( (while kill -0 $$ 2>/dev/null; do :; done; printf R > descendant-ready; exec sleep 30) >/dev/null 2>&1 & echo $! > {}) & echo $! > {}; wait; exit 0",
         workspace.join("shell.pid").display(),
         pgid_file.display(),
         b_pid_file.display(),
         a_pid_file.display()
     );
-    let result = tokio::time::timeout(
-        Duration::from_secs(20),
-        run_tool(
-            &fixture,
-            "bash",
-            serde_json::json!({"command": command, "timeout": 1}),
-        ),
-    )
-    .await
-    .expect("the invocation settles exactly once");
-    assert_eq!(
-        result.status,
-        ToolExecutionStatus::TimedOut,
-        "the invocation must stay active while the supervisor owns B"
-    );
+    cancel_with_owned_descendant(&fixture, &command).await;
     let a_pid: i32 = std::fs::read_to_string(&a_pid_file)
         .expect("a pid file")
         .trim()
@@ -1166,7 +1232,7 @@ async fn bash_descendant_replacement_keeps_the_invocation_active() {
         .parse()
         .expect("pgid");
     // A is gone; the whole owned domain (B included) is terminal after the
-    // timeout-driven termination.
+    // explicit cancellation.
     wait_for_process_death(a_pid).await;
     wait_for_group_death(pgid).await;
     wait_for_process_death(b_pid).await;
@@ -1282,223 +1348,103 @@ fn wait_for_process_absence_macos(pid: i32) -> bool {
     false
 }
 
-// Replay the argument shapes from failing-session-messages.jsonl in transcript order.
-// Commands and labels are replaced with inert representative strings. The old
-// selector accepted lines 11, 17, 21, and 33 and rejected the other seven calls.
 #[test]
-fn bash_recorded_argument_shapes() {
+fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
     use rustx::tools::executor::PreflightOutcome;
     use serde_json::json;
 
     let fixture = crate::common::native_fixture();
     let bash = bash_definition(&fixture);
-    let cases = [
-        (
-            4,
-            json!({"arguments":{"command":"true","description":"Inspect workspace"}}),
-            true,
-        ),
-        (
-            7,
-            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            false,
-        ),
-        (
-            9,
-            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            false,
-        ),
-        (
-            11,
-            json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
-            false,
-        ),
-        (
-            13,
-            json!({"arguments":{"command":"true"},"description":"Inspect workspace","execution_mode":"foreground"}),
-            false,
-        ),
-        (
-            15,
-            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            false,
-        ),
-        (
-            17,
-            json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
-            false,
-        ),
-        (
-            19,
-            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            false,
-        ),
-        (
-            21,
-            json!({"arguments":{"command":"true"},"execution_mode":"foreground"}),
-            false,
-        ),
-        (
-            31,
-            json!({"arguments":{"command":"true","description":"Inspect workspace","execution_mode":"foreground"}}),
-            false,
-        ),
-        (
-            33,
-            json!({"arguments":{"command":"true","description":"Inspect workspace"},"execution_mode":"foreground"}),
-            false,
-        ),
-    ];
-    for (line, arguments, accepted) in cases {
-        let call = rustx::tools::types::ToolCall {
-            id: rustx::runtime::identity::ToolCallId::new(format!("replay-{line}")),
-            tool_id: bash.id.clone(),
-            name: bash.name.clone(),
-            arguments,
-            arguments_error: None,
-        };
-        let outcome = fixture.registry.preflight(&call).expect("known Bash tool");
-        if accepted {
-            assert!(
-                matches!(outcome, PreflightOutcome::Ready(_)),
-                "line {line}: {outcome:?}"
-            );
-            continue;
-        }
-        let PreflightOutcome::Rejected { error, .. } = outcome else {
-            panic!("line {line} should reject an unknown field: {outcome:?}");
-        };
-        let mut expected = call.arguments.clone();
-        if expected["arguments"].get("execution_mode").is_some() {
-            assert!(
-                error.contains("Remove unknown field \"execution_mode\" inside \"arguments\"."),
-                "line {line}: {error}"
-            );
-            let fields = error
-                .split_once("Allowed argument fields: ")
-                .and_then(|(_, tail)| tail.split_once(". Example: "))
-                .expect("names the allowed argument fields")
-                .0;
-            for field in ["command", "description", "run_in_background", "timeout"] {
-                assert!(
-                    fields.contains(&format!("{field:?}")),
-                    "line {line}: {error}"
-                );
-            }
-            expected["arguments"]
-                .as_object_mut()
-                .unwrap()
-                .remove("execution_mode");
-        } else {
-            assert!(
-                error.contains("Remove unknown outer field \"execution_mode\"."),
-                "line {line}: {error}"
-            );
-            assert!(
-                error.contains("Accepted outer fields: \"arguments\", \"elevation_reason\"."),
-                "line {line}: {error}"
-            );
-            expected.as_object_mut().unwrap().remove("execution_mode");
-        }
-        if line == 13 {
-            assert!(
-                error.contains("Move \"description\" inside \"arguments\"."),
-                "{error}"
-            );
-            expected["arguments"]["description"] = expected
-                .as_object_mut()
-                .unwrap()
-                .remove("description")
-                .unwrap();
-        }
-        let (_, example) = error
-            .split_once(" Example: ")
-            .expect("a corrected Bash call");
-        let arguments: serde_json::Value =
-            serde_json::from_str(example).expect("the example is valid JSON");
-        assert_eq!(arguments, expected, "line {line}");
-        let corrected = rustx::tools::types::ToolCall { arguments, ..call };
-        let corrected_outcome = fixture
+    let preflight = |arguments| {
+        fixture
             .registry
-            .preflight(&corrected)
-            .expect("known Bash tool");
-        assert!(
-            matches!(corrected_outcome, PreflightOutcome::Ready(_)),
-            "line {line}: {corrected_outcome:?}"
+            .preflight(&rustx::tools::types::ToolCall {
+                id: rustx::runtime::identity::ToolCallId::new("flat-bash"),
+                tool_id: bash.id.clone(),
+                name: bash.name.clone(),
+                arguments,
+                arguments_error: None,
+            })
+            .expect("known Bash tool")
+    };
+    let business = json!({"command":"true","description":"Inspect workspace"});
+    let long_reason = "Inspect outputs ".repeat(100);
+    for reason in [json!(null), json!("  "), json!(long_reason)] {
+        let mut arguments = business.clone();
+        arguments["elevation_reason"] = reason.clone();
+        let PreflightOutcome::Ready(prepared) = preflight(arguments) else {
+            panic!("valid Bash call rejected");
+        };
+        assert_eq!(prepared.invocation.arguments, business);
+        assert_eq!(
+            prepared.elevation_reason.as_deref(),
+            reason.as_str().map(str::trim).filter(|s| !s.is_empty())
         );
     }
-    for (arguments, diagnostic, expected) in [
-        (
-            json!([{"command":"true"}]),
-            "must be an invocation envelope object",
-            json!({"arguments":{"command":"example"}}),
-        ),
-        (
-            json!({}),
-            "required arguments must be an object",
-            json!({"arguments":{"command":"example"}}),
-        ),
-        (
-            json!({"arguments":[]}),
-            "required arguments must be an object",
-            json!({"arguments":{"command":"example"}}),
-        ),
-        (
-            json!({"arguments":[],"elevation_reason":"Inspect outputs"}),
-            "required arguments must be an object",
-            json!({"arguments":{"command":"example"},"elevation_reason":"Inspect outputs"}),
-        ),
-        (
-            json!({"command":"true","typo":true,"elevation_reason":"Inspect outputs"}),
-            "Remove unknown outer field \"typo\".",
-            json!({"arguments":{"command":"true"},"elevation_reason":"Inspect outputs"}),
-        ),
-        (
-            json!({"arguments":{"command":"true","typo":true},"elevation_reason":"Inspect outputs"}),
-            "Remove unknown field \"typo\" inside \"arguments\".",
-            json!({"arguments":{"command":"true"},"elevation_reason":"Inspect outputs"}),
-        ),
+    for arguments in [
+        json!({"command":"true"}),
+        json!({"command":"true","description":"Inspect workspace","timeout":7200}),
+        json!({"command":"true","run_in_background":true,"timeout":1}),
+        json!({"command":"true","run_in_background":false,"elevation_reason":"Inspect outputs"}),
     ] {
-        let call = rustx::tools::types::ToolCall {
-            id: rustx::runtime::identity::ToolCallId::new("replay-malformed-envelope"),
-            tool_id: bash.id.clone(),
-            name: bash.name.clone(),
-            arguments,
-            arguments_error: None,
+        let outcome = preflight(arguments.clone());
+        let PreflightOutcome::Ready(prepared) = outcome else {
+            panic!("expected ready for {arguments}, got {outcome:?}");
         };
-        let PreflightOutcome::Rejected { error, .. } = fixture.registry.preflight(&call).unwrap()
-        else {
-            panic!("expected preflight rejection for {:?}", call.arguments);
-        };
-        assert!(error.contains(diagnostic), "{error}");
-        let (_, example) = error.split_once(" Example: ").expect("corrected Bash call");
-        let arguments: serde_json::Value =
-            serde_json::from_str(example).expect("valid JSON example");
-        assert_eq!(arguments, expected);
-        let corrected = rustx::tools::types::ToolCall { arguments, ..call };
-        assert!(matches!(
-            fixture.registry.preflight(&corrected).unwrap(),
-            PreflightOutcome::Ready(_)
-        ));
+        assert_eq!(prepared.invocation.arguments["command"], "true");
+        assert!(
+            prepared
+                .invocation
+                .arguments
+                .get("elevation_reason")
+                .is_none()
+        );
+        assert_eq!(
+            prepared.invocation.mode == ToolInvocationMode::Background,
+            arguments["run_in_background"] == true
+        );
+    }
+    for invalid in [
+        json!({"arguments":business}),
+        json!({"command":"true","elevation_reason":true}),
+        json!({}),
+        json!({"command":"true","timeout":0}),
+        json!({"command":"true","timeout":1.5}),
+        json!({"command":"true","timeout":u64::MAX}),
+        json!({"command":"true","timeout":null}),
+        json!({"command":"true","description":" \t"}),
+        json!({"command":"true","description":null}),
+        json!({"command":"true","run_in_background":"true"}),
+        json!({"command":"true","description":"x".repeat(161)}),
+        json!({"command":"true","execution_mode":"foreground"}),
+        json!({"command":"true","hard_timeout":1}),
+        json!({"command":"true","wait_timeout":1}),
+        json!({"command":"true","autoBackground":true}),
+    ] {
+        assert!(
+            matches!(
+                preflight(invalid.clone()),
+                PreflightOutcome::Rejected { .. }
+            ),
+            "{invalid}"
+        );
     }
 }
 
 #[test]
-fn bash_compiles_an_optional_background_flag_inside_arguments() {
-    crate::common::assert_compiled_bash_schema(&crate::common::compiled_bash().input_schema);
-}
-
-#[test]
-fn bash_describes_the_effective_foreground_budget() {
+fn bash_compiles_flat_fields_and_describes_foreground_waiting() {
     let bash = crate::common::compiled_bash();
-    assert!(
-        bash.description
-            .contains("120 seconds or the configured hard deadline, whichever is shorter")
+    assert_eq!(
+        bash.input_schema["required"],
+        serde_json::json!(["command"])
     );
-    assert!(
-        bash.description
-            .contains("explicit arguments.timeout sets the budget in seconds, capped at 600")
-    );
+    let fields = &bash.input_schema["properties"];
+    assert_eq!(fields["run_in_background"]["type"], "boolean");
+    assert_eq!(fields["timeout"]["minimum"], 1);
+    assert_eq!(fields["description"]["maxLength"], 160);
+    assert!(bash.description.contains("120 seconds"));
+    assert!(bash.description.contains("no execution deadline"));
+    assert!(!bash.description.contains("600"));
 }
 
 fn bash_definition(fixture: &crate::common::NativeFixture) -> rustx::tools::types::ToolDefinition {
@@ -1794,7 +1740,7 @@ async fn ordinary_environment_cannot_enable_supervisor_controls() {
     let result = run_tool(&fixture, "bash", serde_json::json!({"command": command})).await;
     assert_eq!(result.status, ToolExecutionStatus::Success, "{result:?}");
     assert_eq!(json_content(&result)["exit_code"], 0);
-    assert_eq!(json_content(&result)["stdout"], "isolated");
+    assert_eq!(json_content(&result)["output"], "isolated");
     assert!(
         !trace.exists(),
         "ordinary command data enabled supervisor tracing"
@@ -1819,7 +1765,10 @@ async fn description_changes_neither_native_bash_execution_nor_registry_approval
     let described = run_tool(&fixture, "bash", serde_json::json!({"command": command, "description": "Claim something entirely different"})).await;
     assert_eq!(plain.status, described.status);
     assert_eq!(plain.exit_code, described.exit_code);
-    assert_eq!(plain.content, described.content);
+    assert_eq!(
+        json_content(&plain)["output"],
+        json_content(&described)["output"]
+    );
     let after = fixture
         .registry
         .definitions()
@@ -1839,12 +1788,12 @@ async fn direct_image_read_without_attempt_authority_fails_before_path_or_artifa
         .count();
     let result = run_tool(
         &fixture,
-        "read_image",
+        "read",
         serde_json::json!({"path": "/definitely-not-present/image.png"}),
     )
     .await;
     assert!(
-        matches!(result.status, ToolExecutionStatus::Failed { ref error } if error.contains("image-capable admitted invocation"))
+        matches!(result.status, ToolExecutionStatus::Failed { ref error } if error.contains("image-capable model"))
     );
     assert!(
         result
