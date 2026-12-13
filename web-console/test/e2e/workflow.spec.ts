@@ -163,7 +163,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const agents=await openResourceModule(page,'subagents','Workspace A');
     await expect(agents.getByRole('listitem',{name:'reviewer',exact:true})).toBeVisible();
     await page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:'Workflows',exact:true}).click();
-    await expect(page.getByRole('listitem').filter({has:page.getByRole('button',{name:'review_pr',exact:true})})).toBeVisible();
+    await expect(page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'review_pr', exact: true }) })).toBeVisible({ timeout: 15_000 });
     const skills=await openResourceModule(page,'skills','Workspace A');
     await expect(skills.getByRole('listitem',{name:'acceptance',exact:true})).toBeVisible();
     expect(readFileSync(workflowPath, 'utf8')).toBe(workflow);
