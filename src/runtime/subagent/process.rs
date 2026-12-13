@@ -239,6 +239,7 @@ pub(crate) struct PhysicalChildRuntimeRoot {
     durable_store: Option<(ConversationId, PathBuf, PathBuf, PathBuf)>,
     physical_owner: Option<std::sync::Arc<super::physical_recovery::ParentPhysicalLease>>,
     execution_relay: Option<ChildExecutionSettlement>,
+    job_relay: Option<super::ipc::jobs::Relay>,
 }
 
 impl PhysicalChildRuntimeRoot {
@@ -372,6 +373,7 @@ impl PhysicalChildRuntimeRoot {
                         )),
                         physical_owner: None,
                         execution_relay: None,
+                        job_relay: None,
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -415,13 +417,20 @@ impl PhysicalChildRuntimeRoot {
     }
 
     async fn settle_execution_relay(&mut self) -> Result<(), String> {
-        match self.execution_relay.take() {
+        // A transferred Job is no longer part of this Activation's proof.
+        // Foreground calls must finish even if the child was killed mid-call.
+        let jobs = match self.job_relay.take() {
+            Some(relay) => relay.settle().await.map_err(|error| error.to_string()),
+            None => Ok(()),
+        };
+        let execution = match self.execution_relay.take() {
             Some(relay) => relay
                 .after_child_reaped()
                 .await
                 .map_err(|error| error.to_string()),
             None => Ok(()),
-        }
+        };
+        jobs.and(execution)
     }
 
     /// Removes the disposable root of this physical incarnation.
@@ -452,6 +461,7 @@ impl PhysicalChildRuntimeRoot {
             durable_store: None,
             physical_owner: None,
             execution_relay: None,
+            job_relay: None,
         }
     }
 }
@@ -636,8 +646,9 @@ pub(crate) async fn spawn_staged(
     spec: &SubagentChildSpec,
     mut runtime_root: PhysicalChildRuntimeRoot,
     preparation_cancellation: &crate::runtime::cancellation::CancellationSignal,
-    execution_scope: Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
+    agents: Option<&super::SubagentRegistry>,
 ) -> Result<StagedChild, SpawnError> {
+    let execution_scope = agents.and_then(|registry| registry.execution_scope.clone());
     if runtime_root.physical_owner.is_none() {
         match super::physical_recovery::ParentPhysicalLease::reserve(
             &plan.product_root,
@@ -755,6 +766,14 @@ pub(crate) async fn spawn_staged(
             SpawnError::Cancelled,
         ));
     }
+    if spec.has_bash() && relay.is_none() {
+        return Err(discard_unstaged_resources(
+            runtime_root,
+            SpawnError::Spawn {
+                detail: "child Bash requires a live Session execution binding".into(),
+            },
+        ));
+    }
     wire_spec.execution = relay.as_ref().map(ChildExecutionRelay::grant);
     let spawned = match spawn_process(plan, &runtime_root, &credentials) {
         Ok(spawned) => spawned,
@@ -785,21 +804,25 @@ pub(crate) async fn spawn_staged(
         };
     }
     if let Some(relay) = relay {
-        let ready = relay
-            .transfer(&staged.control)
-            .await
-            .and_then(|()| relay.start());
-        match ready {
-            Ok(settlement) => staged.runtime_root.execution_relay = Some(settlement),
-            Err(error) => {
-                let detail = error.to_string();
-                return match staged.rollback().await {
-                    Ok(()) => Err(SpawnError::Spawn { detail }),
-                    Err(rollback) => Err(SpawnError::Rollback {
-                        detail: format!("{detail}; {rollback}"),
-                    }),
-                };
+        let ready: std::io::Result<()> = async {
+            relay.transfer(&staged.control).await?;
+            staged.runtime_root.execution_relay = Some(relay.start()?);
+            if spec.has_bash() {
+                let registry = agents.ok_or(std::io::ErrorKind::NotConnected)?;
+                staged.runtime_root.job_relay =
+                    Some(super::ipc::jobs::Relay::start(&staged.control, registry, spec).await?);
             }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = ready {
+            let detail = error.to_string();
+            return match staged.rollback().await {
+                Ok(()) => Err(SpawnError::Spawn { detail }),
+                Err(rollback) => Err(SpawnError::Rollback {
+                    detail: format!("{detail}; {rollback}"),
+                }),
+            };
         }
     }
     if let Err(error) = staged.handshake(spec, preparation_cancellation).await {
@@ -1349,7 +1372,7 @@ async fn handshake_core(
                 Ok(Some(ChildFrame::Diagnostic(_))) => {}
                 // Guidance is only ever routed to a committed, delegated
                 // child, so an acceptance answer cannot precede `Ready`.
-                Ok(Some(ChildFrame::SealRequested | ChildFrame::SealOpen | ChildFrame::DelegateAccepted | ChildFrame::GuidanceResult(_))) => {
+                Ok(Some(ChildFrame::SealRequested | ChildFrame::SealOpen | ChildFrame::DelegateAccepted(_) | ChildFrame::GuidanceResult(_))) => {
                     return Err(SpawnError::Handshake {
                         detail: "the child answered guidance before Ready".to_owned(),
                     });
@@ -1378,8 +1401,7 @@ async fn handshake_core(
                     | ChildFrame::InteractionSettled { .. }
                     | ChildFrame::InteractionRemoved { .. }
                     | ChildFrame::InteractionResponseResult(_)
-                    | ChildFrame::InteractionPublicationAdmissionRequested(_)
-                    | ChildFrame::CatalogRequest(_),
+                    | ChildFrame::InteractionPublicationAdmissionRequested(_),
                 )) => {
                     return Err(SpawnError::Handshake {
                         detail: "the child produced an interaction frame before Ready".to_owned(),
@@ -1712,6 +1734,9 @@ async fn drive_child_control(
         if let Some(owner) = &interactions {
             owner.begin_delegate();
         }
+        if let Some(jobs) = &runtime_root.job_relay {
+            jobs.delegate();
+        }
         if let Err(error) = write_parent_frame(&mut control, &ParentFrame::Delegate(delegate)).await
         {
             execution.stop();
@@ -1753,6 +1778,9 @@ async fn drive_child_control(
                 match command {
                     Some(DriverCommand::Cancel { reason })
                         if cancel_deadline.is_none() => {
+                        if let Some(jobs) = &runtime_root.job_relay {
+                            jobs.interrupt();
+                        }
                         // The Cancel frame is a request, not evidence. The
                         // driver keeps observing; the escalation deadline
                         // below is the bounded fallback.
@@ -1887,9 +1915,9 @@ async fn drive_child_control(
                             "protocol violation: unexpected frame after Result".to_owned()
                         });
                     }
-                    Ok(Some(ChildFrame::DelegateAccepted)) => {
+                    Ok(Some(ChildFrame::DelegateAccepted(message_id))) => {
                         if cancelled_before_start.is_none() { execution.start(); }
-                        if let Some(owner) = &interactions { owner.accept_delegate(); }
+                        if let Some(owner) = &interactions { owner.accept_delegate(message_id); }
                     }
                     Ok(Some(ChildFrame::SealOpen)) => {
                         if interactions.as_ref().is_some_and(super::registry::SubagentInteractionSink::reopen_admission)
@@ -1929,18 +1957,6 @@ async fn drive_child_control(
                     }
                     Ok(Some(ChildFrame::AnchorReleased(release))) => {
                         retained.release(&release.unit_id, release.pgid);
-                    }
-                    Ok(Some(ChildFrame::CatalogRequest(request))) => {
-                        let reply = match &interactions {
-                            Some(owner) => owner.code_catalog(request),
-                            None => super::catalog_binding::CatalogReply {
-                                request_id: request.request_id,
-                                catalog: Err("Named Agent catalog owner is unavailable".to_owned()),
-                            },
-                        };
-                        if let Err(error) = write_parent_frame(control.get_mut(), &ParentFrame::CatalogReply(reply)).await {
-                            violation = Some(error.to_string());
-                        }
                     }
                     Ok(Some(ChildFrame::InteractionRequested(request))) => {
                         if let Some(sink) = &interactions
@@ -2451,7 +2467,9 @@ mod tests {
                 &mut harness.child,
                 &ChildFrame::GuidanceResult(GuidanceResultFrame {
                     guidance_id: guidance.guidance_id,
-                    outcome: ChildGuidanceOutcome::Accepted,
+                    outcome: ChildGuidanceOutcome::Accepted(
+                        crate::runtime::identity::MessageId::new("guidance"),
+                    ),
                 }),
             )
             .await
@@ -2466,7 +2484,7 @@ mod tests {
         for acknowledgement in acknowledgements {
             assert!(matches!(
                 acknowledgement.await.unwrap(),
-                ChildGuidanceOutcome::Accepted
+                ChildGuidanceOutcome::Accepted(_)
             ));
         }
         write_child_frame(

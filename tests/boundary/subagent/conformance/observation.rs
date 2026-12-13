@@ -520,7 +520,10 @@ async fn assert_reactivation(
             &old.agent_id,
             "second activation",
             crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-            rustx::runtime::types::ApprovalMode::FullAccess,
+            rustx::runtime::subagent::ActivationPermissions::new(
+                rustx::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await

@@ -68,6 +68,8 @@ pub struct ConversationInboundMailbox {
     /// acceptance between two waits is never missed. The wake is leaf-only:
     /// the coordinator waits on it and never notifies it.
     wake: Arc<tokio::sync::Notify>,
+    // Agent waits must never take the coordinator’s single wake permit.
+    pending_changes: tokio::sync::watch::Sender<()>,
     /// Test-only fault seam for [`ConversationInboundMailbox::has_pending`]
     /// (Issue #193).
     ///
@@ -135,6 +137,15 @@ pub fn private_authority(
 }
 
 impl ConversationInboundMailbox {
+    pub(crate) fn subscribe_pending(&self) -> tokio::sync::watch::Receiver<()> {
+        self.pending_changes.subscribe()
+    }
+
+    fn notify_pending(&self) {
+        self.pending_changes.send_replace(());
+        self.wake.notify_one();
+    }
+
     pub(crate) fn lookup_inbound(
         &self,
         correlation: &str,
@@ -192,6 +203,7 @@ impl ConversationInboundMailbox {
             })),
             inbound,
             wake: Arc::new(tokio::sync::Notify::new()),
+            pending_changes: tokio::sync::watch::Sender::new(()),
             #[cfg(test)]
             pending_probe_faults: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
@@ -480,7 +492,7 @@ impl ConversationInboundMailbox {
                             .on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
                     }
                 }
-                self.wake.notify_one();
+                self.notify_pending();
             }
             Ok::<_, MailboxError>(accepted)
         })??;
@@ -504,7 +516,7 @@ impl ConversationInboundMailbox {
                 if let Some(observer) = &self.state.lock().expect("inbound mailbox lock").observer {
                     observer.on_pending(inbound.pending_observation.as_ref(), &inbound.read_cut);
                 }
-                self.wake.notify_one();
+                self.notify_pending();
             }
             if matches!(
                 &result,
@@ -543,9 +555,22 @@ impl ConversationInboundMailbox {
             {
                 observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
             }
-            self.wake.notify_one();
+            self.notify_pending();
             Ok(true)
         })?
+    }
+
+    /// A child Job already has its terminal fact in the child's store. Only
+    /// publish the correlated, compact notice into the supervising inbox.
+    pub(crate) fn accept_child_job_notice(&self, draft: InboundDraft) -> Result<(), MailboxError> {
+        let _settlement = self.begin_settlement_admission()?;
+        let publication = self.pending_publication();
+        let accepted = self.inbound.accept_inbound(draft)?;
+        if !accepted.retried {
+            publication.publish_acceptance(&accepted);
+            self.wake.notify_one();
+        }
+        Ok(())
     }
 
     /// Accepts one inbound item and a dependent execution fact in the same
@@ -568,7 +593,7 @@ impl ConversationInboundMailbox {
             if let Some(observer) = &state.observer {
                 observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
             }
-            self.wake.notify_one();
+            self.notify_pending();
         }
         Ok((accepted, event))
     }
@@ -616,7 +641,7 @@ impl ConversationInboundMailbox {
             woke = true;
         }
         if woke {
-            self.wake.notify_one();
+            self.notify_pending();
         }
         Ok(event)
     }
@@ -857,7 +882,7 @@ impl ConversationInboundMailbox {
             {
                 observer.on_pending(pending_observation.as_ref(), read_cut);
             }
-            self.wake.notify_one();
+            self.notify_pending();
             Ok::<_, MailboxError>(outcome)
         })?
     }
@@ -905,6 +930,7 @@ pub(crate) struct PendingPublication<'a> {
 }
 impl PendingPublication<'_> {
     pub(crate) fn publish_acceptance(&self, accepted: &AcceptedInbound) {
+        self.mailbox.pending_changes.send_replace(());
         if let Some(observer) = &self
             .mailbox
             .state
@@ -1345,6 +1371,7 @@ mod tests {
             tool_call_id: crate::runtime::identity::ToolCallId::new("call-1"),
             tool_id: crate::runtime::identity::ToolId::new("tool-alpha"),
             result: crate::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: crate::tools::types::ToolExecutionStatus::Success,
                 content: Vec::new(),

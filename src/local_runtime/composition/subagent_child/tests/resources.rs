@@ -37,6 +37,7 @@ fn resource_spec(root: &std::path::Path, binding: McpServerBinding) -> SubagentC
     );
     let source = ToolSourceId::Mcp(McpServerId::new("documents"));
     child.resolved.resource_sources.insert(source.clone());
+    freeze_selection(&mut child, CodeMode::Off);
     child
         .resolved
         .materialization
@@ -50,7 +51,7 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
         let arguments = if definition.name == "read_mcp_resource" {
             serde_json::json!({"server":"documents", "uri":"fixture://text"})
         } else {
-            serde_json::json!({})
+            serde_json::json!({"server":"documents"})
         };
         let crate::tools::PreflightOutcome::Ready(prepared) = snapshot
             .tool_registry()
@@ -58,7 +59,7 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
                 id: crate::runtime::identity::ToolCallId::new("child-resource"),
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
-                arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+                arguments,
                 arguments_error: None,
             })
             .unwrap()
@@ -155,6 +156,85 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
     core.runtime().activate();
     sibling_core.shutdown().await.unwrap();
     core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
+    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
+    use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
+    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use crate::runtime::types::CancellationReason;
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+
+    let root = lab();
+    let server = HttpFixture::start(HttpFixtureControl::new()).await;
+    let source = ToolSourceId::Mcp(McpServerId::new("documents"));
+    let mut child = spec(root.path(), Vec::new(), Vec::new(), Vec::new());
+    let mut profile = crate::local_runtime::config::builtin_root_profile()
+        .lower()
+        .unwrap();
+    profile.tools.codemode = CodeMode::Only;
+    profile.tools.sources.insert(
+        source.clone(),
+        SourcePolicyDocument {
+            exposure: SourceExposure::CodeMode,
+            selection: SourceToolSelection::exact(vec![server.control.echo()]).unwrap(),
+            tool_exposure: std::collections::BTreeMap::new(),
+        },
+    );
+    child.resolved.selection = resolve_agent_profile(
+        &profile,
+        &AgentProfileAuthority {
+            tools: &AvailableToolCatalog::default(),
+            availability: &[(source.clone(), CapabilitySourceState::Unprepared)].into(),
+            skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+            workflows: &std::collections::BTreeSet::new(),
+            scope: AgentScope::OneShotChild,
+        },
+    )
+    .frozen_selection();
+    child
+        .resolved
+        .materialization
+        .sources
+        .insert(source, server.binding());
+    let core = LocalConversationCore::compose_subagent_child(
+        &child,
+        &resource_dependencies(),
+        &ChildPreparation::detached(),
+    )
+    .await
+    .unwrap();
+    core.runtime().activate();
+    let lease = core.capability().acquire_attempt_lease();
+    assert_eq!(
+        lease.snapshot().tool_registry().names(),
+        [crate::tools::code_mode::NAME]
+    );
+    assert!(lease.snapshot().resource_sources().is_empty());
+    let directory = lease.code_directory();
+    assert_eq!(server.control.catalog_reads(), 0);
+    let cancellation = ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::UserRequested,
+    );
+    let path = |name| ["mcp__documents".to_owned(), name];
+    assert!(
+        directory
+            .resolve(&path(server.control.echo()), &cancellation)
+            .await
+            .is_ok()
+    );
+    assert!(
+        directory
+            .resolve(&path(server.control.pulse()), &cancellation)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.control.catalog_reads(), 1);
+    drop(lease);
+    core.shutdown().await.unwrap();
+    server.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

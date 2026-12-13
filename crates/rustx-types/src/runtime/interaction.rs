@@ -36,6 +36,13 @@ pub enum InteractionKind {
         origin: ToolOrigin,
         /// The registry-resolved execution mode.
         mode: ToolInvocationMode,
+        /// Permission mode captured when this exact input was reviewed.
+        approval_mode: crate::runtime::types::ApprovalMode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        elevation_reason: Option<String>,
+        /// Execution target's working directory, when applicable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         /// The already validated business arguments.  This is descriptive
         /// data only; it is never accepted back as replacement input.
         arguments: serde_json::Value,

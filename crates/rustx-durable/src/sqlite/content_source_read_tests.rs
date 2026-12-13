@@ -6,7 +6,9 @@ use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
     ContentBlockIndex, InboundKind, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::runtime::identity::MessageId;
+use rustx_types::runtime::identity::{AttemptId, MessageId, ToolId};
+use rustx_types::tools::todo::{TodoChild, TodoEffect, TodoSnapshot, TodoStatus, TodoTask};
+use rustx_types::tools::types::{CODE_MODE_TOOL_ID, ToolCancellationPhase, ToolExecutionStatus};
 
 fn fixture(id: &str) -> (SqliteConversationStore, Source) {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
@@ -71,5 +73,211 @@ fn canonical_content_descriptor_and_read_resolve_the_source_once() {
         assert_eq!(take_source_work(), (1, 0));
         assert_eq!(bytes, "exact 水 bytes".as_bytes());
         assert_eq!(end, chunk.end_offset);
+    }
+}
+
+fn todo_messages(id: &str, status: ToolExecutionStatus, body: &str) -> [MessageBlock; 2] {
+    use rustx_types::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
+    let (mut owner, _) = crate::sqlite::test_support::derived_enrichment_proposal();
+    let MessageBlock::Assistant(assistant) = &mut owner else {
+        unreachable!()
+    };
+    let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else {
+        unreachable!()
+    };
+    call.tool_id = ToolId::new(CODE_MODE_TOOL_ID);
+    call.name = "codemode".into();
+    let mut result = crate::sqlite::test_support::success_result("");
+    result.status = status;
+    result.content.clear();
+    for (child_sequence, content) in [(2, body), (5, "final task")] {
+        result.todo_effects.push(TodoEffect {
+            child: Some(TodoChild {
+                attempt_id: AttemptId::new("attempt-todo"),
+                child_sequence,
+            }),
+            snapshot: TodoSnapshot::new(vec![TodoTask {
+                content: content.into(),
+                status: TodoStatus::Pending,
+            }])
+            .unwrap()
+            .into(),
+        });
+    }
+    let tool = MessageBlock::Tool(ToolMessageBlock {
+        id: MessageId::new(id),
+        occurrence: ToolCallOccurrenceRef::new(assistant.id.clone(), ContentBlockIndex::new(0)),
+        tool_call_id: call.id.clone(),
+        tool_id: call.tool_id.clone(),
+        result: result.into(),
+    });
+    [owner, tool]
+}
+
+fn read_all(store: &SqliteConversationStore, reference: &ContentRef) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = store
+            .content_read(reference, bytes.len() as u64, CONTENT_READ_MAX_BYTES)
+            .unwrap();
+        bytes.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data_base64)
+                .unwrap(),
+        );
+        assert_eq!(bytes.len() as u64, chunk.end_offset);
+        if chunk.next_offset.is_none() {
+            assert_eq!(chunk.end_offset, reference.readable_end);
+            return bytes;
+        }
+        assert_eq!(chunk.next_offset, Some(chunk.end_offset));
+    }
+}
+
+#[test]
+fn ordered_todo_effects_are_readable_after_unsuccessful_outer_settlement_and_reopen() {
+    use rustx_types::runtime::types::CancellationReason;
+    let body = "水\"\\".repeat(16_384);
+    for (id, status) in [
+        (
+            "threw".to_owned(),
+            ToolExecutionStatus::Failed {
+                error: "script threw".into(),
+            },
+        ),
+        (
+            "cancelled".repeat(40),
+            ToolExecutionStatus::Cancelled {
+                phase: ToolCancellationPhase::DuringExecution,
+                reason: CancellationReason::UserRequested,
+            },
+        ),
+        ("timed-out".to_owned(), ToolExecutionStatus::TimedOut),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let conversation = ConversationId::generate();
+        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let messages = todo_messages(&id, status, &body);
+        store.initialize(&messages).unwrap();
+        let header = store.message_header(messages[1].id()).unwrap().unwrap();
+        assert!(header.deferred);
+        assert_eq!(header.block_count, 0);
+        let binding = header
+            .content
+            .iter()
+            .find(|b| b.path == ["display", "result", "todo_effects"])
+            .unwrap();
+        assert!(binding.deferred);
+        let reference = binding.content_ref.as_ref();
+        assert_eq!(reference.representation, Rep::CanonicalJsonV1);
+        assert!(reference.readable_end > u64::from(CONTENT_READ_MAX_BYTES));
+        let locator = if id.len() > 256 {
+            assert!(header.display.is_none());
+            CanonicalContentLocator::ByLedgerPosition { position: 2 }
+        } else {
+            let Some(MessageBlock::Tool(display)) = &header.display else {
+                panic!("missing bounded result")
+            };
+            assert_eq!(display.result.todo_effects, []);
+            CanonicalContentLocator::ByMessageId {
+                message_id: messages[1].id().clone(),
+            }
+        };
+        assert_eq!(reference.source, Source::todo_effects(locator));
+        let metadata = header
+            .content
+            .iter()
+            .find(|b| b.path == ["display"])
+            .unwrap();
+        assert!(metadata.content_ref.readable_end < u64::from(CONTENT_READ_MAX_BYTES));
+        let document: serde_json::Value =
+            serde_json::from_slice(&read_all(&store, &metadata.content_ref)).unwrap();
+        let result = &document["result"];
+        assert!(result.get("content").is_none() && result.get("todo_effects").is_none());
+        assert_eq!(
+            result["todo_effects_ref"],
+            serde_json::to_value(reference).unwrap()
+        );
+        drop(store);
+        let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+        let published = reopened.latest_todo_publication().unwrap().unwrap();
+        assert_eq!(published, messages[1]);
+        let MessageBlock::Tool(tool) = &published else {
+            unreachable!()
+        };
+        let effects = &tool.result.todo_effects;
+        assert_eq!(
+            read_all(&reopened, reference),
+            canonical_json(effects).unwrap()
+        );
+        assert_eq!(
+            rustx_types::tools::todo::published_snapshot(&published)
+                .unwrap()
+                .unwrap(),
+            *effects[1].snapshot
+        );
+    }
+}
+
+#[test]
+fn todo_capture_defers_the_whole_list_even_when_the_message_fits() {
+    for body in ["first task".to_owned(), "x".repeat(2048)] {
+        let messages = todo_messages("result", ToolExecutionStatus::Success, &body);
+        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        store.initialize(&messages).unwrap();
+        let header = store.message_header(messages[1].id()).unwrap().unwrap();
+        let Some(MessageBlock::Tool(display)) = &header.display else {
+            panic!("missing result")
+        };
+        let MessageBlock::Tool(tool) = &messages[1] else {
+            unreachable!()
+        };
+        let page = store
+            .transcript_tool_headers(
+                &store.observation_read_cut().unwrap(),
+                &CanonicalContentLocator::ByLedgerPosition { position: 1 },
+                0,
+                1,
+            )
+            .unwrap();
+        let foreground = crate::observation::tool::foreground(&page, &page.headers[0]).unwrap();
+        let bindings = crate::observation::tool::content(&page.headers[0], &foreground);
+        assert_eq!(
+            foreground.committed_result.as_ref().unwrap().todo_effects,
+            display.result.todo_effects
+        );
+        let metadata = header
+            .content
+            .iter()
+            .find(|b| b.path == ["display"])
+            .unwrap();
+        let document: serde_json::Value =
+            serde_json::from_slice(&read_all(&store, &metadata.content_ref)).unwrap();
+        if body.len() > 1024 {
+            assert!(foreground.committed_result_deferred && display.result.todo_effects.is_empty());
+            let binding = bindings
+                .iter()
+                .find(|b| b.path == ["committed_result", "todo_effects"])
+                .unwrap();
+            assert_eq!(
+                document["result"]["todo_effects_ref"],
+                serde_json::to_value(&binding.content_ref).unwrap()
+            );
+            let mut invalid = binding.content_ref.as_ref().clone();
+            let Source::CanonicalMessageBlock { block_index, .. } = &mut invalid.source else {
+                unreachable!()
+            };
+            *block_index = ContentBlockIndex::new(1);
+            assert!(store.content_read(&invalid, 0, 1).is_err());
+        } else {
+            assert_eq!(display.result.todo_effects, tool.result.todo_effects);
+            assert!(!foreground.committed_result_deferred);
+            assert_eq!(
+                document["result"]["todo_effects"],
+                serde_json::to_value(&tool.result.todo_effects).unwrap()
+            );
+            assert!(document["result"].get("todo_effects_ref").is_none());
+        }
     }
 }

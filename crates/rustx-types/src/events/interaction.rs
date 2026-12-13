@@ -12,7 +12,7 @@
 //! question declares the exact shape of a legal answer:
 //!
 //! ```text
-//! QuestionSpecification { question, header, answer }
+//! QuestionSpecification { id?, question, header, answer }
 //!                                            |
 //!        +----------+----------+-------------+-----------+--------------+
 //!        |          |          |             |           |              |
@@ -77,21 +77,11 @@ use crate::runtime::identity::ToolId;
 use crate::runtime::types::CancellationReason;
 use crate::tools::types::ToolOrigin;
 
-/// Maximum number of questions in one foreground questionnaire.
+/// Maximum questions in one MCP elicitation or review.
 pub const MAX_QUESTIONNAIRE_QUESTIONS: usize = 4;
-/// Maximum number of authored options in one model-facing `ask_user` question.
-///
-/// This is the **native tool's** authoring bound, not the shared typed-choice
-/// bound: see [`MAX_CHOICE_OPTIONS`].
-pub const MAX_QUESTIONNAIRE_OPTIONS: usize = 4;
-/// Minimum number of authored options in one model-facing `ask_user` question.
-pub const MIN_QUESTIONNAIRE_OPTIONS: usize = 2;
 /// Minimum number of options any typed choice question may declare.
-///
-/// One option is representable — a single-member MCP `enum` is a legitimate
-/// schema — even though the native `ask_user` tool asks its author for two.
 pub const MIN_CHOICE_OPTIONS: usize = 1;
-/// Maximum number of options any typed choice question may declare.
+/// Maximum number of options in an MCP elicitation or review question.
 pub const MAX_CHOICE_OPTIONS: usize = 12;
 /// Maximum Unicode scalar count of question text.
 pub const MAX_QUESTION_TEXT_CHARS: usize = 4096;
@@ -117,7 +107,6 @@ pub const MAX_APPROVAL_DENIAL_REASON_CHARS: usize = 1024;
 /// The longest model-facing tool name an Approval subject may name.
 pub const MAX_APPROVAL_TOOL_NAME_CHARS: usize = 256;
 
-const RESERVED_OPTION_LABELS: [&str; 3] = ["Other", "Type something.", "Next"];
 const ARGUMENTS_DIGEST_DOMAIN: &[u8] = b"rustx-interaction-arguments-v1\n";
 const DIGEST_HEX_CHARS: usize = 64;
 
@@ -133,7 +122,7 @@ const DIGEST_HEX_CHARS: usize = 64;
 /// ```text
 /// ToolOrigin::Mcp { server_id: "github" } + tool_name "create_issue"
 ///     -> "Requested by MCP server: github / Tool: create_issue"
-/// ToolOrigin::Builtin + tool_name "ask_user"
+/// ToolOrigin::Builtin + tool_name "ask_user_question"
 ///     -> the native wording, never labelled as MCP
 /// ```
 ///
@@ -823,6 +812,10 @@ impl AnswerSpecification {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct QuestionSpecification {
+    /// Model-supplied correlation within one Ask request. Interaction routing
+    /// always uses the coordinator's separately allocated interaction ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The full question shown above the answer surface.
     pub question: String,
     /// The short label used by the question tab.
@@ -836,7 +829,7 @@ pub struct QuestionSpecification {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct QuestionnaireSpecification {
-    /// One to four related blocking questions.
+    /// Nonempty set of related blocking questions.
     pub questions: Vec<QuestionSpecification>,
 }
 
@@ -1079,7 +1072,7 @@ fn validate_text(value: &str, name: &str, max: usize) -> Result<(), String> {
             "{name} must contain non-whitespace text. Supply meaningful text."
         ));
     }
-    if value.chars().count() > max {
+    if value.len() > max && value.chars().count() > max {
         return Err(format!(
             "{name} exceeds {max} characters. Shorten this field."
         ));
@@ -1087,18 +1080,14 @@ fn validate_text(value: &str, name: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn is_reserved_option_label(label: &str) -> bool {
-    RESERVED_OPTION_LABELS.contains(&label)
-}
-
 fn validate_choice_options(
-    options: &[OptionSpecification],
-    allow_custom: bool,
-    multi_select: bool,
+    specification: &AnswerSpecification,
+    keyed: bool,
     context: &str,
 ) -> Result<(), String> {
+    let options = specification.options();
     let count = options.len();
-    if !(MIN_CHOICE_OPTIONS..=MAX_CHOICE_OPTIONS).contains(&count) {
+    if count < MIN_CHOICE_OPTIONS || (!keyed && count > MAX_CHOICE_OPTIONS) {
         return Err(format!(
             "{context}.options must contain {MIN_CHOICE_OPTIONS}–{MAX_CHOICE_OPTIONS} options. Adjust the option count."
         ));
@@ -1108,12 +1097,16 @@ fn validate_choice_options(
         validate_text(
             &option.label,
             &format!("{context}.options[{option_index}].label"),
-            MAX_OPTION_LABEL_CHARS,
+            if keyed {
+                usize::MAX
+            } else {
+                MAX_OPTION_LABEL_CHARS
+            },
         )?;
-        // A client-reserved row only exists when the question offers a custom
-        // answer, so the reservation is scoped to exactly that case. An MCP
-        // `enum` may legitimately contain the value `Other`.
-        if allow_custom && is_reserved_option_label(&option.label) {
+        if !keyed
+            && specification.allows_custom()
+            && matches!(option.label.as_str(), "Other" | "Type something." | "Next")
+        {
             return Err(format!(
                 "{context}.options[{option_index}].label is reserved for the runtime's custom-answer controls. Replace it with a distinct authored choice; the runtime supplies the custom-answer choice."
             ));
@@ -1131,7 +1124,11 @@ fn validate_choice_options(
             validate_text(
                 &option.description,
                 &format!("{context}.options[{option_index}].description"),
-                MAX_OPTION_DESCRIPTION_CHARS,
+                if keyed {
+                    usize::MAX
+                } else {
+                    MAX_OPTION_DESCRIPTION_CHARS
+                },
             )?;
         }
         if let Some(preview) = &option.preview {
@@ -1140,7 +1137,7 @@ fn validate_choice_options(
                 &format!("{context}.options[{option_index}].preview"),
                 MAX_OPTION_PREVIEW_CHARS,
             )?;
-            if multi_select {
+            if matches!(specification, AnswerSpecification::MultiChoice(_)) {
                 return Err(format!(
                     "{context}.options[{option_index}].preview is not allowed for multi-select questions. Remove the preview or use a single-select question."
                 ));
@@ -1152,6 +1149,7 @@ fn validate_choice_options(
 
 fn validate_answer_specification(
     specification: &AnswerSpecification,
+    keyed: bool,
     context: &str,
 ) -> Result<(), String> {
     match specification {
@@ -1197,11 +1195,11 @@ fn validate_answer_specification(
             Ok(())
         }
         AnswerSpecification::Boolean => Ok(()),
-        AnswerSpecification::SingleChoice(single) => {
-            validate_choice_options(&single.options, single.allow_custom, false, context)
+        AnswerSpecification::SingleChoice(_) => {
+            validate_choice_options(specification, keyed, context)
         }
         AnswerSpecification::MultiChoice(multi) => {
-            validate_choice_options(&multi.options, multi.allow_custom, true, context)?;
+            validate_choice_options(specification, keyed, context)?;
             if multi.min_selected > multi.max_selected {
                 return Err(format!("{context} min_selected exceeds its max_selected"));
             }
@@ -1222,32 +1220,58 @@ fn validate_answer_specification(
 /// # Errors
 ///
 /// Returns an error when any questionnaire field is outside its bounded
-/// contract, duplicated, reserved for the client, or otherwise inconsistent.
+/// contract, duplicated, or otherwise inconsistent.
 pub fn validate_questionnaire(questionnaire: &QuestionnaireSpecification) -> Result<(), String> {
-    let count = questionnaire.questions.len();
-    if count == 0 || count > MAX_QUESTIONNAIRE_QUESTIONS {
+    let Some(first) = questionnaire.questions.first() else {
+        return Err("questions must contain at least one question.".to_owned());
+    };
+    // Native Ask uses IDs for correlation and permits repeated prompts. MCP
+    // elicitation and Review supply unkeyed, bounded question sets.
+    let keyed = first.id.is_some();
+    if !keyed && questionnaire.questions.len() > MAX_QUESTIONNAIRE_QUESTIONS {
         return Err(format!(
-            "questions must contain 1–{MAX_QUESTIONNAIRE_QUESTIONS} questions. Adjust the question count."
+            "questions must contain at most {MAX_QUESTIONNAIRE_QUESTIONS} questions."
         ));
     }
-    let mut question_texts = BTreeMap::new();
-    for (question_index, question) in questionnaire.questions.iter().enumerate() {
+    let mut seen = BTreeMap::new();
+    for (index, question) in questionnaire.questions.iter().enumerate() {
+        let path = format!("questions[{index}]");
+        if question.id.is_some() != keyed {
+            return Err(format!(
+                "{path}.id must be supplied for every question or none."
+            ));
+        }
         validate_text(
             &question.question,
-            &format!("questions[{question_index}].question"),
-            MAX_QUESTION_TEXT_CHARS,
+            &format!("{path}.question"),
+            if keyed {
+                usize::MAX
+            } else {
+                MAX_QUESTION_TEXT_CHARS
+            },
         )?;
-        if let Some(previous_index) = question_texts.insert(&question.question, question_index) {
+        if let Some(id) = &question.id {
+            validate_text(id, &format!("{path}.id"), usize::MAX)?;
+            if let Some(previous) = seen.insert(id, index) {
+                return Err(format!(
+                    "{path}.id duplicates questions[{previous}].id. Use a unique ID for each question."
+                ));
+            }
+        } else if let Some(previous) = seen.insert(&question.question, index) {
             return Err(format!(
-                "questions[{question_index}].question duplicates questions[{previous_index}].question. Question text must be unique within one questionnaire. Rewrite one of the conflicting questions."
+                "{path}.question duplicates questions[{previous}].question. Question text must be unique within one questionnaire. Rewrite one of the conflicting questions."
             ));
         }
         validate_text(
             &question.header,
-            &format!("questions[{question_index}].header"),
-            MAX_QUESTION_HEADER_CHARS,
+            &format!("{path}.header"),
+            if keyed {
+                usize::MAX
+            } else {
+                MAX_QUESTION_HEADER_CHARS
+            },
         )?;
-        validate_answer_specification(&question.answer, &format!("questions[{question_index}]"))?;
+        validate_answer_specification(&question.answer, keyed, &path)?;
     }
     Ok(())
 }
@@ -1573,6 +1597,7 @@ mod tests {
     fn questionnaire() -> QuestionnaireSpecification {
         QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "Which target?".to_owned(),
                 header: "Target".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -1589,7 +1614,7 @@ mod tests {
     fn requester() -> InteractionRequester {
         InteractionRequester {
             tool_id: ToolId::new("tool-ask-user"),
-            tool_name: "ask_user".to_owned(),
+            tool_name: "ask_user_question".to_owned(),
             origin: ToolOrigin::Builtin,
         }
     }
@@ -1690,6 +1715,7 @@ mod tests {
     fn reserved_labels_are_scoped_to_questions_that_offer_a_custom_answer() {
         let bounded = QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "Which channel?".to_owned(),
                 header: "Channel".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -1744,12 +1770,8 @@ mod tests {
     }
 
     #[test]
-    fn shared_choice_cardinality_remains_wider_than_native_authoring() {
-        for count in [
-            MIN_CHOICE_OPTIONS,
-            MAX_QUESTIONNAIRE_OPTIONS + 1,
-            MAX_CHOICE_OPTIONS,
-        ] {
+    fn shared_choice_cardinality_accepts_both_endpoints() {
+        for count in [MIN_CHOICE_OPTIONS, MAX_CHOICE_OPTIONS] {
             let mut spec = questionnaire();
             *options_mut(&mut spec) = (0..count)
                 .map(|index| option(&format!("Choice {index}"), "An authored choice."))
@@ -1765,6 +1787,7 @@ mod tests {
     fn submitted_answers_are_ordered_by_question_and_canonical_option_index() {
         let mut spec = questionnaire();
         spec.questions.push(QuestionSpecification {
+            id: None,
             question: "Which extras?".to_owned(),
             header: "Extras".to_owned(),
             answer: AnswerSpecification::MultiChoice(MultiChoiceSpecification {
@@ -1863,6 +1886,7 @@ mod tests {
     fn typed_scalar_answers_are_validated_against_their_declared_bounds() {
         let spec = |answer: AnswerSpecification| QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "Value?".to_owned(),
                 header: "Value".to_owned(),
                 answer,
@@ -2021,6 +2045,7 @@ mod tests {
     fn scalar(answer: AnswerSpecification) -> QuestionnaireSpecification {
         QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "What value?".to_owned(),
                 header: "Value".to_owned(),
                 answer,
@@ -2505,6 +2530,7 @@ mod tests {
     fn multi_choice_selection_bounds_are_authoritative() {
         let spec = |min_selected: u32, max_selected: u32| QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "Which regions?".to_owned(),
                 header: "Regions".to_owned(),
                 answer: AnswerSpecification::MultiChoice(MultiChoiceSpecification {

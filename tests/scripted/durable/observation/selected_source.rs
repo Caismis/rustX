@@ -209,7 +209,7 @@ pub(super) fn selected_delivery_fixture(
         id: ToolCallId::new("selected-file-call"),
         tool_id: ToolId::new("selected-file-tool"),
         name: "present".into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({"files":[{"path":"report.txt"}]}),
         arguments_error: None,
     };
     store
@@ -228,7 +228,9 @@ pub(super) fn selected_delivery_fixture(
         tool_call_id: call.id,
         tool_id: call.tool_id,
         result: ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: vec![rustx_types::tools::session_files::SessionFileReference {
+                snapshot: None,
                 scope: rustx_types::tools::session_files::SessionFileScope {
                     conversation_id: store.conversation_id().clone(),
                     device: "1".into(),

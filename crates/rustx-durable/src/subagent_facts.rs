@@ -134,11 +134,18 @@ pub fn terminal_notice_text(
 ) -> String {
     if let Some(ChildReport {
         source,
-        artifact_id: Some(id),
+        archive: Some(archive),
     }) = report
     {
+        let continuation = archive.client_path.as_ref().map_or_else(
+            || "The full report was archived, but the Execution Client did not confirm a readable file.".to_owned(),
+            |path| {
+                let output = rustx_types::tools::types::ManagedOutputContinuation::Complete { locator: path.clone() };
+                format!("{} {}", output.render(), output.read_guidance(archive.reader).unwrap_or_default())
+            },
+        );
         return format!(
-            r#"Agent {agent_id} activation {subagent_id} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). Read the complete report with read({{"artifact_id":"{id}"}}). Continue with the returned artifact_version and next_byte_offset as byte_offset until EOF. Decode each base64 page and interpret the concatenated bytes as UTF-8."#,
+            r#"Agent {agent_id} activation {subagent_id} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). {continuation}"#,
             source.bytes, source.sha256,
         );
     }
@@ -405,6 +412,8 @@ fn content_source(state: SubagentTerminalState, child_agent_id: &AgentId) -> Use
             agent_id: child_agent_id.clone(),
         },
         SubagentTerminalState::Failed
+        | SubagentTerminalState::TimedOut
+        | SubagentTerminalState::LimitExceeded
         | SubagentTerminalState::Cancelled
         | SubagentTerminalState::Interrupted => UserSource::Runtime,
     }

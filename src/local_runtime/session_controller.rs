@@ -229,6 +229,12 @@ mod tests;
 mod trace_lineage;
 mod uploads;
 
+pub(crate) enum SessionCreationId {
+    Allocate,
+    Client(SessionId),
+    Scheduled(SessionId),
+}
+
 impl SessionController {
     /// Open one root without selecting, resolving, or composing a Session.
     /// # Errors
@@ -329,8 +335,16 @@ impl SessionController {
         &self,
         settings: SessionPersistentState,
     ) -> Result<SessionTransitionResult, SessionError> {
-        self.create_session_for(settings, Vec::new(), None, None, None, || Ok(()), |_| {})
-            .await
+        self.create_session_for(
+            settings,
+            Vec::new(),
+            None,
+            SessionCreationId::Allocate,
+            None,
+            || Ok(()),
+            |_| {},
+        )
+        .await
     }
 
     #[allow(
@@ -342,7 +356,7 @@ impl SessionController {
         settings: SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         binding: Option<super::configuration::AdmittedSessionConfig>,
-        session: Option<SessionId>,
+        session: SessionCreationId,
         hook_scope: Option<super::session_runtime_manager::SessionExecutionScope>,
         admit: impl FnOnce() -> Result<(), SessionError>,
         published: impl FnOnce(&SessionTransitionResult),
@@ -370,10 +384,14 @@ impl SessionController {
             if let Some(gate) = gate {
                 gate.enter();
             }
-            let prepared = if let Some(session) = &session {
-                snapshot.prepare_session_for(&settings, &[], Some(session))
-            } else {
-                snapshot.prepare_session(&settings, &[])
+            let prepared = match session {
+                SessionCreationId::Allocate => snapshot.prepare_session(&settings, &[]),
+                SessionCreationId::Client(id) => {
+                    snapshot.prepare_session_for(&settings, &[], Some(&id))
+                }
+                SessionCreationId::Scheduled(id) => {
+                    snapshot.prepare_scheduled_session(&settings, &id)
+                }
             };
             (preparation, prepared)
         })

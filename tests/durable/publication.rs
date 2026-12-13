@@ -289,6 +289,7 @@ fn tool_message_with_tool(
 
 fn successful_tool_result() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: Vec::new(),
@@ -840,6 +841,7 @@ fn canonical_proposal_can_execute_and_commit_its_tool_result() {
                 tool_call_id: call_id.clone(),
                 tool_id: ToolId::new("tool-alpha"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Denied {
                         reason: "policy".to_owned(),

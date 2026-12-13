@@ -152,6 +152,8 @@ mod progress;
 mod request;
 mod resources;
 mod resources_executor;
+#[cfg(test)]
+pub(crate) use resources_executor::test_resource_contracts;
 mod result;
 mod runtime;
 mod stdio;

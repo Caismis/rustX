@@ -252,8 +252,9 @@ async fn resource_http_pages_templates_direct_uris_blobs_and_errors_are_bounded(
         )
         .await;
     assert_eq!(json(&end)["resourceTemplates"], serde_json::json!([]));
-    for cursor in ["cycle", "oversized", "unknown"] {
-        let failed = connection
+    let counts = peer.fixture.resource_state.lists.load(Ordering::SeqCst);
+    for cursor in ["cycle", "", "oversized", "unknown"] {
+        let result = connection
             .resource_request(
                 McpResourceOperation::List {
                     cursor: Some(cursor.into()),
@@ -261,23 +262,24 @@ async fn resource_http_pages_templates_direct_uris_blobs_and_errors_are_bounded(
                 &context,
             )
             .await;
-        assert!(
-            matches!(failed.status, ToolExecutionStatus::Failed { .. }),
-            "{failed:?}"
-        );
+        match cursor {
+            "cycle" => assert_eq!(json(&result)["nextCursor"], cursor),
+            "" => assert_eq!(json(&result)["resources"][0]["uri"], "fixture://blob"),
+            "oversized" => {
+                assert_eq!(result.status, ToolExecutionStatus::Success);
+                assert!(result.truncation.unwrap().truncated);
+                let bytes = tools
+                    .artifacts()
+                    .read_bounded(&result.artifacts[0].artifact_id)
+                    .unwrap();
+                let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(page["resources"][0]["description"], "x".repeat(128 * 1024));
+            }
+            _ => assert!(matches!(result.status, ToolExecutionStatus::Failed { .. })),
+        }
     }
-    let counts = peer.fixture.resource_state.lists.load(Ordering::SeqCst);
-    let invalid = connection
-        .resource_request(
-            McpResourceOperation::List {
-                cursor: Some("x".repeat(MAX_CURSOR_BYTES + 1)),
-            },
-            &context,
-        )
-        .await;
-    assert!(matches!(invalid.status, ToolExecutionStatus::Failed { .. }));
     assert_eq!(
-        counts,
+        counts + 4,
         peer.fixture.resource_state.lists.load(Ordering::SeqCst)
     );
     // No local file API is ever given this opaque URI; only this peer can answer it.
@@ -574,7 +576,7 @@ async fn resource_only_stdio_negotiates_modern_and_legacy_without_tools_list() {
 }
 
 #[test]
-fn resource_decoding_and_metadata_limits_reject_excess_without_allocating_decoded_blobs() {
+fn resource_decoding_limits_apply_without_losing_metadata_or_late_blocks() {
     let (_directory, tools) = runtime("conv_25301e25-e6b7-70e0-8cbb-ef362d48d277");
     let progress = NoProgress;
     let context = context(&tools, None, &progress);
@@ -587,19 +589,93 @@ fn resource_decoding_and_metadata_limits_reject_excess_without_allocating_decode
             .unwrap_err()
             .contains("decoded byte limit")
     );
-    let mut contents = vec![ResourceContents::text("a", "fixture://text"); RESOURCE_PREVIEW_BLOCKS];
+    let mut contents = vec![ResourceContents::text("a", "fixture://text"); 64];
     contents.push(ResourceContents::blob("YQ==", "fixture://last-blob"));
     contents.push(ResourceContents::text("尾", "fixture://last-text"));
     let page = rmcp::model::ReadResourceResult::new(contents).with_ttl_ms(1234);
-    let expected = serde_json::to_value(&page).unwrap();
     let result = translate_resource_page(&page, &context, Instant::now()).unwrap();
-    assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert_eq!(
-        json(&result)["contents"].as_array().unwrap().len(),
-        RESOURCE_PREVIEW_BLOCKS
-    );
-    assert!(result.truncation.as_ref().unwrap().truncated);
+    assert_eq!(json(&result)["ttlMs"], 1234);
+    assert_eq!(json(&result)["contents"][64]["size"], 1);
+    assert_eq!(json(&result)["contents"][65]["text"], "尾");
+    assert!(result.truncation.is_none());
     assert_eq!(result.artifacts.len(), 1);
+    assert_eq!(
+        tools
+            .artifacts()
+            .read_bounded(&result.artifacts[0].artifact_id)
+            .unwrap(),
+        b"a"
+    );
+    let excess = vec![
+        ResourceContents::text("a".repeat(MAX_RESOURCE_BYTES), "fixture://full"),
+        ResourceContents::blob("YQ==", "fixture://over"),
+    ];
+    assert!(
+        translate_resource_contents(excess, &context, Instant::now())
+            .unwrap_err()
+            .contains("aggregate byte limit")
+    );
+}
+
+#[test]
+fn programmatic_resources_keep_native_json_including_binary_and_metadata() {
+    use crate::tools::invocation::ProgrammaticResultContent;
+    let page = rmcp::model::ReadResourceResult::new(vec![
+        ResourceContents::text("x".repeat(128 * 1024), "fixture://text"),
+        ResourceContents::blob("YQ==", "fixture://blob"),
+    ])
+    .with_ttl_ms(1234);
+    let ProgrammaticResultContent::Complete {
+        structured_content: Some(value),
+        content,
+    } = programmatic_page(&page).unwrap()
+    else {
+        panic!("expected the complete typed resource page")
+    };
+    assert_eq!(content.len(), 0);
+    assert_eq!(value, serde_json::to_value(&page).unwrap());
+
+    let page = rmcp::model::ReadResourceResult::new(vec![ResourceContents::text(
+        "x".repeat(rustx_code_mode_protocol::MAX_RECORD_BYTES),
+        "fixture://large",
+    )]);
+    assert_eq!(
+        programmatic_page(&page).unwrap(),
+        ProgrammaticResultContent::Complete {
+            structured_content: Some(serde_json::to_value(&page).unwrap()),
+            content: vec![]
+        }
+    );
+}
+
+#[test]
+fn list_page_spill_preserves_all_descriptors_and_the_server_cursor() {
+    let (_directory, tools) = runtime("conv_70c3904d-66d8-7921-b642-648830cff4b1");
+    let progress = NoProgress;
+    let context = context(&tools, None, &progress);
+    let page = rmcp::model::ListResourcesResult {
+        resources: (0..300)
+            .map(|n| {
+                rmcp::model::Resource::new(format!("fixture://{n}"), format!("item-{n}"))
+                    .with_description("x".repeat(100))
+            })
+            .collect(),
+        next_cursor: Some("  opaque 🦀  ".into()),
+        ..rmcp::model::ListResourcesResult::default()
+    };
+    let expected = serde_json::to_value(&page).unwrap();
+    let result = translate_resource_response(
+        ServerResult::ListResourcesResult(page),
+        &McpResourceOperation::List { cursor: None },
+        &context,
+        Instant::now(),
+    );
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    assert!(result.truncation.as_ref().unwrap().truncated);
+    assert!(
+        result.model_facing_projection().byte_len()
+            <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
+    );
     let bytes = tools
         .artifacts()
         .read_bounded(&result.artifacts[0].artifact_id)
@@ -608,17 +684,6 @@ fn resource_decoding_and_metadata_limits_reject_excess_without_allocating_decode
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         expected
     );
-    let mut excess = vec![ResourceContents::text("", "fixture://text"); RESOURCE_PREVIEW_BLOCKS];
-    excess.push(ResourceContents::text(
-        "a".repeat(MAX_RESOURCE_BYTES),
-        "fixture://full",
-    ));
-    excess.push(ResourceContents::blob("YQ==", "fixture://over"));
-    assert!(
-        translate_resource_contents(excess, &context, Instant::now())
-            .unwrap_err()
-            .contains("aggregate byte limit")
-    );
 }
 
 async fn run_helper(
@@ -626,8 +691,16 @@ async fn run_helper(
     arguments: serde_json::Value,
     tools: &crate::tools::runtime::ConversationToolRuntime,
 ) -> ToolExecutionResult {
-    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
     let progress = NoProgress;
+    invoke_helper(entry, arguments, context(tools, None, &progress)).await
+}
+
+async fn invoke_helper(
+    entry: &crate::tools::executor::ToolRegistration,
+    arguments: serde_json::Value,
+    context: ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
     entry
         .executor
         .start(
@@ -640,45 +713,106 @@ async fn run_helper(
                 mode: ToolInvocationMode::Foreground,
                 arguments,
             },
-            context(tools, None, &progress),
+            context,
         )
         .completion
         .await
 }
 
+fn publish_fixture<'a>(
+    context: &'a ToolExecutionContext<'_>,
+    file: &'a crate::message::content::FileReference,
+) -> futures_util::future::BoxFuture<'a, Result<std::path::PathBuf, String>> {
+    Box::pin(async move {
+        use std::io::Write as _;
+        let reader = crate::tools::ArtifactStore::open_owned_reader(
+            context.artifacts.root(),
+            context.conversation_id,
+            &file.artifact_id,
+        )
+        .map_err(|error| error.to_string())?;
+        let path = context
+            .workspace
+            .root()
+            .join(uuid::Uuid::new_v4().to_string());
+        let mut output = std::fs::File::create_new(&path).map_err(|error| error.to_string())?;
+        reader
+            .stream_verified(|chunk| output.write_all(chunk))
+            .map_err(|error| error.to_string())?;
+        Ok(path)
+    })
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
-    reason = "one frozen group exercises authorized and unauthorized live peers"
+    reason = "one frozen group checks lazy connections, grants, and client publication"
 )]
-async fn native_resource_helpers_route_only_frozen_sources_with_one_identity_ordered_group() {
+async fn resource_helpers_connect_only_the_selected_authorized_server() {
     use crate::capabilities::ToolSourceId;
-    use crate::tools::mcp::{McpRuntimeGeneration, McpRuntimeRetirementRegistry};
+    use crate::capabilities::selection::{
+        CodeMode, RouteStatus, SourceExposure, ToolOwner, ToolRoute,
+    };
+    use crate::tools::mcp::{
+        McpResourceBinding, McpRuntimeGeneration, McpRuntimeRetirementRegistry,
+    };
     let (_directory, tools) = runtime("conv_70c3904d-66d8-7921-b642-648830cff4af");
     let retirement = McpRuntimeRetirementRegistry::new();
     let mut peers = Vec::new();
     let mut generations = Vec::new();
     let mut authorized = BTreeMap::new();
-    // Deliberately reversed creation order proves result order uses identities.
-    for name in ["zulu", "alpha", "excluded"] {
+    let cursor = format!("process- {} 🦀 ", "a".repeat(4096));
+    for name in [
+        "plugin:docs:peer",
+        "alpha",
+        "exact",
+        "disabled",
+        "group-script-only",
+    ] {
         let peer = HttpPeer::start(FixtureServer {
             resources_supported: true,
             tools_disabled: true,
+            resource_state: fixture::resources::ResourceFixtureState {
+                first_cursor: Some(cursor.clone()),
+                ..Default::default()
+            },
             ..FixtureServer::default()
         })
         .await;
-        let connection = peer.connect_as(&tools, name).await;
+        let server = McpServerId::new(name);
+        let connection = McpConnection::lazy(
+            server.clone(),
+            peer.binding.clone(),
+            tools.workspace().clone(),
+            Arc::default(),
+            CancellationSignal::new(),
+        );
         let generation = McpRuntimeGeneration::from_connection(
-            McpServerId::new(name),
+            server.clone(),
             connection.clone(),
             None,
             tokio::runtime::Handle::current(),
             &retirement,
         );
-        if name != "excluded" {
+        let exposure = match name {
+            "plugin:docs:peer" | "group-script-only" => SourceExposure::CodeMode,
+            "disabled" => SourceExposure::Disabled,
+            _ => SourceExposure::Direct,
+        };
+        let route = if name == "exact" {
+            ToolRoute::blocked(
+                ToolOwner::McpResources,
+                None,
+                RouteStatus::MissingDependency,
+            )
+        } else {
+            ToolRoute::project(ToolOwner::McpResources, None, exposure, CodeMode::On)
+        };
+        let binding = McpResourceBinding::new(generation.binding()).for_grant(route);
+        if let Some(binding) = binding {
             authorized.insert(
-                ToolSourceId::Mcp(McpServerId::new(name)),
-                crate::tools::mcp::McpResourceBinding::new(generation.binding()),
+                ToolSourceId::Mcp(server),
+                binding.with_file_publisher(publish_fixture),
             );
         }
         generations.push(generation);
@@ -686,90 +820,115 @@ async fn native_resource_helpers_route_only_frozen_sources_with_one_identity_ord
     }
     let helpers = crate::tools::mcp::resource_definitions(authorized);
     assert_eq!(helpers.len(), 3);
-    assert_eq!(
-        helpers
-            .iter()
-            .map(|entry| entry.definition.name.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "list_mcp_resources",
-            "list_mcp_resource_templates",
-            "read_mcp_resource"
-        ]
-    );
-    let listed = run_helper(&helpers[0], serde_json::json!({}), &tools).await;
-    let aggregate = json(&listed);
-    assert_eq!(aggregate["servers"][0]["server"], "alpha");
-    assert_eq!(aggregate["servers"][1]["server"], "zulu");
-    for page in aggregate["servers"].as_array().unwrap() {
-        assert_eq!(page["content"][0]["value"]["nextCursor"], "page-2");
-        assert_eq!(page["status"]["type"], "success");
+    for entry in &helpers {
+        let schema = &entry.definition.input_schema;
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "server")
+        );
+        let missing = run_helper(entry, serde_json::json!({}), &tools).await;
+        assert!(matches!(missing.status, ToolExecutionStatus::Failed { .. }));
     }
-    for (peer, _) in &peers[..2] {
-        assert_eq!(peer.fixture.resource_state.lists.load(Ordering::SeqCst), 1);
+    for server in [
+        "plugin:docs:peer",
+        "group-script-only",
+        "exact",
+        "disabled",
+        "unknown",
+        "ALPHA",
+    ] {
+        let denied = run_helper(&helpers[0], serde_json::json!({"server":server}), &tools).await;
+        assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
     }
-    let named = run_helper(
-        &helpers[2],
-        serde_json::json!({"server":"alpha","uri":"fixture://text"}),
+    for (_, connection) in &peers {
+        assert_eq!(connection.established_count().await, 0);
+    }
+    let first = run_helper(&helpers[0], serde_json::json!({"server":"alpha"}), &tools).await;
+    assert_eq!(json(&first)["nextCursor"], cursor);
+    let page = run_helper(
+        &helpers[0],
+        serde_json::json!({"server":"alpha", "cursor":json(&first)["nextCursor"]}),
         &tools,
     )
     .await;
-    assert_eq!(named.status, ToolExecutionStatus::Success);
+    assert_eq!(json(&page)["resources"][0]["uri"], "fixture://blob");
+    let templates = run_helper(&helpers[1], serde_json::json!({"server":"alpha"}), &tools).await;
+    let uri = json(&templates)["resourceTemplates"][0]["uriTemplate"]
+        .as_str()
+        .unwrap()
+        .replace("{name}", "unlisted");
+    let read = run_helper(
+        &helpers[2],
+        serde_json::json!({"server":"alpha", "uri":uri}),
+        &tools,
+    )
+    .await;
     assert_eq!(
-        peers[0]
-            .0
-            .fixture
-            .resource_state
-            .reads
-            .load(Ordering::SeqCst),
-        0
+        json(&read)["contents"][0]["text"],
+        "peer content for fixture://unlisted"
     );
+    let blob = run_helper(
+        &helpers[2],
+        serde_json::json!({"server":"alpha", "uri":"fixture://blob"}),
+        &tools,
+    )
+    .await;
+    let path = blob.artifacts[0]
+        .description
+        .as_deref()
+        .unwrap()
+        .strip_prefix("MCP resource file: ")
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"fixture binary");
+    assert!(blob.model_facing_projection().as_text().contains(path));
+    let large = run_helper(
+        &helpers[2],
+        serde_json::json!({"server":"alpha", "uri":"fixture://large"}),
+        &tools,
+    )
+    .await;
+    let Some(crate::tools::types::ManagedOutputContinuation::Complete { locator }) =
+        large.managed_output.as_deref()
+    else {
+        panic!("missing published page")
+    };
+    let original: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(locator).unwrap()).unwrap();
+    assert_eq!(original["contents"][0]["text"], "x".repeat(128 * 1024));
+    assert_eq!(peers[1].1.established_count().await, 1);
     assert_eq!(
         peers[1]
             .0
             .fixture
             .resource_state
-            .reads
-            .load(Ordering::SeqCst),
-        1
-    );
-    for server in ["excluded", "unknown"] {
-        let denied = run_helper(
-            &helpers[2],
-            serde_json::json!({"server":server,"uri":"fixture://text"}),
-            &tools,
-        )
-        .await;
-        assert!(matches!(denied.status, ToolExecutionStatus::Failed { .. }));
-    }
-    let invalid_cursor =
-        run_helper(&helpers[0], serde_json::json!({"cursor":"page-2"}), &tools).await;
-    assert!(matches!(
-        invalid_cursor.status,
-        ToolExecutionStatus::Failed { .. }
-    ));
-    assert_eq!(
-        peers[2]
-            .0
-            .fixture
-            .resource_state
-            .reads
-            .load(Ordering::SeqCst),
-        0
-    );
-    assert_eq!(
-        peers[2]
-            .0
-            .fixture
-            .resource_state
             .lists
             .load(Ordering::SeqCst),
-        0
+        2
     );
+    assert_eq!(peers[0].1.established_count().await, 0);
+    let progress = NoProgress;
+    let output = crate::tools::invocation::ProgrammaticOutput::new();
+    let mut script = context(&tools, None, &progress);
+    script.programmatic_output = Some(&output);
+    let scripted = invoke_helper(
+        &helpers[0],
+        serde_json::json!({"server":"plugin:docs:peer"}),
+        script,
+    )
+    .await;
+    assert_eq!(scripted.status, ToolExecutionStatus::Success);
+    assert_eq!(scripted.content.len(), 0);
+    assert_eq!(peers[0].1.established_count().await, 1);
+    assert_eq!(peers[2].1.established_count().await, 0);
+    assert_eq!(peers[3].1.established_count().await, 0);
     for generation in generations {
         assert!(generation.retire_and_close().await.is_none());
     }
     for (peer, connection) in peers {
+        assert_eq!(peer.fixture.list_tools_calls.load(Ordering::SeqCst), 0);
         peer.close(&connection).await;
     }
 }
@@ -1094,7 +1253,7 @@ fn resource_error_redacts_nested_keys_values_and_diagnostics_before_bounding() {
 }
 
 #[tokio::test]
-async fn resource_error_redaction_survives_named_helpers_and_aggregate_overflow() {
+async fn resource_error_redaction_survives_named_helpers() {
     use crate::capabilities::ToolSourceId;
     use crate::tools::mcp::{
         McpResourceBinding, McpRuntimeGeneration, McpRuntimeRetirementRegistry,
@@ -1152,12 +1311,18 @@ async fn resource_error_redaction_survives_named_helpers_and_aggregate_overflow(
             .unwrap()
             .contains("<redacted>")
     );
-    let aggregate = run_helper(&helpers[0], serde_json::json!({}), &tools).await;
-    assert!(matches!(
-        aggregate.managed_output.as_deref(),
-        Some(crate::tools::types::ManagedOutputContinuation::Unavailable { .. })
-    ));
-    assert_redacted(&aggregate, secret);
+    let listed = run_helper(&helpers[0], serde_json::json!({"server":"beta"}), &tools).await;
+    assert!(matches!(listed.status, ToolExecutionStatus::Failed { .. }));
+    assert_redacted(&listed, secret);
+    assert_eq!(
+        peers[2]
+            .0
+            .fixture
+            .resource_state
+            .lists
+            .load(Ordering::SeqCst),
+        0
+    );
     for generation in generations {
         assert!(generation.retire_and_close().await.is_none());
     }
@@ -1215,8 +1380,7 @@ fn malformed_late_resource_blob_consumes_no_artifact_identities() {
     };
     let initial_entries = entries();
     for _ in 0..5 {
-        let mut contents =
-            vec![ResourceContents::blob("YQ==", "fixture://good"); RESOURCE_PREVIEW_BLOCKS + 1];
+        let mut contents = vec![ResourceContents::blob("YQ==", "fixture://good"); 65];
         contents.push(ResourceContents::blob("%%%", "fixture://bad"));
         let error = translate_resource_contents(contents, &context, Instant::now()).unwrap_err();
         assert!(error.contains("invalid MCP resource blob"));
@@ -1255,12 +1419,9 @@ fn later_resource_storage_failure_preserves_completed_refs_and_consumed_identiti
         tools.artifacts().read_bounded(&first.artifact_id).unwrap(),
         b"a"
     );
-    assert!(
-        result
-            .model_facing_projection()
-            .as_text()
-            .contains("artifact_1")
-    );
+    let projection = result.model_facing_projection().as_text();
+    assert!(projection.contains("artifact storage failed"));
+    assert!(!projection.contains(first.artifact_id.as_str()));
     assert!(
         tools
             .artifacts()

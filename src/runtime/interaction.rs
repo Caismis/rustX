@@ -102,6 +102,9 @@ pub(crate) struct ApprovalFacts {
     pub(crate) origin: ToolOrigin,
     /// The registry-resolved execution mode.
     pub(crate) mode: ToolInvocationMode,
+    pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
+    pub(crate) elevation_reason: Option<String>,
+    pub(crate) cwd: Option<String>,
     /// The schema-validated business arguments. These are what a client
     /// renders: they are the exact invocation that will run.
     pub(crate) arguments: serde_json::Value,
@@ -144,6 +147,9 @@ impl ApprovalFacts {
                 tool_name: self.tool_name,
                 origin: self.origin,
                 mode: self.mode,
+                approval_mode: self.approval_mode,
+                elevation_reason: self.elevation_reason,
+                cwd: self.cwd,
                 arguments: self.arguments,
                 reason: self.reason,
             },
@@ -167,7 +173,7 @@ pub(crate) struct QuestionnaireFacts {
 impl QuestionnaireFacts {
     /// Validates the bounded Questionnaire contract before publication.
     ///
-    /// The native `ask_user` Tool uses this same validator before it checks
+    /// The native `ask_user_question` Tool uses this same validator before it checks
     /// provider availability, so malformed model arguments become a clear
     /// `ToolResult` failure rather than being reported as an unavailable
     /// interaction provider.
@@ -861,7 +867,7 @@ pub(crate) struct InteractionCoordinator {
 ///
 /// # Two consumers, one mechanism (Issue #242)
 ///
-/// It is no longer exclusive to the native `ask_user` tool. The MCP adapter's
+/// It is no longer exclusive to the native `ask_user_question` tool. The MCP adapter's
 /// multi-round-trip (SEP-2322) elicitation path consumes the *same* capability
 /// so that a server-driven `input_required` round becomes an ordinary
 /// runtime-owned Questionnaire instead of a second pending-user state machine:
@@ -872,7 +878,7 @@ pub(crate) struct InteractionCoordinator {
 ///                        |
 ///              QuestionnaireRequester            (crate-private, bounded)
 ///                   |          |
-///              ask_user     MCP MRTR elicitation
+///              ask_user_question     MCP MRTR elicitation
 /// ```
 ///
 /// Both consumers are rustX-owned code inside this crate. The capability is
@@ -2553,6 +2559,9 @@ mod tests {
             tool_name: "read".to_owned(),
             origin: ToolOrigin::Builtin,
             mode: ToolInvocationMode::Foreground,
+            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            elevation_reason: None,
+            cwd: None,
             arguments: serde_json::json!({"path":"a"}),
             audit_arguments: serde_json::json!({"path":"a"}),
             reason: "native test policy".to_owned(),
@@ -2578,7 +2587,7 @@ mod tests {
     fn ask_user_requester() -> InteractionRequester {
         InteractionRequester {
             tool_id: ToolId::new("tool-ask-user"),
-            tool_name: "ask_user".to_owned(),
+            tool_name: "ask_user_question".to_owned(),
             origin: ToolOrigin::Builtin,
         }
     }
@@ -2586,6 +2595,7 @@ mod tests {
     fn questionnaire_specification() -> QuestionnaireSpecification {
         QuestionnaireSpecification {
             questions: vec![QuestionSpecification {
+                id: None,
                 question: "Choose a deployment target".to_owned(),
                 header: "Target".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -2617,6 +2627,7 @@ mod tests {
             requester: ask_user_requester(),
             questionnaire: QuestionnaireSpecification {
                 questions: vec![QuestionSpecification {
+                    id: None,
                     question: "Which review surfaces should be enabled?".to_owned(),
                     header: "Surfaces".to_owned(),
                     answer: AnswerSpecification::MultiChoice(MultiChoiceSpecification {

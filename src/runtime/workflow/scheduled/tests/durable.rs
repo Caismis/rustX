@@ -19,50 +19,37 @@ fn clock() -> Clock {
             .with_timezone(&Utc),
     )
 }
-fn create(
-    store: &crate::durable::SqliteConversationStore,
-    current: &ScheduledWorkflowPreparation,
-    key: &str,
-) -> crate::scheduler::ScheduleSnapshot {
-    create_with_arguments(store, current, key, args())
-}
-fn create_with_arguments(
-    store: &crate::durable::SqliteConversationStore,
-    current: &ScheduledWorkflowPreparation,
-    key: &str,
-    arguments: Value,
-) -> crate::scheduler::ScheduleSnapshot {
+pub(super) fn dispatch(current: &ScheduledWorkflowPreparation, key: &str) -> ScheduleClaim {
+    let arguments = args();
     let prepared = current.prepare(&id(), &arguments).unwrap();
-    let command = ScheduleCommand {
-        command_id: key.into(),
-        mutation: ScheduleMutation::CreateWorkflow {
-            title: "Scheduled native work".into(),
-            workflow_id: id(),
-            arguments,
-            timing: ScheduleTiming::After { seconds: 1 },
+    ScheduleClaim {
+        trigger: ScheduleTriggerId {
+            schedule_id: ScheduleId(key.into()),
+            admission_revision: 1,
+            occurrence_utc: clock().0,
         },
-    };
-    let ScheduleCommandResult::Applied { receipt } = store
-        .schedule_workflow_command(
-            &current.binding,
-            &command,
-            &clock(),
-            &ScheduleCommandAuthority::RuntimeControl,
-            prepared.contract(),
-        )
-        .unwrap()
-    else {
-        panic!("prepared Workflow is accepted")
-    };
-    store.schedule_get(&receipt.id).unwrap().unwrap()
+        target_session_id: current.binding.session_id.clone(),
+        target: ScheduleTarget::Session {
+            session_id: current.binding.session_id.clone(),
+        },
+        context: ScheduleContext {
+            binding: current.binding.clone(),
+            settings: json!({}),
+            workspace_id: None,
+        },
+        payload: SchedulePayload::Workflow {
+            pinned: Box::new(prepared.contract().clone()),
+            arguments,
+        },
+    }
 }
 fn admit(
     store: &crate::durable::SqliteConversationStore,
-    schedule: &ScheduleSnapshot,
+    schedule: &ScheduleClaim,
 ) -> ScheduledWorkflowHead {
     let later = Clock(clock().0 + Duration::seconds(1));
     let ScheduleAdmission::WorkflowAdmitted { start, .. } = store
-        .admit_scheduled_target(&schedule.id, schedule.revision, &later)
+        .admit_scheduled_target(&schedule.context.binding, schedule, &later)
         .unwrap()
     else {
         panic!("native Workflow admission")
@@ -75,27 +62,23 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
     use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
     use sha2::{Digest as _, Sha256};
     use std::io::Write as _;
-    for kind in [NodeKind::PureReturn, NodeKind::Report] {
+    for (kind, target) in [
+        (NodeKind::PureReturn, SessionTarget::ThisSession),
+        (NodeKind::PureReturn, SessionTarget::NewOnce),
+        (NodeKind::PureReturn, SessionTarget::New),
+        (NodeKind::Report, SessionTarget::ThisSession),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
-        let current = fixture(
-            &workspace,
-            &Inputs {
-                kind,
-                ..Inputs::default()
-            },
-        );
-        let conversation = current.binding.conversation_id.clone();
-        let path = root.path().join("values.sqlite");
-        let open = || {
-            Arc::new(
-                crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
-            )
+        let inputs = Inputs {
+            kind,
+            ..Inputs::default()
         };
+        let current = fixture(&workspace, &inputs);
         let (arguments, expected) = if matches!(kind, NodeKind::Report) {
             let store = crate::tools::ArtifactStore::new(
-                conversation.clone(),
+                current.binding.conversation_id.clone(),
                 root.path().join("artifacts"),
             )
             .unwrap();
@@ -133,15 +116,116 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             let text = "x".repeat(max - serde_json::to_vec(&json!({"answer":""})).unwrap().len());
             (json!({"task":text}), json!({"answer":text}))
         };
+        let scheduler_path = root.path().join("scheduler.sqlite3");
+        let scheduler = SchedulerStore::open(&scheduler_path).unwrap();
+        let context = ScheduleContext {
+            binding: current.binding.clone(),
+            settings: json!({}),
+            workspace_id: None,
+        };
+        let pin = current
+            .prepare(&id(), &arguments)
+            .unwrap()
+            .contract()
+            .clone();
+        let command = ScheduleCommand {
+            command_id: "value".into(),
+            mutation: ScheduleMutation::Create(ScheduleCreate {
+                title: "Scheduled native work".into(),
+                rrule: "DTSTART:20261024T060001Z\nRRULE:FREQ=DAILY;COUNT=1".into(),
+                target,
+                prompt: None,
+                workflow_id: Some(id()),
+                workflow_arguments: Some(arguments.clone()),
+            }),
+        };
+        assert!(matches!(
+            scheduler
+                .command(
+                    &context,
+                    &command,
+                    &clock(),
+                    &ScheduleCommandAuthority::RuntimeControl,
+                    Some(&pin),
+                    None
+                )
+                .unwrap(),
+            ScheduleCommandResult::Applied { .. }
+        ));
+        let mut current = if target == SessionTarget::ThisSession {
+            current
+        } else {
+            drop(current);
+            scheduler
+                .target_deleted(&context.binding.session_id, clock().0)
+                .unwrap();
+            fixture(&workspace, &inputs)
+        };
+        drop(scheduler);
+        let scheduler = SchedulerStore::open(&scheduler_path).unwrap();
+        let due = Clock(clock().0 + Duration::seconds(1));
+        let schedule = scheduler.claim_due(due.0, || false).unwrap().unwrap();
+        current.binding.session_id = schedule.target_session_id.clone();
+        assert_eq!(
+            current.binding == context.binding,
+            target == SessionTarget::ThisSession
+        );
+        let conversation = current.binding.conversation_id.clone();
+        let path = root.path().join("values.sqlite");
+        let open = || {
+            Arc::new(
+                crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
+            )
+        };
         let store = open();
-        let schedule = create_with_arguments(&store, &current, "value", arguments.clone());
-        drop(store);
-        let store = open();
-        let start = admit(&store, &schedule);
+        let ScheduleAdmission::WorkflowAdmitted { start, receipt } = store
+            .admit_scheduled_target(&current.binding, &schedule, &due)
+            .unwrap()
+        else {
+            panic!("native Workflow admission")
+        };
+        assert_eq!(start.binding, current.binding);
+        assert_eq!(start.run_id.conversation_id, conversation);
+        scheduler.acknowledge(&receipt, due.0).unwrap();
+        let definition = scheduler
+            .get(&schedule.trigger.schedule_id)
+            .unwrap()
+            .unwrap();
+        let delete = ScheduleCommand {
+            command_id: "delete".into(),
+            mutation: ScheduleMutation::Edit(ScheduleEdit {
+                id: definition.id.clone(),
+                revision: definition.revision,
+                action: ScheduleAction::Delete,
+                title: None,
+                rrule: None,
+                target: None,
+                active: None,
+                prompt: None,
+                workflow_id: None,
+                workflow_arguments: None,
+            }),
+        };
+        assert!(matches!(
+            scheduler
+                .command(
+                    &context,
+                    &delete,
+                    &due,
+                    &ScheduleCommandAuthority::RuntimeControl,
+                    None,
+                    None
+                )
+                .unwrap(),
+            ScheduleCommandResult::Deleted { .. }
+        ));
+        assert!(scheduler.get(&definition.id).unwrap().is_none());
+        drop(scheduler);
         drop(store);
         let store = open();
         let saved = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
         assert_eq!(saved.arguments.as_ref(), Some(&arguments));
+        assert_eq!(saved.contract.as_ref(), Some(&pin));
         let prepared = current
             .reconstruct(saved.contract.as_ref().unwrap(), &arguments)
             .unwrap();
@@ -149,6 +233,18 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             .scheduled_workflow_claim(&start.id, prepared.contract(), "test-owner", clock().0)
             .unwrap()
             .unwrap();
+        assert!(matches!(
+            store.admit_scheduled_target(&current.binding, &schedule, &due).unwrap(),
+            ScheduleAdmission::Confirmed { receipt: original } if original == receipt
+        ));
+        assert_eq!(
+            store
+                .scheduled_workflow_get(&start.id)
+                .unwrap()
+                .unwrap()
+                .head,
+            claim.start.head
+        );
         let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
         let context = super::uncertain::native_context(&current, &start, monotonic.clone());
         let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
@@ -161,6 +257,17 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             .await
             .unwrap();
         assert_eq!(returned, expected);
+        assert!(
+            store
+                .read_events(None, 256)
+                .unwrap()
+                .events
+                .iter()
+                .all(|event| !matches!(
+                    event.event,
+                    crate::events::types::RuntimeEvent::AttemptStarted { .. }
+                ))
+        );
         assert_eq!(
             store
                 .scheduled_workflow_settle(
@@ -189,8 +296,54 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_matching_pin_cannot_authorize_another_target_node() {
+    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let current = fixture(
+        &workspace,
+        &Inputs {
+            kind: NodeKind::PureReturn,
+            ..Inputs::default()
+        },
+    );
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
+            .unwrap(),
+    );
+    let start = admit(&store, &dispatch(&current, "wrong-node"));
+    let mut other = current.binding.clone();
+    other.node_id = SessionNodeId::generate();
+    let prepared =
+        ScheduledWorkflowPreparation::new(other, current.resources.clone(), current.model.clone())
+            .unwrap()
+            .prepare(&id(), &args())
+            .unwrap();
+    let claim = store
+        .scheduled_workflow_claim(&start.id, prepared.contract(), "owner", clock().0)
+        .unwrap()
+        .unwrap();
+    let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let context = super::uncertain::native_context(&current, &start, monotonic.clone());
+    let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
+    let cancellation = ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        crate::runtime::types::CancellationReason::UserRequested,
+    );
+    assert!(matches!(
+        runtime
+            .run_scheduled(store.clone(), claim, prepared, context, cancellation)
+            .await,
+        Err(crate::runtime::workflow::WorkflowRunError::InvocationAuthority(_))
+    ));
+    assert_eq!(store.read_events(None, 256).unwrap().events.len(), 0);
+}
+
 #[test]
-fn scheduler85_workflow_admission_is_atomic_and_survives_definition_deletion() {
+fn workflow_admission_requires_the_resolved_target_and_retries_keep_the_original_start() {
     let root = tempfile::tempdir().unwrap();
     let current = fixture(
         root.path(),
@@ -202,23 +355,26 @@ fn scheduler85_workflow_admission_is_atomic_and_survives_definition_deletion() {
     let store =
         crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
             .unwrap();
-    let schedule = create(&store, &current, "atomic");
+    let schedule = dispatch(&current, "atomic");
     let generation = store.schedule_summary().unwrap().generation;
+    let mut foreign = current.binding.clone();
+    foreign.conversation_id = ConversationId::generate();
+    assert!(
+        store
+            .admit_scheduled_target(&foreign, &schedule, &clock())
+            .is_err()
+    );
     store
         .fail_accept_remaining
         .store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(
         store
-            .admit_scheduled_target(&schedule.id, 1, &Clock(clock().0 + Duration::seconds(1)))
+            .admit_scheduled_target(&current.binding, &schedule, &clock())
             .is_err()
     );
     assert_eq!(
         store.scheduled_workflow_pending(256).unwrap(),
         [] as [crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowHead; 0]
-    );
-    assert_eq!(
-        store.schedule_get(&schedule.id).unwrap().unwrap().revision,
-        1
     );
     assert_eq!(store.schedule_summary().unwrap().generation, generation);
     let start = admit(&store, &schedule);
@@ -231,23 +387,10 @@ fn scheduler85_workflow_admission_is_atomic_and_survives_definition_deletion() {
         vec![start.trigger_id.clone()]
     );
     assert!(matches!(
-        store
-            .schedule_command(
-                &current.binding,
-                &ScheduleCommand {
-                    command_id: "delete".into(),
-                    mutation: ScheduleMutation::Delete {
-                        id: schedule.id.clone(),
-                        expected_revision: 2
-                    }
-                },
-                &clock(),
-                &ScheduleCommandAuthority::RuntimeControl
-            )
-            .unwrap(),
-        ScheduleCommandResult::Deleted { .. }
+        store.admit_scheduled_target(&current.binding, &schedule, &clock()).unwrap(),
+        ScheduleAdmission::Confirmed { receipt } if receipt.trigger == start.trigger_id && receipt.binding == current.binding
     ));
-    assert!(store.schedule_get(&schedule.id).unwrap().is_none());
+    drop(schedule);
     assert_eq!(
         store
             .scheduled_workflow_get(&start.id)
@@ -274,7 +417,7 @@ fn scheduler85_claim_is_not_reissued_after_reopen_or_cancellation() {
         &path,
     )
     .unwrap();
-    let schedule = create(&store, &current, "claim");
+    let schedule = dispatch(&current, "claim");
     let start = admit(&store, &schedule);
     let prepared = current
         .reconstruct(
@@ -382,7 +525,7 @@ fn scheduler85_changed_accepted_dependency_is_durably_rejected_with_zero_effects
         &path,
     )
     .unwrap();
-    let schedule = create(&store, &current, "reject");
+    let schedule = dispatch(&current, "reject");
     let start = admit(&store, &schedule);
     let saved = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
     let changed = fixture(
@@ -450,7 +593,7 @@ fn scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles
     let store =
         crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
             .unwrap();
-    let schedule = create(&store, &current, "unknown");
+    let schedule = dispatch(&current, "unknown");
     let start = admit(&store, &schedule);
     let prepared = current.prepare(&id(), &args()).unwrap();
     let claim = store
@@ -575,10 +718,7 @@ fn scheduled_recovery_uses_one_snapshot_across_concurrent_return_commit() {
         crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     let reader =
         crate::durable::SqliteConversationStore::open_existing(conversation, &path).unwrap();
-    let start = admit(
-        &writer,
-        &create(&writer, &current, "read-during-settlement"),
-    );
+    let start = admit(&writer, &dispatch(&current, "read-during-settlement"));
     let prepared = current.prepare(&id(), &args()).unwrap();
     writer
         .scheduled_workflow_claim(&start.id, prepared.contract(), "native-owner", clock().0)
@@ -642,7 +782,7 @@ fn scheduler85_recovery_pages_do_not_expand_into_unbounded_work_lists() {
     let store =
         crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
             .unwrap();
-    let schedule = create(&store, &current, "pages");
+    let schedule = dispatch(&current, "pages");
     let start = admit(&store, &schedule);
     let prepared = current.prepare(&id(), &args()).unwrap();
     let claim = store
@@ -713,7 +853,7 @@ fn scheduler85_claimed_blocker_cannot_hide_later_accepted_workflow_or_reactivate
     let store =
         crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
             .unwrap();
-    let first = create(&store, &current, "blocked");
+    let first = dispatch(&current, "blocked");
     let blocked = admit(&store, &first);
     let prepared = current.prepare(&id(), &args()).unwrap();
     let _claim = store
@@ -725,7 +865,7 @@ fn scheduler85_claimed_blocker_cannot_hide_later_accepted_workflow_or_reactivate
         )
         .unwrap()
         .unwrap();
-    let second = create(&store, &current, "ready");
+    let second = dispatch(&current, "ready");
     let ready = admit(&store, &second);
     let summary = store.schedule_summary().unwrap();
     assert_eq!(summary.pending.len(), 2);
@@ -750,7 +890,7 @@ fn scheduler85_settlement_compacts_payloads_without_losing_lifetime_start_identi
     let prepared = current.prepare(&id(), &args()).unwrap();
     let mut starts = Vec::new();
     for index in 0..201 {
-        let schedule = create(&store, &current, &format!("retention-{index}"));
+        let schedule = dispatch(&current, &format!("retention-{index}"));
         let start = admit(&store, &schedule);
         let now = clock().0 + Duration::seconds(10 + index);
         match index % 3 {
@@ -815,16 +955,10 @@ fn scheduler85_settlement_compacts_payloads_without_losing_lifetime_start_identi
             .count(),
         200
     );
+    let later = admit(&store, &dispatch(&current, "later"));
     store
-        .prune_schedules(&Clock(clock().0 + Duration::days(31)))
+        .scheduled_workflow_cancel(&later.id, clock().0 + Duration::days(31))
         .unwrap();
-    assert!(
-        store
-            .schedule_summary()
-            .unwrap()
-            .oldest_completed_utc
-            .is_none()
-    );
     assert_eq!(starts.len(), 201);
     assert!(starts.iter().all(|id| {
         store

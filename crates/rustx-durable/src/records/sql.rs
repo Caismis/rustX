@@ -132,6 +132,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(conversatio
                 json_extract(message_json,'$.occurrence.block_index')
             ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
 CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(conversation_id,message_ordinal) WHERE transcript_kind='message';
+CREATE INDEX IF NOT EXISTS entries_code_mode_store ON entries(conversation_id,message_ordinal)
+    WHERE message_ordinal IS NOT NULL AND json_type(record,'$.code_mode_store') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(conversation_id,message_ordinal) WHERE native_todo=1;
 CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(conversation_id,message_ordinal) WHERE todo_publication=1;
 CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(conversation_id,message_ordinal) WHERE ordinary_user=1;
@@ -240,9 +242,6 @@ CREATE VIEW IF NOT EXISTS request_documents AS
        AND r.scope=e.conversation_id AND r.position=e.id
     WHERE e.conversation_id=rustx_conversation_row() AND e.event_kind='model_request_started'
       AND e.event_owner_kind='agent' AND r.kind='request';
-CREATE INDEX IF NOT EXISTS documents_schedule_due
-    ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
-    WHERE kind='schedule' AND due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS documents_provenance_by_ordinal
     ON document_revisions(scope,kind,provenance_ordinal) WHERE kind IN ('turn_provenance','response_provenance');
 CREATE UNIQUE INDEX IF NOT EXISTS documents_inherited_turn_identity

@@ -108,7 +108,6 @@ fn decode_head(
         || status(&h.state) != task.status
         || h.run_id.conversation_id != h.binding.conversation_id
         || !matches!(&h.run_id.origin,WorkflowRunOrigin::Scheduled{start_id} if start_id==id)
-        || h.trigger_id.schedule_id.conversation_id != h.binding.conversation_id
     {
         return Err(storage("scheduled header identity or state index differs"));
     }
@@ -166,7 +165,7 @@ pub fn accept_tx(
     arguments: &serde_json::Value,
     now: DateTime<Utc>,
 ) -> Result<ScheduledWorkflowHead, ConversationStoreError> {
-    if contract.binding != *binding {
+    if &binding.conversation_id != conversation {
         return Err(ConversationStoreError::InvalidReference(
             "scheduled start binding mismatch".into(),
         ));
@@ -202,7 +201,8 @@ pub fn accept_tx(
         native_quiescence_proven: false,
         result_digest: None,
     };
-    crate::records::tasks::put_task(
+    // An admission retry may recover the receipt, but must never reset a Claim.
+    crate::records::tasks::create_task(
         tx,
         conversation,
         START_KIND,
@@ -467,9 +467,9 @@ impl SqliteConversationStore {
             let (Some(persisted), Some(args), None) = decode_payload(stored)? else {
                 return Err(storage("invalid unclaimed scheduled payload"));
             };
-            let mut left = persisted.clone();
-            left.observed_resource_revision = expected.observed_resource_revision;
-            if left != *expected || persisted.binding.conversation_id != conversation {
+            if h.binding.conversation_id != conversation
+                || !persisted.matches_execution_contract(expected)
+            {
                 return Err(ConversationStoreError::InvalidReference(
                     "scheduled contract changed before claim".into(),
                 ));
@@ -720,7 +720,7 @@ impl SqliteConversationStore {
                 Some((_, None)) | None => None,
             };
             Ok(Some(ScheduledWorkflowRecovery {
-                start: h,
+                start: Box::new(h),
                 effects,
                 result,
                 next_effect_ordinal,
@@ -814,7 +814,7 @@ impl SqliteConversationStore {
                 ScheduledEffectOwner::Tool { .. } => {
                     let mut path = effect.node.block.definition.blocks.clone();
                     path.push(effect.node.node.clone());
-                    retired.recovered_writer && record.contract.as_ref().is_some_and(|pin|pin.dependencies.iter().any(|dependency|matches!(dependency,crate::workflow::scheduled::ScheduledWorkflowDependency::Tool{path:at,selector:rustx_types::capabilities::selection::ExactToolSelector::Builtin{name},..} if at==&path && matches!(name.as_str(),"read"|"read_image"|"present"|"write"|"edit"|"glob"|"grep"|"ask_user"))))
+                    retired.recovered_writer && record.contract.as_ref().is_some_and(|pin|pin.dependencies.iter().any(|dependency|matches!(dependency,crate::workflow::scheduled::ScheduledWorkflowDependency::Tool{path:at,selector:rustx_types::capabilities::selection::ExactToolSelector::Builtin{name},..} if at==&path && matches!(name.as_str(),"read"|"present"|"write"|"edit"|"find"|"ls"|"grep"|"ask_user_question"))))
                 }
             };
             if proven {

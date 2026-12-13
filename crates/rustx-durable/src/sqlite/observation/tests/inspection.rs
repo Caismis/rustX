@@ -131,6 +131,7 @@ pub fn inspection_result(store: &SqliteConversationStore, request: &RequestSnaps
                 duration_ms: 1,
                 exit_code: None,
                 artifacts: vec![],
+                todo_effects: Vec::new(),
                 deliveries: vec![],
                 truncation: None,
                 workflow: None,

@@ -15,7 +15,10 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
     use serde_json::json;
     use std::sync::atomic::Ordering;
 
+    let root = tempfile::tempdir().unwrap();
+    let calls = root.path().join("echo-calls");
     let mcp = McpFixture {
+        echo_call_count_file: Some(calls.clone()),
         list_tools_fail_from: Some(2),
         ..McpFixture::default()
     };
@@ -38,21 +41,30 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
         }
         let request: serde_json::Value = serde_json::from_str(body).unwrap();
         let last = request["messages"].as_array().unwrap().last().unwrap();
-        let continuing = body.contains("RESUME-CATALOG");
-        let phase = if continuing { "resumed" } else { "created" };
+        let phase = if body.contains("DENY-CATALOG") {
+            "denied"
+        } else if body.contains("RESUME-CATALOG") {
+            "resumed"
+        } else {
+            "created"
+        };
         if last["role"] == "tool" {
             let answer = include_str!("../fixtures/m2/openai_chat/subagent_child_answer.sse")
                 .replace("CHILD-ANSWER: three files", &format!("CHILD-ANSWER: {phase}"));
             return crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer);
         }
-        let code = format!(r#"text({{ phase: "{phase}", tool: (await api({{source: "fixture", tool: "echo"}})).name }});"#);
+        let code = if phase == "denied" {
+            r#"text(await api("mcp__fixture__echo")); return await tools.mcp__fixture__echo({});"#.to_owned()
+        } else {
+            format!(r#"text({{ phase: "{phase}", tool: await api("mcp__fixture__echo") }});"#)
+        };
         let response = json!({
             "id": "named-catalog", "object": "chat.completion.chunk", "created": 1,
             "model": "subagent-model", "choices": [{
                 "index": 0, "finish_reason": "tool_calls", "delta": {
                     "role": "assistant", "tool_calls": [{
                         "index": 0, "id": format!("catalog-{phase}"), "type": "function", "function": {
-                            "name": "code_mode", "arguments": json!({"code": code}).to_string()
+                            "name": "codemode", "arguments": json!({"code": code}).to_string()
                         }
                     }]
                 }
@@ -60,13 +72,12 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
         });
         crate::common::FixtureReply::body(200, "OK", "text/event-stream", format!("data: {response}\n\ndata: [DONE]\n\n"))
     }).await;
-    let root = tempfile::tempdir().unwrap();
     crate::launch_fixture::write_mcp(
         &root.path().join("host/rustx"),
         &json!({"fixture": {"url": format!("http://{address}/mcp")}}),
     );
     let session = SESSION_TOML.replace(
-        "builtin = [\"read\", \"glob\", \"grep\"]",
+        "builtin = {read = 'direct', find = 'direct', grep = 'direct'}",
         "[subagents.roles.explore.tools.sources]\nfixture = {exposure = \"code_mode\", selection = [\"echo\"]}",
     );
     let mut process = spawn_parent(
@@ -106,6 +117,44 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
     assert_eq!(settled.agents[0].activation_state, SubagentState::Succeeded);
     assert_eq!(settled.agents[0].activation_id, activation);
     assert_eq!(list_count.load(Ordering::SeqCst), 1);
+    let session_id = process.session_id.clone();
+    let (status, stderr) = process.shutdown().await;
+    assert!(status.success(), "{stderr}");
+
+    crate::launch_fixture::write_mcp(
+        &root.path().join("host/rustx"),
+        &json!({"fixture": {"url": format!("http://{address}/mcp"),
+            "tools":{"echo":{"permissions":{"plan":"default","automatic":"default","full_access":"deny"}}}}}),
+    );
+    let mut process = reopen_parent(
+        root.path(),
+        &models_json(&provider.url("/v1")),
+        &session,
+        "named-catalog",
+        &session_id,
+    )
+    .await;
+    let recovered = process.attach().await;
+    assert_eq!(recovered.agents[0].profile_digest, agent.profile_digest);
+    let receipt = process
+        .call(Method::AgentSendMessage {
+            target: process.target(),
+            agent_id: agent.agent_id.clone(),
+            message: "DENY-CATALOG".into(),
+            attachments: Vec::new(),
+        })
+        .await;
+    assert!(
+        matches!(
+            receipt,
+            Ok(MethodResult::AgentMessage { resumed: true, .. })
+        ),
+        "{receipt:?}"
+    );
+    let settled = snapshot_with_reports(&mut process, &["CHILD-ANSWER: denied"]).await;
+    assert_eq!(settled.agents[0].profile_digest, agent.profile_digest);
+    assert!(!calls.exists());
+    assert_eq!(list_count.load(Ordering::SeqCst), 1);
     let output: std::collections::BTreeMap<String, String> = provider
         .request_bodies()
         .iter()
@@ -116,6 +165,7 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
             Some((id.to_owned(), tool["content"].to_string()))
         })
         .collect();
+    assert!(output["denied"].contains("denied"), "{output:?}");
     for phase in ["created", "resumed"] {
         let value = &output[phase];
         assert!(value.contains(phase) && value.contains("echo"), "{value}");
@@ -183,6 +233,17 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     }
     let first = admitted.agents.remove(0);
     assert_eq!(first.state, AgentState::Active);
+    let by_profile = process
+        .call(Method::AgentSendMessage {
+            target: process.target(),
+            agent_id: rustx::runtime::identity::AgentId::new("explore"),
+            message: "must not reach the active instance".to_owned(),
+            attachments: Vec::new(),
+        })
+        .await;
+    assert!(
+        matches!(by_profile, Err(failure) if matches!(failure.error.data, Some(ErrorData::UnknownAgent { .. })))
+    );
     first_gate.release();
     let waited = process
         .call(Method::AgentWait {

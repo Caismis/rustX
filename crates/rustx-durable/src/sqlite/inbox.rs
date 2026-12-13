@@ -98,7 +98,10 @@ impl InboxStore for SqliteConversationStore {
             let change = write.change();
             let result = rustx_types::goal_lifecycle::transition(previous.as_ref(), write);
             let mut receipt = None;
-            if let Ok(goal) = &result {
+            // A successful idempotent command has no durable or publication effect.
+            if let Ok(goal) = &result
+                && previous.as_ref() != Some(goal)
+            {
                 #[cfg(any(test, feature = "test-hooks"))]
                 if Self::consume(&store.fail_event_remaining) {
                     return Err(storage("fault injected: Goal journal commit"));
@@ -118,6 +121,18 @@ impl InboxStore for SqliteConversationStore {
                     ),
                 )?
                 .event;
+                if change == rustx_types::goal::GoalChange::Block {
+                    // Keep each blocker after resume or replacement without growing the
+                    // current Goal or bringing its history into an invocation result.
+                    crate::records::documents::create_document_base(
+                        tx,
+                        store.conversation_id.as_str(),
+                        "goal_blocker",
+                        &format!("{}:{}", goal.reference.id, goal.reference.revision),
+                        Some(event.sequence),
+                        &encode(&goal.blocked_reason, "Goal blocker")?,
+                    )?;
+                }
                 save_goal(tx, &store.conversation_id, goal, event.sequence)?;
                 receipt = Some(Arc::new(crate::GoalObservationReceipt {
                     view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(
@@ -144,10 +159,7 @@ impl InboxStore for SqliteConversationStore {
             let Some(mut goal) = read_goal(tx, &store.conversation_id)? else {
                 return Ok(None);
             };
-            if &goal.reference != expected
-                || goal.phase != rustx_types::goal::GoalPhase::Active
-                || goal.autonomous_rounds_consumed >= goal.autonomous_round_budget
-            {
+            if &goal.reference != expected || !goal.can_continue() {
                 return Ok(None);
             }
             let pending: bool = tx
@@ -187,6 +199,9 @@ impl InboxStore for SqliteConversationStore {
                 return Err(ConversationStoreError::InvalidReference(
                     "Goal round identity already accepted".to_owned(),
                 ));
+            }
+            if goal.autonomous_rounds_consumed == goal.autonomous_round_budget {
+                goal.activation = rustx_types::goal::GoalActivation::Disarmed;
             }
             goal.last_round_message_id = Some(accepted.message_id.clone());
             let event = persist_event_tx(

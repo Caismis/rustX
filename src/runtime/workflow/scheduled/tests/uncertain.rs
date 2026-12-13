@@ -163,29 +163,10 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
             .with_timezone(&chrono::Utc),
     );
     let prepared = current.prepare(&id(), &args()).unwrap();
-    let ScheduleCommandResult::Applied { receipt } = store
-        .schedule_workflow_command(
-            &current.binding,
-            &ScheduleCommand {
-                command_id: "uncertain-tool".into(),
-                mutation: ScheduleMutation::CreateWorkflow {
-                    title: "Retain physical ownership".into(),
-                    workflow_id: id(),
-                    arguments: args(),
-                    timing: ScheduleTiming::Interval { every_seconds: 60 },
-                },
-            },
-            &now,
-            &ScheduleCommandAuthority::RuntimeControl,
-            prepared.contract(),
-        )
-        .unwrap()
-    else {
-        panic!("create")
-    };
+    let schedule = super::durable::dispatch(&current, "uncertain-tool");
     let due = WallClock(now.0 + chrono::Duration::seconds(60));
     let ScheduleAdmission::WorkflowAdmitted { start, .. } = store
-        .admit_scheduled_target(&receipt.id, receipt.revision, &due)
+        .admit_scheduled_target(&current.binding, &schedule, &due)
         .unwrap()
     else {
         panic!("admit")
@@ -256,26 +237,14 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
     let later = WallClock(due.0 + chrono::Duration::seconds(60));
     assert!(matches!(
         store
-            .admit_scheduled_target(&receipt.id, 2, &later)
+            .admit_scheduled_target(&current.binding, &schedule, &later)
             .unwrap(),
-        ScheduleAdmission::WaitingForTarget
+        ScheduleAdmission::Confirmed { .. }
     ));
-    store
-        .schedule_command(
-            &current.binding,
-            &ScheduleCommand {
-                command_id: "disable-future".into(),
-                mutation: ScheduleMutation::SetEnabled {
-                    id: receipt.id,
-                    expected_revision: 2,
-                    enabled: false,
-                },
-            },
-            &later,
-            &ScheduleCommandAuthority::RuntimeControl,
-        )
-        .unwrap();
-    assert_eq!(store.schedule_summary().unwrap().enabled, 0);
+    assert_eq!(
+        store.schedule_summary().unwrap().pending,
+        vec![start.trigger_id.clone()]
+    );
     let recovery = store
         .scheduled_workflow_recovery(&start.id, 0, 100)
         .unwrap()

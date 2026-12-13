@@ -3,7 +3,11 @@ use super::input::decode;
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, success_json};
 use crate::runtime::identity::AgentId;
-use crate::runtime::subagent::{AgentControlError, MAX_AGENT_LIST_LIMIT, SubagentRegistry};
+use crate::runtime::subagent::{
+    AgentControlError, AgentState, AgentWaitEvent, AgentWaitResult, SubagentRegistry,
+    SubagentSnapshot, SubagentState,
+};
+use crate::runtime::types::CancellationReason;
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::types::{
@@ -12,7 +16,9 @@ use crate::tools::types::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) const NAMES: [&str; 4] = [
     "list_agents",
@@ -22,14 +28,20 @@ pub(crate) const NAMES: [&str; 4] = [
 ];
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ListInput {
-    /// Omit to refresh membership, or copy `next_cursor` from the preceding page.
-    #[schemars(length(min = 1, max = SubagentRegistry::MAX_AGENT_CURSOR_LEN))]
-    cursor: Option<String>,
-    /// Number of identities per page. Defaults to the maximum.
-    #[schemars(range(min = 1, max = MAX_AGENT_LIST_LIMIT))]
-    limit: Option<usize>,
+struct ListInput {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WaitInput {
+    /// Omit to wait for an inbox message, a completion notice or user input.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
+    agent_id: Option<AgentId>,
+    /// Positive milliseconds. Defaults to 30000. Expiry only releases this wait.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
+    #[schemars(range(min = 1))]
+    timeout_ms: Option<u64>,
 }
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TargetInput {
@@ -43,14 +55,11 @@ struct MessageInput {
 }
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
-    let list_description = format!(
-        "List this conversation's durable child Agents newest-created first, up to {MAX_AGENT_LIST_LIMIT} per page. Pass next_cursor as cursor until null. Membership and matched stay fixed while each page shows current states. Omit cursor to refresh. Active accepts messages; Admitting and Stopping reject new messages transiently; Inactive resumes through send_message. Unavailable requires explicit settlement repair."
-    );
     [
-        (NAMES[0], list_description.as_str(), input_schema::<ListInput>()),
-        (NAMES[1], "Send input to a durable child Agent. The owner atomically admits it to the current activation or starts one activation of the same inactive child conversation. Admitting and Stopping reject new messages transiently. Unavailable requires explicit settlement repair. Success means the child durably accepted the input; do not choose steer versus resume.", input_schema::<MessageInput>()),
-        (NAMES[2], "Wait for the reserved or current activation captured by this operation to physically settle. A later resumed activation cannot extend this wait. Inactive returns immediately.", input_schema::<TargetInput>()),
-        (NAMES[3], "Interrupt the exact reserved admission or current activation captured by this operation and wait for physical settlement. The durable Agent remains available for later send_message.", input_schema::<TargetInput>()),
+        (NAMES[0], "List all child Agents, newest first, with their current activation, last confirmed result and outstanding Jobs. Use the stable agent_id for controls.", input_schema::<ListInput>()),
+        (NAMES[1], "Send a message to a running Agent or resume the same inactive Agent. The receipt confirms durable delivery. activation_started indicates that the message admitted a new activation. The child may still be waiting to read it.", input_schema::<MessageInput>()),
+        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. A timeout leaves the child running.", input_schema::<WaitInput>()),
+        (NAMES[3], "Interrupt the current activation and wait for physical settlement. Handed-off Jobs survive. Manage them separately using the returned background_job_ids.", input_schema::<TargetInput>()),
     ].into_iter().map(|(name, description, input_schema)| ToolDefinition {
         id: super::agent_control_tool_id(name),
         name: name.into(),
@@ -69,8 +78,7 @@ pub(super) fn registrations(
     definitions()
         .into_iter()
         .map(|definition| {
-            let freeze_permissions = definition.name == NAMES[1]
-                || definition.name == crate::tools::native::subagent::SUBAGENT_TOOL_NAME;
+            let freeze_permissions = definition.name == NAMES[1];
             let registration =
                 NativeToolRegistration::new(definition, Arc::new(AgentExecutor(registry.clone())));
             if freeze_permissions {
@@ -92,29 +100,46 @@ impl ToolExecutor for AgentExecutor {
         context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
-        // Resume freezes the caller's Attempt mode; delivery to a running
-        // Activation keeps that Activation's snapshot.
-        let approval_mode = context.subagent_context().map_or(
-            crate::runtime::types::ApprovalMode::Plan,
-            crate::runtime::subagent::NativeExecutionContext::approval_mode,
-        );
+        let caller = context.subagent_context().cloned();
+        let save = crate::tools::managed_import::BufferedImport::new(&context);
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 if invocation.tool_name == NAMES[0] {
-                    return list_agents(&self.0, &invocation.arguments);
+                    let registry = self.0.clone();
+                    let list = tokio::task::spawn_blocking(move || {
+                        list_agents(&registry, &invocation.arguments)
+                    })
+                    .await;
+                    let value = match list {
+                        Ok(Ok(value)) => value,
+                        Ok(Err(error)) => return failed_result(error),
+                        Err(error) => return failed_result(error.to_string()),
+                    };
+                    if matches!(
+                        invocation.id,
+                        crate::tools::types::ToolInvocationId::Programmatic { .. }
+                    ) {
+                        return success_json(value);
+                    }
+                    return super::support::render_list(value, save)
+                        .await
+                        .unwrap_or_else(failed_result);
                 }
                 if invocation.tool_name == NAMES[1] {
                     let input = match decode::<MessageInput>(NAMES[1], &invocation.arguments) {
                         Ok(input) => input,
                         Err(error) => return failed_result(error),
                     };
+                    let Some(caller) = caller else {
+                        return failed_result("send_message requires an admitted Agent context");
+                    };
+                    let permissions = crate::runtime::subagent::ActivationPermissions::capture(
+                        caller.approval_mode(),
+                        caller.resources().capability(),
+                    );
                     let input_cancellation = cancellation.child_signal();
                     let origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
-                        tool_call_id: invocation
-                            .id
-                            .canonical_call_id()
-                            .expect("Agent-owned invocation")
-                            .clone(),
+                        invocation_id: invocation.id,
                     };
                     return tokio::select! {
                         biased;
@@ -122,33 +147,45 @@ impl ToolExecutor for AgentExecutor {
                             &input.agent_id,
                             &input.message,
                             origin,
-                            approval_mode,
+                            permissions,
                             input_cancellation,
                         ) => match result {
-                            Ok(accepted) => success_json(serde_json::json!(accepted)),
+                            Ok(accepted) => success_json(json!({
+                                "agent_id": accepted.agent_id,
+                                "message_id": accepted.message_id,
+                                "activation_id": accepted.activation_id,
+                                "activation_started": accepted.resumed,
+                            })),
                             Err(error) => message_error(&error),
                         },
                         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
                     };
                 }
-                let input =
-                    match decode::<TargetInput>(&invocation.tool_name, &invocation.arguments) {
+                if invocation.tool_name == NAMES[2] {
+                    let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
                         Ok(input) => input,
                         Err(error) => return failed_result(error),
                     };
-                let operation = async {
-                    if invocation.tool_name == NAMES[3] {
-                        self.0.interrupt_agent(&input.agent_id).await
-                    } else {
-                        self.0.wait_agent(&input.agent_id).await
+                    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
+                    if timeout.is_zero() {
+                        return failed_result("wait_agent timeout_ms must be a positive integer");
                     }
+                    return tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+                        result = self.0.wait_agent_event(input.agent_id.as_ref(), timeout) => match result {
+                            Ok(event) => wait_result(event),
+                            Err(error) => failed_result(error.to_string()),
+                        },
+                    };
+                }
+                let input = match decode::<TargetInput>(NAMES[3], &invocation.arguments) {
+                    Ok(input) => input,
+                    Err(error) => return failed_result(error),
                 };
                 tokio::select! {
-                    result = operation => match result {
-                        Ok(result) => success_json(serde_json::json!({
-                            "agent_id": result.agent_id, "activation_id": result.activation_id,
-                            "outcome": result.outcome.map(|snapshot| snapshot.state),
-                        })),
+                    result = self.0.interrupt_agent(&input.agent_id) => match result {
+                        Ok(result) => interrupt_result(&self.0, &result),
                         Err(error) => failed_result(error.to_string()),
                     },
                     () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
@@ -159,32 +196,140 @@ impl ToolExecutor for AgentExecutor {
     }
 }
 
-pub(crate) fn list_agents(
-    registry: &SubagentRegistry,
-    arguments: &serde_json::Value,
-) -> ToolExecutionResult {
-    let input = match decode::<ListInput>(NAMES[0], arguments) {
-        Ok(input) => input,
-        Err(error) => return failed_result(error),
-    };
-    let limit = input.limit.unwrap_or(MAX_AGENT_LIST_LIMIT);
-    if !(1..=MAX_AGENT_LIST_LIMIT).contains(&limit) {
-        return failed_result(format!(
-            "list_agents limit must be 1..={MAX_AGENT_LIST_LIMIT}"
-        ));
+fn status(state: AgentState) -> &'static str {
+    match state {
+        AgentState::Admitting => "admitting",
+        AgentState::Active => "running",
+        AgentState::Stopping => "stopping",
+        AgentState::Inactive => "inactive",
+        AgentState::Unavailable => "unavailable",
     }
-    let listing = match registry.list_agents_page(limit, input.cursor.as_deref()) {
-        Ok(listing) => listing,
-        Err(error) => return failed_result(error),
+}
+
+fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
+    if !snapshot.is_settled() {
+        return None;
+    }
+    let status = match snapshot.state {
+        SubagentState::Succeeded => "completed",
+        SubagentState::Cancelled
+            if snapshot.cancel_reason
+                == Some(CancellationReason::SubagentExecutionDeadlineExceeded) =>
+        {
+            "timed_out"
+        }
+        SubagentState::Cancelled => "cancelled",
+        SubagentState::Failed => "failed",
+        SubagentState::TimedOut => "timed_out",
+        SubagentState::LimitExceeded => "limit_exceeded",
+        _ => return None,
     };
-    success_json(serde_json::json!({
-        "returned": listing.agents.len(),
-        "matched": listing.matched,
-        "limit": limit,
-        "truncated": listing.next_cursor.is_some(),
-        "next_cursor": listing.next_cursor,
-        "agents": listing.agents.iter().map(|(agent, _)| agent).collect::<Vec<_>>(),
+    let mut result = json!({ "activation_id": snapshot.subagent_id, "status": status });
+    if let Some(detail) = &snapshot.detail {
+        result["summary"] = detail.chars().take(256).collect::<String>().into();
+    }
+    Some(result)
+}
+
+fn wait_result(event: AgentWaitEvent) -> ToolExecutionResult {
+    let value = match event {
+        AgentWaitEvent::Completed(snapshot) => {
+            let Some(mut result) = confirmed_result(&snapshot) else {
+                return failed_result(AgentControlError::Settlement.to_string());
+            };
+            result["reason"] = "agent_completed".into();
+            result["agent_id"] = json!(snapshot.child_agent_id);
+            result
+        }
+        AgentWaitEvent::NoActivation(agent_id) => {
+            json!({"reason":"no_activation", "agent_id":agent_id})
+        }
+        AgentWaitEvent::Message {
+            agent_id,
+            message_id,
+            summary,
+        } => {
+            let mut result =
+                json!({"reason":"message", "message_id":message_id, "summary":summary});
+            if let Some(id) = agent_id {
+                result["agent_id"] = json!(id);
+            }
+            result
+        }
+        AgentWaitEvent::UserInput(target) => early_wait_result("user_input", target),
+        AgentWaitEvent::TimedOut(target) => early_wait_result("timed_out", target),
+    };
+    success_json(value)
+}
+
+fn early_wait_result(
+    reason: &str,
+    target: Option<(AgentId, crate::runtime::identity::SubagentId, AgentState)>,
+) -> Value {
+    match target {
+        Some((agent_id, activation_id, state)) => json!({
+            "reason": reason, "agent_id": agent_id, "activation_id": activation_id, "state": status(state),
+        }),
+        None => json!({ "reason": reason }),
+    }
+}
+
+fn interrupt_result(registry: &SubagentRegistry, result: &AgentWaitResult) -> ToolExecutionResult {
+    let Some(agent) = registry.agent_snapshot(&result.agent_id) else {
+        return failed_result(AgentControlError::Settlement.to_string());
+    };
+    let outcome = match (&result.activation_id, &result.outcome) {
+        (None, _) => "already_inactive",
+        (Some(_), None) => "no_activation",
+        (Some(_), Some(snapshot)) if confirmed_result(snapshot).is_some() => "stopped",
+        _ => return failed_result(AgentControlError::Settlement.to_string()),
+    };
+    let jobs = match registry.agent_background_job_ids(
+        result
+            .activation_id
+            .as_ref()
+            .filter(|_| result.outcome.is_some())
+            .unwrap_or(&agent.latest_activation),
+    ) {
+        Ok(ids) => ids,
+        Err(error) => return failed_result(error.to_string()),
+    };
+    success_json(json!({
+        "agent_id":result.agent_id, "activation_id":result.activation_id,
+        "outcome":outcome, "background_job_ids":jobs,
     }))
+}
+
+pub(crate) fn list_agents(registry: &SubagentRegistry, arguments: &Value) -> Result<Value, String> {
+    decode::<ListInput>(NAMES[0], arguments)?;
+    let mut running = 0;
+    let mut agents = Vec::new();
+    for (agent, activation) in registry.list_agents(usize::MAX).agents {
+        let jobs = registry.agent_background_job_ids(&agent.latest_activation);
+        let unavailable = agent.state == AgentState::Unavailable || jobs.is_err();
+        let mut row = json!({
+            "agent_id": agent.agent_id,
+            "agent": agent.agent,
+            "status": if unavailable {"unavailable"} else {status(agent.state)},
+            "background_job_ids": jobs.unwrap_or_default(),
+        });
+        if unavailable {
+            row["error"] = json!({"code":"agent_unavailable", "message":AgentControlError::Settlement.to_string()});
+        } else if agent.state == AgentState::Active {
+            running += 1;
+        }
+        if !agent.title.is_empty() {
+            row["description"] = json!(agent.title);
+        }
+        if let Some(current) = &agent.current_activation {
+            row["activation_id"] = json!(current);
+        }
+        if let Some(result) = confirmed_result(&activation) {
+            row["last_result"] = result;
+        }
+        agents.push(row);
+    }
+    Ok(json!({ "running": running, "agents": agents }))
 }
 
 /// A failed send retains the delivery classification for the caller. Neither
@@ -214,28 +359,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_agents_schema_accepts_continuations_and_enforces_page_size() {
-        let definition = definitions().remove(0);
-        assert_eq!(definition.name, "list_agents");
-        let schema = jsonschema::validator_for(&definition.input_schema).unwrap();
+    fn list_has_no_cursor_and_wait_accepts_optional_target_and_positive_milliseconds() {
+        let definitions = definitions();
+        let list = jsonschema::validator_for(&definitions[0].input_schema).unwrap();
+        assert!(list.is_valid(&json!({})));
+        assert!(!list.is_valid(&json!({"cursor":"opaque"})));
+        assert!(!list.is_valid(&json!({"limit":1})));
+        let wait = jsonschema::validator_for(&definitions[2].input_schema).unwrap();
         for input in [
-            serde_json::json!({}),
-            serde_json::json!({"cursor": "opaque"}),
-            serde_json::json!({"limit": 1}),
-            serde_json::json!({"cursor": "opaque", "limit": MAX_AGENT_LIST_LIMIT}),
+            json!({}),
+            json!({"timeout_ms":1}),
+            json!({"agent_id":"agent-a"}),
+            json!({"agent_id":"agent-a","timeout_ms":30000}),
         ] {
-            assert!(schema.is_valid(&input), "{input}");
+            assert!(wait.is_valid(&input), "{input}");
+            assert!(decode::<WaitInput>(NAMES[2], &input).is_ok());
         }
         for input in [
-            serde_json::json!({"limit": 0}),
-            serde_json::json!({"limit": MAX_AGENT_LIST_LIMIT + 1}),
-            serde_json::json!({"cursor": 1}),
-            serde_json::json!({"cursor": null}),
-            serde_json::json!({"cursor": ""}),
-            serde_json::json!({"cursor": "x".repeat(SubagentRegistry::MAX_AGENT_CURSOR_LEN + 1)}),
-            serde_json::json!({"offset": 1}),
+            json!({"timeout_ms":0}),
+            json!({"timeout_ms":1.5}),
+            json!({"timeout_ms":-1}),
+            json!({"agent_id":null}),
+            json!({"cursor":"opaque"}),
         ] {
-            assert!(!schema.is_valid(&input), "{input}");
+            assert!(!wait.is_valid(&input), "{input}");
         }
     }
 

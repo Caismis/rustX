@@ -1,7 +1,7 @@
-//! Declare existing files through ordinary foreground Tool settlement.
 use super::registration::{NativeToolRegistration, native_definition};
-use super::support::{cancelled_result, failed_result, success_text};
+use super::support::{cancelled_result, failed_result, interpret_file_path, success_json};
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
+use crate::tools::session_files::{DeliverySnapshot, SessionFileReference};
 use crate::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationPolicy,
 };
@@ -14,24 +14,25 @@ use std::sync::Arc;
 #[serde(deny_unknown_fields)]
 struct Input {
     /// Ordered list of existing regular files. First normalized duplicate wins.
-    #[schemars(length(min = 1, max = 8))]
+    #[schemars(length(min = 1))]
     files: Vec<Entry>,
 }
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, serde::Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    /// Relative to the native cwd, or absolute inside that cwd. No symlinks or '..'.
+    /// Existing regular file on the Client, absolute or relative to the execution cwd.
     #[schemars(length(min = 1, max = 4096))]
     path: String,
     /// Optional brief human-facing description; preserved verbatim.
     #[schemars(length(max = 512))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
 }
 pub(super) fn definition() -> ToolDefinition {
     native_definition::<Input>(
         "tool-present",
         "present",
-        "Declare existing files as deliverables for the user. Files may be created by Write, Edit, Bash or any process in the Session cwd. Use for separate file deliverables, not ordinary code edits. Accepts 1–8 files inside the native cwd, in input order; first normalized duplicate wins, including its description. Each successful call is a separate declaration. All entries must be regular files, with no symlink components or parent traversal. Does not copy or mutate bytes: reopening reads current accessible files. Files over 512 KiB may be declared but cannot be previewed/downloaded.",
+        "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
         ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
     )
 }
@@ -64,45 +65,16 @@ impl ToolExecutor for Present {
                     Ok(input) => input,
                     Err(error) => return failed_result(error),
                 };
-                if input.files.is_empty()
-                    || input.files.len() > crate::tools::session_files::PRESENT_MAX_FILES
-                {
-                    return failed_result("present accepts 1–8 files");
+                if input.files.is_empty() {
+                    return failed_result("present requires at least one file");
                 }
-                let root = context.workspace.root().to_owned();
-                let conversation = context.conversation_id.clone();
                 if context.cancellation.is_cancelled() {
                     return cancelled_result(context.cancellation.reason());
                 }
+                let prepared = prepare(input, &invocation.id, &context).await;
                 #[cfg(test)]
-                let gate = self.before_success.clone();
-                let declarations = tokio::task::spawn_blocking(move || {
-                    let mut seen = BTreeSet::new();
-                    let mut files = Vec::new();
-                    for entry in input.files {
-                        if entry
-                            .description
-                            .as_ref()
-                            .is_some_and(|v| v.chars().count() > 512)
-                        {
-                            return Err("present description exceeds 512 characters".to_owned());
-                        }
-                        let path = crate::tools::session_files::relative_path(&root, &entry.path)
-                            .map_err(|e| e.to_string())?;
-                        // Validate every entry, even duplicates; no malformed tail can publish a partial success.
-                        let file = crate::tools::session_files::declare(
-                            &root,
-                            &conversation,
-                            &path,
-                            entry.description,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        if seen.insert(path) {
-                            files.push(file);
-                        }
-                    }
-                    #[cfg(test)]
-                    if let Some(gate) = gate {
+                if let Some(gate) = self.before_success.clone() {
+                    tokio::task::spawn_blocking(move || {
                         gate.arrived
                             .lock()
                             .unwrap()
@@ -111,27 +83,125 @@ impl ToolExecutor for Present {
                             .send(())
                             .unwrap();
                         gate.release.lock().unwrap().recv().unwrap();
-                    }
-                    Ok(files)
-                })
-                .await;
+                    })
+                    .await
+                    .unwrap();
+                }
                 if context.cancellation.is_cancelled() {
                     return cancelled_result(context.cancellation.reason());
                 }
-                match declarations {
-                    Ok(Ok(files)) => {
-                        let mut result =
-                            success_text(format!("Declared {} deliverable(s)", files.len()), None);
-                        result.deliveries = files;
-                        result
-                    }
-                    Ok(Err(error)) => failed_result(error),
-                    Err(_) => failed_result("delivery validation failed"),
+                let (value, files) = match prepared {
+                    Ok(prepared) => prepared,
+                    Err(error) => return failed_result(error),
+                };
+                if let Some(output) = context.programmatic_output {
+                    output.publish(
+                        None,
+                        crate::tools::invocation::ProgrammaticResultContent::Complete {
+                            structured_content: Some(value.clone()),
+                            content: Vec::new(),
+                        },
+                    );
                 }
+                let mut result = success_json(value);
+                result.deliveries = files;
+                result
             }),
             cancellation,
         )
     }
+}
+
+async fn prepare(
+    input: Input,
+    invocation: &crate::tools::types::ToolInvocationId,
+    context: &ToolExecutionContext<'_>,
+) -> Result<(serde_json::Value, Vec<SessionFileReference>), String> {
+    if context.artifacts.conversation_id() != context.conversation_id {
+        return Err("present requires the owning Conversation's artifact store".into());
+    }
+    if let crate::tools::types::ToolInvocationId::Workflow { node, .. } = invocation
+        && &node.block.run.conversation_id != context.conversation_id
+    {
+        return Err("present requires the Workflow's owning Conversation".into());
+    }
+    let root = context.workspace.root();
+    let mut seen = BTreeSet::new();
+    let mut sources = Vec::new();
+    for entry in input.files {
+        if entry.path.trim().is_empty() || entry.path.len() > 4096 || entry.path.contains('\0') {
+            return Err("present requires a nonempty file path of at most 4096 bytes".into());
+        }
+        if entry
+            .description
+            .as_ref()
+            .is_some_and(|v| v.chars().count() > 512)
+        {
+            return Err("present description exceeds 512 characters".into());
+        }
+        let path = interpret_file_path(root, &entry.path)?;
+        if path == root || path.file_name().is_none() {
+            return Err(format!(
+                "Cannot present {}: expected a regular file",
+                entry.path
+            ));
+        }
+        if seen.insert(path.clone()) {
+            sources.push((path, entry.description));
+        }
+    }
+    let endpoint = context
+        .workspace
+        .execution_scope()
+        .ok_or("present requires an admitted Execution Client")?
+        .endpoint()
+        .map_err(|error| error.to_string())?;
+    if endpoint.workspace() != root {
+        return Err("present requires the bound Execution Client working directory".into());
+    }
+    let scope = endpoint
+        .delivery_scope(context.artifacts, &context.cancellation)
+        .await
+        .map_err(|error| error.to_string())?;
+    let artifacts = context.artifacts.clone();
+    let snapshots = tokio::task::spawn_blocking(move || artifacts.delivery_store())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let mut files = Vec::with_capacity(sources.len());
+    let mut business = Vec::with_capacity(sources.len());
+    for (source, description) in sources {
+        let artifact_id = endpoint
+            .snapshot_delivery(&source, &snapshots, &context.cancellation)
+            .await
+            .map_err(|error| format!("Cannot present {}: {error}", source.display()))?;
+        let name = source
+            .file_name()
+            .expect("validated leaf")
+            .to_string_lossy()
+            .into_owned();
+        let path = source
+            .strip_prefix(root)
+            .unwrap_or(&source)
+            .to_string_lossy()
+            .into_owned();
+        business.push(Entry {
+            path: source.to_string_lossy().into_owned(),
+            description: description.clone(),
+        });
+        files.push(SessionFileReference {
+            scope: scope.clone(),
+            snapshot: Some(Box::new(DeliverySnapshot {
+                artifact_id,
+                invocation: invocation.clone(),
+            })),
+            path,
+            mime_type: crate::tools::session_files::mime_type(&name).into(),
+            name,
+            description,
+        });
+    }
+    Ok((serde_json::json!({"files": business}), files))
 }
 
 #[cfg(test)]
@@ -148,7 +218,7 @@ mod tests {
             id: crate::runtime::identity::ToolCallId::new("declaration"),
             tool_id: definition().id,
             name: "present".into(),
-            arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+            arguments,
             arguments_error: None,
         };
         let crate::tools::executor::PreflightOutcome::Ready(prepared) =
@@ -181,7 +251,7 @@ mod tests {
     }
     #[tokio::test]
     async fn order_first_duplicate_description_and_repeated_declarations() {
-        let fixture = common::native_fixture();
+        let fixture = common::native_fixture_with_execution(Vec::new());
         std::fs::write(
             fixture.runtime.workspace().root().join("报告 file.md"),
             "# Report",
@@ -205,6 +275,16 @@ mod tests {
                 ["second.txt", "报告 file.md"]
             );
             assert_eq!(result.deliveries[0].description.as_deref(), Some("first"));
+            let root = fixture.runtime.workspace().root();
+            assert_eq!(
+                result.content,
+                [crate::tools::types::ToolResultContent::Json {
+                    value: serde_json::json!({"files":[
+                        {"path":root.join("second.txt"), "description":"first"},
+                        {"path":root.join("报告 file.md")}
+                    ]})
+                }]
+            );
             assert_eq!(
                 result.artifacts,
                 [] as [crate::message::content::FileReference; 0]
@@ -218,8 +298,44 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn snapshots_more_than_eight_files_and_an_external_binary() {
+        let fixture = common::native_fixture_with_execution(Vec::new());
+        let external = tempfile::tempdir().unwrap();
+        let binary = external.path().canonicalize().unwrap().join("output.bin");
+        let bytes = vec![0xff; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1];
+        std::fs::write(&binary, &bytes).unwrap();
+        let mut files = vec![serde_json::json!({"path": binary})];
+        for index in 0..8 {
+            let name = format!("{index}.txt");
+            std::fs::write(fixture.runtime.workspace().root().join(&name), []).unwrap();
+            files.push(serde_json::json!({"path": name}));
+        }
+        let result = run(&fixture, serde_json::json!({"files": files}), false).await;
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        assert_eq!(result.deliveries.len(), 9);
+        std::fs::remove_file(&binary).unwrap();
+        let snapshot = result.deliveries[0].snapshot.as_ref().unwrap();
+        assert!(
+            matches!(&snapshot.invocation, crate::tools::types::ToolInvocationId::Agent {call_id} if call_id.as_str() == "declaration")
+        );
+        let mut delivered = Vec::new();
+        crate::tools::ArtifactStore::open_owned_reader(
+            &crate::tools::ArtifactStore::delivery_root(fixture.runtime.artifacts().root()),
+            fixture.runtime.conversation_id(),
+            &snapshot.artifact_id,
+        )
+        .unwrap()
+        .stream_verified(|chunk| {
+            delivered.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(delivered, bytes);
+    }
+
+    #[tokio::test]
     async fn missing_tail_cancellation_and_malformed_inputs_publish_no_delivery() {
-        let fixture = common::native_fixture();
+        let fixture = common::native_fixture_with_execution(Vec::new());
         std::fs::write(fixture.runtime.workspace().root().join("ok.txt"), "ok").unwrap();
         let failed = run(
             &fixture,
@@ -256,7 +372,7 @@ mod tests {
                 id: crate::runtime::identity::ToolCallId::new("bad"),
                 tool_id: definition().id,
                 name: "present".into(),
-                arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+                arguments,
                 arguments_error: None,
             };
             assert!(matches!(
@@ -268,7 +384,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_after_validation_settles_once_without_deliveries() {
-        let fixture = common::native_fixture();
+        let fixture = common::native_fixture_with_execution(Vec::new());
         std::fs::write(
             fixture.runtime.workspace().root().join("ok.txt"),
             b"ORIGINAL",
@@ -278,9 +394,7 @@ mod tests {
             id: crate::runtime::identity::ToolCallId::new("gated-present"),
             tool_id: definition().id,
             name: "present".into(),
-            arguments: crate::scripted_suites::common::tool_call_envelope(
-                serde_json::json!({"files":[{"path":"ok.txt"}]}),
-            ),
+            arguments: serde_json::json!({"files":[{"path":"ok.txt"}]}),
             arguments_error: None,
         };
         let crate::tools::executor::PreflightOutcome::Ready(prepared) =

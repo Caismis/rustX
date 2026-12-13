@@ -285,8 +285,12 @@ fn validate_report_delivery(
             let len = block.text.len();
             !source.attempt_id.as_str().is_empty()
                 && !source.message_id.as_str().is_empty()
-                && if let Some(id) = &report.artifact_id {
-                    !id.as_str().is_empty()
+                && if let Some(archive) = &report.archive {
+                    !archive.artifact_id.as_str().is_empty()
+                        && archive
+                            .client_path
+                            .as_ref()
+                            .is_none_or(|path| path.is_absolute())
                         && source.bytes > REPORT_INLINE_BYTES as u64
                         && source.sha256.len() == 64
                         && source.sha256.bytes().all(|b| b.is_ascii_hexdigit())
@@ -451,6 +455,47 @@ pub fn validate_subagent_terminal_publication(
     }
 }
 
+/// Detached Agent ownership has no attempt envelope. A programmatic leaf
+/// still names the exact Assistant block and the attempt that committed it.
+fn validate_agent_invocation(
+    transaction: &Transaction<'_>,
+    envelope: &RuntimeEventEnvelope,
+    origin: &rustx_types::runtime::subagent::AgentActivationOrigin,
+) -> Result<(), ConversationStoreError> {
+    use rustx_types::tools::types::ToolInvocationId;
+    match origin.invocation_id() {
+        None => Ok(()),
+        Some(ToolInvocationId::Agent { call_id }) => {
+            validate_tool_dependency(transaction, call_id, envelope, None, true)
+        }
+        Some(ToolInvocationId::Programmatic {
+            attempt_id, parent, ..
+        }) => {
+            let invalid = || {
+                ConversationStoreError::InvalidReference(
+                "programmatic Agent invocation lacks its canonical parent occurrence in this attempt".into(),
+            )
+            };
+            let owner = &parent.assistant_message_id;
+            let commit = crate::sqlite::canonical::tools::assistant_commit(transaction, owner)?
+                .ok_or_else(invalid)?;
+            if commit.attempt_id.as_ref() != Some(attempt_id) || !active_owner(transaction, owner)?
+            {
+                return Err(invalid());
+            }
+            let MessageBlock::Assistant(assistant) = load_message_tx(transaction, owner)? else {
+                return Err(invalid());
+            };
+            crate::sqlite::canonical::tools::call_at(&assistant, parent.block_index)
+                .map_err(|_| invalid())?;
+            Ok(())
+        }
+        Some(ToolInvocationId::Workflow { .. }) => Err(ConversationStoreError::InvalidReference(
+            "Workflow Agent ownership requires its native Workflow origin".into(),
+        )),
+    }
+}
+
 pub fn validate_agent_admission_reference(
     transaction: &Transaction<'_>,
     envelope: &RuntimeEventEnvelope,
@@ -507,7 +552,7 @@ pub fn validate_agent_admission_reference(
         return Err(invalid());
     }
     if matches!(phase, Some(AgentActivationAdmissionPhase::Reserved)) {
-        return Ok(());
+        return validate_agent_invocation(transaction, envelope, origin);
     }
     let reserved_id = crate::subagent_facts::admission_event_id(
         activation_id,
@@ -733,11 +778,15 @@ pub fn validate_event_reference_with_requests(
             validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), false)?;
         }
         RuntimeEvent::BackgroundExecutionCommitted {
-            tool_call_id,
+            invocation_id,
             tool_id,
             ..
         } => {
-            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), true)?;
+            // Only Agent invocations claim that an Assistant proposed this tool.
+            // A programmatic leaf's parent proposed the enclosing script.
+            if let Some(call_id) = invocation_id.canonical_call_id() {
+                validate_tool_dependency(transaction, call_id, envelope, Some(tool_id), true)?;
+            }
         }
         RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id,
@@ -763,9 +812,7 @@ pub fn validate_event_reference_with_requests(
                     "subagent {subagent_id} has a non-absolute execution workspace binding"
                 )));
             }
-            if let Some(tool_call_id) = origin.tool_call_id() {
-                validate_tool_dependency(transaction, tool_call_id, envelope, None, true)?;
-            }
+            validate_agent_invocation(transaction, envelope, origin)?;
             // The durable identity of an ownership fact is canonical: the
             // EventId must be the deterministic `subagent-committed-event:{id}`
             // derived from the very SubagentId embedded in the payload. A
@@ -1021,6 +1068,8 @@ pub fn validate_event_reference_with_requests(
                         }
                 }
                 rustx_types::events::types::SubagentTerminalState::Failed
+                | rustx_types::events::types::SubagentTerminalState::TimedOut
+                | rustx_types::events::types::SubagentTerminalState::LimitExceeded
                 | rustx_types::events::types::SubagentTerminalState::Cancelled
                 | rustx_types::events::types::SubagentTerminalState::Interrupted => {
                     publication.source == UserSource::Runtime

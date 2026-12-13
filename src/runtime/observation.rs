@@ -269,7 +269,6 @@ pub(crate) enum ConversationObservation {
 
     /// One complete frozen admission fact, under the coordinator lock.
     AttemptAdmitted {
-        read_image_active: bool,
         attempt_id: AttemptId,
         model: crate::model::session::AttemptModelReadSource,
         resource_revision: crate::runtime::identity::RuntimeResourceRevision,
@@ -279,7 +278,6 @@ pub(crate) enum ConversationObservation {
     SessionModelChanged {
         /// The redacted session model state after the update.
         model: crate::model::session::SessionModelReadSource,
-        capability: Option<crate::observation::capability_source::CapabilityReadSource>,
     },
     /// Runtime drain began and new semantic admission closed.
     Shutdown,
@@ -2168,7 +2166,9 @@ mod tests {
                 subagent_id,
             ),
             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call-1"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call-1"),
+                },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:d1".to_owned(),
@@ -2605,6 +2605,7 @@ mod tests {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-bash"),
                 result: crate::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: crate::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),

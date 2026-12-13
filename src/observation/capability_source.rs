@@ -14,55 +14,25 @@ pub(crate) use prepared::PreparedCapabilityHead;
 pub(crate) struct CapabilityReadSource {
     snapshot: Arc<CapabilitySnapshot>,
     availability: CapabilityAvailability,
-    model: Option<crate::model::catalog::ModelCapabilities>,
     prepared: Arc<OnceLock<PreparedCapabilityHead>>,
 }
 impl CapabilityReadSource {
     pub(crate) fn new(
         snapshot: Arc<CapabilitySnapshot>,
         availability: CapabilityAvailability,
-        model: Option<crate::model::catalog::ModelCapabilities>,
     ) -> Self {
         Self {
             snapshot,
             availability,
-            model,
-            prepared: Arc::default(),
-        }
-    }
-    pub(crate) fn with_model(
-        &self,
-        model: Option<crate::model::catalog::ModelCapabilities>,
-    ) -> Self {
-        Self {
-            snapshot: Arc::clone(&self.snapshot),
-            availability: self.availability.clone(),
-            model,
             prepared: Arc::default(),
         }
     }
     pub(crate) fn revision(&self) -> crate::runtime::identity::CapabilityRevision {
         self.snapshot.revision()
     }
-    fn allowed(&self, tool: &crate::tools::types::ToolDefinition) -> bool {
-        self.model
-            .as_ref()
-            .map_or(tool.id.as_str() != "tool-read-image", |model| {
-                crate::tools::executor::model_allows_tool(&tool.id, model)
-            })
-    }
-    fn excluded_tool(&self) -> Option<usize> {
-        let id = crate::runtime::identity::ToolId::new("tool-read-image");
-        let ordinal = self.snapshot.tool_registry().definition_ordinal(&id)?;
-        (!self.allowed(self.snapshot.tool_registry().definition_at(ordinal)?)).then_some(ordinal)
-    }
     pub(crate) fn field_len(&self, field: &str) -> Option<usize> {
         Some(match field {
-            "configured_tools" => self.snapshot.tool_registry().definition_refs().len(),
-            "tools" => {
-                self.snapshot.tool_registry().definition_refs().len()
-                    - usize::from(self.excluded_tool().is_some())
-            }
+            "configured_tools" | "tools" => self.snapshot.tool_registry().definition_refs().len(),
             "available_tools" => self.snapshot.available_tools().definition_refs().len(),
             "skills" => self
                 .snapshot
@@ -76,16 +46,8 @@ impl CapabilityReadSource {
     pub(crate) fn row_at(&self, field: &str, ordinal: u64) -> Option<CapabilityRowReadView<'_>> {
         let ordinal = usize::try_from(ordinal).ok()?;
         Some(match field {
-            "configured_tools" => {
+            "configured_tools" | "tools" => {
                 CapabilityRowReadView::Tool(self.snapshot.tool_registry().definition_at(ordinal)?)
-            }
-            "tools" => {
-                let index = ordinal
-                    + usize::from(
-                        self.excluded_tool()
-                            .is_some_and(|excluded| excluded <= ordinal),
-                    );
-                CapabilityRowReadView::Tool(self.snapshot.tool_registry().definition_at(index)?)
             }
             "available_tools" => {
                 CapabilityRowReadView::Tool(self.snapshot.available_tools().definition_at(ordinal)?)
@@ -195,11 +157,8 @@ impl CapabilityReadSource {
             );
             let tools = header(
                 "capabilities.tools",
-                self.snapshot
-                    .tool_registry()
-                    .definition_refs()
-                    .filter(|tool| self.allowed(tool)),
-                self.field_len("tools").expect("native tools field"),
+                self.snapshot.tool_registry().definition_refs(),
+                self.snapshot.tool_registry().definition_refs().len(),
                 &mut frontiers,
             );
             let available_tools = header(
@@ -339,25 +298,16 @@ pub(crate) struct SourceReadView<'a> {
 // Opaque iterator types need not be Clone: repeat the native iterator only while serializing.
 impl Serialize for CapabilityReadSource {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        struct Tools<'a>(&'a CapabilityReadSource, u8);
+        enum Tools<'a> {
+            Active(&'a crate::tools::executor::ToolRegistry),
+            Available(&'a crate::capabilities::AvailableToolCatalog),
+        }
         impl Serialize for Tools<'_> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                let mut seq = serializer.serialize_seq(None)?;
-                match self.1 {
-                    2 => {
-                        for value in self.0.snapshot.available_tools().definition_refs() {
-                            seq.serialize_element(value)?;
-                        }
-                    }
-                    _ => {
-                        for value in self.0.snapshot.tool_registry().definition_refs() {
-                            if self.1 == 0 || self.0.allowed(value) {
-                                seq.serialize_element(value)?;
-                            }
-                        }
-                    }
+                match self {
+                    Self::Active(registry) => serializer.collect_seq(registry.definition_refs()),
+                    Self::Available(catalog) => serializer.collect_seq(catalog.definition_refs()),
                 }
-                seq.end()
             }
         }
         struct Skills<'a>(&'a CapabilityReadSource);
@@ -381,10 +331,14 @@ impl Serialize for CapabilityReadSource {
             }
         }
         let mut view = serializer.serialize_struct("CapabilityView", 6)?;
-        view.serialize_field("configured_tools", &Tools(self, 0))?;
+        let tools = Tools::Active(self.snapshot.tool_registry());
+        view.serialize_field("configured_tools", &tools)?;
         view.serialize_field("revision", &self.snapshot.revision())?;
-        view.serialize_field("tools", &Tools(self, 1))?;
-        view.serialize_field("available_tools", &Tools(self, 2))?;
+        view.serialize_field("tools", &tools)?;
+        view.serialize_field(
+            "available_tools",
+            &Tools::Available(self.snapshot.available_tools()),
+        )?;
         view.serialize_field("skills", &Skills(self))?;
         view.serialize_field("sources", &Sources(self))?;
         view.end()
@@ -412,12 +366,11 @@ impl schemars::JsonSchema for CapabilityReadSource {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct CapabilityView {
-    /// Configured Tool intent before effective model gating.
+    /// Tools selected for this capability generation, in registry order.
     pub configured_tools: Vec<RuntimeClientTool>,
     /// The active monotonic capability revision.
     pub revision: CapabilityRevision,
-    /// The deterministic active Tool catalog in registry order. Model
-    /// requests and execution use exactly this set.
+    /// The active Tool catalog in registry order.
     #[serde(default)]
     pub tools: Vec<RuntimeClientTool>,
     /// The complete available Tool catalog, including inactive Tools. The
@@ -514,7 +467,7 @@ pub struct RuntimeClientSkill {
     ///
     /// This is a real filesystem path, not a runtime-owned virtual locator:
     /// a Skill package is an ordinary host directory, and the same path
-    /// serves Read, Bash, Grep, and Glob alike.
+    /// serves Read, Bash, Grep, and Find alike.
     pub location: String,
 }
 

@@ -1,9 +1,9 @@
 //! The conversation task list settles exactly where its results become
 //! canonical (Issue #127).
 //!
-//! The list has no persistence of its own: the snapshot each settled `todo`
+//! The list has no persistence of its own: the snapshot each settled `todo_write`
 //! result publishes *is* the durable record. That equivalence only holds if
-//! the in-memory list can never run ahead of the Ledger, so a `todo` call
+//! the in-memory list can never run ahead of the Ledger, so a `todo_write` call
 //! writes staged state and the Agent Loop installs it at the one atomic
 //! `ToolResult` batch commit.
 //!
@@ -25,12 +25,12 @@ use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
 use rustx::runtime::types::CancellationReason;
 use rustx::tools::todo::{TODO_TOOL_ID, TodoSnapshot, TodoStatus};
 
-fn create(id: &'static str, subject: &'static str) -> support::fake::ScriptedCall {
+fn replace(id: &'static str, content: &'static str) -> support::fake::ScriptedCall {
     support::fake::ScriptedCall {
         id,
         tool_id: TODO_TOOL_ID,
-        name: "todo",
-        arguments: serde_json::json!({ "action": "create", "subject": subject }),
+        name: "todo_write",
+        arguments: serde_json::json!({ "todos": [{"content": content, "status": "pending"}] }),
     }
 }
 
@@ -141,12 +141,12 @@ fn canonical_list(audit: &common::DurableExecutionAudit) -> Option<TodoSnapshot>
 #[tokio::test]
 async fn a_committed_batch_settles_the_list_on_its_own_published_snapshot() {
     let fixture = common::native_fixture();
-    let audit = run(&fixture, &[create("call-todo-a", "Write the parser")]).await;
+    let audit = run(&fixture, &[replace("call-todo-a", "Write the parser")]).await;
     assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
 
     let canonical = canonical_list(&audit).expect("the batch committed a todo result");
-    assert_eq!(canonical.tasks.len(), 1);
-    assert_eq!(canonical.tasks[0].subject, "Write the parser");
+    assert_eq!(canonical.todos.len(), 1);
+    assert_eq!(canonical.todos[0].content, "Write the parser");
     assert_eq!(
         fixture
             .runtime
@@ -161,16 +161,15 @@ async fn a_committed_batch_settles_the_list_on_its_own_published_snapshot() {
     );
 }
 
-/// Two `todo` calls in one batch compose: the second reads what the first
-/// staged, and both settle together on the last published snapshot.
+/// The final canonical replacement wins regardless of executor completion order.
 #[tokio::test]
-async fn later_calls_of_one_batch_see_what_earlier_ones_staged() {
+async fn concurrent_siblings_settle_in_canonical_order() {
     let fixture = common::native_fixture();
     let audit = run(
         &fixture,
         &[
-            create("call-todo-a", "Write the parser"),
-            create("call-todo-b", "Write the tests"),
+            replace("call-todo-a", "Write the parser"),
+            replace("call-todo-b", "Write the tests"),
         ],
     )
     .await;
@@ -180,29 +179,16 @@ async fn later_calls_of_one_batch_see_what_earlier_ones_staged() {
         .runtime
         .todo_snapshot()
         .expect("the fixture composes the Todo extension");
-    assert_eq!(
-        committed
-            .tasks
-            .iter()
-            .map(|task| (task.id, task.subject.as_str(), task.status))
-            .collect::<Vec<_>>(),
-        vec![
-            (1, "Write the parser", TodoStatus::Pending),
-            (2, "Write the tests", TodoStatus::Pending),
-        ],
-        "the second create allocated on top of the first one's staged list"
-    );
+    assert_eq!(committed.todos.len(), 1);
+    assert_eq!(committed.todos[0].content, "Write the tests");
+    assert_eq!(committed.todos[0].status, TodoStatus::Pending);
     assert_eq!(canonical_list(&audit).expect("published"), committed);
 }
 
 /// A batch that never becomes canonical leaves the list exactly as it was.
 ///
-/// The failure is produced at the batch commit itself: two calls sharing one
-/// canonical call id derive one `MessageId` for both results, so the second
-/// `prepare_commit` rejects the batch after both executors have already run.
-/// Nothing is appended, and the list must not have moved either — otherwise
-/// the process would hold tasks that no committed result ever published, and
-/// a restart would silently lose them.
+/// Reject the second Todo result inside the SQLite commit. The first insert
+/// must roll back together with the second and release all provisional work.
 #[tokio::test]
 async fn a_batch_that_never_becomes_canonical_leaves_the_list_untouched() {
     let fixture = common::native_fixture();
@@ -211,19 +197,29 @@ async fn a_batch_that_never_becomes_canonical_leaves_the_list_untouched() {
         .todo_snapshot()
         .expect("the fixture composes the Todo extension");
     assert_eq!(before, TodoSnapshot::empty());
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_second_todo BEFORE INSERT ON entries
+         WHEN NEW.todo_publication = 1 AND EXISTS(SELECT 1 FROM entries WHERE todo_publication = 1)
+         BEGIN SELECT RAISE(ABORT, 'scripted Todo persistence failure'); END;",
+        )
+        .unwrap();
 
     let audit = run(
         &fixture,
         &[
-            create("call-todo-clash", "Write the parser"),
-            create("call-todo-clash", "Write the tests"),
+            replace("call-todo-first", "Write the parser"),
+            replace("call-todo-second", "Write the tests"),
         ],
     )
     .await;
 
     assert!(
         matches!(audit.outcome, AttemptOutcome::Failed { .. }),
-        "the duplicated canonical identity fails the batch: {:?}",
+        "the failed canonical insert aborts the batch: {:?}",
         audit.outcome
     );
     assert!(
@@ -248,38 +244,6 @@ async fn a_batch_that_never_becomes_canonical_leaves_the_list_untouched() {
 // The client projection of the same fact
 // ---------------------------------------------------------------------------
 
-/// One canonical `todo` result carrying `snapshot`.
-fn published_result(id: &str, snapshot: &TodoSnapshot) -> MessageBlock {
-    MessageBlock::Tool(rustx::message::types::ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
-            rustx::runtime::identity::MessageId::new("assistant"),
-            rustx::message::types::ContentBlockIndex::new(0),
-        ),
-        id: MessageId::new(id),
-        tool_call_id: rustx::runtime::identity::ToolCallId::new(format!("call-{id}")),
-        tool_id: rustx::runtime::identity::ToolId::new(TODO_TOOL_ID),
-        result: rustx::tools::types::ToolExecutionResult {
-            deliveries: Vec::new(),
-            status: rustx::tools::types::ToolExecutionStatus::Success,
-            content: vec![
-                rustx::tools::types::ToolResultContent::Text(rustx::message::content::TextBlock {
-                    text: "Created #1: Write the parser (pending)".to_owned(),
-                }),
-                rustx::tools::types::ToolResultContent::Json {
-                    value: serde_json::to_value(snapshot).expect("snapshot"),
-                },
-            ],
-            duration_ms: 0,
-            exit_code: None,
-            artifacts: Vec::new(),
-            truncation: None,
-            workflow: None,
-            managed_output: None,
-        }
-        .into(),
-    })
-}
-
 fn assistant(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
         aborted: false,
@@ -296,26 +260,18 @@ fn assistant(id: &str, text: &str) -> MessageBlock {
 /// own bounded transcript page happens to contain.
 ///
 /// The bootstrap page is the newest 64 transcript items. A conversation that
-/// committed a page or more of messages since its last `todo` result would
+/// committed a page or more of messages since its last `todo_write` result would
 /// hand a transcript-scanning client no list at all, while the runtime —
 /// which rebuilt the list from the whole Ledger — still had one. The panel
 /// would vanish and `/todos` would report no tasks, purely because of how far
 /// back the result now sits.
 #[tokio::test]
 async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() {
-    let list = TodoSnapshot {
-        tasks: vec![rustx::tools::todo::TodoTask {
-            id: 1,
-            subject: "Write the parser".to_owned(),
-            description: None,
-            active_form: Some("writing the parser".to_owned()),
-            status: TodoStatus::InProgress,
-            blocked_by: Vec::new(),
-            owner: None,
-            metadata: None,
-        }],
-        next_id: 2,
-    };
+    let list = TodoSnapshot::new(vec![rustx::tools::todo::TodoTask {
+        content: "Write the parser".to_owned(),
+        status: TodoStatus::InProgress,
+    }])
+    .unwrap();
     let mut history = vec![
         rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
@@ -327,14 +283,14 @@ async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() 
                         tool_id: rustx::runtime::identity::ToolId::new(
                             rustx::tools::todo::TODO_TOOL_ID,
                         ),
-                        name: "todo".into(),
-                        arguments: serde_json::json!({}),
+                        name: "todo_write".into(),
+                        arguments: serde_json::json!({"todos": list.todos}),
                         arguments_error: None,
                     },
                 )],
             },
         ),
-        published_result("message-todo", &list),
+        common::todo_result_message("message-todo", &list),
     ];
     history
         .extend((0..70).map(|index| assistant(&format!("message-after-{index}"), "kept working")));
@@ -368,7 +324,7 @@ async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() 
     );
 }
 
-/// A conversation that never called `todo` attaches to the empty list — a
+/// A conversation that never called `todo_write` attaches to the empty list — a
 /// fact, not an absence.
 #[tokio::test]
 async fn a_conversation_without_a_list_attaches_to_the_empty_one() {
@@ -394,7 +350,7 @@ async fn the_projection_follows_a_committed_todo_result() {
     )
     .todo_extension()
     .native_tools()
-    .scripts(turn(&[create("call-todo-live", "Write the parser")]))
+    .scripts(turn(&[replace("call-todo-live", "Write the parser")]))
     .build()
     .await;
     let (attachment, _) = fixture
@@ -446,8 +402,8 @@ async fn the_projection_follows_a_committed_todo_result() {
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
     let projected = snapshot.todos.clone().expect("the runtime composes Todo");
-    assert_eq!(projected.tasks.len(), 1);
-    assert_eq!(projected.tasks[0].subject, "Write the parser");
+    assert_eq!(projected.todos.len(), 1);
+    assert_eq!(projected.todos[0].content, "Write the parser");
     assert_eq!(
         snapshot.todos,
         fixture.runtime.tool_runtime().todo_snapshot(),
@@ -462,7 +418,7 @@ async fn the_projection_follows_a_committed_todo_result() {
 /// A stage no canonical result published cannot ride out on a later batch —
 /// and cannot be read, extended, or inherited by one either.
 ///
-/// A caller holding the public tool registry can run `todo` outside the Agent
+/// A caller holding the public tool registry can run `todo_write` outside the Agent
 /// Loop — this fixture is one — and that call stages a list nobody is going
 /// to commit. The batch that runs beside it must install nothing: promoting
 /// the stranded stage would leave the process holding tasks that no committed
@@ -477,7 +433,7 @@ async fn a_stage_no_result_published_is_never_promoted_by_a_later_batch() {
     .expect("fixture file");
 
     let stranded = plane
-        .run(serde_json::json!({ "action": "create", "subject": "Written outside a batch" }))
+        .run(serde_json::json!({ "todos": [{"content": "Written outside a batch", "status": "pending"}] }))
         .await;
     assert_eq!(
         stranded.status,
@@ -526,7 +482,7 @@ async fn a_stage_no_result_published_is_never_promoted_by_a_later_batch() {
 ///
 /// This is the overlapping-batch case stated end to end: something outside
 /// the Agent Loop is already holding the list when a batch runs. The batch's
-/// `todo` call settles as an ordinary rejected result, its canonical history
+/// `todo_write` call settles as an ordinary rejected result, its canonical history
 /// carries no list, and the authority never moves — instead of the batch
 /// mutating a list it has no right to publish, or publishing a snapshot that
 /// silently absorbed somebody else's staged tasks.
@@ -534,14 +490,18 @@ async fn a_stage_no_result_published_is_never_promoted_by_a_later_batch() {
 async fn a_batch_that_cannot_hold_the_list_publishes_none() {
     let plane = support::todo::TodoPlane::open();
     let held = plane
-        .run(serde_json::json!({ "action": "create", "subject": "Held by another batch" }))
+        .run(serde_json::json!({ "todos": [{"content": "Held by another batch", "status": "pending"}] }))
         .await;
     assert_eq!(
         held.status,
         rustx::tools::types::ToolExecutionStatus::Success
     );
 
-    let audit = run(&plane.fixture, &[create("call-todo-a", "Write the parser")]).await;
+    let audit = run(
+        &plane.fixture,
+        &[replace("call-todo-a", "Write the parser")],
+    )
+    .await;
     assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
 
     let refused = audit
@@ -572,27 +532,27 @@ async fn a_batch_that_cannot_hold_the_list_publishes_none() {
     );
 }
 
-/// A compaction retires the `todo` result from the Surface, and the list
+/// A compaction retires the `todo_write` result from the Surface, and the list
 /// survives it.
 ///
 /// This is the third of the three survivals Issue #127 asks for — restart,
 /// resume, compaction — and it is the one that is a property of two
 /// subsystems rather than one. The Ledger is append-only and compaction is a
 /// *Surface* rewrite: it appends a summary and replaces an active span, so
-/// the committed `todo` result stops being model-visible while staying
+/// the committed `todo_write` result stops being model-visible while staying
 /// exactly where it was. Because the list is rebuilt from `load_canonical`
 /// rather than from the Surface, that is enough — but "enough" here is a
 /// conclusion drawn from two modules, so it is pinned end to end instead.
 #[tokio::test]
 async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
     let fixture = common::native_fixture();
-    let audit = run(&fixture, &[create("call-todo-a", "Write the parser")]).await;
+    let audit = run(&fixture, &[replace("call-todo-a", "Write the parser")]).await;
     assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
     let committed = fixture
         .runtime
         .todo_snapshot()
         .expect("the fixture composes the Todo extension");
-    assert_eq!(committed.tasks.len(), 1);
+    assert_eq!(committed.todos.len(), 1);
 
     let store = fixture.store.as_ref();
     let head = store.load_head().expect("head");
@@ -666,26 +626,20 @@ async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
 
 /// Every list this conversation commits is one a restart can read back.
 ///
-/// The batch below settles one accepted `create` and one rejected `update`
-/// that tries to blank the subject out. A blank subject is not a shape the
-/// schema rejects — whitespace is characters — so before it was refused, the
-/// call settled successfully, published its snapshot, and left the next
-/// process unable to rebuild the very list it had just committed.
+/// An invalid replacement must leave the last successful list recoverable.
 #[tokio::test]
 async fn every_committed_list_survives_the_restart_that_reads_it_back() {
     let fixture = common::native_fixture();
     let audit = run(
         &fixture,
         &[
-            create("call-todo-create", "Write the parser"),
+            replace("call-todo-create", "Write the parser"),
             support::fake::ScriptedCall {
                 id: "call-todo-blank",
                 tool_id: TODO_TOOL_ID,
-                name: "todo",
+                name: "todo_write",
                 arguments: serde_json::json!({
-                    "action": "update",
-                    "id": 1,
-                    "subject": "   ",
+                    "todos": [{"content": "   ", "status": "pending"}],
                 }),
             },
         ],
@@ -706,10 +660,10 @@ async fn every_committed_list_survives_the_restart_that_reads_it_back() {
     assert!(matches!(
         &results[1].result.status,
         rustx::tools::types::ToolExecutionStatus::Failed { error }
-            if error == "a task subject cannot be blank"
+            if error == "Todo content cannot be blank"
     ));
     assert!(
-        results[1].result.content.is_empty(),
+        results[1].result.content.is_empty() && results[1].result.todo_effects.is_empty(),
         "a rejected call publishes no list, because it mutated nothing"
     );
 
@@ -717,8 +671,8 @@ async fn every_committed_list_survives_the_restart_that_reads_it_back() {
         .runtime
         .todo_snapshot()
         .expect("the fixture composes the Todo extension");
-    assert_eq!(committed.tasks.len(), 1);
-    assert_eq!(committed.tasks[0].subject, "Write the parser");
+    assert_eq!(committed.todos.len(), 1);
+    assert_eq!(committed.todos[0].content, "Write the parser");
     committed
         .validate()
         .expect("the committed list is one a rebuild accepts");

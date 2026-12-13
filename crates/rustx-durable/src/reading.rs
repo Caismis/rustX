@@ -242,6 +242,7 @@ pub struct LineageReadCut {
     /// Source-owned Journal bound captured with the selected structural prefix.
     pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
+    pub code_mode_history: crate::CodeModeStoreHistory,
     pub projections: Vec<crate::projection::ProjectionCheckpoint>,
     pub read_cut: ConversationReadCut,
     pub conversation_id: ConversationId,

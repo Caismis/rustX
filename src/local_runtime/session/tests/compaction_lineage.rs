@@ -6,9 +6,7 @@ use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
 
-/// A `todo` result committed by the source, exactly as the native tool
-/// publishes one: the complete post-mutation list as the result's
-/// structured content.
+/// A failed Code Mode result retains the successful child Todo replacement.
 pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
         occurrence: crate::message::types::ToolCallOccurrenceRef::new(
@@ -17,23 +15,29 @@ pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
         ),
         id: MessageId::new(id),
         tool_call_id: ToolCallId::new(call),
-        tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
+        tool_id: ToolId::new(crate::tools::code_mode::TOOL_ID),
         result: ToolExecutionResult {
             deliveries: Vec::new(),
-            status: ToolExecutionStatus::Success,
-            content: vec![crate::tools::types::ToolResultContent::Json {
-                value: serde_json::json!({
-                    "tasks": [{
-                        "id": 1,
-                        "subject": subject,
-                        "status": "pending",
-                        "blocked_by": [],
-                    }],
-                    "next_id": 2,
+            status: ToolExecutionStatus::Failed {
+                error: "script threw after todo_write".into(),
+            },
+            todo_effects: vec![crate::tools::todo::TodoEffect {
+                child: Some(crate::tools::todo::TodoChild {
+                    attempt_id: crate::runtime::identity::AttemptId::new("attempt-todo"),
+                    child_sequence: 3,
                 }),
+                snapshot: crate::tools::todo::TodoSnapshot::new(vec![
+                    crate::tools::todo::TodoTask {
+                        content: subject.to_owned(),
+                        status: crate::tools::todo::TodoStatus::Pending,
+                    },
+                ])
+                .unwrap()
+                .into(),
             }],
+            content: Vec::new(),
             duration_ms: 1,
-            exit_code: Some(0),
+            exit_code: None,
             artifacts: Vec::new(),
             truncation: None,
             workflow: None,
@@ -43,16 +47,16 @@ pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
     })
 }
 
-/// The assistant turn that called `todo`.
+/// The sole Assistant call owns the programmatic Todo effect.
 pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: ToolCallId::new(call),
-            tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
-            name: "todo".to_owned(),
-            arguments: serde_json::json!({"action": "create", "subject": "Write the parser"}),
+            tool_id: ToolId::new(crate::tools::code_mode::TOOL_ID),
+            name: crate::tools::code_mode::NAME.to_owned(),
+            arguments: serde_json::json!({"code": "await todo_write({todos:[{content:'Write the parser',status:'pending'}]}); throw Error()"}),
             arguments_error: None,
         })],
     })
@@ -86,6 +90,7 @@ fn a_fork_inherits_the_canonical_state_of_the_boundary_it_cuts_at() {
     let (source_conversation, source_session, _source_node) = append_history(&catalog, &history);
     let source_store = store_for(&catalog, &source_session, &source_conversation);
     let expected = todo_list_of(&source_store);
+    assert_eq!(expected.todos[0].content, "Write the parser");
 
     let _head = source_store.load_head().expect("source head");
     source_store
@@ -237,6 +242,7 @@ fn compacted_source_and_its_fork(
     let (source_conversation, source_session, _source_node) = append_history(catalog, &history);
     let source_store = store_for(catalog, &source_session, &source_conversation);
     let expected = todo_list_of(&source_store);
+    assert_eq!(expected.todos[0].content, "Write the parser");
     let compacted = compact_the_retired_span(&source_store);
     let activation = source_store
         .read_lineage_cut(compacted)

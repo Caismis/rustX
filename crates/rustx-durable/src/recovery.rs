@@ -561,6 +561,7 @@ impl RecoveryEvidence {
                             error,
                         } if tool_call_id == repair.call && tool_id == repair.tool_id => {
                             ToolExecutionResult {
+                                todo_effects: Vec::new(),
                                 deliveries: Vec::new(),
                                 status: ToolExecutionStatus::Failed { error },
                                 content: Vec::new(),
@@ -590,9 +591,9 @@ impl RecoveryEvidence {
             let committed = fact(background.sequence)?;
             if background.execution_id != execution_id
                 || !matches!(&committed.event, RuntimeEvent::BackgroundExecutionCommitted {
-                    execution_id: id, tool_call_id, tool_id, tool_name,
+                    execution_id: id, invocation_id, tool_id, tool_name,
                 } if *id == execution_id
-                    && *tool_call_id == background.tool_call_id
+                    && *invocation_id == background.invocation_id
                     && *tool_id == background.tool_id
                     && *tool_name == background.tool_name)
             {
@@ -1147,7 +1148,7 @@ impl RecoveryPlan {
                         block_index,
                         call_id: call.id.clone(),
                         tool_id: tool_id.clone(),
-                        result: unknown_outcome_result(),
+                        result: unknown_outcome_result(tool_id),
                     },
                     // The outcome *is* durably known; the canonical message
                     // simply never committed. The durable result is used
@@ -1169,6 +1170,7 @@ impl RecoveryPlan {
                         call_id: call.id.clone(),
                         tool_id: call.tool_id.clone(),
                         result: ToolExecutionResult {
+                            todo_effects: Vec::new(),
                             deliveries: Vec::new(),
                             status: ToolExecutionStatus::Cancelled {
                                 reason: CancellationReason::ParentCancelled,
@@ -1809,8 +1811,22 @@ pub fn recover(
     store: &dyn ConversationStore,
     clock: &dyn RuntimeClock,
 ) -> Result<RecoveryReport, RecoveryError> {
+    recover_with_supervised_jobs(store, clock, &[])
+}
+
+/// Recover a reactivated Conversation while its live supervisor still owns listed jobs.
+///
+/// # Errors
+/// Returns the same storage and reconciliation errors as [`recover`].
+pub fn recover_with_supervised_jobs(
+    store: &dyn ConversationStore,
+    clock: &dyn RuntimeClock,
+    supervised: &[ToolExecutionId],
+) -> Result<RecoveryReport, RecoveryError> {
     let evidence = RecoveryEvidence::reconstruct(store)?;
-    let plan = RecoveryPlan::classify(&evidence);
+    let mut plan = RecoveryPlan::classify(&evidence);
+    plan.background
+        .retain(|job| !supervised.contains(&job.evidence.execution_id));
     let report = plan.reconcile(store, clock)?;
     // The post-condition of the whole pipeline, re-read from the durable
     // authority rather than from the pre-reconciliation working set.
@@ -1830,12 +1846,17 @@ pub fn recover(
 /// The honest canonical result of a tool execution whose external outcome the
 /// runtime does not know. Recovery commits it exactly once; it never invents
 /// success and never replays the ambiguous external side effect.
-fn unknown_outcome_result() -> ToolExecutionResult {
+fn unknown_outcome_result(tool_id: &ToolId) -> ToolExecutionResult {
+    let detail = if tool_id.as_str() == rustx_types::tools::types::CODE_MODE_TOOL_ID {
+        "The runtime restarted before the script committed. Store changes were discarded. External actions may have completed and were not rolled back."
+    } else {
+        "execution started, then the runtime restarted before a durable outcome was committed"
+    };
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::OutcomeUnknown {
-            detail: "execution started, then the runtime restarted before a durable outcome was committed"
-                .to_owned(),
+            detail: detail.to_owned(),
         },
         content: Vec::new(),
         duration_ms: 0,
@@ -1980,7 +2001,9 @@ mod tests {
                     subagent_id.as_str(),
                 ),
                 origin: rustx_types::runtime::subagent::AgentActivationOrigin::CreationTool {
-                    tool_call_id: ToolCallId::new("call-child"),
+                    invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                        call_id: ToolCallId::new("call-child"),
+                    },
                 },
                 agent: "worker".to_owned(),
                 definition_digest: "sha256:definition".to_owned(),
@@ -2473,7 +2496,7 @@ mod tests {
                     RuntimeEvent::ToolExecutionCompleted {
                         tool_call_id: ToolCallId::new("call-1"),
                         tool_id: ToolId::new("tool-a"),
-                        result: unknown_outcome_result().into(),
+                        result: unknown_outcome_result(&ToolId::new("tool-a")).into(),
                     },
                     Some(a.clone()),
                 ),
@@ -2648,7 +2671,7 @@ mod tests {
                 RuntimeEvent::ToolExecutionCompleted {
                     tool_call_id: ToolCallId::new(format!("call-{call}")),
                     tool_id: ToolId::new("tool-a"),
-                    result: unknown_outcome_result().into(),
+                    result: unknown_outcome_result(&ToolId::new("tool-a")).into(),
                 },
                 Some(a.clone()),
             ));

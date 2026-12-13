@@ -1,14 +1,14 @@
-//! Stable Goal command adapters; `AgentExecution` owns consumable Human request authority.
-
-use crate::goal::{GoalMutation, GoalRef, GoalWrite};
+use crate::goal::{DEFAULT_ROUND_BUDGET, GoalMutation, GoalOrigin, GoalRef, GoalWrite, goal_value};
 use crate::tools::executor::{
     ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
 };
+use crate::tools::invocation::ProgrammaticResultContent;
 use crate::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolOrigin, ToolReplayPolicy, ToolResultContent,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use std::sync::Arc;
 
 pub(crate) const NAMES: [&str; 3] = ["get_goal", "create_goal", "update_goal"];
@@ -26,15 +26,62 @@ struct CreateInput {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum UpdateInput {
-    Complete { expected: GoalRef },
-    Blocked { expected: GoalRef, reason: String },
+    Edit {
+        goal_id: String,
+        revision: u64,
+        objective: String,
+    },
+    Pause {
+        goal_id: String,
+        revision: u64,
+    },
+    Resume {
+        goal_id: String,
+        revision: u64,
+    },
+    Complete {
+        goal_id: String,
+        revision: u64,
+    },
+    Blocked {
+        goal_id: String,
+        revision: u64,
+        blocked_reason: String,
+    },
+}
+
+impl UpdateInput {
+    fn into_mutation(self) -> (GoalRef, GoalMutation) {
+        let (id, revision, mutation) = match self {
+            Self::Edit {
+                goal_id,
+                revision,
+                objective,
+            } => (goal_id, revision, GoalMutation::Edit { objective }),
+            Self::Pause { goal_id, revision } => (goal_id, revision, GoalMutation::Pause),
+            Self::Resume { goal_id, revision } => (goal_id, revision, GoalMutation::Resume),
+            Self::Complete { goal_id, revision } => (goal_id, revision, GoalMutation::Complete),
+            Self::Blocked {
+                goal_id,
+                revision,
+                blocked_reason,
+            } => (
+                goal_id,
+                revision,
+                GoalMutation::Block {
+                    reason: blocked_reason,
+                },
+            ),
+        };
+        (GoalRef { id, revision }, mutation)
+    }
 }
 
 pub(crate) fn registrations() -> Vec<ToolRegistration> {
     [
-        (NAMES[0], "Read the current revisioned Goal, or null. Reading never creates or resumes a Goal.", super::registration::input_schema::<GetInput>()),
-        (NAMES[1], "Create a persistent cross-turn Goal ONLY when the current Human request explicitly authorizes persistent autonomous pursuit (for example, keep working until the outcome is achieved). The user need not type /goal. Do not create a Goal merely because a task is hard, long, multi-step, uses many Tools, Workflows, or Subagents. Preserve the authorized objective without narrowing or expanding it. Runtime binds the actual initiating Human identity; arguments cannot supply it. One unfinished Goal is allowed. The Human request sets the autonomous continuation budget. This attempt consumes zero rounds. You cannot choose or change the budget.", super::registration::input_schema::<CreateInput>()),
-        (NAMES[2], "Declare an Active Goal complete or blocked using the exact observed GoalRef. A stale revision is rejected: read and reason again, never blindly retry. Complete is terminal; blocked requires a reason. Completion declares state; use ordinary facts and Tool results to judge success. Pause, resume, objective edits and budget changes belong to explicit user controls.", super::registration::input_schema::<UpdateInput>()),
+        (NAMES[0], "Read the current Goal, its id and revision, and whether automatic pursuit is armed. Reading never creates or resumes a Goal.", super::registration::input_schema::<GetInput>()),
+        (NAMES[1], "Create a persistent cross-turn Goal ONLY when the current Human request explicitly authorizes persistent autonomous pursuit (for example, keep working until the outcome is achieved). The user need not type /goal. Do not create a Goal merely because a task is hard, long, multi-step, uses many Tools, Workflows, or Subagents. Preserve the authorized objective without narrowing or expanding it. Edit an unfinished Goal in place, or complete it before starting another. Only user controls can adjust the budget.", super::registration::input_schema::<CreateInput>()),
+        (NAMES[2], "Use the exact goal_id and revision from get_goal. Never automatically retry a conflict. Only edit the objective, pause, or resume automatic pursuit at the current human's request. Resume can re-arm an active Goal and never resets its budget. Mark complete only when achieved, or report a concrete blocked_reason with blocked, on this Goal's own round or at the user's request. Completion is terminal.", super::registration::input_schema::<UpdateInput>()),
     ].into_iter().map(|(name, description, input_schema)| ToolRegistration::plain(ToolDefinition {
         id: crate::runtime::identity::ToolId::new(format!("native.{name}")),
         name: name.to_owned(), description: description.to_owned(), input_schema,
@@ -45,6 +92,76 @@ pub(crate) fn registrations() -> Vec<ToolRegistration> {
 }
 
 struct GoalExecutor(&'static str);
+
+impl GoalExecutor {
+    fn execute(
+        &self,
+        arguments: Value,
+        context: &ToolExecutionContext<'_>,
+    ) -> Result<Value, String> {
+        let owner = context
+            .goal
+            .as_deref()
+            .ok_or("Goal is unavailable in this execution context")?;
+        if self.0 == "get_goal" {
+            serde_json::from_value::<GetInput>(arguments).map_err(|e| e.to_string())?;
+            let view = owner.domain.view().map_err(|e| e.to_string())?;
+            return Ok(goal_value(view.current.as_ref()));
+        }
+
+        let mut human = owner
+            .human
+            .lock()
+            .expect("Goal authorization mutex poisoned");
+        let write = match self.0 {
+            "create_goal" => {
+                let input: CreateInput =
+                    serde_json::from_value(arguments).map_err(|e| e.to_string())?;
+                let grant = human
+                    .as_ref()
+                    .filter(|grant| !grant.created)
+                    .ok_or("Goal creation requires unused current Human request authorization")?;
+                GoalWrite::Create {
+                    objective: input.objective,
+                    budget: DEFAULT_ROUND_BUDGET,
+                    origin: GoalOrigin::HumanAttempt {
+                        message_id: grant.message_id.clone(),
+                        attempt_id: grant.attempt_id.clone(),
+                    },
+                }
+            }
+            "update_goal" => {
+                let (expected, mutation) = serde_json::from_value::<UpdateInput>(arguments)
+                    .map_err(|e| e.to_string())?
+                    .into_mutation();
+                let executing = matches!(
+                    mutation,
+                    GoalMutation::Complete | GoalMutation::Block { .. }
+                ) && owner.executor == Some(&expected);
+                if human.is_none() && !executing {
+                    return Err("Goal update requires a current Human request. Only the exact admitted Goal round may report complete or blocked without one.".into());
+                }
+                GoalWrite::Mutate { expected, mutation }
+            }
+            _ => unreachable!("closed Goal command surface"),
+        };
+        let goal = owner
+            .domain
+            .write_from_tool(&owner.mailbox, write, &context.cancellation)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+            .map_err(|rejection| {
+                let mut value = goal_value(rejection.current.as_ref());
+                value["reason"] = Value::String(rejection.reason);
+                value.to_string()
+            })?;
+        if self.0 == "create_goal" {
+            human.as_mut().expect("validated creation grant").created = true;
+        }
+        Ok(goal_value(Some(&goal)))
+    }
+}
+
 impl ToolExecutor for GoalExecutor {
     fn start<'a>(
         &'a self,
@@ -54,89 +171,30 @@ impl ToolExecutor for GoalExecutor {
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                let result = (|| -> Result<serde_json::Value, String> {
-                    let goal_context = context
-                        .goal
-                        .as_deref()
-                        .ok_or("Goal is unavailable in this execution context")?;
-                    let domain = &goal_context.domain;
-                    let mut creation_authorization = None;
-                    let write = match self.0 {
-                        "get_goal" => {
-                            serde_json::from_value::<GetInput>(invocation.arguments)
-                                .map_err(|e| e.to_string())?;
-                            return serde_json::to_value(
-                                domain.view().map_err(|e| e.to_string())?.current,
-                            )
-                            .map_err(|e| e.to_string());
-                        }
-                        "create_goal" => {
-                            let input: CreateInput = serde_json::from_value(invocation.arguments)
-                                .map_err(|e| e.to_string())?;
-                            let authorization = goal_context
-                                .creation_authorization
-                                .lock()
-                                .expect("Goal authorization mutex poisoned");
-                            let grant = authorization.clone().ok_or(
-                                "Goal creation requires unused current Human request authorization",
-                            )?;
-                            creation_authorization = Some(authorization);
-                            GoalWrite::Create {
-                                objective: input.objective,
-                                budget: grant.budget,
-                                origin: grant.origin,
-                            }
-                        }
-                        "update_goal" => {
-                            match serde_json::from_value::<UpdateInput>(invocation.arguments)
-                                .map_err(|e| e.to_string())?
-                            {
-                                UpdateInput::Complete { expected } => GoalWrite::Mutate {
-                                    expected,
-                                    mutation: GoalMutation::Complete,
-                                },
-                                UpdateInput::Blocked { expected, reason } => GoalWrite::Mutate {
-                                    expected,
-                                    mutation: GoalMutation::Block { reason },
-                                },
-                            }
-                        }
-                        _ => unreachable!("closed Goal command surface"),
-                    };
-                    // Same lifecycle commit guard as ordinary inbound ownership.
-                    // Drain cannot cross Running -> Draining during this commit.
-                    match domain
-                        .write_from_tool(&goal_context.mailbox, write, &context.cancellation)
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                    {
-                        Ok(goal) => {
-                            // Consume at the authoritative create success, before
-                            // serialization or outer Tool cancellation settlement.
-                            // Rejections and failed commits leave it untouched.
-                            if let Some(mut authorization) = creation_authorization {
-                                authorization.take();
-                            }
-                            serde_json::to_value(goal).map_err(|e| e.to_string())
-                        }
-                        Err(rejection) => {
-                            Err(serde_json::to_string(&rejection).map_err(|e| e.to_string())?)
-                        }
-                    }
-                })();
-                match result {
-                    Ok(value) => ToolExecutionResult {
-                        deliveries: Vec::new(),
-                        status: ToolExecutionStatus::Success,
-                        content: vec![ToolResultContent::Json { value }],
-                        duration_ms: 0,
-                        exit_code: None,
-                        artifacts: Vec::new(),
-                        truncation: None,
-                        workflow: None,
-                        managed_output: None,
-                    },
-                    Err(error) => super::support::failed_result(error),
+                let value = match self.execute(invocation.arguments, &context) {
+                    Ok(value) => value,
+                    Err(error) => return super::support::failed_result(error),
+                };
+                if let Some(output) = context.programmatic_output {
+                    output.publish(
+                        None,
+                        ProgrammaticResultContent::Complete {
+                            structured_content: Some(value.clone()),
+                            content: Vec::new(),
+                        },
+                    );
+                }
+                ToolExecutionResult {
+                    todo_effects: Vec::new(),
+                    deliveries: Vec::new(),
+                    status: ToolExecutionStatus::Success,
+                    content: vec![ToolResultContent::Json { value }],
+                    duration_ms: 0,
+                    exit_code: None,
+                    artifacts: Vec::new(),
+                    truncation: None,
+                    workflow: None,
+                    managed_output: None,
                 }
             }),
             cancellation,

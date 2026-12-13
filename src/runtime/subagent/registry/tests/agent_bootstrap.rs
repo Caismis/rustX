@@ -23,7 +23,10 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
                 &first.child_agent_id,
                 message,
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 signal.clone()
             ),
             child.accept_delegate(),
@@ -68,7 +71,10 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
             &first.child_agent_id,
             "fourth",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new()
+            ),
             signal.clone()
         ),
         fourth_child.accept_delegate(),
@@ -91,7 +97,7 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
 }
 
 #[tokio::test]
-async fn proven_child_loss_has_identical_resume_authority_before_and_after_reopen() {
+async fn control_loss_blocks_agent_controls_before_and_after_reopen() {
     let plane = plane(4);
     let mut child = stage_exit0(&plane);
     let admitted = start(&plane, &start_spec("unexpected child loss")).await;
@@ -116,48 +122,43 @@ async fn proven_child_loss_has_identical_resume_authority_before_and_after_reope
     let recovered = SubagentRegistry::new(plane.registry.config.clone());
     recovered.restore_sequence_watermark(1);
     recovered.restore_agents(plane.store.as_ref()).unwrap();
-    // The same committed settlement makes both resident and recovered owners
-    // resumable; this inspection performs no activation side effect.
     for registry in [&plane.registry, &recovered] {
+        let id = &admitted.child_agent_id;
         assert_eq!(
-            registry
-                .agent_snapshot(&admitted.child_agent_id)
-                .unwrap()
-                .state,
-            AgentState::Inactive
+            registry.agent_snapshot(id).unwrap().state,
+            AgentState::Unavailable
         );
+        assert!(matches!(
+            registry.wait_agent(id).await,
+            Err(AgentControlError::Settlement)
+        ));
+        assert!(matches!(
+            registry.interrupt_agent(id).await,
+            Err(AgentControlError::Settlement)
+        ));
+        assert!(matches!(
+            registry
+                .send_message(
+                    id,
+                    "continue after control loss",
+                    AgentActivationOrigin::ClientControl,
+                    crate::runtime::subagent::ActivationPermissions::new(
+                        crate::runtime::types::ApprovalMode::FullAccess,
+                        &std::collections::BTreeMap::new()
+                    ),
+                    CancellationSignal::new(),
+                )
+                .await,
+            Err(AgentControlError::Settlement)
+        ));
+        assert_eq!(registry.all_snapshots().len(), 1);
     }
-    let recovered_plane = TestPlane {
-        registry: recovered,
-        ..plane
-    };
-    let mut next = stage_exit0(&recovered_plane);
-    let signal = CancellationSignal::new();
-    let (resumed, _) = tokio::join!(
-        recovered_plane.registry.send_message(
-            &admitted.child_agent_id,
-            "continue after proven loss",
-            AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
-            signal.clone()
-        ),
-        next.accept_delegate(),
-    );
-    let resumed = resumed.unwrap();
-    assert_eq!(resumed.agent_id, admitted.child_agent_id);
-    next.send_result(ChildResultStatus::Succeeded, Some("recovered report"))
-        .await;
-    recovered_plane
-        .registry
-        .wait_until_settled(&resumed.activation_id)
-        .await
-        .unwrap();
 }
 
 fn admitted_catalog(names: &[&str]) -> super::super::super::AgentCatalog {
     super::super::super::AgentCatalog::new(names.iter().map(|name| {
         let document = crate::local_runtime::agent_resources::parse(&format!(
-            "description = '{name} role'\ninstructions = 'Act as {name}'\n[tools]\nbuiltin = ['read']"
+            "description = '{name} role'\ninstructions = 'Act as {name}'\n[tools]\nbuiltin = {{read = 'direct'}}"
         ))
         .unwrap();
         super::super::super::NamedAgentDefinition::new(
@@ -235,7 +236,9 @@ async fn domain_tool_metadata_matches_registered_authority() {
                 "{control} follows the admitted catalog alone"
             );
         }
-        assert!(names.contains(&"job_wait"));
+        for job in ["job_list", "job_output", "job_kill"] {
+            assert!(names.contains(&job));
+        }
         // Both native and Workflow children share the frozen child registration
         // boundary, which must reject every domain control lacking its owner.
         for definition in executable
@@ -346,7 +349,10 @@ async fn admission_receipts_publish_rollback_and_owner_state() {
                 &first.child_agent_id,
                 "rollback",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 CancellationSignal::new()
             )
             .await
@@ -575,6 +581,9 @@ fn child_head_header(
             turn: 1,
         },
         kind: crate::runtime::interaction::InteractionKind::Approval {
+            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            cwd: None,
+            elevation_reason: None,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new(format!(
                     "child-head-call-{index}"

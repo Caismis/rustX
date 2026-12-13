@@ -1,5 +1,5 @@
 //! Finite Goal display metadata. Native Goal lifecycle and state stay in `goal`.
-use crate::goal::{GoalOrigin, GoalPhase, GoalRef, GoalSnapshot};
+use crate::goal::{GoalActivation, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot};
 use crate::runtime::identity::{AttemptId, MessageId};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,7 @@ pub struct RuntimeClientGoalSnapshot {
     pub objective: String,
     pub objective_deferred: bool,
     pub phase: GoalPhase,
+    pub activation: GoalActivation,
     pub blocked_reason: Option<String>,
     pub blocked_reason_deferred: bool,
     pub autonomous_round_budget: u32,
@@ -105,6 +106,7 @@ impl RuntimeClientGoalSnapshot {
             objective,
             objective_deferred,
             phase: goal.phase,
+            activation: goal.activation,
             blocked_reason,
             blocked_reason_deferred,
             autonomous_round_budget: goal.autonomous_round_budget,
@@ -133,6 +135,7 @@ mod tests {
             },
             objective: "雪".repeat(2700),
             phase: GoalPhase::Blocked,
+            activation: GoalActivation::Disarmed,
             blocked_reason: Some("😀".repeat(2000)),
             autonomous_round_budget: 73,
             autonomous_rounds_consumed: 19,

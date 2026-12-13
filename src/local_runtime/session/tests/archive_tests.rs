@@ -795,7 +795,9 @@ fn claim_child(
             &AgentId::new("duplicate-owner"),
             child,
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("duplicate-call"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("duplicate-call"),
+                },
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
@@ -926,7 +928,10 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
                         retry: 0,
                     },
                     tool_id: ToolId::new("tool-test"),
-                    fact: NativeInvocationFact::Completed { status },
+                    fact: NativeInvocationFact::Completed {
+                        status,
+                        result: None,
+                    },
                 },
                 "WORKFLOW_FAILED" => RuntimeEvent::WorkflowFailed {
                     workflow_id: node.block.definition.workflow_id.clone(),
@@ -938,6 +943,7 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
                     tool_call_id: ToolCallId::new("source-call"),
                     tool_id: ToolId::new("tool-test"),
                     result: ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status,
                         content: vec![ToolResultContent::Text(TextBlock {

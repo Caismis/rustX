@@ -295,7 +295,7 @@ fn load(
         }
         "todos" => {
             let message = todo_message(connection, positioned_id(id, domain, cut.ledger_through)?)?;
-            layout(&BorrowedTodo(todo_value(&message).ok_or_else(unavailable)?))
+            layout(todo_value(&message).ok_or_else(unavailable)?)
         }
         "context" => context_layout(
             connection,
@@ -373,67 +373,37 @@ pub(super) fn occupancy_model(
     layout(&occupancy)?.read(&["model".into()], offset, max_bytes)
 }
 
-struct BorrowedTodo<'a>(&'a serde_json::Value);
-impl serde::Serialize for BorrowedTodo<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-impl schemars::JsonSchema for BorrowedTodo<'_> {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        <rustx_types::tools::todo::TodoSnapshot as schemars::JsonSchema>::schema_name()
-    }
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        <rustx_types::tools::todo::TodoSnapshot as schemars::JsonSchema>::json_schema(generator)
-    }
-}
 #[must_use]
 pub fn todo_value(
     message: &rustx_types::message::types::MessageBlock,
-) -> Option<&serde_json::Value> {
-    use rustx_types::message::types::MessageBlock;
-    use rustx_types::tools::types::ToolResultContent;
-    let MessageBlock::Tool(tool) = message else {
+) -> Option<&rustx_types::tools::todo::TodoSnapshot> {
+    let rustx_types::message::types::MessageBlock::Tool(tool) = message else {
         return None;
     };
-    if tool.tool_id.as_str() != rustx_types::tools::todo::TODO_TOOL_ID
-        || tool.result.status != rustx_types::tools::types::ToolExecutionStatus::Success
-    {
-        return None;
-    }
-    tool.result.content.iter().find_map(|item| match item {
-        ToolResultContent::Json { value } => Some(value),
-        _ => None,
-    })
+    Some(&tool.result.todo_effects.last()?.snapshot)
 }
+
 fn todo_summary(
-    value: &serde_json::Value,
+    value: &rustx_types::tools::todo::TodoSnapshot,
     ledger: u64,
 ) -> Result<crate::NativeTodoObservation, ConversationStoreError> {
-    let tasks = value
-        .get("tasks")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| storage("native Todo tasks unavailable"))?;
-    let next_id = value
-        .get("next_id")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|value| *value > 0)
-        .ok_or_else(|| storage("native Todo allocator unavailable"))?;
+    value
+        .validate()
+        .map_err(|error| storage(error.to_string()))?;
     let mut snapshot = rustx_types::tools::todo::TodoSnapshot {
-        tasks: Vec::new(),
-        next_id,
+        todos: Vec::new(),
+        counts: value.counts,
     };
     let mut remaining = 15_360;
-    for task in tasks.iter().take(32) {
+    for task in value.todos.iter().take(32) {
         let Some(bytes) = rustx_types::observation::bounded::bounded_bytes(task, remaining) else {
             break;
         };
-        let parsed = serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
         remaining = remaining.saturating_sub(bytes.len() + 1);
-        snapshot.tasks.push(parsed);
+        snapshot.todos.push(task.clone());
     }
-    let total = tasks.len() as u64;
-    let loaded = snapshot.tasks.len() as u64;
+    let total = value.todos.len() as u64;
+    let loaded = snapshot.todos.len() as u64;
     Ok(crate::NativeTodoObservation {
         source_ledger_position: ledger,
         snapshot,

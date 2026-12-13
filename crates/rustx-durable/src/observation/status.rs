@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 use rustx_types::context::status::{AgentStatusSectionData, render_agent_status};
 use rustx_types::runtime::identity::{AttemptId, MessageId, ToolExecutionId};
 use rustx_types::tools::background::BackgroundLifecycle;
-use rustx_types::tools::todo::TodoStatus;
+use rustx_types::tools::todo::TodoTask;
 use rustx_types::tools::types::ToolProgress;
 use serde::{Deserialize, Serialize};
 
@@ -91,18 +91,14 @@ pub enum RuntimeClientStatusSection {
     Todo {
         /// The first committed in-progress task, when any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        current: Option<RuntimeClientTodoStatusTask>,
+        current: Option<TodoTask>,
         /// Remaining committed active tasks in creation order.
         #[serde(default)]
-        tasks: Vec<RuntimeClientTodoStatusTask>,
+        tasks: Vec<TodoTask>,
         /// Number of committed active tasks.
         active_count: usize,
-        /// Number of active tasks blocked by active dependencies.
-        blocked_count: usize,
         /// Number of committed completed tasks.
         completed_count: usize,
-        /// Number of committed deleted tasks.
-        deleted_count: usize,
         /// Number of active tasks omitted from the bounded view.
         omitted_count: usize,
     },
@@ -117,23 +113,6 @@ pub struct RuntimeClientStatusBackgroundExecution {
     pub state: BackgroundLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ToolProgress>,
-}
-/// One bounded Todo task in the Agent Status client view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct RuntimeClientTodoStatusTask {
-    /// The conversation-owned task id.
-    pub id: u64,
-    /// The bounded task subject.
-    pub subject: String,
-    /// The bounded in-progress label, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_form: Option<String>,
-    /// The committed lifecycle status.
-    pub status: TodoStatus,
-    /// Whether an active dependency still blocks this task.
-    pub blocked: bool,
 }
 /// The external view of the Agent Status opportunity set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,16 +231,10 @@ pub fn prepared_status(
                 omitted_count: *omitted_count,
             },
             AgentStatusSectionData::Todo { presentation } => RuntimeClientStatusSection::Todo {
-                current: presentation.current.as_ref().map(todo_status_task_view),
-                tasks: presentation
-                    .tasks
-                    .iter()
-                    .map(todo_status_task_view)
-                    .collect(),
+                current: presentation.current.clone(),
+                tasks: presentation.tasks.clone(),
                 active_count: presentation.active_count,
-                blocked_count: presentation.blocked_count,
                 completed_count: presentation.completed_count,
-                deleted_count: presentation.deleted_count,
                 omitted_count: presentation.omitted_count,
             },
         })
@@ -301,17 +274,6 @@ pub fn prepared_status(
         },
         rendered: render_agent_status(status),
         sections,
-    }
-}
-fn todo_status_task_view(
-    task: &rustx_types::tools::todo::TodoStatusTask,
-) -> RuntimeClientTodoStatusTask {
-    RuntimeClientTodoStatusTask {
-        id: task.id,
-        subject: task.subject.clone(),
-        active_form: task.active_form.clone(),
-        status: task.status,
-        blocked: task.blocked,
     }
 }
 

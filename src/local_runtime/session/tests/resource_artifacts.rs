@@ -1,8 +1,7 @@
-//! Resource attachment identities are projected from remapped runtime references.
+//! Forked Session attachments retain their bytes and keep remapped identities private.
 
 use super::*;
 use crate::local_runtime::session::LineageSide;
-use crate::message::content::FileReference;
 use crate::runtime::types::CancellationReason;
 use crate::runtime::{CancellationSignal, ExecutionCancellation};
 use crate::scripted_suites::common;
@@ -11,7 +10,7 @@ use crate::tools::executor::ToolExecutionContext;
 use crate::tools::types::ToolResultContent;
 
 #[tokio::test]
-async fn resource_blob_model_references_follow_real_fork_remapping() {
+async fn resource_blobs_remain_private_and_readable_after_fork_remapping() {
     verify_resource_lineage("fixture://ten-blobs");
     verify_resource_lineage("fixture://ten-blobs-spilled");
 }
@@ -106,14 +105,10 @@ fn verify_copied_references(result: &ToolExecutionResult, destination: &Prepared
     )
     .unwrap();
     let projection = result.model_facing_projection().as_text();
-    let references: Vec<FileReference> = projection
-        .lines()
-        .filter_map(|line| line.strip_prefix("Artifact reference: "))
-        .map(|json| serde_json::from_str(json).unwrap())
-        .collect();
-    assert_eq!(references, result.artifacts);
+    assert!(!projection.contains("artifact_"));
+    assert!(!projection.contains("Artifact reference:"));
     assert_resource_descriptors(result, &owner);
-    for (index, reference) in references.iter().skip(offset).enumerate() {
+    for (index, reference) in result.artifacts.iter().skip(offset).enumerate() {
         assert_eq!(
             reference.name.as_deref(),
             Some(format!("fixture://blob-{index}").as_str())

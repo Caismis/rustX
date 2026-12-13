@@ -94,7 +94,9 @@ pub(crate) fn child(
             &AgentId::new(format!("agent-{id}")),
             &id,
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new(format!("call-{id}")),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new(format!("call-{id}")),
+                },
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
@@ -467,7 +469,9 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
             &AgentId::new("agent-cycle"),
             &node.conversation_id,
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("cycle"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("cycle"),
+                },
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
@@ -806,7 +810,9 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
             &AgentId::new("agent"),
             &ConversationId::generate(),
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call"),
+                },
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
@@ -855,7 +861,9 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
             &AgentId::new("agent"),
             &owned_child,
             &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                tool_call_id: ToolCallId::new("call"),
+                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    call_id: ToolCallId::new("call"),
+                },
             },
             &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),

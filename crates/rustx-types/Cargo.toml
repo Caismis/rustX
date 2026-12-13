@@ -10,8 +10,8 @@ toml = "0.8"
 toml_edit = "0.22"
 url = "2.5"
 jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
-croner = "=4.0.2"
 chrono-tz = { version = "0.10", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 referencing = "=0.60.2"
 serde_yaml_ng = "0.10.0"
 tempfile = "3"
@@ -37,7 +37,7 @@ tokio = { version = "1", features = ["macros", "sync"] }
 tokio-util = { version = "0.7", features = ["rt", "codec"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 png = "0.18.1"
-image = { version = "0.25.10", default-features = false, features = ["webp"] }
+image = { version = "0.25.10", default-features = false, features = ["webp", "gif", "bmp"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
 rustix = { version = "1.1.4", features = ["fs", "termios", "pty"] }
 sha2 = "0.10"

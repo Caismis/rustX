@@ -1215,61 +1215,18 @@ impl ConversationRuntime {
                 .scheduled_executor
                 .reconcile(binding, id, (*after, *limit));
         }
-        let prepared;
-        let operation = if let crate::scheduler::ScheduleOperation::Command(command) = operation {
-            if let crate::scheduler::ScheduleMutation::CreateWorkflow {
-                workflow_id,
-                arguments,
-                ..
-            }
-            | crate::scheduler::ScheduleMutation::UpdateWorkflow {
-                workflow_id,
-                arguments,
-                ..
-            } = &command.mutation
-            {
-                if let Some(receipt) = self
-                    .inner
-                    .tool_runtime
-                    .sqlite_store()
-                    .schedule_command_receipt(
-                        binding,
-                        command,
-                        &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
-                    )?
-                {
-                    return Ok(crate::scheduler::ScheduleOperationResult::Command(receipt));
-                }
-                // Contract preparation runs off the coordinator lock, on a
-                // configuration generation frozen through the coordinator's
-                // snapshot interface; the Claim critical section re-validates
-                // that generation before the start commits.
-                let native = self.inner.scheduled_executor.prepare_workflow_command(
-                    binding,
-                    workflow_id,
-                    arguments,
-                );
-                let native = match native {
-                    Ok(native) => native,
-                    Err(error) => {
-                        return Ok(crate::scheduler::ScheduleOperationResult::Command(
-                            crate::scheduler::ScheduleCommandResult::Invalid {
-                                reason: error.to_string(),
-                            },
-                        ));
-                    }
-                };
-                prepared = crate::scheduler::ScheduleOperation::WorkflowCommand {
-                    command: command.clone(),
-                    contract: Box::new(native.contract().clone()),
-                };
-                &prepared
-            } else {
-                operation
-            }
-        } else {
-            operation
-        };
+        if let crate::scheduler::ScheduleOperation::PrepareWorkflow { id, arguments } = operation {
+            let native = self
+                .inner
+                .scheduled_executor
+                .prepare_workflow_command(binding, id, arguments)
+                .map_err(|error| {
+                    crate::durable::ConversationStoreError::InvalidReference(error.to_string())
+                })?;
+            return Ok(crate::scheduler::ScheduleOperationResult::Prepared(
+                Box::new(native.contract().clone()),
+            ));
+        }
         let result = self.inner.mailbox.schedule_operation(
             self.inner.tool_runtime.sqlite_store().as_ref(),
             binding,

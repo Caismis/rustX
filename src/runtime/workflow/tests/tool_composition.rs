@@ -108,7 +108,7 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
             .collect::<Vec<_>>();
         assert_eq!(causes, vec![expected_cause]);
         assert!(
-            matches!(facts.last(), Some(NativeInvocationFact::Completed { status }) if *status == result.status)
+            matches!(facts.last(), Some(NativeInvocationFact::Completed { status, result: None }) if *status == result.status)
         );
     }
 }
@@ -296,7 +296,9 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
         "send_message",
         "wait_agent",
         "interrupt_agent",
-        "job_status",
+        "job_list",
+        "job_output",
+        "job_kill",
         "background",
         "composite",
     ] {
@@ -366,7 +368,7 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
 fn ext259_a_workflow_cannot_admit_an_extension_tool() {
     use crate::capabilities::selection::ExactToolSelector;
     let selector = ExactToolSelector::Builtin {
-        name: "todo".into(),
+        name: "todo_write".into(),
     };
     let mut definition = program_definition();
     if let WorkflowNodeDefinition::Tool {

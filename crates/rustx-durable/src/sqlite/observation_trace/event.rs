@@ -616,20 +616,21 @@ fn actor_data(
         }),
         E::BackgroundExecutionCommitted {
             execution_id,
-            tool_call_id,
+            invocation_id,
             ..
         } => {
-            alias(
-                fields,
-                event,
-                TraceFieldKind::CallId,
-                "tool_call_id",
-                tool_call_id.as_str(),
-            )?;
+            let call = invocation_id.canonical_call_id();
+            if let Some(call) = call.filter(|id| id.as_str().len() > 512) {
+                fields.push(value_source(
+                    TraceFieldKind::CallId,
+                    event.sequence,
+                    vec!["event".into(), "invocation_id".into(), "call_id".into()],
+                    &call.as_str(),
+                )?);
+            }
             Ok(TraceFactData::BackgroundStart {
                 native_id: Some(execution_id.to_string()),
-                originating_tool_call_id: (tool_call_id.as_str().len() <= 512)
-                    .then(|| tool_call_id.clone()),
+                originating_tool_call_id: call.filter(|id| id.as_str().len() <= 512).cloned(),
             })
         }
         E::SubagentOwnershipCommitted {
@@ -860,6 +861,8 @@ fn foreign_terminal_data(
                 S::Succeeded => C::Completed,
                 S::Failed => C::Failed,
                 S::Cancelled => C::Cancelled,
+                S::TimedOut => C::TimedOut,
+                S::LimitExceeded => C::Limited,
                 S::Interrupted => C::Interrupted,
             })
         }

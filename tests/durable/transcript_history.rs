@@ -104,6 +104,7 @@ fn tool_result(message_id: &str, call_id: &str, body: &str) -> MessageBlock {
         tool_call_id: ToolCallId::new(call_id),
         tool_id: ToolId::new("tool-read"),
         result: ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![ToolResultContent::Text(TextBlock {
@@ -210,11 +211,12 @@ fn requested_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope
                 },
                 requester: InteractionRequester {
                     tool_id: rustx::runtime::identity::ToolId::new("tool-ask-user"),
-                    tool_name: "ask_user".to_owned(),
+                    tool_name: "ask_user_question".to_owned(),
                     origin: rustx::tools::types::ToolOrigin::Builtin,
                 },
                 questionnaire: QuestionnaireSpecification {
                     questions: vec![QuestionSpecification {
+                        id: None,
                         question: "Which environment?".to_owned(),
                         header: "Environment".to_owned(),
                         answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {

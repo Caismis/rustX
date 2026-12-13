@@ -189,7 +189,7 @@ fn option(label: &str, description: &str) -> OptionSpecification {
 fn ask_user_requester() -> InteractionRequester {
     InteractionRequester {
         tool_id: ToolId::new("tool-ask-user"),
-        tool_name: "ask_user".to_owned(),
+        tool_name: "ask_user_question".to_owned(),
         origin: rustx::tools::types::ToolOrigin::Builtin,
     }
 }
@@ -197,6 +197,7 @@ fn ask_user_requester() -> InteractionRequester {
 fn questionnaire_specification() -> QuestionnaireSpecification {
     QuestionnaireSpecification {
         questions: vec![QuestionSpecification {
+            id: None,
             question: "Which target?".to_owned(),
             header: "Target".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -1487,6 +1488,7 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     let mut oversized_count = questionnaire_specification();
     oversized_count.questions = (0..=MAX_QUESTIONNAIRE_QUESTIONS)
         .map(|index| QuestionSpecification {
+            id: None,
             question: format!("Question {index}"),
             header: format!("Q{index}"),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -1830,6 +1832,7 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
         let commit_result = |generation: &Generation, text: &str| {
             let id = MessageId::new(format!("{}-result", generation.attempt));
             let result = ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![rustx::tools::types::ToolResultContent::Text(

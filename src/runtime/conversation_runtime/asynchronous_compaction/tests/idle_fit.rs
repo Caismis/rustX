@@ -22,7 +22,7 @@ fn set_model_window(runtime: &ConversationRuntime, model: &Arc<FakeModel>, windo
     );
 }
 
-fn current_input(
+pub(super) fn current_input(
     runtime: &ConversationRuntime,
 ) -> (crate::context::ContextRuntime, crate::model::ModelRequest) {
     let state = runtime.inner.lock_state();
@@ -200,7 +200,7 @@ async fn install_at_idle(fixture: &IdleFixture) {
     .await;
 }
 
-fn set_input_limit(fixture: &IdleFixture, limit: u64) {
+pub(super) fn set_input_limit(runtime: &ConversationRuntime, model: &Arc<FakeModel>, limit: u64) {
     let minimum_window = limit + u64::from(OUTPUT);
     let maximum_window = minimum_window + crate::context::policy::automatic_margin(u64::MAX);
     let window = (minimum_window..=maximum_window)
@@ -209,8 +209,8 @@ fn set_input_limit(fixture: &IdleFixture, limit: u64) {
                 .is_ok_and(|policy| policy.primary.admissible_input_limit(OUTPUT).unwrap() == limit)
         })
         .unwrap();
-    set_model_window(&fixture.runtime, &fixture.model, window);
-    let (context, _) = current_input(&fixture.runtime);
+    set_model_window(runtime, model, window);
+    let (context, _) = current_input(runtime);
     assert_eq!(
         context.engine.admissible_input_limit(OUTPUT).unwrap(),
         limit
@@ -220,7 +220,7 @@ fn set_input_limit(fixture: &IdleFixture, limit: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_install_leaves_ready_work_for_already_accepted_input() {
     let fixture = ready_fixture().await;
-    set_input_limit(&fixture, fixture.with_reminder);
+    set_input_limit(&fixture.runtime, &fixture.model, fixture.with_reminder);
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
     let parked = admission_gate.arm_scoped();
     fixture
@@ -288,7 +288,7 @@ async fn idle_install_defers_when_rearmed_user_reminder_exceeds_fit_boundary() {
         fixture.without_reminder <= limit,
         "omitting User context would incorrectly pass admission"
     );
-    set_input_limit(&fixture, limit);
+    set_input_limit(&fixture.runtime, &fixture.model, limit);
     install_at_idle(&fixture).await;
     assert!(
         fixture
@@ -332,7 +332,7 @@ async fn idle_install_defers_when_rearmed_user_reminder_exceeds_fit_boundary() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_idle_inbox_probe_publishes_a_terminal_failure_without_activating() {
     let fixture = ready_fixture().await;
-    set_input_limit(&fixture, fixture.with_reminder);
+    set_input_limit(&fixture.runtime, &fixture.model, fixture.with_reminder);
     let mailbox = &fixture.runtime.inner.mailbox;
     assert!(mailbox.select_pending_batch().unwrap().is_none());
     mailbox.arm_pending_probe_failures(1);
@@ -425,7 +425,7 @@ async fn idle_install_prices_rearmed_user_reminder_and_commits_only_checkpoint()
         )));
     let expected_before = context.engine.estimate_frozen_request(&request);
     assert!(expected_before > before_without_reminder);
-    set_input_limit(&fixture, fixture.with_reminder);
+    set_input_limit(&fixture.runtime, &fixture.model, fixture.with_reminder);
     install_at_idle(&fixture).await;
     assert!(
         fixture
@@ -550,7 +550,7 @@ async fn assert_later_start_owns_reminder(fixture: &IdleFixture) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_owner_remains_busy_through_deferred_status_publication() {
     let fixture = ready_fixture().await;
-    set_input_limit(&fixture, fixture.with_reminder - 1);
+    set_input_limit(&fixture.runtime, &fixture.model, fixture.with_reminder - 1);
     let (settling, finish) = cancellation::install_gate(&fixture.work.defer_settlement_gate);
     let epoch = {
         let mut state = fixture.runtime.inner.lock_state();

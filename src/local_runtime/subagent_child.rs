@@ -206,13 +206,19 @@ pub async fn run_subagent_child() -> i32 {
         {
             Ok(scope) => Some(scope),
             Err(error) => {
-                let _ = write_child_frame(
-                    &mut control,
-                    &ChildFrame::StartupError(DiagnosticFrame {
-                        message: format!("Session execution handoff: {error}"),
-                    }),
-                )
-                .await;
+                write_startup_error(&mut control, format!("Session execution handoff: {error}"))
+                    .await;
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    let job_client = if spec.has_bash() {
+        match crate::runtime::subagent::ipc::jobs::Client::open(&control).await {
+            Ok(client) => Some(client),
+            Err(error) => {
+                write_startup_error(&mut control, format!("Session Job handoff: {error}")).await;
                 return 2;
             }
         }
@@ -260,6 +266,7 @@ pub async fn run_subagent_child() -> i32 {
         spec,
         &physical_lease,
         execution_scope,
+        job_client,
     ))
     .await
     {
@@ -281,6 +288,14 @@ pub async fn run_subagent_child() -> i32 {
     };
     dispatcher.shutdown().await;
     code
+}
+
+async fn write_startup_error(control: &mut tokio::net::UnixStream, message: String) {
+    let _ = write_child_frame(
+        control,
+        &ChildFrame::StartupError(DiagnosticFrame { message }),
+    )
+    .await;
 }
 
 // The one pre-composition handshake. Unsupported formats never install a
@@ -336,12 +351,14 @@ async fn run_child(
     spec: SubagentChildSpec,
     physical_lease: &crate::runtime::subagent::physical_recovery::ChildPhysicalLease,
     execution_scope: Option<SessionExecutionScope>,
+    job_client: Option<crate::runtime::subagent::ipc::jobs::Client>,
 ) -> Result<(), ChildExit> {
     let delegated_work = execution_scope
         .as_ref()
         .and_then(SessionExecutionScope::delegated_work);
     let mut lifetime = ChildPhysicalLifetime::new(handle);
     lifetime.preparation.execution_scope = execution_scope;
+    lifetime.preparation.job_client = job_client.clone();
     let result = Box::pin(run_child_inner(dispatcher, handle, spec, &mut lifetime)).await;
     // Every normal return, including validation, composition and protocol
     // failure, reaches this one proof-producing epilogue. Aborting this owner
@@ -355,6 +372,9 @@ async fn run_child(
             if delegated_work
                 .as_ref()
                 .is_none_or(DelegatedWork::seal_unused)
+                && job_client
+                    .as_ref()
+                    .is_none_or(|client| !client.dispatched())
             {
                 physical_lease.publish_quiescent().map_err(|error| {
                     ChildExit::Protocol(format!("publish physical settlement receipt: {error}"))
@@ -601,29 +621,32 @@ pub(crate) async fn serve_child_delegation(
         .materialize(input_root, runtime.conversation_id())
         .await
         .map_err(ChildExit::Protocol)?;
-    if let Err(error) = runtime.submit_sourced_inbound(
+    let accepted = match runtime.submit_sourced_inbound(
         UserSource::Agent {
             agent_id: parent_agent_id.clone(),
         },
         content,
     ) {
-        return report_and_drain(
-            handle,
-            &runtime,
-            ResultFrame {
-                status: ChildResultStatus::Failed,
-                content: None,
-                report: None,
-                diagnostic: Some(bound_diagnostic(format!(
-                    "the delegated task was refused by the child runtime: {error}"
-                ))),
-            },
-        )
-        .await;
-    }
+        Ok(accepted) => accepted,
+        Err(error) => {
+            return report_and_drain(
+                handle,
+                &runtime,
+                ResultFrame {
+                    status: ChildResultStatus::Failed,
+                    content: None,
+                    report: None,
+                    diagnostic: Some(bound_diagnostic(format!(
+                        "the delegated task was refused by the child runtime: {error}"
+                    ))),
+                },
+            )
+            .await;
+        }
+    };
 
     handle
-        .send_reliable(ChildFrame::DelegateAccepted)
+        .send_reliable(ChildFrame::DelegateAccepted(accepted.message_id))
         .await
         .map_err(|error| ChildExit::Protocol(error.to_string()))?;
     #[cfg(test)]
@@ -761,6 +784,12 @@ pub(crate) async fn serve_child_delegation(
             }
         }
     };
+    let failure = |status, diagnostic| ResultFrame {
+        status,
+        content: None,
+        report: None,
+        diagnostic: Some(bound_diagnostic(diagnostic)),
+    };
     let frame = match terminal {
         AttemptTerminal::Completed(attempt_id) => {
             // A Workflow child with a schema settles on its committed
@@ -800,12 +829,15 @@ pub(crate) async fn serve_child_delegation(
             report: None,
             diagnostic: None,
         },
-        AttemptTerminal::Failed(diagnostic) => ResultFrame {
-            status: ChildResultStatus::Failed,
-            content: None,
-            report: None,
-            diagnostic: Some(bound_diagnostic(diagnostic)),
-        },
+        AttemptTerminal::Failed(diagnostic) => failure(ChildResultStatus::Failed, diagnostic),
+        AttemptTerminal::TimedOut => failure(
+            ChildResultStatus::TimedOut,
+            "the child attempt exceeded its time budget".into(),
+        ),
+        AttemptTerminal::LimitExceeded => failure(
+            ChildResultStatus::LimitExceeded,
+            "the child attempt exceeded an execution limit".into(),
+        ),
         AttemptTerminal::Orphaned => {
             // The reliable parent control path is gone. Return to run_child's
             // parent-loss drain: it abandons interaction waiters as ControlLost
@@ -1054,7 +1086,7 @@ async fn apply_parent_guidance(
                 .chain(attachments.into_iter().map(UserContentBlock::UploadedFile))
                 .collect(),
         ) {
-        Ok(_) => ChildGuidanceOutcome::Accepted,
+        Ok(accepted) => ChildGuidanceOutcome::Accepted(accepted.message_id),
         Err(InboundAdmissionError::GuidanceSealed) => {
             ChildGuidanceOutcome::Refused(ChildGuidanceRefusal::Settled)
         }
@@ -1063,7 +1095,7 @@ async fn apply_parent_guidance(
         }),
     };
     #[cfg(test)]
-    if matches!(outcome, ChildGuidanceOutcome::Accepted)
+    if matches!(outcome, ChildGuidanceOutcome::Accepted(_))
         && GUIDANCE_ACK_LOSS.try_with(|lose| *lose).unwrap_or(false)
     {
         return Err(ChildExit::Protocol(
@@ -1125,8 +1157,9 @@ enum AttemptTerminal {
     Completed(crate::runtime::identity::AttemptId),
     /// `AttemptCancelled`.
     Cancelled,
-    /// `AttemptFailed`, `AttemptTimedOut`, or `AttemptLimitExceeded`, with
-    /// the bounded diagnostic.
+    TimedOut,
+    LimitExceeded,
+    /// A failed attempt with the bounded diagnostic.
     Failed(String),
     /// The parent died mid-attempt (control channel EOF).
     Orphaned,
@@ -1138,12 +1171,8 @@ impl AttemptTerminal {
         match receipt.outcome {
             NativeAttemptOutcome::Completed => Self::Completed(receipt.attempt_id),
             NativeAttemptOutcome::Cancelled => Self::Cancelled,
-            NativeAttemptOutcome::TimedOut => {
-                Self::Failed("the child attempt exceeded its time budget".into())
-            }
-            NativeAttemptOutcome::LimitExceeded => {
-                Self::Failed("the child attempt exceeded an execution limit".into())
-            }
+            NativeAttemptOutcome::TimedOut => Self::TimedOut,
+            NativeAttemptOutcome::LimitExceeded => Self::LimitExceeded,
             NativeAttemptOutcome::ModelFailed => Self::Failed(
                 "the child model request failed; native diagnostics are deferred".into(),
             ),
@@ -1563,11 +1592,8 @@ pub(crate) mod tests {
             .expect("tool runtime");
         let mut activation = crate::capabilities::AgentActivation::default();
         if let Some(tools) = &tools {
-            activation.profile.tools.builtin = tools
-                .definitions()
-                .into_iter()
-                .map(|tool| tool.name.clone())
-                .collect();
+            activation.profile.tools =
+                crate::scripted_suites::common::fixture_tool_selection(tools);
         }
         let capability = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
             source_demand: crate::capabilities::source::ToolSourceDemand::default(),
@@ -2119,7 +2145,7 @@ pub(crate) mod tests {
         let (_observation_parent, observation_child) = tokio::net::UnixStream::pair().unwrap();
         let mut dispatcher = ChildControlDispatcher::start(child, observation_child);
         let handle = dispatcher.handle();
-        let result = run_child(&mut dispatcher, &handle, spec, &lease, None).await;
+        let result = run_child(&mut dispatcher, &handle, spec, &lease, None, None).await;
         assert!(
             matches!(&result, Err(ChildExit::Startup(message))
             if message.contains("output") && message.contains("schema")),
@@ -2155,7 +2181,7 @@ pub(crate) mod tests {
             let lease = child_physical_lease(&spec);
             let mut dispatcher = ChildControlDispatcher::start(child, observation_child);
             let handle = dispatcher.handle();
-            let result = run_child(&mut dispatcher, &handle, spec, &lease, None).await;
+            let result = run_child(&mut dispatcher, &handle, spec, &lease, None, None).await;
             dispatcher.shutdown().await;
             (result, lease)
         });
@@ -2231,7 +2257,15 @@ pub(crate) mod tests {
         let session = spec.session_id.clone();
         let mut composed = tokio::spawn(async move {
             let lease = child_physical_lease(&spec);
-            let outcome = Box::pin(run_child(&mut dispatcher, &handle, spec, &lease, None)).await;
+            let outcome = Box::pin(run_child(
+                &mut dispatcher,
+                &handle,
+                spec,
+                &lease,
+                None,
+                None,
+            ))
+            .await;
             (outcome, dispatcher, lease)
         });
 
@@ -2477,7 +2511,7 @@ pub(crate) mod tests {
             crate::runtime::subagent::ipc::read_child_frame(parent)
                 .await
                 .unwrap(),
-            Some(ChildFrame::DelegateAccepted)
+            Some(ChildFrame::DelegateAccepted(_))
         ));
     }
 
@@ -2556,7 +2590,7 @@ pub(crate) mod tests {
     /// attempt task publishes it through the shared `from_native` driver
     /// (Issue #606).
     #[test]
-    fn time_and_turn_limit_native_handoffs_map_to_failed_activation() {
+    fn native_handoffs_preserve_typed_timeout_limit_and_failure() {
         use crate::runtime::conversation_runtime::{NativeAttemptOutcome, NativeAttemptSettlement};
         for outcome in [
             NativeAttemptOutcome::TimedOut,
@@ -2569,8 +2603,16 @@ pub(crate) mod tests {
                 outcome,
             };
             assert!(matches!(
-                AttemptTerminal::from_native(receipt),
-                AttemptTerminal::Failed(_)
+                (outcome, AttemptTerminal::from_native(receipt)),
+                (NativeAttemptOutcome::TimedOut, AttemptTerminal::TimedOut)
+                    | (
+                        NativeAttemptOutcome::LimitExceeded,
+                        AttemptTerminal::LimitExceeded
+                    )
+                    | (
+                        NativeAttemptOutcome::RuntimeFailed,
+                        AttemptTerminal::Failed(_)
+                    )
             ));
         }
     }
@@ -2688,13 +2730,13 @@ pub(crate) mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(
+                assert!(matches!(
                     read_child_frame(&mut parent).await.unwrap(),
                     Some(ChildFrame::GuidanceResult(GuidanceResultFrame {
-                        guidance_id,
-                        outcome: ChildGuidanceOutcome::Accepted,
-                    }))
-                );
+                        guidance_id: accepted_id,
+                        outcome: ChildGuidanceOutcome::Accepted(_),
+                    })) if accepted_id == guidance_id
+                ));
             }
             write_parent_frame(&mut parent, &ParentFrame::SealGranted)
                 .await
@@ -2858,7 +2900,7 @@ pub(crate) mod tests {
         assert!(matches!(
             read_child_frame(&mut parent).await.unwrap(),
             Some(ChildFrame::GuidanceResult(GuidanceResultFrame {
-                outcome: ChildGuidanceOutcome::Accepted,
+                outcome: ChildGuidanceOutcome::Accepted(_),
                 ..
             }))
         ));
@@ -3012,13 +3054,13 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             read_child_frame(&mut parent).await.unwrap(),
             Some(ChildFrame::GuidanceResult(GuidanceResultFrame {
                 guidance_id: 17,
-                outcome: ChildGuidanceOutcome::Accepted
-            },))
-        );
+                outcome: ChildGuidanceOutcome::Accepted(_)
+            }))
+        ));
         write_parent_frame(
             &mut parent,
             &ParentFrame::Cancel {

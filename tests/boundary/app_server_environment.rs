@@ -307,8 +307,8 @@ async fn child_relay_joins_the_physical_binding_revocation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn child_cleanup_requires_physical_settlement_before_and_after_journal_release() {
-    Box::pin(crate::local_runtime::session_runtime_manager::tests::protocol::environment::detach::child_cleanup_requires_physical_settlement_before_and_after_journal_release()).await;
+async fn child_process_registration_is_denied_before_physical_dispatch() {
+    Box::pin(crate::local_runtime::session_runtime_manager::tests::protocol::environment::detach::child_process_registration_is_denied_before_physical_dispatch()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

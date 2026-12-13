@@ -75,7 +75,7 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     // The selector vocabulary is unchanged: #145 removed a physical
     // limitation, not a capability model.
     assert_eq!(
-        AgentToolSelection::Source {
+        ExactToolSelector::Source {
             source_id: crate::capabilities::ToolSourceId::try_from(String::from("github")).unwrap(),
             name: "get_issue".to_owned(),
         }
@@ -326,9 +326,6 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
             }
             Some(ParentFrame::InteractionPublicationAdmissionResult(_)) => {
                 panic!("the driver test did not offer an admission result")
-            }
-            Some(ParentFrame::CatalogReply(_)) => {
-                panic!("the driver test did not request a catalog")
             }
             None => break,
         }
@@ -835,7 +832,10 @@ async fn reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_res
                 &id,
                 "next",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await

@@ -535,6 +535,7 @@ impl ToolExecutor for FakeTool {
 /// normalizes the reason to the attempt's).
 fn cancelled_execution_result() -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
             reason: rustx::runtime::types::CancellationReason::UserRequested,
@@ -587,20 +588,10 @@ pub struct ScriptedCall {
     pub arguments: serde_json::Value,
 }
 
-/// Compiles the high-level scripted business-call DSL to current provider wire
-/// shape. `workflow_output` is a terminal protocol, not a registered capability.
-#[must_use]
-pub fn scripted_call_envelope(name: &str, arguments: &serde_json::Value) -> serde_json::Value {
-    if name == "workflow_output" {
-        return arguments.clone();
-    }
-    super::super::common::tool_call_envelope(arguments.clone())
-}
-
 /// Builds the canonical events of one scripted tool call at `block_index`.
 #[must_use]
 pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
-    let arguments = scripted_call_envelope(call.name, &call.arguments);
+    let arguments = call.arguments.clone();
     vec![
         ModelEvent::ToolCallStarted {
             block_index: rustx::message::types::ContentBlockIndex::new(index),
@@ -638,6 +629,7 @@ pub fn success_result(text: &str) -> ToolExecutionResult {
 #[must_use]
 pub fn failed_result(error: &str) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: rustx::tools::types::ToolExecutionStatus::Failed {
             error: error.to_owned(),

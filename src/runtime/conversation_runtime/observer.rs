@@ -432,7 +432,6 @@ impl CapabilityObserver for RuntimeObserver {
             source: crate::observation::capability_source::CapabilityReadSource::new(
                 Arc::clone(snapshot),
                 availability.clone(),
-                None,
             ),
         });
     }

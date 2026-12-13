@@ -126,6 +126,9 @@ fn text(fixed: &str) -> WorkflowValue {
 fn agent(output: Value) -> WorkflowNodeDefinition {
     WorkflowNodeDefinition::Agent {
         profile: "reviewer".into(),
+        tools: None,
+        skills: None,
+        plugins: None,
         task: vec![text("Review the input."), reference("args.task")],
         output: WorkflowAgentOutput::JsonSchema { schema: output },
         routes: Vec::new(),
@@ -328,7 +331,7 @@ fn workflow_test_context_for_generation(
             instructions: instructions.to_owned(),
             model: Some(SessionModelConfig::of(model.clone())),
             execution_deadline: None,
-            tools: Vec::new(),
+            tools: crate::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             inherit_project_instructions: false,
             extensions: crate::extensions::NativeAgentExtensionsDocument::default().resolve(),
@@ -495,6 +498,9 @@ fn parallel_test_program(keys: &[&str]) -> Arc<WorkflowProgram> {
             (*key).into(),
             WorkflowNodeDefinition::Agent {
                 profile: "reviewer".into(),
+                tools: None,
+                skills: None,
+                plugins: None,
                 task: vec![text(&format!("Run the {key} workflow branch."))],
                 output: WorkflowAgentOutput::JsonSchema {
                     schema: output.clone(),
@@ -534,6 +540,9 @@ fn snapshot_test_program(result_field: &str, description: &str) -> Arc<WorkflowP
                 "work".into(),
                 WorkflowNodeDefinition::Agent {
                     profile: "reviewer".into(),
+                    tools: None,
+                    skills: None,
+                    plugins: None,
                     task: vec![text(&format!("Run the {description} branch."))],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: output.clone(),
@@ -1807,6 +1816,9 @@ fn rejects_unavailable_optional_and_use_before_definition_values() {
                 "review".to_owned(),
                 WorkflowNodeDefinition::Agent {
                     profile: "reviewer".into(),
+                    tools: None,
+                    skills: None,
+                    plugins: None,
                     task: vec![text("Review the input."), reference("later.summary")],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: output.clone(),
@@ -1874,6 +1886,9 @@ fn rejects_path_dependent_values_and_return_schema_mismatches() {
                 "join".to_owned(),
                 WorkflowNodeDefinition::Agent {
                     profile: "reviewer".into(),
+                    tools: None,
+                    skills: None,
+                    plugins: None,
                     task: vec![text("Join the committed facts."), reference("yes.summary")],
                     output: WorkflowAgentOutput::JsonSchema {
                         schema: schema(json!({"ok": {"type": "boolean"}}), &["ok"]),
@@ -1927,6 +1942,9 @@ fn rejects_nested_schema_mismatches_and_optional_nested_references() {
                         "review".to_owned(),
                         WorkflowNodeDefinition::Agent {
                             profile: "reviewer".into(),
+                            tools: None,
+                            skills: None,
+                            plugins: None,
                             task: vec![text("Review the input."), reference("args.task.detail")],
                             output: WorkflowAgentOutput::JsonSchema {
                                 schema: schema(json!({}), &[]),

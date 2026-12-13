@@ -133,6 +133,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-bash"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![crate::tools::types::ToolResultContent::Text(TextBlock {

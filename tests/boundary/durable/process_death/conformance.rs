@@ -2010,17 +2010,14 @@ fn assert_cut_lineage(scenario: &str) {
                 let crate::tools::types::ToolResultContent::Json { value } = content else {
                     return None;
                 };
-                value.get("output_path")?.as_str().map(str::to_owned)
+                value.get("full_output_path")?.as_str().map(str::to_owned)
             })
         })
         .expect("the source Accepted result owns its literal output locator");
     assert!(copied.contains(&output_path));
     let output_path = std::path::Path::new(&output_path);
     assert!(crate::tools::native::bash_operation_at(output_path).is_some());
-    assert!(
-        !output_path.exists(),
-        "the locator never names a Server file"
-    );
+    assert!(output_path.is_absolute());
 
     // …and every one of those identities is inert. The destination Journal is
     // empty, so nothing was resolved, adopted, reattached, relaunched, or

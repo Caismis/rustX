@@ -367,7 +367,7 @@ impl McpServerRuntime {
             return MrtrRoundSettlement::Continue(continuation);
         };
         // The one runtime-owned human-interaction authority. It is the same
-        // crate-private capability the native `ask_user` tool consumes; the
+        // crate-private capability the native `ask_user_question` tool consumes; the
         // MCP adapter never sees an `InteractionCoordinator`, never triggers
         // cancellation, and cannot create any other kind of interaction.
         let Some(requester) = context.questionnaire_requester() else {
@@ -388,7 +388,7 @@ impl McpServerRuntime {
             // identity. Neither takes identity from an rmcp value.
             requester: requester_identity,
             // The requester stamps the owning turn it was bound to; the
-            // adapter has no turn of its own, exactly as `ask_user` does not.
+            // adapter has no turn of its own, exactly as `ask_user_question` does not.
             questionnaire: plan.questionnaire().clone(),
         };
         let response = match requester.request_questionnaire(facts).await {

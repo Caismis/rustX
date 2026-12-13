@@ -937,6 +937,7 @@ impl SqliteConversationStore {
         connection: Connection,
         row: i64,
     ) -> Result<Self, ConversationStoreError> {
+        super::schedule::reject_legacy(&connection, row)?;
         let scope = ConversationScope::install(&connection)?;
         scope.bind(&conversation_id, row);
         let forked: bool = connection

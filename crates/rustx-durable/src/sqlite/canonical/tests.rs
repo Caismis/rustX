@@ -15,6 +15,7 @@ use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStat
 use std::sync::Arc;
 
 mod append_head;
+mod code_mode_store;
 mod initialization_state;
 mod layout;
 mod surface_identity;
@@ -47,6 +48,7 @@ fn snapshot_transcript_excludes_later_tool_results() {
         tool_call_id: call.id,
         tool_id: call.tool_id,
         result: ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![],
@@ -106,6 +108,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
         tool_call_id: call.id,
         tool_id: call.tool_id,
         result: ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
             content: vec![],
@@ -233,6 +236,7 @@ fn transcript_tool_lineage_seed_keeps_retired_reused_call_occurrences() {
             tool_call_id: call.id.clone(),
             tool_id: call.tool_id.clone(),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![rustx_types::tools::types::ToolResultContent::Text(
@@ -348,6 +352,7 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
                 tool_call_id: call.id.clone(),
                 tool_id: call.tool_id.clone(),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: if index == 0 {
                         ToolExecutionStatus::Success

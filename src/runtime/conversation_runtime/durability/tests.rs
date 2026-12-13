@@ -724,7 +724,9 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             task: "first terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-subagent-one"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-subagent-one"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -798,7 +800,9 @@ async fn exhausted_subagent_publication_degrades_the_owning_runtime() {
                             task: "second terminal".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-subagent-two"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-subagent-two"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -997,7 +1001,9 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                             task: "owned child".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-owned"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-owned"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1083,7 +1089,9 @@ async fn a_durability_failed_runtime_rejects_new_subagent_ownership() {
                     task: "rejected after failure".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("call-rejected"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("call-rejected"),
+                        },
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                     approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1195,7 +1203,9 @@ async fn an_owned_subagent_survives_a_later_durability_failure() {
                             task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-owned"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-owned"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1318,7 +1328,9 @@ async fn subagent_ownership_racing_a_durability_failure_linearizes_on_the_runtim
                         task: "racing".into(),
                         context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                            tool_call_id: ToolCallId::new("call-racing"),
+                            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                call_id: ToolCallId::new("call-racing"),
+                            },
                         },
                         terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                         approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -1912,9 +1924,6 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
         "the exhausted budget degraded the runtime exactly once — no hot loop"
     );
 
-    // The unresolved terminal candidate stays retained and observable;
-    // no false terminal publication exists; the runtime refuses new
-    // durable work typed.
     let snapshot = runtime
         .background_status(&execution_id)
         .expect("execution record");
@@ -1923,8 +1932,8 @@ async fn exhausted_background_publication_degrades_the_owning_runtime() {
         crate::tools::background::BackgroundLifecycle::PublishingTerminal
     );
     assert!(
-        snapshot.result.is_some(),
-        "the unresolved terminal candidate remains retained and observable"
+        snapshot.result.is_none(),
+        "unpublished results must stay private"
     );
     assert!(
         store.load_pending().expect("load pending").is_empty(),
@@ -2019,7 +2028,9 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                             task: "owned".into(),
                             context: None,
                             origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                                tool_call_id: ToolCallId::new("call-owned"),
+                                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                                    call_id: ToolCallId::new("call-owned"),
+                                },
                             },
                             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                             approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -2129,7 +2140,9 @@ async fn every_reader_of_the_durability_failure_observes_the_single_authoritativ
                     task: "rejected".into(),
                     context: None,
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("call-rejected"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("call-rejected"),
+                        },
                     },
                     terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
                     approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
@@ -2843,6 +2856,7 @@ async fn abandoned_publication_never_precedes_the_last_failure_callback() {
     background.finish(
         &execution_id,
         &crate::tools::types::ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: crate::tools::types::ToolExecutionStatus::Success,
             content: Vec::new(),

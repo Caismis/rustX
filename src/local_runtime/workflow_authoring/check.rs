@@ -66,6 +66,7 @@ pub struct WorkflowCheckReport {
     /// own normalized commit on reread. Absent when the file cannot hold it.
     pub revision: Option<String>,
     pub structure: WorkflowStructure,
+    pub agent_nodes: Vec<super::WorkflowAgentInspection>,
     pub dependencies: WorkflowDependencies,
     /// The redacted static explanation, when requested of a valid candidate.
     pub explanation: Option<Box<WorkflowInspection>>,
@@ -130,6 +131,7 @@ impl UserConfigManager {
         let invalid = |revision, diagnostic| WorkflowCheckReport {
             revision,
             structure: WorkflowStructure::Invalid { diagnostic },
+            agent_nodes: Vec::new(),
             dependencies: WorkflowDependencies::NotChecked,
             explanation: None,
             presentation: presentation.clone(),
@@ -158,16 +160,26 @@ impl UserConfigManager {
                 ));
             }
         };
+        let mut agent_nodes = Vec::new();
+        let structure = WorkflowStructure::Valid {
+            outputs: program.node_outputs(),
+        };
+        let explanation = explain.then(|| Box::new(program.inspect()));
+        let dependencies = if let Some(context) = context {
+            self.candidate_dependencies(context, program, endpoint, &mut agent_nodes)
+        } else {
+            if let Some(metadata) = self.user_profile_metadata() {
+                agent_nodes = metadata.workflow_agents(&program);
+            }
+            WorkflowDependencies::NotChecked
+        };
         Ok(WorkflowCheckReport {
             revision: Some(revision),
             presentation,
-            structure: WorkflowStructure::Valid {
-                outputs: program.node_outputs(),
-            },
-            explanation: explain.then(|| Box::new(program.inspect())),
-            dependencies: context.map_or(WorkflowDependencies::NotChecked, |context| {
-                self.candidate_dependencies(context, program, endpoint)
-            }),
+            structure,
+            agent_nodes,
+            explanation,
+            dependencies,
         })
     }
 
@@ -180,6 +192,7 @@ impl UserConfigManager {
         endpoint: Option<
             &std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
         >,
+        agent_nodes: &mut Vec<super::WorkflowAgentInspection>,
     ) -> WorkflowDependencies {
         let unavailable = |workspace: PathBuf, reason: &str| WorkflowDependencies::Unavailable {
             context: workspace,
@@ -234,20 +247,15 @@ impl UserConfigManager {
             Ok(catalog) => catalog,
             Err(error) => return unavailable(workspace, &error.to_string()),
         };
-        let inputs = crate::local_runtime::configuration::capture::MetadataAdmission::compose(
-            &prospective.config,
-            &prospective.subagents,
-            &prospective.workflows,
-            &prospective.managed_python,
-            &prospective.plugin_mcp_servers,
-        );
-        let skills =
-            crate::skills::SkillSnapshot::from_discovery(prospective.skill_discovery.clone());
+        let metadata =
+            crate::local_runtime::diagnostics::ProfileMetadata::from_capture(prospective);
+        *agent_nodes = metadata.workflow_agents(&catalog.entries()[&id].source);
+        let inputs = &metadata.inputs;
         catalog.admit_metadata(
             &inputs.catalog,
             &inputs.availability,
-            &skills,
-            &prospective.subagents,
+            &metadata.skills,
+            metadata.agents(),
             &inputs.native_leaves,
         );
         if let WorkflowAdmission::Disabled(diagnostics) = &catalog.entries()[&id].admission {

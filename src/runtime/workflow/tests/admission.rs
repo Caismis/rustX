@@ -3,7 +3,15 @@ use super::*;
 use crate::durable::JournalStore;
 
 fn cfg274_agent_source() -> WorkflowProgram {
-    let agent = json!({"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema(json!({}), &[])}});
+    workflow_agent_with(json!({}))
+}
+
+fn workflow_agent_with(overrides: serde_json::Value) -> WorkflowProgram {
+    let mut agent = json!({"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema(json!({}), &[])}});
+    let serde_json::Value::Object(overrides) = overrides else {
+        panic!("expected Agent overrides to be an object");
+    };
+    agent.as_object_mut().unwrap().extend(overrides);
     WorkflowProgram::compile(WorkflowId::parse("review").unwrap(), serde_json::from_value(json!({
         "description":"Static review", "block": {
             "input":schema(json!({}), &[]), "nodes": {"workflow_start":{"type":"start"},"agent":agent,"done":{"type":"return","outputs":[]}},"edges": [{"from":"workflow_start","to":"agent"},{"from":"agent","to":"done"}],}
@@ -127,27 +135,36 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
 }
 
 #[test]
-fn cfg274_missing_defaults_and_known_goal_disable_child() {
+fn workflow_dimensions_inherit_or_replace_the_whole_named_selection() {
     let agents = cfg274_agents(
-        "description='Review'\ninstructions='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[plugins.goal]\nenabled=true",
+        "description='Review'\nskills=['missing']\n[tools.sources.github]\nexposure='direct'\nselection=['missing']\n[plugins.todo]\nenabled=true",
     );
-    let available = crate::capabilities::AvailableToolCatalog::default();
-    let skills = SkillSnapshot::new(Vec::new());
-    let availability = crate::capabilities::CapabilityAvailability::new();
-    let disabled = cfg274_admit_child(
-        cfg274_agent_source(),
-        &agents,
-        &available,
-        &availability,
-        &skills,
-    );
-    assert_eq!(cfg274_reasons(&disabled).len(), 3);
-    assert!(cfg274_reasons(&disabled).iter().any(|reason| matches!(
-        reason.reason,
-        WorkflowDependencyFailure::Agent(
-            crate::runtime::agent_profile::AgentProfileDiagnostic::ScopeUnsupported { .. }
+    let admit = |overrides| {
+        cfg274_admit_child(
+            workflow_agent_with(overrides),
+            &agents,
+            &crate::capabilities::AvailableToolCatalog::default(),
+            &crate::capabilities::CapabilityAvailability::new(),
+            &SkillSnapshot::new(Vec::new()),
         )
-    )));
+    };
+    assert_eq!(cfg274_reasons(&admit(json!({}))).len(), 2);
+    assert_eq!(cfg274_reasons(&admit(json!({"tools":{}}))).len(), 1);
+    let cleared = admit(json!({"tools":{},"skills":[],"plugins":{}}));
+    let WorkflowAdmission::Enabled(program) = &cleared.entries().values().next().unwrap().admission
+    else {
+        panic!("empty selections clear missing defaults")
+    };
+    let node = program.agent_nodes().into_iter().next().unwrap();
+    let effective = node
+        .selection
+        .effective_profile(agents.get(&node.profile).unwrap());
+    assert!(effective.tools.is_empty());
+    assert!(effective.extensions.is_empty());
+    assert_eq!(
+        effective.tools.codemode,
+        crate::capabilities::selection::CodeMode::On
+    );
 }
 
 #[test]
@@ -530,9 +547,7 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
             id: ToolCallId::new("main-cannot-call-internal"),
             tool_id: definition().id,
             name: "check".into(),
-            arguments: crate::scripted_suites::common::tool_call_envelope(
-                json!({"passed":true,"label":"main"})
-            ),
+            arguments: json!({"passed":true,"label":"main"}),
             arguments_error: None,
         }),
         Ok(crate::tools::executor::PreflightOutcome::Undeclared { .. })
@@ -583,27 +598,22 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
     let source = program();
     let metadata = crate::tools::native::workflow_definition(&source);
     let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
-    profile.tools.builtin.push(metadata.name.clone());
-    let resolved = crate::capabilities::inspect_profile(
-        &[&metadata],
-        &crate::capabilities::AgentActivation {
-            profile,
-            ..Default::default()
-        },
-        &SkillSnapshot::new(Vec::new()),
-        &crate::capabilities::CapabilityAvailability::new(),
-    )
-    .unwrap();
-    assert_eq!(
-        resolved.tools,
-        [] as [crate::tools::types::ToolDefinition; 0]
+    profile.tools.builtin.insert(
+        metadata.name.clone(),
+        crate::capabilities::selection::SourceExposure::Direct,
     );
-    assert!(matches!(
-        resolved.diagnostics.as_slice(),
-        [crate::runtime::agent_profile::AgentProfileDiagnostic::Tool(
-            crate::capabilities::selection::ToolSelectionError::UnknownCapability { .. }
-        )]
-    ));
+    assert!(
+        crate::capabilities::inspect_profile(
+            &[&metadata],
+            &crate::capabilities::AgentActivation {
+                profile,
+                ..Default::default()
+            },
+            &SkillSnapshot::new(Vec::new()),
+            &crate::capabilities::CapabilityAvailability::new(),
+        )
+        .is_err()
+    );
 }
 
 /// Workflow Tool-node selection is the capability plane's exact selection

@@ -305,6 +305,7 @@ impl PublicationStore for SqliteConversationStore {
                             super::journal::CanonicalCommit {
                                 message: entry,
                                 raw_arguments: Some(&arguments),
+                                code_mode_store: None,
                             },
                         )
                     })?;

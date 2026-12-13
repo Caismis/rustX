@@ -55,7 +55,11 @@ use super::catalog::{
     SubagentName,
 };
 use super::invocation::{SubagentInvocationOverride, SubagentOverrideError};
-use crate::capabilities::selection::AgentToolSelection;
+use crate::capabilities::selection::{
+    RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    ToolRouteProjection,
+};
+use crate::runtime::agent_profile::FrozenAgentSelection;
 
 /// One frozen capability identity of a resolved child.
 ///
@@ -293,6 +297,8 @@ pub struct ResolvedSubagentSpec {
 ///
 /// ```text
 /// agent name                 the named role identity the child runs as
+/// tool policy                mode, derived preferences, exact exposure overrides,
+///                            and the frozen direct and script routes
 /// instructions               the exact child instruction document
 /// execution deadline         the frozen whole-lifecycle bound
 /// frozen model decision      the complete non-binding semantics of the
@@ -315,6 +321,8 @@ pub struct ResolvedSubagentSpec {
 ///                            `compute_profile_digest`)
 /// project instruction chain  path AND content, in order
 /// resource authority         typed source identities authorized for Resources
+///                            Pending namespaces include their applicable
+///                            first-use permissions and execution policy.
 ///                            and each source's frozen effective approval policy
 /// materialization plane      exactly the external source identities the
 ///                            effective selection requires. The bindings
@@ -373,7 +381,7 @@ pub struct SubagentExecutionProfileDigest(String);
 /// It is part of the hashed preimage, exactly like the definition digest's
 /// version: a later milestone that admits a new profile-defining field bumps
 /// this constant so two framings can never collide into one digest.
-pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v9";
+pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v10";
 
 impl SubagentExecutionProfileDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -417,6 +425,7 @@ impl ResolvedSubagentSpec {
                 .iter()
                 .map(|tool| tool.definition().clone())
                 .collect(),
+            routes: self.selection.routes.clone(),
             tool_selection: self.selection.tools.clone(),
             resource_sources: self.resource_sources.clone(),
             skills: self
@@ -490,7 +499,7 @@ impl ResolvedSubagentSpec {
         } = self;
         compute_profile_digest(&ProfileFraming {
             agent,
-            selection: &selection.tools,
+            selection,
             execution_deadline: *execution_deadline,
             instructions,
             model,
@@ -536,13 +545,6 @@ pub enum SubagentResolutionError {
         /// The source's bounded availability diagnostic.
         reason: String,
     },
-    /// The definition selects a capability the invoking generation does not
-    /// authorize, while the selector's source authority is present. This is
-    /// a static configuration error.
-    UnknownCapability {
-        /// The offending selector.
-        selector: String,
-    },
     /// The definition selects a Skill the invoking generation did not admit.
     UnknownSkill {
         /// The offending Skill name.
@@ -567,16 +569,6 @@ pub enum SubagentResolutionError {
     InvalidOverride {
         /// The structural violation.
         error: SubagentOverrideError,
-    },
-    /// The effective extension composition names an extension a headless
-    /// child cannot own. Authorization and child-scope support are
-    /// independent checks, and this one fails even for a fully entitled
-    /// caller.
-    ExtensionScopeUnsupported {
-        /// The offending extension.
-        extension: String,
-        /// The bounded reason the headless child scope cannot own it.
-        reason: String,
     },
 }
 
@@ -612,11 +604,6 @@ impl core::fmt::Display for SubagentResolutionError {
                 "the invocation requires {selector}, but capability source {source} is \
                  unavailable in this runtime generation: {reason}"
             ),
-            Self::UnknownCapability { selector } => write!(
-                formatter,
-                "the invocation requires {selector}, which this runtime generation does not \
-                 authorize"
-            ),
             Self::UnknownSkill { skill } => write!(
                 formatter,
                 "the subagent requires Skill {skill:?}, which this runtime generation did \
@@ -635,11 +622,6 @@ impl core::fmt::Display for SubagentResolutionError {
             Self::InvalidOverride { error } => {
                 write!(formatter, "invalid subagent invocation override: {error}")
             }
-            Self::ExtensionScopeUnsupported { extension, reason } => write!(
-                formatter,
-                "Plugin {extension:?} is not supported by headless child activation: \
-                 {reason}"
-            ),
         }
     }
 }
@@ -719,22 +701,7 @@ impl FrozenAgentComposition {
                 diagnostic: diagnostic.redacted(),
             });
         }
-        let tools = profile
-            .tools
-            .iter()
-            .map(|definition| {
-                let selector = definition.origin.source().map_or_else(
-                    || AgentToolSelection::Builtin {
-                        name: definition.name.clone(),
-                    },
-                    |source_id| AgentToolSelection::Source {
-                        source_id,
-                        name: definition.source_local_name().to_owned(),
-                    },
-                );
-                freeze_tool(&selector, definition)
-            })
-            .collect::<Vec<_>>();
+        let tools = profile.tools.iter().map(freeze_tool).collect::<Vec<_>>();
         Ok(Self {
             selection: profile.frozen_selection(),
             definition: definition.clone(),
@@ -743,7 +710,7 @@ impl FrozenAgentComposition {
             materialization: resolve_materialization(
                 &tools,
                 &profile.resource_sources,
-                &profile.tool_selection,
+                &profile.routes,
                 servers,
             )?,
             resource_sources: profile.resource_sources.clone(),
@@ -789,37 +756,15 @@ pub struct SubagentResolver;
 impl SubagentResolver {
     /// Resolves and freezes one child execution contract.
     ///
-    /// The order is the contract:
-    ///
-    /// ```text
-    /// 1. admission          is this role callable in this domain at all
-    /// 2. structural         is the override a well-formed child selection
-    /// 3. replacement        effective[d] = override[d] if present else definition[d]
-    /// 4. dependency         do the EFFECTIVE selections resolve in this generation
-    /// 5. authorization      may this caller delegate the effective selections
-    /// 6. child scope        can a headless child own the effective extensions
-    /// 7. freeze             model, instructions, guidance, materialization, digest
-    /// ```
-    ///
-    /// Step 3 preceding step 4 is what makes a replaced-away default stop
-    /// being a requirement: a role whose default MCP tool is offline still
-    /// starts when the invocation replaced that dimension, because the
-    /// offline selector is no longer part of the effective invocation at all.
-    /// The role's separate catalog-admission validation is untouched by this
-    /// and still rejects a statically invalid definition.
-    ///
-    /// Every failure is decided here, before any child process is staged and
-    /// long before durable ownership commits.
+    /// Check delegation against the invoking snapshot before applying typed
+    /// replacements. Resolve the effective child selection once against that
+    /// generation. Any unresolved dependency fails before process staging.
     ///
     /// # Errors
     ///
     /// Returns the first typed [`SubagentResolutionError`].
     /// # Panics
     /// Panics if an internally constructed generation violates catalog/profile coherence.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one child authorization and freeze boundary"
-    )]
     pub fn resolve(
         request: &SubagentResolution<'_>,
     ) -> Result<ResolvedSubagentSpec, SubagentResolutionError> {
@@ -843,43 +788,20 @@ impl SubagentResolver {
             .map_err(|error| SubagentResolutionError::InvalidOverride { error })?;
 
         let capability = resources.capability();
-        // Replacement happens before the effective invocation's dependencies
-        // are resolved, so a replaced-away default is not a requirement.
-        let selected_tools = invocation.effective_tools(definition);
-        let selected_skills = invocation.effective_skills(definition);
-        let extensions = invocation.effective_plugins(definition);
-
-        // A requested invocation replacement remains a strict contract. Profile
-        // suppression is never used to make an invalid/unauthorized override succeed.
-        if invocation.tools.is_some() {
-            resolve_tools(
-                &selected_tools,
-                capability.available_tools(),
-                resources.capability_availability(),
-            )?;
-        }
-        if invocation.skills.is_some() {
-            resolve_skills(&selected_skills, capability.skills())?;
-        }
-        if invocation.extensions.is_some()
-            && let Some(unsupported) = crate::extensions::unsupported_child_scope(&extensions)
-        {
-            return Err(SubagentResolutionError::ExtensionScopeUnsupported {
-                extension: unsupported.extension.into(),
-                reason: unsupported.reason.into(),
-            });
-        }
-        let profile = invocation.effective_profile(definition);
+        let replacement;
         let resolved = if invocation.is_empty() {
             resources
                 .resolved_agent(definition.name())
                 .expect("generation resolved its complete catalog")
-                .clone()
         } else {
             use crate::runtime::agent_profile::{
                 AgentProfileAuthority, AgentScope, resolve_agent_profile,
             };
-            resolve_agent_profile(
+            let profile = invocation.effective_profile(definition);
+            if invocation.skills.is_some() {
+                resolve_skills(profile.skills.names(), capability.skills())?;
+            }
+            replacement = resolve_agent_profile(
                 &profile,
                 &AgentProfileAuthority {
                     tools: capability.available_tools(),
@@ -888,26 +810,22 @@ impl SubagentResolver {
                     workflows: &resources.workflows().enabled_ids(),
                     scope: AgentScope::OneShotChild,
                 },
-            )
+            );
+            &replacement
         };
         let frozen = FrozenAgentComposition::freeze(
             definition,
-            &resolved,
+            resolved,
             capability.skills(),
             capability.mcp_servers(),
         )?;
         frozen.bind(resources, request.attempt_model, request.models)
     }
 
-    /// Validates every definition of a prepared catalog against the
-    /// capability/Skill/model authority of the generation being prepared.
-    ///
-    /// This is the resource-generation admission gate: a statically invalid
-    /// definition rejects the whole candidate generation, so a failed reload
-    /// leaves the previous generation completely authoritative. A selection
-    /// whose *source* is merely unavailable is **not** a preparation
-    /// failure — the runtime stays healthy and only that agent's invocation
-    /// fails.
+    /// Validate explicit model references when preparing a generation.
+    /// Definitions already enforce child scope and selector spelling. Tool
+    /// and Skill availability are checked against the admitted snapshot
+    /// when freezing the effective profile, after any replacement.
     ///
     /// # Errors
     ///
@@ -946,78 +864,8 @@ impl SubagentResolver {
     }
 }
 
-/// **Invocation-time** resolution of the *effective* selection: fail fast on
-/// the first selector that cannot be satisfied, for any reason. A child must
-/// never start weaker than the invocation it was authorized with.
-///
-/// The input is the effective selection — the definition's own selectors, or
-/// the ones an invocation override replaced them with — never the definition
-/// directly. A requested capability is therefore never silently dropped, and
-/// a *replaced-away* default is never required.
-fn resolve_tools(
-    selected: &[AgentToolSelection],
-    available: &AvailableToolCatalog,
-    availability: &CapabilityAvailability,
-) -> Result<Vec<ResolvedSubagentTool>, SubagentResolutionError> {
-    let mut result = Vec::new();
-    for selector in selected {
-        let definitions = crate::capabilities::selection::project(
-            selector,
-            available.tools().iter().map(|tool| &tool.definition),
-            availability,
-        )
-        .map_err(|error| match error {
-            crate::capabilities::selection::ToolSelectionError::SourceUnavailable {
-                selector,
-                source,
-                reason,
-            } => SubagentResolutionError::SourceUnavailable {
-                selector,
-                source: source.to_string(),
-                reason: reason.to_string(),
-            },
-            crate::capabilities::selection::ToolSelectionError::ExactToolAbsent {
-                source,
-                name,
-            } => SubagentResolutionError::UnknownCapability {
-                selector: format!("source:{source}/{name}"),
-            },
-            crate::capabilities::selection::ToolSelectionError::UnknownCapability { selector } => {
-                SubagentResolutionError::UnknownCapability { selector }
-            }
-        })?;
-        result.extend(
-            definitions
-                .into_iter()
-                .map(|definition| freeze_tool(selector, definition)),
-        );
-    }
-    result.sort_by_key(ResolvedSubagentTool::canonical);
-    Ok(result)
-}
-
-/// **Admission-time** validation: inspect *every* selector of a definition
-/// and reject the candidate generation for any static invalidity, wherever
-/// it appears in canonical order.
-///
-/// The two failure classes are deliberately not symmetric:
-///
-/// ```text
-/// source authority absent  -> tolerate THAT selector, keep validating
-///                             (the runtime stays healthy; only an
-///                              invocation needing it fails)
-/// source authority present
-///   but selection unknown  -> reject the candidate generation
-/// ```
-///
-/// Tolerating an unavailable source must therefore never *stop* validation:
-/// an offline MCP server listed before a misspelled Builtin selector or a
-/// `python:<folder>` id naming no managed package would otherwise smuggle a
-/// statically invalid definition into a published generation.
-fn freeze_tool(
-    _selector: &AgentToolSelection,
-    definition: &ToolDefinition,
-) -> ResolvedSubagentTool {
+/// Freeze the exact definition chosen by the shared child route projection.
+fn freeze_tool(definition: &ToolDefinition) -> ResolvedSubagentTool {
     match definition.origin.source() {
         Some(source_id) => ResolvedSubagentTool::Source {
             identity: crate::tools::mcp::source_tool_identity(&source_id, definition),
@@ -1105,7 +953,7 @@ fn resolve_skills(
 fn resolve_materialization(
     tools: &[ResolvedSubagentTool],
     resource_sources: &BTreeSet<crate::capabilities::ToolSourceId>,
-    selection: &[AgentToolSelection],
+    routes: &ToolRouteProjection,
     configured: &McpServerBindings,
 ) -> Result<ResolvedSubagentMaterialization, SubagentResolutionError> {
     let required = tools
@@ -1115,10 +963,9 @@ fn resolve_materialization(
             ResolvedSubagentTool::Source { source_id, .. } => Some(source_id),
         })
         .chain(resource_sources)
-        .chain(selection.iter().filter_map(|entry| match entry {
-            AgentToolSelection::CodeMode { source_id, .. } => Some(source_id),
-            _ => None,
-        }))
+        // Pending script namespaces have a captured binding before they
+        // have any definitions. Disabled and mode-blocked sources have none.
+        .chain(routes.admitted_sources())
         .collect::<BTreeSet<_>>();
     let mut sources = BTreeMap::new();
     for source_id in required {
@@ -1185,7 +1032,7 @@ pub(crate) fn resolve_project_instructions(
 /// nothing that is not a field of this struct can be.
 struct ProfileFraming<'a> {
     agent: &'a SubagentName,
-    selection: &'a [AgentToolSelection],
+    selection: &'a FrozenAgentSelection,
     execution_deadline: Option<SubagentExecutionDeadline>,
     instructions: &'a str,
     model: &'a FrozenModelSpec,
@@ -1354,20 +1201,16 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
     for source in framing.resource_sources {
         field(&mut hasher, "resource_source", &source.to_string());
     }
-    for selection in framing.selection {
-        if let AgentToolSelection::CodeMode {
-            source_id,
-            selection,
-        } = selection
-        {
-            field(&mut hasher, "code_mode.source", &source_id.to_string());
-            field(
-                &mut hasher,
-                "code_mode.selection",
-                &canonical_json(selection),
-            );
-        }
-    }
+    field(
+        &mut hasher,
+        "tool_selection",
+        &super::catalog::tool_selection_framing(&framing.selection.tools),
+    );
+    field(
+        &mut hasher,
+        "tool_routes",
+        &canonical_json(&framing.selection.routes),
+    );
     count(
         &mut hasher,
         "materialization_sources",
@@ -1381,6 +1224,18 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
                 "materialization_source.plugin_key",
                 &origin.cache_key,
             );
+        }
+        if framing
+            .selection
+            .routes
+            .sources
+            .get(source)
+            .is_some_and(|route| {
+                route.script == RouteStatus::Pending && route.demand == SourceDemand::Lazy
+            })
+            && let Some(policy) = framing.selection.tools.sources.get(source)
+        {
+            frame_pending_policy(&mut hasher, policy, binding);
         }
         if framing.resource_sources.contains(source) {
             for name in crate::tools::mcp::RESOURCE_TOOL_NAMES {
@@ -1414,6 +1269,43 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         &framing.extensions.effective_digest_framing(),
     );
     SubagentExecutionProfileDigest(format!("sha256:{:x}", hasher.finalize()))
+}
+
+/// A lazy namespace has no frozen definitions yet. Frame the execution and
+/// permission policies that will bind its eligible raw names on first use.
+fn frame_pending_policy(
+    hasher: &mut Sha256,
+    policy: &SourcePolicyDocument,
+    binding: &McpServerBinding,
+) {
+    field(
+        hasher,
+        "pending.execution",
+        &canonical_json(&binding.policy.execution),
+    );
+    let default = binding.permissions.unwrap_or_default();
+    let mut frame =
+        |name: &str, permissions: &crate::runtime::permission::ResourcePermissionSet| {
+            if policy.exposure_for(name) != SourceExposure::Disabled {
+                field(hasher, "pending.name", name);
+                field(hasher, "pending.permissions", &canonical_json(permissions));
+            }
+        };
+    match &policy.selection {
+        SourceToolSelection::All => {
+            for (name, permissions) in &binding.tool_permissions {
+                if *permissions != default {
+                    frame(name, permissions);
+                }
+            }
+            field(hasher, "pending.default", &canonical_json(&default));
+        }
+        SourceToolSelection::Exact(names) => {
+            for name in names.as_slice().iter().collect::<BTreeSet<_>>() {
+                frame(name, binding.tool_permissions.get(name).unwrap_or(&default));
+            }
+        }
+    }
 }
 
 /// Frames the complete semantic contract of one frozen [`ToolDefinition`]
@@ -1718,10 +1610,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{ResolvedSubagentTool, SubagentResolutionError, freeze_tool, render_agent_routing};
-    use crate::capabilities::selection::AgentToolSelection;
+    use crate::capabilities::selection::{
+        SourcePolicyDocument, ToolRouteProjection, ToolSelectionDocument, ToolSelectionError,
+    };
     use crate::capabilities::{
         AvailableToolCatalog, CapabilityAvailability, CapabilitySourceState, ToolSourceId,
     };
+    use crate::runtime::agent_profile::AgentProfileDiagnostic;
     use crate::runtime::identity::{McpServerId, ToolId};
     use crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition, SubagentName};
     use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
@@ -1795,9 +1690,10 @@ mod tests {
                 tool("b", origin),
             ]);
             let availability = [(source.clone(), CapabilitySourceState::Ready)].into();
-            let all = definition(vec![AgentToolSelection::All {
-                source_id: source.clone(),
-            }]);
+            let all = definition(ToolSelectionDocument {
+                sources: [(source.clone(), SourcePolicyDocument::DIRECT_ALL)].into(),
+                ..Default::default()
+            });
             let frozen = resolve_tools(&all, &r1, &availability).unwrap();
             let names = |tools: &[ResolvedSubagentTool]| {
                 tools
@@ -1862,10 +1758,39 @@ mod tests {
         available: &AvailableToolCatalog,
         availability: &CapabilityAvailability,
     ) -> Result<Vec<ResolvedSubagentTool>, SubagentResolutionError> {
-        super::resolve_tools(definition.tools(), available, availability)
+        use crate::runtime::agent_profile::{
+            AgentProfileAuthority, AgentScope, resolve_agent_profile,
+        };
+        let skills = crate::skills::SkillSnapshot::new(Vec::new());
+        let profile = resolve_agent_profile(
+            definition.profile(),
+            &AgentProfileAuthority {
+                tools: available,
+                availability,
+                skills: &skills,
+                workflows: &BTreeSet::new(),
+                scope: AgentScope::OneShotChild,
+            },
+        );
+        let servers = definition
+            .tools()
+            .sources
+            .keys()
+            .map(|source| {
+                (
+                    crate::tools::mcp::source_server_id(source),
+                    super::resource_profile_tests::binding(source),
+                )
+            })
+            .collect();
+        Ok(super::FrozenAgentComposition::freeze(definition, &profile, &skills, &servers)?.tools)
     }
 
-    fn definition(tools: Vec<AgentToolSelection>) -> NamedAgentDefinition {
+    fn selection(document: &str) -> ToolSelectionDocument {
+        toml::from_str(document).unwrap()
+    }
+
+    fn definition(tools: ToolSelectionDocument) -> NamedAgentDefinition {
         NamedAgentDefinition::new(
             SubagentName::parse("explore").expect("name"),
             crate::runtime::agent_profile::AgentProfile {
@@ -1904,48 +1829,27 @@ mod tests {
     #[test]
     fn every_origin_freezes_its_exact_source_identity() {
         let resolved = resolve_tools(
-            &definition(vec![
-                AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                },
-                AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                        .unwrap(),
-                    name: "get_issue".to_owned(),
-                },
-                AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from(
-                        "python:symbols",
-                    ))
-                    .unwrap(),
-                    name: "repository_symbols".to_owned(),
-                },
-            ]),
+            &definition(selection(r#"
+                builtin.read = 'direct'
+                sources.github = {exposure = 'direct', selection = ['get_issue']}
+                sources."python:symbols" = {exposure = 'code_mode', selection = ['repository_symbols']}
+            "#)),
             &available(),
             &ready(),
         )
         .expect("resolution");
-        assert!(matches!(
-            &resolved[0],
-            ResolvedSubagentTool::Builtin { name, .. } if name == "read"
-        ));
-        assert!(matches!(
-            &resolved[1],
-            ResolvedSubagentTool::Source { source_id, name, .. }
-                if source_id.to_string() == "github" && name == "get_issue"
-        ));
-        assert!(matches!(
-            &resolved[2],
-            ResolvedSubagentTool::Source { source_id, name, .. }
-                if source_id.to_string() == "python:symbols" && name == "repository_symbols"
-        ));
         assert_eq!(
             resolved
                 .iter()
-                .filter(|tool| matches!(tool, ResolvedSubagentTool::Source { .. }))
-                .count(),
-            2,
-            "both externally sourced origins keep their exact source-qualified identity"
+                .map(ResolvedSubagentTool::canonical)
+                .collect::<BTreeSet<_>>(),
+            [
+                "builtin:read",
+                "source:github/get_issue",
+                "source:python:symbols/repository_symbols"
+            ]
+            .map(str::to_owned)
+            .into()
         );
     }
 
@@ -1977,29 +1881,19 @@ mod tests {
                 .collect();
 
         let tools = vec![
-            freeze_tool(
-                &AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
+            freeze_tool(&tool("read", ToolOrigin::Builtin)),
+            freeze_tool(&tool(
+                "get_issue",
+                ToolOrigin::Mcp {
+                    server_id: github.clone(),
+                    source: None,
+                    plugin: None,
                 },
-                &tool("read", ToolOrigin::Builtin),
-            ),
-            freeze_tool(
-                &AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::Mcp(github.clone()),
-                    name: "get_issue".to_owned(),
-                },
-                &tool(
-                    "get_issue",
-                    ToolOrigin::Mcp {
-                        server_id: github.clone(),
-                        source: None,
-                        plugin: None,
-                    },
-                ),
-            ),
+            )),
         ];
+        let routes = ToolRouteProjection::default();
         let plane =
-            resolve_materialization(&tools, &BTreeSet::new(), &[], &configured).expect("plane");
+            resolve_materialization(&tools, &BTreeSet::new(), &routes, &configured).expect("plane");
         assert_eq!(
             plane.sources.keys().collect::<Vec<_>>(),
             vec![&crate::capabilities::ToolSourceId::Mcp(github.clone())],
@@ -2013,14 +1907,9 @@ mod tests {
         assert!(!plane.is_empty());
 
         // A Builtin-only agent needs no external plane whatsoever.
-        let builtin_only = vec![freeze_tool(
-            &AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            },
-            &tool("read", ToolOrigin::Builtin),
-        )];
+        let builtin_only = vec![freeze_tool(&tool("read", ToolOrigin::Builtin))];
         assert_eq!(
-            resolve_materialization(&builtin_only, &BTreeSet::new(), &[], &configured)
+            resolve_materialization(&builtin_only, &BTreeSet::new(), &routes, &configured)
                 .expect("plane"),
             ResolvedSubagentMaterialization::default()
         );
@@ -2045,9 +1934,10 @@ mod tests {
             .into();
             let skills = crate::skills::SkillSnapshot::new(Vec::new());
             let definition = role_with(
-                vec![AgentToolSelection::All {
-                    source_id: source.clone(),
-                }],
+                ToolSelectionDocument {
+                    sources: [(source.clone(), SourcePolicyDocument::DIRECT_ALL)].into(),
+                    ..Default::default()
+                },
                 crate::extensions::NativeAgentExtensions::none(),
             );
             let authority = AgentProfileAuthority {
@@ -2113,10 +2003,7 @@ mod tests {
         let available = available().with_resource_sources([source.clone()].into());
         let skills = crate::skills::SkillSnapshot::new(Vec::new());
         let definition = role_with(
-            vec![AgentToolSelection::Source {
-                source_id: source,
-                name: "get_issue".into(),
-            }],
+            selection("sources.github = {exposure = 'direct', selection = ['get_issue']}"),
             crate::extensions::NativeAgentExtensions::none(),
         );
         let profile = resolve_agent_profile(
@@ -2145,14 +2032,7 @@ mod tests {
                 plugin: None,
             },
         );
-        let frozen = freeze_tool(
-            &AgentToolSelection::Source {
-                source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                    .unwrap(),
-                name: "get_issue".to_owned(),
-            },
-            &definition,
-        );
+        let frozen = freeze_tool(&definition);
         let ResolvedSubagentTool::Source { identity, .. } = &frozen else {
             panic!("an MCP selector freezes an MCP identity: {frozen:?}");
         };
@@ -2170,9 +2050,9 @@ mod tests {
         // The same bare name exists under two origins; a Builtin selector
         // must never resolve to the MCP capability and vice versa.
         let catalog = catalog(vec![
-            tool("search", ToolOrigin::Builtin),
+            tool("read", ToolOrigin::Builtin),
             tool(
-                "search",
+                "read",
                 ToolOrigin::Mcp {
                     server_id: McpServerId::new("github"),
                     source: None,
@@ -2181,90 +2061,71 @@ mod tests {
             ),
         ]);
         let builtin = resolve_tools(
-            &definition(vec![AgentToolSelection::Builtin {
-                name: "search".to_owned(),
-            }]),
+            &definition(selection("builtin.read = 'direct'")),
             &catalog,
             &ready(),
         )
-        .expect("builtin resolution");
-        assert!(matches!(builtin[0], ResolvedSubagentTool::Builtin { .. }));
+        .unwrap();
+        assert!(matches!(
+            &builtin[..],
+            [ResolvedSubagentTool::Builtin { .. }]
+        ));
         let mcp = resolve_tools(
-            &definition(vec![AgentToolSelection::Source {
-                source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                    .unwrap(),
-                name: "search".to_owned(),
-            }]),
+            &definition(selection(
+                "sources.github = {exposure = 'direct', selection = ['read']}",
+            )),
             &catalog,
             &ready(),
         )
-        .expect("mcp resolution");
-        assert!(matches!(mcp[0], ResolvedSubagentTool::Source { .. }));
-        assert_eq!(
-            resolve_tools(
-                &definition(vec![AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from("other"))
-                        .unwrap(),
-                    name: "search".to_owned(),
-                }]),
-                &catalog,
-                &ready(),
-            ),
-            Err(SubagentResolutionError::SourceUnavailable {
-                selector: "source:other/search".to_owned(),
-                source: "other".into(),
-                reason: "source is not defined or discovered".into()
-            })
-        );
+        .unwrap();
+        assert!(matches!(&mcp[..], [ResolvedSubagentTool::Source { .. }]));
+        let other = definition(selection(
+            "sources.other = {exposure = 'direct', selection = ['read']}",
+        ));
+        assert!(matches!(
+            resolve_tools(&other, &catalog, &ready()),
+            Err(SubagentResolutionError::InvalidProfile {
+                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable { source, .. })
+            }) if source.to_string() == "other"
+        ));
     }
 
     #[test]
-    fn an_unavailable_source_is_distinct_from_an_invalid_selector() {
+    fn an_unavailable_source_is_distinct_from_a_missing_exact_name_or_builtin() {
         let mut availability = ready();
         availability.insert(
             ToolSourceId::Mcp(McpServerId::new("github")),
             CapabilitySourceState::unavailable("the server refused the handshake"),
         );
-        // The MCP capability is absent from the available catalog precisely
-        // because its source failed; the outcome must still be the
-        // source-unavailable fact, not "unknown capability".
         let catalog = catalog(vec![tool("read", ToolOrigin::Builtin)]);
-        assert!(matches!(
-            resolve_tools(
-                &definition(vec![AgentToolSelection::Source {
-                    source_id: crate::capabilities::ToolSourceId::try_from(String::from("github"))
-                        .unwrap(),
-                    name: "get_issue".to_owned(),
-                }]),
-                &catalog,
-                &availability,
-            ),
-            Err(SubagentResolutionError::SourceUnavailable { .. })
+        let exact = definition(selection(
+            "sources.github = {exposure = 'direct', selection = ['get_issue']}",
         ));
-        assert_eq!(
-            resolve_tools(
-                &definition(vec![AgentToolSelection::Builtin {
-                    name: "write".to_owned()
-                }]),
-                &catalog,
-                &availability,
-            ),
-            Err(SubagentResolutionError::UnknownCapability {
-                selector: "builtin:write".to_owned()
+        assert!(matches!(
+            resolve_tools(&exact, &catalog, &availability),
+            Err(SubagentResolutionError::InvalidProfile {
+                diagnostic: AgentProfileDiagnostic::Tool(
+                    ToolSelectionError::SourceUnavailable { .. }
+                )
             })
-        );
+        ));
+        assert!(matches!(
+            resolve_tools(&exact, &catalog, &ready()),
+            Err(SubagentResolutionError::InvalidProfile {
+                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::ExactToolAbsent { name, .. })
+            }) if name == "get_issue"
+        ));
+        let write = definition(selection("builtin.write = 'direct'"));
+        assert!(matches!(
+            resolve_tools(&write, &catalog, &availability),
+            Err(SubagentResolutionError::InvalidProfile {
+                diagnostic: AgentProfileDiagnostic::Tool(ToolSelectionError::UnknownCapability { selector })
+            }) if selector == "builtin:write"
+        ));
     }
 
-    // ---------------------------------------------------------------
-    // Invocation replacement over an independently owned named profile.
-    //
-    // The resolver owns authorization, so the ceiling is proven here, at its
-    // owner, with the exact native identities under test rather than behind a
-    // composed runtime that would obscure which identity decided the verdict.
-    // ---------------------------------------------------------------
-
     pub(super) fn role_with(
-        tools: Vec<AgentToolSelection>,
+        tools: ToolSelectionDocument,
         extensions: crate::extensions::NativeAgentExtensions,
     ) -> NamedAgentDefinition {
         NamedAgentDefinition::new(
@@ -2290,14 +2151,10 @@ mod tests {
     fn cfg332_named_profile_resolves_independently_of_root_tool_and_plugin_visibility() {
         let available = available();
         let definition = role_with(
-            vec![AgentToolSelection::Builtin {
-                name: "read".into(),
-            }],
+            selection("builtin.read = 'direct'"),
             crate::extensions::NativeAgentExtensions::none().and_todo(),
         );
-        let invocation = super::SubagentInvocationOverride::default();
-        let selected = invocation.effective_tools(&definition);
-        let resolved = super::resolve_tools(&selected, &available, &ready()).unwrap();
+        let resolved = resolve_tools(&definition, &available, &ready()).unwrap();
         assert_eq!(
             resolved
                 .iter()
@@ -2305,7 +2162,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["read"]
         );
-        assert!(invocation.effective_plugins(&definition).todo().is_some());
+        assert!(definition.extensions().todo().is_some());
         // Resolution takes the catalog and the complete child profile. Root
         // visibility is intentionally not an input or a capability ceiling.
     }
@@ -2346,7 +2203,7 @@ mod tests {
                     instructions: "instructions".to_owned(),
                     model: None,
                     execution_deadline: None,
-                    tools: Vec::new(),
+                    tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
@@ -2366,7 +2223,7 @@ mod tests {
                     instructions: "instructions".to_owned(),
                     model: None,
                     execution_deadline: None,
-                    tools: Vec::new(),
+                    tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
@@ -2431,7 +2288,10 @@ mod tests {
     }
 
     pub(super) fn frozen_spec() -> ResolvedSubagentSpec {
-        let definition = role_with(Vec::new(), crate::extensions::NativeAgentExtensions::none());
+        let definition = role_with(
+            ToolSelectionDocument::default(),
+            crate::extensions::NativeAgentExtensions::none(),
+        );
         ResolvedSubagentSpec {
             generation: crate::runtime::identity::RuntimeResourceRevision::new(1),
             environment: Vec::new(),
@@ -2468,12 +2328,10 @@ mod tests {
     #[test]
     fn sub258_the_profile_digest_is_independent_of_the_source_definition_digest() {
         let spec = frozen_spec();
-        let other_definition = NamedAgentDefinition::new(spec.agent.clone(), crate::runtime::agent_profile::AgentProfile { description: // A completely different routing description, and defaults that
-            // an override would have replaced away.
-            "An entirely different routing description.".to_owned(), instructions: "instructions".to_owned(), model: None, execution_deadline: None, tools: vec![AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            }], skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(vec!["some-skill".to_owned()]), inherit_project_instructions: true, extensions: crate::extensions::NativeAgentExtensions::with_agent_status(crate::context::AgentStatusConfig::default()).and_todo(), workflows: std::collections::BTreeSet::default(), permissions: None }, std::path::PathBuf::from("/w/reviewer.md"))
-        .expect("definition");
+        let other_definition = role_with(
+            selection("builtin.read = 'direct'"),
+            crate::extensions::NativeAgentExtensions::with_todo(),
+        );
 
         let mut relabelled = spec.clone();
         relabelled.definition_digest = other_definition.digest().clone();
@@ -2495,6 +2353,28 @@ mod tests {
     fn sub258_every_behavior_affecting_frozen_field_changes_the_profile_digest() {
         let base = frozen_spec();
         let mut variants = vec![base.clone()];
+
+        for document in [
+            "codemode = 'only'",
+            "derived.jobs = 'direct'",
+            "derived.mcp_resources = 'code_mode'",
+            "sources.github = { exposure = 'code_mode', selection = ['fetch'] }",
+            "sources.github = { exposure = 'code_mode', selection = ['fetch'], tool_exposure = {fetch = 'code_mode'} }",
+        ] {
+            let mut changed = base.clone();
+            changed.selection.tools = selection(document);
+            variants.push(changed);
+        }
+        let mut routed = base.clone();
+        routed.selection.routes.native.insert(
+            "read".into(),
+            crate::capabilities::selection::ToolRoute::blocked(
+                crate::capabilities::selection::ToolOwner::Builtin,
+                None,
+                crate::capabilities::selection::RouteStatus::Disabled,
+            ),
+        );
+        variants.push(routed);
 
         let mut renamed = base.clone();
         renamed.agent = SubagentName::parse("auditor").expect("name");
@@ -2743,7 +2623,7 @@ mod tests {
     fn sub258_the_profile_framing_is_versioned() {
         assert_eq!(
             super::SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION,
-            "rustx-subagent-profile-v9",
+            "rustx-subagent-profile-v10",
             "the corrected framing is not one of the readings it replaced"
         );
         assert!(
@@ -2997,12 +2877,7 @@ mod tests {
     #[test]
     fn sub258_the_tool_framing_covers_the_real_frozen_value_and_excludes_the_physical_plane() {
         let definition = frozen_builtin_definition();
-        let frozen = freeze_tool(
-            &AgentToolSelection::Builtin {
-                name: "read".to_owned(),
-            },
-            &definition,
-        );
+        let frozen = freeze_tool(&definition);
         let mut resolved = frozen_spec();
         resolved.tools = vec![frozen];
         assert_eq!(
@@ -3045,20 +2920,14 @@ mod tests {
         let server = McpServerId::new("github");
         let source = crate::capabilities::ToolSourceId::Mcp(server.clone());
         let mut selected = spec_with_materialization("/usr/bin/server");
-        selected.tools = vec![freeze_tool(
-            &AgentToolSelection::Source {
-                source_id: source.clone(),
-                name: "get_issue".into(),
+        selected.tools = vec![freeze_tool(&tool(
+            "get_issue",
+            ToolOrigin::Mcp {
+                server_id: server.clone(),
+                source: None,
+                plugin: None,
             },
-            &tool(
-                "get_issue",
-                ToolOrigin::Mcp {
-                    server_id: server.clone(),
-                    source: None,
-                    plugin: None,
-                },
-            ),
-        )];
+        ))];
         let deny = ResourcePermissionSet {
             plan: ResourcePermissionValue::Deny,
             ..ResourcePermissionSet::default()
@@ -3276,10 +3145,43 @@ mod tests {
         }
     }
 
+    fn plugin_binding(
+        provenance: &crate::plugins::PluginProvenance,
+        raw_server: &str,
+        tool_permissions: std::collections::BTreeMap<
+            String,
+            crate::runtime::permission::ResourcePermissionSet,
+        >,
+    ) -> crate::tools::mcp::McpServerBinding {
+        use crate::tools::mcp::{McpServerBinding, McpTransportConfig, PluginServerOrigin};
+
+        McpServerBinding {
+            credentials: crate::credentials::SourceCredentials::default(),
+            transport: McpTransportConfig::StreamableHttp {
+                endpoint: "https://example.invalid/mcp".to_owned(),
+                headers: std::collections::BTreeMap::new(),
+            },
+            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            permissions: None,
+            tool_permissions,
+            plugin: Some(PluginServerOrigin {
+                provenance: provenance.clone(),
+                cache_key: crate::plugins::PluginCacheKey::for_binding(
+                    &provenance.reference,
+                    "test",
+                )
+                .storage_key(),
+                raw_server: raw_server.to_owned(),
+                reference: None,
+                retained: None,
+            }),
+        }
+    }
+
     #[test]
     fn plug641_p2_permissions_and_child_digest_use_raw_name() {
         use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
-        use crate::tools::mcp::{McpServerBinding, McpTransportConfig, PluginServerOrigin};
+        use crate::tools::mcp::McpTransportConfig;
         use crate::tools::types::PluginToolOrigin;
 
         let plugin = "cad";
@@ -3301,12 +3203,7 @@ mod tests {
                 })),
             },
         );
-        let frozen = freeze_tool(
-            &AgentToolSelection::All {
-                source_id: source_id.clone(),
-            },
-            &definition,
-        );
+        let frozen = freeze_tool(&definition);
         let ResolvedSubagentTool::Source { name, .. } = &frozen else {
             panic!("a plugin tool freezes as a source tool");
         };
@@ -3319,27 +3216,7 @@ mod tests {
             automatic: ResourcePermissionValue::Ask,
             full_access: ResourcePermissionValue::Deny,
         };
-        let binding = |tool_permissions| McpServerBinding {
-            credentials: crate::credentials::SourceCredentials::default(),
-            transport: McpTransportConfig::StreamableHttp {
-                endpoint: "https://example.invalid/mcp".to_owned(),
-                headers: std::collections::BTreeMap::new(),
-            },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
-            permissions: None,
-            tool_permissions,
-            plugin: Some(PluginServerOrigin {
-                provenance: provenance.clone(),
-                cache_key: crate::plugins::PluginCacheKey::for_binding(
-                    &provenance.reference,
-                    "test",
-                )
-                .storage_key(),
-                raw_server: raw_server.to_owned(),
-                reference: None,
-                retained: None,
-            }),
-        };
+        let binding = |tool_permissions| plugin_binding(&provenance, raw_server, tool_permissions);
         let spec_with = |tool_permissions| {
             let mut spec = frozen_spec();
             spec.tools = vec![frozen.clone()];
@@ -3364,8 +3241,35 @@ mod tests {
             unpermissioned.profile_digest()
         );
 
-        // The registration seam binds the same raw key.
         let executor = std::sync::Arc::new(UnusedExecutor);
+        let mut updated = binding([(raw_tool.to_owned(), exact)].into());
+        updated.transport = McpTransportConfig::StreamableHttp {
+            endpoint: "https://replacement.invalid/mcp".to_owned(),
+            headers: std::collections::BTreeMap::new(),
+        };
+        let permissions = crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &[(server_id, updated)].into(),
+        );
+        let mut resumed = unpermissioned.clone();
+        permissions.apply(&mut resumed);
+        assert_eq!(resumed, raw_keyed);
+        assert_eq!(
+            crate::tools::mcp::with_binding_permissions(
+                definition.clone(),
+                executor.clone(),
+                &resumed.materialization.sources[&source_id],
+            )
+            .resource_permissions
+            .unwrap()
+            .for_mode(permissions.approval_mode),
+            ResourcePermissionValue::Deny,
+        );
+        assert!(
+            unpermissioned.materialization.sources[&source_id]
+                .tool_permissions
+                .is_empty()
+        );
         let raw_registration = crate::tools::mcp::with_binding_permissions(
             definition.clone(),
             executor.clone(),

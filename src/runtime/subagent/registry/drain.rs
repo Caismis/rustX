@@ -10,6 +10,7 @@ use super::observation::SubagentPublication;
 use super::observation::SubagentSnapshot;
 use crate::runtime::identity::SubagentId;
 use crate::runtime::types::CancellationReason;
+use crate::tools::background::ConversationBackgroundRegistry;
 use std::sync::PoisonError;
 
 struct GoalIdleClaim<'a>(&'a SubagentRegistry);
@@ -26,6 +27,10 @@ impl Drop for GoalIdleClaim<'_> {
 impl RegistryState {
     fn owns_idle_work(&self) -> bool {
         self.goal_idle_committing
+            || self
+                .job_owners
+                .values()
+                .any(ConversationBackgroundRegistry::owns_idle_work)
             || !self.recovery_pending.is_empty()
             || !self.ownership_committing.is_empty()
             || self.agents.values().any(|agent| agent.resuming.is_some())

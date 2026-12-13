@@ -156,7 +156,7 @@ fn fixture_with_executor(
     input: &Inputs<'_>,
     executor: Arc<dyn ToolExecutor>,
 ) -> ScheduledWorkflowPreparation {
-    let configuration_source = "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n[agent.tools]\nbuiltin=[]\n";
+    let configuration_source = "[agent]\nworkflows=['scheduled']\n[agent.model]\nmodel='local/model'\n[agent.tools]\nbuiltin={}\n";
     let mut config = crate::local_runtime::config::CurrentRuntimeConfig::from_toml_slice(
         configuration_source.as_bytes(),
     )
@@ -213,7 +213,7 @@ chat_reasoning_replay = "omit"
             instructions: input.instructions.into(),
             model: Some(model.clone()),
             execution_deadline: None,
-            tools: Vec::new(),
+            tools: crate::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             inherit_project_instructions: false,
             permissions: None,
@@ -278,9 +278,9 @@ chat_reasoning_replay = "omit"
         &agents.names().into_iter().cloned().collect(),
     );
     let binding = ScheduleBinding {
-        session_id: SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        node_id: SessionNodeId::new("node_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-        conversation_id: ConversationId::new("conv_fb777980-3e94-78c5-879a-296623a08f02"),
+        session_id: SessionId::generate(),
+        node_id: SessionNodeId::generate(),
+        conversation_id: ConversationId::generate(),
     };
     let capabilities = CapabilitySnapshot::new(
         binding.conversation_id.clone(),
@@ -394,6 +394,60 @@ fn scheduled_workflow_reconstruction_allows_unrelated_revision_and_same_provider
 }
 
 #[test]
+fn argument_edits_use_the_persisted_schema_without_resolving_a_new_definition() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = fixture(directory.path(), &Inputs::default());
+    let saved = original.prepare(&id(), &args()).unwrap();
+    let encoded = serde_json::to_value(saved.contract()).unwrap();
+    assert!(encoded.get("binding").is_none());
+    for field in ["session_id", "node_id", "conversation_id"] {
+        assert!(encoded.get(field).is_none());
+    }
+    let pin: PinnedScheduledWorkflow = serde_json::from_value(encoded).unwrap();
+    drop(saved);
+    drop(original);
+
+    let replacement = fixture(
+        directory.path(),
+        &Inputs {
+            kind: NodeKind::Report,
+            ..Inputs::default()
+        },
+    );
+    let edited = json!({"task":"Review again"});
+    assert_eq!(
+        replacement.prepare(&id(), &edited).unwrap_err(),
+        Error::InvalidArguments
+    );
+    let (updated, effects) = crate::local_runtime::static_effects::measure(|| {
+        reprepare_arguments(&pin, &edited).unwrap()
+    });
+    assert_no_graph_effects(effects);
+    assert_ne!(updated.arguments_digest, pin.arguments_digest);
+    let target = fixture(directory.path(), &Inputs::default());
+    let rebound = target.reconstruct(&updated, &edited).unwrap();
+    assert_eq!(rebound.binding, target.binding);
+    assert_eq!(rebound.contract(), &updated);
+    assert_eq!(
+        updated,
+        PinnedScheduledWorkflow {
+            arguments_digest: digest(&edited),
+            ..pin.clone()
+        }
+    );
+    for invalid in [
+        json!({}),
+        json!({"task":42}),
+        json!({"task":"x".repeat(MAX_SCHEDULED_WORKFLOW_VALUE_BYTES)}),
+    ] {
+        assert_eq!(
+            reprepare_arguments(&pin, &invalid).unwrap_err(),
+            Error::InvalidArguments.to_string()
+        );
+    }
+}
+
+#[test]
 fn scheduled_workflow_dependency_changes_refuse_reconstruction_without_effects() {
     let directory = tempfile::tempdir().unwrap();
     let first = fixture(directory.path(), &Inputs::default());
@@ -481,7 +535,7 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
     let current = fixture(directory.path(), &Inputs::default());
     let saved = current.prepare(&id(), &args()).unwrap();
     let mut changed = saved.contract().clone();
-    changed.binding.node_id = SessionNodeId::generate();
+    changed.workspace = directory.path().join("different-workspace");
     assert_eq!(
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::ContractChanged
@@ -492,8 +546,12 @@ fn scheduled_workflow_binding_policy_and_persistence_bounds_are_enforced() {
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::ContractChanged
     );
-    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 4);
-    changed.compiler_contract = 3;
+    assert_eq!(SCHEDULED_WORKFLOW_COMPILER_CONTRACT, 5);
+    changed.compiler_contract = 4;
+    assert_eq!(
+        reprepare_arguments(&changed, &args()).unwrap_err(),
+        Error::UnsupportedCompilerContract.to_string()
+    );
     assert_eq!(
         current.reconstruct(&changed, &args()).unwrap_err(),
         Error::UnsupportedCompilerContract

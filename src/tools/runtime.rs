@@ -20,7 +20,7 @@
 //!
 //! The artifact store and the model workspace must be disjoint filesystem
 //! regions: runtime-private output files are not included by default
-//! cwd-relative Glob/Grep traversal or published as native file-tool paths.
+//! cwd-relative Find/Grep traversal or published as native file-tool paths.
 //! Native tools intentionally accept an absolute host path when a caller
 //! already knows it, so this disjointness is storage ownership rather than a
 //! second containment policy. Construction canonicalizes both roots and
@@ -90,7 +90,7 @@ pub enum ConversationRuntimeError {
     /// The durable conversation store could not be opened.
     DurableConversation(String),
     /// The conversation's task list cannot be rebuilt from its own
-    /// canonical history: the newest committed `todo` result carries no
+    /// canonical history: the newest committed Todo effect carries no
     /// usable list. Construction fails closed rather than opening on a
     /// list the conversation has already superseded.
     TodoList(crate::tools::todo::TodoRebuildError),
@@ -199,24 +199,8 @@ pub struct ConversationRuntimeConfig {
     /// The explicit authorized tool environment; an empty environment is
     /// used when omitted.
     pub environment: Option<ToolEnvironment>,
-    /// The **one** frozen Native Agent Extension composition of this
-    /// conversation (Issue #259).
-    ///
-    /// This is the single authority from which every Todo facet follows.
-    /// The conversation tool runtime is the composition's *materialization
-    /// owner*: it builds the `ConversationTodoList` exactly when
-    /// `extensions.todo()` is `Some`, and everything downstream — the
-    /// extension Tool plane, the Agent Status presentation, the Runtime
-    /// Client projection — is derived from what it materialized rather than
-    /// configured a second time. There is deliberately no separate "does the
-    /// `todo` Tool exist" input anywhere in the runtime.
-    ///
-    /// It defaults to
-    /// [`NativeAgentExtensionsDocument::resolve`](crate::extensions::NativeAgentExtensionsDocument::resolve)
-    /// of the default document, which is the product default. The two real
-    /// composition sites — `LocalConversationCore::compose` and
-    /// `compose_subagent_child` — always set it explicitly from their frozen
-    /// composition.
+    /// The frozen extension selection controls what the Agent and its clients see.
+    /// Conversation state survives changes to this selection.
     pub extensions: crate::extensions::NativeAgentExtensions,
     /// The Session's non-owning execution route, bound by the
     /// `SessionRuntimeManager` composition that owns this conversation.
@@ -275,7 +259,7 @@ impl ConversationRuntimeConfig {
 ///
 /// Construction canonicalizes the workspace root once and requires it to be
 /// a directory; artifact storage must be placed outside the model workspace
-/// so Glob/Grep cannot accidentally surface runtime artifact internals. The
+/// so Find/Grep cannot accidentally surface runtime artifact internals. The
 /// conversation background registry is constructed exactly once and never
 /// replaced.
 #[derive(Clone)]
@@ -290,9 +274,7 @@ pub struct ConversationToolRuntime {
     tool_output: ManagedToolOutput,
     environment: ToolEnvironment,
     background: ConversationBackgroundRegistry,
-    /// The conversation's task list, rebuilt from its own durable history at
-    /// construction — present exactly when this conversation composes the
-    /// Todo Agent Extension (Issue #259).
+    /// Rebuilt from the newest committed Todo effect, including script children.
     todos: Option<ConversationTodoList>,
     goal: Option<crate::goal::GoalDomain>,
     schedule: crate::scheduler::control::ScheduleControl,
@@ -546,29 +528,13 @@ impl ConversationToolRuntime {
         })
     }
 
-    /// The conversation-owned task list served by the native `todo` tool.
-    ///
-    /// One conversation owns one list, bound at construction like every
-    /// other conversation-owned resource here.
-    ///
-    /// Crate-private, and deliberately: the value this returns carries the
-    /// authority to open a batch and to *settle* one, and settling is the
-    /// claim that canonical history already carries the list being
-    /// installed. Only the Agent Loop is in a position to make that claim,
-    /// because only it holds the durable batch commit the claim refers to.
-    /// A consumer that wants to read the list uses
-    /// [`Self::todo_snapshot`], which carries no such authority.
-    ///
-    /// `None` is the composed/absent fact of the Todo extension, not a
-    /// lifecycle state: a runtime that does not compose Todo never has one.
+    /// The Agent Loop opens and settles batches against the durable ledger.
+    /// Other consumers can read the committed list via [`Self::todo_snapshot`].
     #[must_use]
     pub(crate) fn todos(&self) -> Option<&ConversationTodoList> {
         self.todos.as_ref()
     }
 
-    /// Conversation-owned durable Goal authority, independent of the current
-    /// Agent composition. Goal tools/context and future autonomous admission
-    /// are gated separately by that composition.
     pub(crate) fn schedule(&self) -> &crate::scheduler::control::ScheduleControl {
         &self.schedule
     }
@@ -577,17 +543,7 @@ impl ConversationToolRuntime {
         self.goal.as_ref()
     }
 
-    /// The conversation's committed task list, when Todo is composed.
-    ///
-    /// The authoritative list as canonical history left it: what a restart
-    /// would rebuild, and what the Runtime Client projection carries. A
-    /// batch in flight is invisible here, because a mutation nothing has
-    /// committed is not yet part of the conversation.
-    ///
-    /// `None` means this runtime composes no Todo extension, which is
-    /// deliberately *not* the same fact as the empty list: a client must show
-    /// no current Todo surface at all rather than an empty one, however many
-    /// historical `todo` results the transcript still carries.
+    /// Committed state only. The active profile controls panel visibility.
     #[must_use]
     pub fn todo_snapshot(&self) -> Option<crate::tools::todo::TodoSnapshot> {
         self.todos.as_ref().map(ConversationTodoList::committed)
@@ -605,19 +561,8 @@ impl ConversationToolRuntime {
         &self.extensions
     }
 
-    /// The extension-provided model Tool surfaces of this runtime's frozen
-    /// composition (Issue #259).
-    ///
-    /// This is the **only** constructor of an [`ExtensionToolPlane`] in the
-    /// process, and it derives the plane from the extension *owners this
-    /// runtime actually materialized* rather than from a configuration
-    /// value. That is what makes the central invariant structural: the
-    /// `todo` Tool exists in a plane exactly when a `ConversationTodoList`
-    /// exists to serve it, so "Tool without state" cannot be spelled, and a
-    /// capability coordinator cannot be composed with an extension Tool set
-    /// that no conversation owns.
-    ///
-    /// [`ExtensionToolPlane`]: crate::extensions::ExtensionToolPlane
+    /// Candidate registrations backed by live conversation owners. The
+    /// capability coordinator applies profile selection before publication.
     #[must_use]
     pub fn extension_tool_plane(&self) -> crate::extensions::ExtensionToolPlane {
         crate::extensions::ExtensionToolPlane::of_materialized_owners(

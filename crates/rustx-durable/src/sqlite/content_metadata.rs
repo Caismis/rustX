@@ -1,8 +1,9 @@
 //! Borrowed native metadata; payload trees are never copied for display indexes.
 use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_types::observation::content::ContentRef;
 use rustx_types::runtime::identity::{ToolCallId, ToolId};
 use serde::{Serialize, Serializer, ser::SerializeMap as _};
-pub struct MessageMetadata<'a>(pub &'a MessageBlock);
+pub struct MessageMetadata<'a>(pub &'a MessageBlock, pub Option<ContentRef>);
 impl Serialize for MessageMetadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
@@ -26,13 +27,16 @@ impl Serialize for MessageMetadata<'_> {
                 map.serialize_entry("occurrence", &tool.occurrence)?;
                 map.serialize_entry("tool_call_id", &tool.tool_call_id)?;
                 map.serialize_entry("tool_id", &tool.tool_id)?;
-                map.serialize_entry("result", &ResultMetadata(&tool.result))?;
+                map.serialize_entry("result", &ResultMetadata(&tool.result, self.1.as_ref()))?;
             }
         }
         map.end()
     }
 }
-struct ResultMetadata<'a>(&'a rustx_types::tools::types::ToolExecutionResult);
+struct ResultMetadata<'a>(
+    &'a rustx_types::tools::types::ToolExecutionResult,
+    Option<&'a ContentRef>,
+);
 impl Serialize for ResultMetadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let result = self.0;
@@ -51,6 +55,11 @@ impl Serialize for ResultMetadata<'_> {
         }
         if let Some(value) = &result.managed_output {
             map.serialize_entry("managed_output", value)?;
+        }
+        if let Some(reference) = self.1 {
+            map.serialize_entry("todo_effects_ref", reference)?;
+        } else if !result.todo_effects.is_empty() {
+            map.serialize_entry("todo_effects", &result.todo_effects)?;
         }
         if !result.deliveries.is_empty() {
             map.serialize_entry("deliveries", &result.deliveries)?;

@@ -161,8 +161,8 @@ fn session_deletion_reclaims_committed_image_without_a_published_reference() {
             .write_image_data(&[128])
             .unwrap();
     }
-    // Exactly the residue left when read_image observes cancellation after
-    // put_bounded commits but before publishing its ImageReference.
+    // An image read can be cancelled after storage commits but before
+    // publishing its ImageReference.
     let id = store.put_bounded(&bytes).unwrap();
     assert_eq!(store.read_bounded(&id).unwrap(), bytes);
     assert!(

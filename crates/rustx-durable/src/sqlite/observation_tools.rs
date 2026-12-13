@@ -11,7 +11,7 @@ use rustx_types::observation::content::CanonicalContentLocator;
 
 mod code_mode;
 
-const CODE_MODE_TOOL: &str = "tool-code_mode";
+use rustx_types::tools::types::CODE_MODE_TOOL_ID as CODE_MODE_TOOL;
 
 pub fn programmatic_page(
     connection: &Connection,
@@ -140,6 +140,19 @@ pub fn page_validated(
     Ok((page, proof))
 }
 
+fn encode_header(header: &mut NativeToolObservationHeader, remaining: usize) -> Option<Vec<u8>> {
+    loop {
+        if let Some(bytes) = rustx_types::observation::bounded::bounded_bytes(header, remaining) {
+            return Some(bytes);
+        }
+        let view = header
+            .code_mode
+            .as_mut()
+            .filter(|view| !view.children.is_empty())?;
+        view.children.truncate(view.children.len() / 2);
+    }
+}
+
 fn page_at(
     connection: &Connection,
     conversation: &ConversationId,
@@ -204,7 +217,7 @@ fn page_at(
                     deferred: reference.readable_end > 1024,
                 });
         }
-        let header = NativeToolObservationHeader {
+        let mut header = NativeToolObservationHeader {
             code_mode,
             name,
             arguments_json: arguments(connection, conversation, argument_ref.as_ref(), ledger)?,
@@ -226,8 +239,7 @@ fn page_at(
         };
         #[cfg(any(test, feature = "test-hooks"))]
         PAGE_WORK.with(|work| work.set(work.get() + 1));
-        let Some(bytes) = rustx_types::observation::bounded::bounded_bytes(&header, remaining)
-        else {
+        let Some(bytes) = encode_header(&mut header, remaining) else {
             next_offset = Some(u64::from(block));
             break;
         };
@@ -292,10 +304,14 @@ fn witness(
 pub fn result_header(
     result: &rustx_types::tools::types::ToolExecutionResult,
 ) -> crate::observation::NativeToolResultHeader {
-    let complete = crate::observation::bounded::bounded_clone(result, 14_336);
+    let mut complete = crate::observation::bounded::bounded_clone(result, 14_336);
+    let defer_effects = !crate::observation::tool::inline_todo_effects(result);
+    if defer_effects && let Some(summary) = &mut complete {
+        summary.todo_effects.clear();
+    }
     crate::observation::NativeToolResultHeader {
         content_total: result.content.len() as u64,
-        result_deferred: complete.is_none(),
+        result_deferred: complete.is_none() || defer_effects,
         result: complete.unwrap_or_else(|| rustx_types::tools::types::ToolExecutionResult {
             workflow: None,
             status: super::observation_receipt::positive_status(&result.status),
@@ -303,6 +319,7 @@ pub fn result_header(
             duration_ms: result.duration_ms,
             exit_code: result.exit_code,
             artifacts: Vec::new(),
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             truncation: result.truncation.clone(),
             managed_output: None,

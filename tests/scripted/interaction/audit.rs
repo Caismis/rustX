@@ -187,6 +187,7 @@ impl ToolExecutor for SpyTool {
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -565,7 +566,7 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
             _ => None,
         })
         .expect("the canonical Assistant proposed the approved call");
-    assert_eq!(canonical, common::tool_call_envelope(scripted_arguments()));
+    assert_eq!(canonical, scripted_arguments());
     assert_eq!(*arguments_digest, interaction_arguments_digest(&canonical));
 }
 
@@ -858,11 +859,12 @@ async fn interaction_audit_survives_client_detach_and_reattach() {
                         },
                         requester: InteractionRequester {
                             tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-                            tool_name: "ask_user".to_owned(),
+                            tool_name: "ask_user_question".to_owned(),
                             origin: crate::tools::types::ToolOrigin::Builtin,
                         },
                         questionnaire: QuestionnaireSpecification {
                             questions: vec![QuestionSpecification {
+                                id: None,
                                 question: "Which target?".to_owned(),
                                 header: "Target".to_owned(),
                                 answer: AnswerSpecification::SingleChoice(

@@ -1,4 +1,5 @@
 //! Finite foreground Tool occurrence descriptors keyed by canonical identity.
+use crate::observation::content::{CanonicalContentComponent, ContentSource};
 use crate::observation::{NativeToolObservationHeader, NativeToolObservationPage};
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::{MessageId, ToolCallId, ToolId};
@@ -159,6 +160,11 @@ pub fn foreground(
         result_metadata_ref,
         state,
     };
+    if let Some(code_mode) = &mut view.code_mode {
+        while super::bounded::bounded_bytes(code_mode, 4096).is_none()
+            && code_mode.children.pop().is_some()
+        {}
+    }
     if super::bounded::bounded_bytes(&view, 8_192).is_none() {
         if let Some(result) = &mut view.committed_result {
             defer_result(result);
@@ -181,11 +187,6 @@ pub fn foreground(
             })
         });
     }
-    if let Some(code_mode) = &mut view.code_mode {
-        while super::bounded::bounded_bytes(code_mode, 4096).is_none()
-            && code_mode.children.pop().is_some()
-        {}
-    }
     Ok(view)
 }
 fn tool_state(
@@ -201,6 +202,7 @@ fn tool_state(
             result.content.clone_from(&committed.content);
             result.artifacts.clone_from(&committed.artifacts);
             result.deliveries.clone_from(&committed.deliveries);
+            result.todo_effects.clone_from(&committed.todo_effects);
             result.workflow.clone_from(&committed.workflow);
             result.managed_output.clone_from(&committed.managed_output);
         }
@@ -232,11 +234,19 @@ fn tool_state(
     };
     Ok(value)
 }
+/// Apply the existing per-field capture budget to the entire ordered list.
+/// A partial list could publish the wrong final replacement.
+pub(crate) fn inline_todo_effects(result: &ToolExecutionResult) -> bool {
+    result.todo_effects.is_empty()
+        || super::bounded::bounded_item_bytes(&result.todo_effects, 1024).is_some()
+}
+
 #[must_use]
 pub fn has_result_body(result: &rustx_types::tools::types::ToolExecutionResult) -> bool {
     !result.content.is_empty()
         || !result.artifacts.is_empty()
         || !result.deliveries.is_empty()
+        || !result.todo_effects.is_empty()
         || result.workflow.is_some()
         || result.managed_output.is_some()
 }
@@ -244,6 +254,7 @@ pub fn defer_result(result: &mut rustx_types::tools::types::ToolExecutionResult)
     result.content.clear();
     result.artifacts.clear();
     result.deliveries.clear();
+    result.todo_effects.clear();
     result.workflow = None;
     result.managed_output = None;
 }
@@ -291,16 +302,19 @@ pub fn content(
         });
     }
     if let Some(source) = &header.association.result {
-        for binding in source.content.iter().filter(|binding| {
-            matches!(
-                binding.content_ref.source,
-                crate::observation::content::ContentSource::CanonicalMessageBlock {
-                    component: crate::observation::content::CanonicalContentComponent::Payload,
+        for binding in &source.content {
+            let field = match binding.content_ref.source {
+                ContentSource::CanonicalMessageBlock {
+                    component: CanonicalContentComponent::Payload,
                     ..
-                }
-            )
-        }) {
-            let Some(index) = binding.path.iter().position(|field| field == "content") else {
+                } => "content",
+                ContentSource::CanonicalMessageBlock {
+                    component: CanonicalContentComponent::TodoEffects,
+                    ..
+                } => "todo_effects",
+                _ => continue,
+            };
+            let Some(index) = binding.path.iter().position(|part| part == field) else {
                 continue;
             };
             for prefix in [
@@ -522,6 +536,7 @@ pub fn tool_witness_result(
             .and_then(serde_json::Value::as_i64)
             .and_then(|code| i32::try_from(code).ok()),
         artifacts: Vec::new(),
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         truncation: result_value
             .and_then(|result| result.get("truncation"))

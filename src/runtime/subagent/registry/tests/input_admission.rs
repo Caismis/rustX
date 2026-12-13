@@ -34,7 +34,10 @@ async fn reject_without_effects(plane: &TestPlane, agent: &AgentId) {
         &oversized,
         &[],
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(matches!(
@@ -65,7 +68,10 @@ async fn active_guidance_preserves_text_budget_and_accepts_many_files() {
         "",
         &files,
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
@@ -80,12 +86,16 @@ async fn active_guidance_preserves_text_budget_and_accepts_many_files() {
         &mut child.peer,
         &ChildFrame::GuidanceResult(super::super::super::ipc::GuidanceResultFrame {
             guidance_id: guidance.guidance_id,
-            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted,
+            outcome: super::super::super::ipc::ChildGuidanceOutcome::Accepted(
+                crate::runtime::identity::MessageId::new("guidance-message"),
+            ),
         }),
     )
     .await
     .unwrap();
-    assert!(!send.await.unwrap().resumed);
+    let receipt = send.await.unwrap();
+    assert!(!receipt.resumed);
+    assert_eq!(receipt.message_id.as_str(), "guidance-message");
     child
         .send_result(ChildResultStatus::Succeeded, Some("done"))
         .await;
@@ -126,7 +136,10 @@ async fn inactive_activation_preserves_text_budget_and_accepts_many_files() {
         "",
         &files,
         AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
@@ -134,6 +147,7 @@ async fn inactive_activation_preserves_text_budget_and_accepts_many_files() {
     assert_eq!(delegate.attachments, files);
     let receipt = send.await.unwrap();
     assert!(receipt.resumed);
+    assert_eq!(receipt.message_id.as_str(), "delegated-message");
     assert_ne!(receipt.activation_id, accepted.subagent_id);
     assert_eq!(plane.registry.all_snapshots().len(), 2);
     resumed

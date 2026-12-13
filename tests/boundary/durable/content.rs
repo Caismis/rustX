@@ -274,9 +274,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
                 id: call_id.clone(),
                 tool_id: tool_id.clone(),
                 name: "native".into(),
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({"argument":"a".repeat(2_000_000)}),
-                ),
+                arguments: serde_json::json!({"argument":"a".repeat(2_000_000)}),
                 arguments_error: None,
             })],
         }),
@@ -296,6 +294,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
                 truncation: None,
                 workflow: None,
                 managed_output: None,
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
             }
             .into(),
@@ -754,9 +753,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         id: ToolCallId::new("call"),
         tool_id: ToolId::new("native"),
         name: "name".repeat(600_000),
-        arguments: crate::scripted_suites::common::tool_call_envelope(
-            serde_json::json!({"argument":"payload".repeat(500_000)}),
-        ),
+        arguments: serde_json::json!({"argument":"payload".repeat(500_000)}),
         arguments_error: None,
     };
     let provider = serde_json::json!({"opaque":"provider".repeat(300_000)});
@@ -776,6 +773,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
                 mime_type: None,
                 description: None,
             }],
+            todo_effects: Vec::new(),
             deliveries: Vec::new(),
             workflow: None,
             truncation: None,
@@ -1178,9 +1176,9 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
     assert_eq!(todo_head.source_ledger_position, 2);
     assert_eq!((todo_head.total, todo_head.loaded), (73, 0));
     assert_eq!(todo_head.next_offset, Some(0));
-    assert_eq!(todo_head.snapshot.next_id, 74);
+    assert_eq!(todo_head.snapshot.counts.pending, 73);
     assert_eq!(
-        todo_head.snapshot.tasks,
+        todo_head.snapshot.todos,
         [] as [crate::tools::todo::TodoTask; 0]
     );
     assert!(serde_json::to_vec(&todo_head).unwrap().len() <= 16_384);
@@ -1240,7 +1238,7 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
         .unwrap()
         .unwrap();
     let first = store
-        .observation_state_page("todos", &todo_source, &cut, &["tasks".into()], 0, 32)
+        .observation_state_page("todos", &todo_source, &cut, &["todos".into()], 0, 32)
         .unwrap();
     assert_eq!(first.total, 73);
     assert_eq!(first.fields.len(), 32);
@@ -1286,7 +1284,7 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
         (
             "todos",
             todo_source,
-            vec!["tasks".into(), "0".into(), "description".into()],
+            vec!["todos".into(), "0".into(), "content".into()],
         ),
     ] {
         let header = store
@@ -1320,30 +1318,24 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
 }
 
 #[test]
-fn t14_t15_t20_canonical_todo_receipt_preserves_exact_bounded_head_and_allocator() {
+fn t14_t15_t20_canonical_todo_receipt_preserves_bounded_head_and_full_counts() {
     let store = SqliteConversationStore::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c8",
     ))
     .unwrap();
     store.initialize(&[]).unwrap();
-    let mut messages = todo_source_messages("finite detail");
-    let MessageBlock::Tool(tool) = &mut messages[1] else {
-        panic!("canonical Todo source");
-    };
-    let crate::tools::types::ToolResultContent::Json { value } =
-        &mut std::sync::Arc::make_mut(&mut tool.result).content[0]
-    else {
-        panic!("native Todo JSON");
-    };
-    value["next_id"] = serde_json::Value::from(u64::MAX);
+    let messages = todo_source_messages("finite detail");
     let receipts = store.append_canonical_batch(&messages).unwrap();
     let todo = receipts.last().unwrap().observation.todos.as_ref().unwrap();
     assert_eq!(todo.source_ledger_position, 2);
     assert_eq!((todo.total, todo.loaded), (73, 32));
     assert_eq!(todo.next_offset, Some(32));
-    assert_eq!(todo.snapshot.next_id, u64::MAX);
-    assert_eq!(todo.snapshot.tasks.first().unwrap().id, 1);
-    assert_eq!(todo.snapshot.tasks.last().unwrap().id, 32);
+    assert_eq!(todo.snapshot.counts.pending, 73);
+    assert_eq!(
+        todo.snapshot.todos.first().unwrap().content,
+        "finite detail"
+    );
+    assert_eq!(todo.snapshot.todos.last().unwrap().content, "task-32");
     assert_eq!(
         store
             .todo_observation_head(&receipts.last().unwrap().observation.read_cut)
@@ -1355,23 +1347,26 @@ fn t14_t15_t20_canonical_todo_receipt_preserves_exact_bounded_head_and_allocator
         .observation_state_source("todos", &receipts.last().unwrap().observation.read_cut)
         .unwrap()
         .unwrap();
-    let allocator = store
+    let count = store
         .observation_state_value_read(
             "todos",
             &source,
             &receipts.last().unwrap().observation.read_cut,
-            &["next_id".into()],
+            &["counts".into(), "pending".into()],
             0,
             64,
         )
         .unwrap();
-    assert_eq!(allocator.bytes, b"\"18446744073709551615\"");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&count.bytes).unwrap(),
+        serde_json::to_value(todo.snapshot.counts).unwrap()["pending"]
+    );
     let page = store
         .observation_state_page(
             "todos",
             &source,
             &receipts.last().unwrap().observation.read_cut,
-            &["tasks".into()],
+            &["todos".into()],
             32,
             32,
         )
@@ -1379,6 +1374,86 @@ fn t14_t15_t20_canonical_todo_receipt_preserves_exact_bounded_head_and_allocator
     assert_eq!(page.total, 73);
     assert_eq!(page.next_offset, Some(64));
     assert_eq!(page.fields.len(), 32);
+}
+
+#[test]
+fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
+    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    use crate::tools::types::ToolExecutionStatus;
+    use base64::Engine as _;
+
+    let store = SqliteConversationStore::in_memory(ConversationId::new(
+        "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
+    ))
+    .unwrap();
+    let body = "x".repeat(32 * 1024);
+    let mut messages = todo_source_messages(&body);
+    let MessageBlock::Assistant(assistant) = &mut messages[0] else {
+        unreachable!()
+    };
+    let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else {
+        unreachable!()
+    };
+    call.tool_id = crate::runtime::identity::ToolId::new(crate::tools::code_mode::TOOL_ID);
+    call.name = crate::tools::code_mode::NAME.into();
+    call.arguments = serde_json::json!({
+        "code": "await tools.todo_write({todos: tasks}); throw Error()"
+    });
+    let MessageBlock::Tool(tool) = &mut messages[1] else {
+        unreachable!()
+    };
+    tool.tool_id = crate::runtime::identity::ToolId::new(crate::tools::code_mode::TOOL_ID);
+    let result = std::sync::Arc::make_mut(&mut tool.result);
+    result.status = ToolExecutionStatus::Failed {
+        error: "script threw".into(),
+    };
+    result.content.clear();
+    result.todo_effects[0].child = Some(crate::tools::todo::TodoChild {
+        attempt_id: crate::runtime::identity::AttemptId::new("attempt-todo"),
+        child_sequence: 4,
+    });
+    store.initialize(&messages).unwrap();
+    let published = store.latest_todo_publication().unwrap().unwrap();
+    assert_eq!(published, messages[1]);
+    let cut = store.observation_read_cut().unwrap();
+    let head = store.todo_observation_head(&cut).unwrap().unwrap();
+    assert_eq!((head.total, head.loaded), (73, 0));
+    let reference = store
+        .content_descriptor(
+            &ContentSource::CanonicalMessageBlock {
+                component: CanonicalContentComponent::MessageMetadata,
+                locator: CanonicalContentLocator::ByMessageId {
+                    message_id: published.id().clone(),
+                },
+                block_index: ContentBlockIndex::new(0),
+            },
+            ContentRepresentation::CanonicalJsonV1,
+        )
+        .unwrap()
+        .unwrap();
+    let chunk = store.content_read(&reference, 0, 65_536).unwrap();
+    assert!(chunk.next_offset.is_none());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(chunk.data_base64)
+        .unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(metadata["result"].get("todo_effects").is_none());
+    let reference: crate::observation::content::ContentRef =
+        serde_json::from_value(metadata["result"]["todo_effects_ref"].clone()).unwrap();
+    let chunk = store.content_read(&reference, 0, 65_536).unwrap();
+    assert!(chunk.next_offset.is_none());
+    let effects: Vec<serde_json::Value> = serde_json::from_slice(
+        &base64::engine::general_purpose::STANDARD
+            .decode(chunk.data_base64)
+            .unwrap(),
+    )
+    .unwrap();
+    let [effect] = effects.as_slice() else {
+        panic!("expected one committed child effect");
+    };
+    assert_eq!(effect["child"]["child_sequence"], 4);
+    assert_eq!(effect["snapshot"]["todos"][0]["content"], body);
+    assert!(metadata["result"].get("content").is_none());
 }
 
 fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
@@ -1390,26 +1465,19 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
     let tool_id = ToolId::new(crate::tools::todo::TODO_TOOL_ID);
     let call = ToolCallId::new("todo-source-call");
     let assistant = MessageId::new("todo-source-owner");
-    let snapshot = crate::tools::todo::TodoSnapshot {
-        next_id: 74,
-        tasks: (1..=73)
+    let snapshot = crate::tools::todo::TodoSnapshot::new(
+        (1..=73)
             .map(|id| crate::tools::todo::TodoTask {
-                id,
-                subject: format!("task-{id}"),
-                description: Some(if id == 1 {
+                content: if id == 1 {
                     description.to_owned()
                 } else {
-                    "detail".into()
-                }),
-                active_form: None,
+                    format!("task-{id}")
+                },
                 status: crate::tools::todo::TodoStatus::Pending,
-                blocked_by: Vec::new(),
-                owner: None,
-                metadata: None,
             })
             .collect(),
-    };
-    snapshot.validate().unwrap();
+    )
+    .unwrap();
     vec![
         MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -1417,10 +1485,8 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call.clone(),
                 tool_id: tool_id.clone(),
-                name: "todo".into(),
-                arguments: crate::scripted_suites::common::tool_call_envelope(
-                    serde_json::json!({}),
-                ),
+                name: "todo_write".into(),
+                arguments: serde_json::json!({"todos": snapshot.todos}),
                 arguments_error: None,
             })],
         }),
@@ -1431,9 +1497,15 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
             tool_id,
             result: ToolExecutionResult {
                 status: ToolExecutionStatus::Success,
-                content: vec![ToolResultContent::Json {
-                    value: serde_json::to_value(snapshot).unwrap(),
+                todo_effects: vec![crate::tools::todo::TodoEffect {
+                    child: None,
+                    snapshot: snapshot.into(),
                 }],
+                content: vec![ToolResultContent::Text(
+                    crate::message::content::TextBlock {
+                        text: "73 pending, 0 in progress, 0 completed".into(),
+                    },
+                )],
                 duration_ms: 1,
                 exit_code: None,
                 artifacts: Vec::new(),

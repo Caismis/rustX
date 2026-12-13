@@ -624,7 +624,7 @@ impl RecoveryFrontier {
             }
             RuntimeEvent::BackgroundExecutionCommitted {
                 execution_id,
-                tool_call_id,
+                invocation_id,
                 tool_id,
                 tool_name,
             } => {
@@ -633,7 +633,7 @@ impl RecoveryFrontier {
                     BackgroundEvidence {
                         sequence: envelope.sequence,
                         execution_id: execution_id.clone(),
-                        tool_call_id: tool_call_id.clone(),
+                        invocation_id: invocation_id.clone(),
                         tool_id: tool_id.clone(),
                         tool_name: tool_name.clone(),
                     },
@@ -860,8 +860,8 @@ pub struct BackgroundEvidence {
     pub sequence: u64,
     /// The detached execution identity.
     pub execution_id: ToolExecutionId,
-    /// The model-issued tool call it belongs to.
-    pub tool_call_id: ToolCallId,
+    /// The native invocation that transferred ownership to this Job.
+    pub invocation_id: rustx_types::tools::types::ToolInvocationId,
     /// The executed tool.
     pub tool_id: ToolId,
     /// The model-facing tool name frozen at dispatch time.

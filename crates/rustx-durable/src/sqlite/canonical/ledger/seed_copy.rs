@@ -105,6 +105,7 @@ fn entry(
     message: &MessageBlock,
     ordinal: usize,
     adopted: Option<usize>,
+    store: Option<&str>,
     last_activity: &mut Option<(i64, u32)>,
     rank: &mut u64,
 ) -> Result<Entry, ConversationStoreError> {
@@ -139,6 +140,10 @@ fn entry(
                 inherited_adoption: adopted,
                 message,
                 tool_result: None,
+                code_mode_store: store
+                    .map(|json| crate::sqlite::decode(json, "copied Code Mode snapshot"))
+                    .transpose()?
+                    .as_ref(),
                 producing_request_id: None,
                 raw_tool_arguments: None,
             },
@@ -222,7 +227,15 @@ pub(in crate::sqlite::canonical) fn copy(
             .filter(|batch| batch.contains(&ordinal))
             .and_then(|batch| (*batch.start() < ordinal).then_some(*batch.start()));
         batches.next_if(|batch| *batch.end() == ordinal);
-        let entry = entry(message, ordinal, adopted, &mut last_activity, &mut rank)?;
+        let store = seed.code_mode_history().0.get(&ordinal).map(AsRef::as_ref);
+        let entry = entry(
+            message,
+            ordinal,
+            adopted,
+            store,
+            &mut last_activity,
+            &mut rank,
+        )?;
         let position = base
             .checked_add(rows.len() as u64 + 1)
             .ok_or_else(|| storage("copied entry position exhausted"))?;

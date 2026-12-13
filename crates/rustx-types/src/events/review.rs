@@ -44,6 +44,7 @@ impl ReviewSpecification {
             instance: Box::new(instance),
             questionnaire: QuestionnaireSpecification {
                 questions: vec![QuestionSpecification {
+                    id: None,
                     question: content,
                     header,
                     answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {

@@ -6,8 +6,9 @@ use super::{
 };
 use crate::durable::SqliteConversationStore;
 use crate::scheduler::{
-    ScheduleBinding, ScheduleCommand, ScheduleCommandResult, ScheduleId, ScheduleOperation,
-    ScheduleOperationResult, ScheduleSnapshot,
+    ScheduleAdmission, ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority,
+    ScheduleCommandResult, ScheduleContext, ScheduleId, ScheduleOperation, ScheduleOperationResult,
+    SchedulePreparation, ScheduleValue, SchedulerStore, SchedulerStoreError,
 };
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -214,64 +215,168 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// Execute a stable trusted product-control command at the exact native node.
+    /// Keep file I/O and recurrence evaluation off the Session executor. A
+    /// dropped response does not release the manager's physical commit permit.
+    pub(super) async fn product_schedule<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&SchedulerStore) -> Result<T, SchedulerStoreError> + Send + 'static,
+    ) -> Result<T, RuntimeManagerError> {
+        let permit = {
+            let state = self.registry.0.lock().expect("registry mutex");
+            if !state.schedule_open {
+                return Err(error("Scheduler admission is closed"));
+            }
+            state.schedule_commits.send_modify(|n| *n += 1);
+            CommitPermit(state.schedule_commits.clone())
+        };
+        let store = self.scheduler.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(&store).map_err(error)
+        })
+        .await
+        .map_err(error)?
+    }
+
+    /// Execute an authenticated user control. Only explicit Workflow selection
+    /// needs the live configuration and preparation owner of the invoking node.
     /// # Errors
-    /// Retirement, writer ownership, storage failure and invalid binding are explicit.
+    /// Missing Session authority, retirement and storage failures are explicit.
+    ///
+    /// # Panics
+    /// Panics if Workflow preparation returns an unexpected operation result
+    /// or the runtime registry mutex is poisoned.
     pub async fn schedule_command(
         &self,
         session: &SessionId,
         node: &SessionNodeId,
         command: ScheduleCommand,
     ) -> Result<ScheduleCommandResult, RuntimeManagerError> {
-        match self
-            .schedule_operation(session, node, ScheduleOperation::Command(command))
-            .await?
-        {
-            ScheduleOperationResult::Command(result) => Ok(result),
-            _ => unreachable!("typed schedule command"),
-        }
+        let target = self
+            .sessions
+            .resolve_session_target(session, Some(node))
+            .await
+            .map_err(error)?;
+        let binding = ScheduleBinding {
+            session_id: session.clone(),
+            node_id: target.id,
+            conversation_id: target.conversation_id,
+        };
+        let (settings, workspace_id) = self
+            .sessions
+            .catalog
+            .lock()
+            .await
+            .schedule_settings(session)
+            .map_err(error)?;
+        let context = ScheduleContext {
+            binding: binding.clone(),
+            settings: serde_json::to_value(settings).map_err(error)?,
+            workspace_id: workspace_id.map(|id| id.to_string()),
+        };
+        let request = command.clone();
+        let source = binding.clone();
+        let preparation = self
+            .product_schedule(move |store| {
+                store.prepare(&source, &request, &ScheduleCommandAuthority::RuntimeControl)
+            })
+            .await?;
+        let prepared = match preparation {
+            SchedulePreparation::Return(result) => return Ok(result),
+            SchedulePreparation::Ready => None,
+            SchedulePreparation::Resolve { id, arguments } => {
+                let runtime = self.load(session, Some(node)).await?;
+                let lease = runtime.client().admit_operation()?;
+                let source = binding.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    lease.schedule_operation(
+                        &source,
+                        &ScheduleOperation::PrepareWorkflow { id, arguments },
+                    )
+                })
+                .await
+                .map_err(error)?;
+                match result {
+                    Ok(ScheduleOperationResult::Prepared(pin)) => Some(pin),
+                    Err(RuntimeManagerError::ScheduleStore(
+                        crate::durable::ConversationStoreError::InvalidReference(reason),
+                    )) => return Ok(ScheduleCommandResult::Invalid { reason }),
+                    Err(failure) => return Err(failure),
+                    _ => unreachable!("typed Workflow preparation"),
+                }
+            }
+            SchedulePreparation::Revalidate { pinned, arguments } => {
+                match crate::runtime::workflow::scheduled::reprepare_arguments(&pinned, &arguments)
+                {
+                    Ok(pin) => Some(Box::new(pin)),
+                    Err(reason) => return Ok(ScheduleCommandResult::Invalid { reason }),
+                }
+            }
+        };
+        let owner = self.clone();
+        self.product_schedule(move |store| {
+            {
+                let state = owner.registry.0.lock().expect("registry mutex");
+                if !state.schedule_open || state.retiring_sessions.contains(&binding.session_id) {
+                    return Err(SchedulerStoreError::Cancelled);
+                }
+            }
+            let result = store.command(
+                &context,
+                &command,
+                owner.schedule_clock.as_ref(),
+                &ScheduleCommandAuthority::RuntimeControl,
+                prepared.as_deref(),
+                None,
+            )?;
+            if matches!(
+                result,
+                ScheduleCommandResult::Applied { .. } | ScheduleCommandResult::Deleted { .. }
+            ) {
+                owner.schedule_changed.notify_one();
+                owner.schedule_catalog_changed.send_modify(|()| {});
+            }
+            Ok(result)
+        })
+        .await
     }
-    /// Read a bounded schedule without activating a runtime.
+
+    /// Read a definition using the current authenticated Session as entry point.
     /// # Errors
-    /// Retirement and storage errors refuse access.
+    /// Session resolution or Scheduler storage failed.
     pub async fn schedule_get(
         &self,
         session: &SessionId,
         node: &SessionNodeId,
         id: ScheduleId,
-    ) -> Result<Option<ScheduleSnapshot>, RuntimeManagerError> {
-        match self
-            .schedule_operation(session, node, ScheduleOperation::Get(id))
-            .await?
-        {
-            ScheduleOperationResult::Get(result) => Ok(result),
-            _ => unreachable!("typed schedule get"),
-        }
+    ) -> Result<Option<ScheduleValue>, RuntimeManagerError> {
+        self.sessions
+            .resolve_session_target(session, Some(node))
+            .await
+            .map_err(error)?;
+        self.product_schedule(move |store| store.get(&id)).await
     }
-    /// Read one bounded ordinal page without activating a runtime.
+
+    /// Read the current ordered `ProductRoot` page without activating any Agent.
     /// # Errors
-    /// Retirement, invalid page bounds and storage errors refuse access.
+    /// Invalid bounds, Session resolution or Scheduler storage failed.
     pub async fn schedule_list(
         &self,
         session: &SessionId,
         node: &SessionNodeId,
-        after_ordinal: u64,
+        offset: u64,
         limit: u32,
-    ) -> Result<Vec<ScheduleSnapshot>, RuntimeManagerError> {
-        match self
-            .schedule_operation(
-                session,
-                node,
-                ScheduleOperation::List {
-                    after_ordinal,
-                    limit,
-                },
-            )
-            .await?
-        {
-            ScheduleOperationResult::List(result) => Ok(result),
-            _ => unreachable!("typed schedule list"),
-        }
+    ) -> Result<Vec<ScheduleValue>, RuntimeManagerError> {
+        self.sessions
+            .resolve_session_target(session, Some(node))
+            .await
+            .map_err(error)?;
+        self.product_schedule(move |store| {
+            store
+                .list(None, offset, limit, None, None)
+                .map(|page| page.items)
+        })
+        .await
     }
     /// Explicitly reopen and reconcile a cold store after a required-write failure.
     /// An unproven physical writer must first retire through its existing owner.
@@ -378,42 +483,15 @@ impl SessionRuntimeManager {
             result=work=>result,
         }
     }
-    pub(super) fn note_schedule_change(
-        &self,
-        binding: &ScheduleBinding,
-        result: &ScheduleOperationResult,
-    ) {
-        let changed = matches!(
+    fn note_schedule_change(&self, result: &ScheduleOperationResult) {
+        if matches!(
             result,
-            ScheduleOperationResult::Command(
-                crate::scheduler::ScheduleCommandResult::Applied { .. }
-                    | crate::scheduler::ScheduleCommandResult::Deleted { .. }
-            ) | ScheduleOperationResult::Admission(
-                crate::scheduler::ScheduleAdmission::Admitted { .. }
-                    | crate::scheduler::ScheduleAdmission::WorkflowAdmitted { .. }
-                    | crate::scheduler::ScheduleAdmission::Disabled { .. }
-            )
-        ) || matches!(result,ScheduleOperationResult::Pruned{removed,..} if *removed>0);
-        if !changed {
-            return;
+            ScheduleOperationResult::Admission(
+                ScheduleAdmission::Admitted { .. } | ScheduleAdmission::WorkflowAdmitted { .. }
+            ) | ScheduleOperationResult::WorkflowRecovery(_)
+        ) {
+            self.schedule_changed.notify_one();
         }
-        let dropped = {
-            let mut dirty = self.schedule_dirty.lock().expect("Scheduler dirty set");
-            if dirty.len() < 1024 || dirty.contains_key(&binding.conversation_id) {
-                dirty.insert(binding.conversation_id.clone(), binding.clone());
-                false
-            } else {
-                true
-            }
-        };
-        if dropped {
-            self.schedule_diagnostics
-                .lock()
-                .expect("Scheduler diagnostics")
-                .dropped_hints += 1;
-        }
-        self.schedule_changed.notify_one();
-        self.schedule_catalog_changed.send_modify(|()| {});
     }
     pub(crate) fn close_schedule_admission(&self) {
         self.registry
@@ -423,14 +501,6 @@ impl SessionRuntimeManager {
             .schedule_open = false;
         self.schedule_stop.cancel();
         self.schedule_changed.notify_one();
-    }
-    pub(crate) async fn schedule_scan_summary(
-        &self,
-        session: &SessionId,
-        node: &SessionNodeId,
-    ) -> Result<ScheduleOperationResult, RuntimeManagerError> {
-        self.schedule_read(session, node, ScheduleOperation::Summary, true)
-            .await
     }
     fn schedule_commit_permit(
         &self,
@@ -463,13 +533,10 @@ impl SessionRuntimeManager {
     ) -> Result<ScheduleOperationResult, RuntimeManagerError> {
         if matches!(
             &operation,
-            ScheduleOperation::Get(_)
-                | ScheduleOperation::WorkflowRecovery { .. }
-                | ScheduleOperation::List { .. }
-                | ScheduleOperation::Summary
-                | ScheduleOperation::DuePage { .. }
+            ScheduleOperation::WorkflowRecovery { .. } | ScheduleOperation::Inspect { .. }
         ) {
-            return self.schedule_read(session, node, operation, false).await;
+            let scan = matches!(operation, ScheduleOperation::Inspect { .. });
+            return self.schedule_read(session, node, operation, scan).await;
         }
         loop {
             let target = self
@@ -595,7 +662,7 @@ impl SessionRuntimeManager {
                                     .insert(binding.conversation_id.clone());
                             }
                             if let Ok(result) = &result {
-                                owner.note_schedule_change(&binding, result);
+                                owner.note_schedule_change(result);
                             }
                             result
                         })
@@ -819,8 +886,7 @@ impl StorageTerminal {
         };
         drop(state);
         if let Ok(result) = &result {
-            self.owner
-                .note_schedule_change(&self.flight.binding, result);
+            self.owner.note_schedule_change(result);
         }
         self.flight.result.send_replace(Some(result));
         self.flight.retirement.result.send_replace(Some(retirement));

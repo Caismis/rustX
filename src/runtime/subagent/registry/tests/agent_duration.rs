@@ -128,7 +128,9 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
                 attempt_id: attempt.clone(),
                 reason: CancellationReason::UserRequested,
             },
-            ChildResultStatus::Failed => RuntimeEvent::AttemptFailed {
+            ChildResultStatus::Failed
+            | ChildResultStatus::TimedOut
+            | ChildResultStatus::LimitExceeded => RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
                 error: crate::events::types::AttemptFailure::Runtime {
                     error: crate::runtime::types::RuntimeError::Internal {
@@ -266,9 +268,13 @@ async fn agent_duration_freezes_at_durable_evidence_after_control_loss() {
     );
     plane
         .registry
-        .wait_agent(&accepted.child_agent_id)
+        .wait_until_settled(&accepted.subagent_id)
         .await
         .unwrap();
+    assert!(matches!(
+        plane.registry.wait_agent(&accepted.child_agent_id).await,
+        Err(AgentControlError::Settlement)
+    ));
     assert_eq!(
         frozen,
         fold.read(&store, cut, || plane

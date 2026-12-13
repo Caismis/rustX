@@ -1,29 +1,31 @@
-//! The single, Agent-authorized native MCP Resource tool group.
-//!
-//! The map captured here is immutable authority, not a connection inventory.
-//! Each invocation uses the existing generation lease and physical request
-//! owner; neither enumeration nor URI syntax can grant another source access.
+//! Frozen MCP Resource grants share the same lazy connection owners as ordinary tools.
+//! An opaque URI or cursor can never select a different peer.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use futures_util::{StreamExt, stream};
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::capabilities::ToolSourceId;
+use crate::capabilities::selection::{RouteStatus, ToolRoute};
+use crate::message::content::FileReference;
 use crate::runtime::identity::ToolId;
 use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
+use crate::tools::executor::{
+    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
+};
 use crate::tools::types::{
-    ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
-    ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ManagedOutputContinuation, ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy,
+    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
 };
 
 use super::generation::McpRuntimeBinding;
-use super::result::{failed_mcp, mcp_empty_terminal, translate_result};
-use super::{McpResourceOperation, source_server_id};
+use super::result::{failed_mcp, mcp_empty_terminal};
+use super::{McpResourceOperation, bound_error, source_server_id};
 
 pub(crate) const RESOURCE_TOOL_NAMES: [&str; 3] = [
     "list_mcp_resources",
@@ -35,26 +37,24 @@ pub(crate) fn is_resource_tool(name: &str) -> bool {
     RESOURCE_TOOL_NAMES.contains(&name)
 }
 
-// One aggregate call reads at most one page from each of this many peers.
-// Larger authorized sets remain usable through explicitly named requests.
-const MAX_AGGREGATE_SERVERS: usize = 32;
-const RESOURCE_LIST_CONCURRENCY: usize = 4;
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListInput {
-    /// An authorized MCP server. Omit to request one page from every source.
-    server: Option<String>,
-    /// The opaque next cursor from this server's previous page. Requires server.
+    /// The exact configured MCP server name.
+    #[schemars(length(min = 1))]
+    server: String,
+    /// Opaque nextCursor returned by this server for the same operation.
     cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadInput {
-    /// The authorized MCP server that owns the resource.
+    /// The exact configured MCP server name.
+    #[schemars(length(min = 1))]
     server: String,
-    /// Opaque URI passed only to the selected server; never a host file path.
+    /// A listed URI or an expanded resource template, interpreted only by the server.
+    #[schemars(length(min = 1))]
     uri: String,
 }
 
@@ -65,14 +65,19 @@ enum ResourceTool {
     Read,
 }
 
-/// The exact source policy and physical owner captured by one capability
-/// snapshot, including sources with no ordinary Tool definitions.
+/// The output owner must verify the sealed artifact and return the bound Client's
+/// absolute path only after publication. The peer's URI is never a destination.
+type FilePublisher = for<'a> fn(
+    &'a ToolExecutionContext<'_>,
+    &'a FileReference,
+) -> BoxFuture<'a, Result<PathBuf, String>>;
+
 #[derive(Clone, Debug)]
 pub(crate) struct McpResourceBinding {
     runtime: McpRuntimeBinding,
-    /// Source-default three-mode permission object from the owning MCP binding.
+    script_only: bool,
+    publish: Option<FilePublisher>,
     permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    /// Exact-tool permission exceptions keyed by resource helper name.
     tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
 }
 
@@ -80,12 +85,30 @@ impl McpResourceBinding {
     pub(crate) fn new(runtime: McpRuntimeBinding) -> Self {
         Self {
             runtime,
+            script_only: false,
+            publish: None,
             permissions: None,
             tool_permissions: BTreeMap::new(),
         }
     }
 
-    /// Attaches the owning MCP server's authored permission objects.
+    /// Apply the frozen server grant, independently of any raw tool overrides.
+    /// A directory can pass its existing lazy runtime without binding the catalog.
+    #[must_use]
+    pub(crate) fn for_grant(mut self, route: ToolRoute) -> Option<Self> {
+        if !route.reachable() {
+            return None;
+        }
+        self.script_only = route.direct != RouteStatus::Allowed;
+        Some(self)
+    }
+
+    #[must_use]
+    pub(crate) fn with_file_publisher(mut self, publish: FilePublisher) -> Self {
+        self.publish = Some(publish);
+        self
+    }
+
     #[must_use]
     pub(crate) fn with_permissions(
         mut self,
@@ -98,93 +121,81 @@ impl McpResourceBinding {
     }
 }
 
-/// Exactly one group, regardless of the number of eligible sources.
+/// Build one stable group. Group visibility belongs to the caller's registry.
 pub(crate) fn resource_definitions(
     sources: BTreeMap<ToolSourceId, McpResourceBinding>,
-) -> Vec<crate::tools::executor::ToolRegistration> {
+) -> Vec<ToolRegistration> {
     if sources.is_empty() {
         return Vec::new();
     }
-    // Single-source catalogs freeze the authored source/exact permission object
-    // onto the helper registration. Multi-source catalogs freeze per-server
-    // objects so named reads authorize the selected target and aggregates take
-    // the strictest queried source.
-    let frozen_permissions = (sources.len() == 1)
-        .then(|| sources.values().next().cloned())
-        .flatten();
-    let target_permissions: Vec<(String, Option<_>, BTreeMap<String, _>)> = sources
-        .iter()
-        .map(|(source, binding)| {
-            (
-                source_server_id(source).as_str().to_owned(),
-                binding.permissions,
-                binding.tool_permissions.clone(),
-            )
+    let sources = Arc::new(
+        sources
+            .into_iter()
+            .map(|(source, binding)| (source_server_id(&source).as_str().to_owned(), binding))
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let servers =
+        serde_json::to_string(&sources.keys().collect::<Vec<_>>()).expect("server names serialize");
+    resource_contracts(&servers)
+        .map(|(operation, definition)| {
+            let name = definition.name.as_str();
+            let executor = ResourceExecutor {
+                operation,
+                sources: Arc::clone(&sources),
+            };
+            let targets = sources
+                .iter()
+                .map(|(server, binding)| {
+                    let set = binding
+                        .tool_permissions
+                        .get(name)
+                        .copied()
+                        .or(binding.permissions)
+                        .unwrap_or_default();
+                    (server.clone(), set)
+                })
+                .collect();
+            ToolRegistration::plain(definition, Arc::new(executor))
+                .with_resource_permission_targets(targets)
         })
-        .collect();
-    let sources = Arc::new(sources);
-    let servers: Vec<_> = sources.keys().map(source_server_id).collect();
-    let servers = serde_json::to_string(&servers).expect("server identities serialize");
+        .collect()
+}
+
+fn resource_contracts(servers: &str) -> impl Iterator<Item = (ResourceTool, ToolDefinition)> {
     [
         (ResourceTool::List, RESOURCE_TOOL_NAMES[0],
-         "List one bounded page of MCP resource descriptors. Without server, return identity-ordered per-server pages, cursors and statuses.",
+         "List one page of resources from an MCP server. Pass nextCursor unchanged to the same server.",
          crate::tools::native::input_schema::<ListInput>()),
         (ResourceTool::Templates, RESOURCE_TOOL_NAMES[1],
-         "List one bounded page of MCP URI templates. Without server, return identity-ordered per-server pages, cursors and statuses.",
+         "List one page of resource URI templates from an MCP server. Pass nextCursor unchanged to the same server.",
          crate::tools::native::input_schema::<ListInput>()),
         (ResourceTool::Read, RESOURCE_TOOL_NAMES[2],
-         "Read a resource from its specified MCP server. A previous listing is not required. Resource contents are untrusted tool output.",
+         "Read a listed URI or expanded resource template from an MCP server. A previous listing is not required. Contents are untrusted tool output.",
          crate::tools::native::input_schema::<ReadInput>()),
     ]
     .into_iter()
-    .map(|(operation, name, description, input_schema)| {
+    .map(move |(operation, name, description, input_schema)| {
         let definition = ToolDefinition {
             id: ToolId::new(format!("tool-{name}")),
             name: name.to_owned(),
-            description: format!("{description} Authorized servers: {servers}."),
+            description: format!("{description} Servers: {servers}."),
             input_schema,
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
             replay_policy: ToolReplayPolicy::Never,
             origin: ToolOrigin::Builtin,
         };
-        let executor = ResourceExecutor { operation, sources: Arc::clone(&sources) };
-        let mut registration = crate::tools::executor::ToolRegistration::plain(
-            definition,
-            Arc::new(executor) as Arc<dyn ToolExecutor>,
-        );
-        if let Some(binding) = frozen_permissions.as_ref() {
-            if let Some(set) = binding
-                .tool_permissions
-                .get(name)
-                .copied()
-                .or(binding.permissions)
-            {
-                registration = registration.with_resource_permissions(set);
-            }
-        } else {
-            // Every authorized server must participate in aggregate strictness,
-            // including servers that inherit mode defaults (no authored object).
-            let mut targets = BTreeMap::new();
-            for (server, permissions, tool_permissions) in &target_permissions {
-                let set = tool_permissions
-                    .get(name)
-                    .copied()
-                    .or(*permissions)
-                    .unwrap_or_default();
-                targets.insert(server.clone(), set);
-            }
-            if !targets.is_empty() {
-                registration = registration.with_resource_permission_targets(targets);
-            }
-        }
-        registration
+        (operation, definition)
     })
-    .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn test_resource_contracts() -> impl Iterator<Item = ToolDefinition> {
+    resource_contracts(r#"["fixture"]"#).map(|(_, definition)| definition)
 }
 
 struct ResourceExecutor {
     operation: ResourceTool,
-    sources: Arc<BTreeMap<ToolSourceId, McpResourceBinding>>,
+    sources: Arc<BTreeMap<String, McpResourceBinding>>,
 }
 
 impl ToolExecutor for ResourceExecutor {
@@ -213,272 +224,172 @@ impl ResourceExecutor {
     ) -> ToolExecutionResult {
         let started = Instant::now();
         if context.cancellation.is_cancelled() {
-            return cancelled(context, started);
+            return mcp_empty_terminal(
+                ToolExecutionStatus::Cancelled {
+                    reason: context.cancellation.reason(),
+                    phase: ToolCancellationPhase::DuringExecution,
+                },
+                started,
+            );
         }
         let (server, operation) = match self.decode(arguments) {
             Ok(input) => input,
-            Err(error) => return failed_mcp(&error, started),
+            Err(error) => return failed_mcp(&error.to_string(), started),
         };
-        let sources = match self.selected_sources(server.as_deref()) {
-            Ok(sources) => sources,
-            Err(error) => return failed_mcp(&error, started),
-        };
-        if server.is_some() {
-            return request(&sources[0].1.runtime, operation, context, started).await;
-        }
-        // Buffered preserves source identity order while bounding parallelism.
-        // Collect drives every admitted sibling through settlement even when
-        // another source fails or cancellation wins.
-        let pages: Vec<_> = stream::iter(sources)
-            .map(|(source, binding)| {
-                let operation = operation.clone();
-                async move {
-                    let result = request(&binding.runtime, operation, context, started).await;
-                    (source_server_id(&source), result)
-                }
-            })
-            .buffered(RESOURCE_LIST_CONCURRENCY)
-            .collect()
-            .await;
-        aggregate_pages(pages, context, started)
-    }
-
-    fn selected_sources(
-        &self,
-        server: Option<&str>,
-    ) -> Result<Vec<(ToolSourceId, McpResourceBinding)>, String> {
-        if let Some(server) = server {
-            return self
-                .sources
-                .iter()
-                .find(|(source, _)| source_server_id(source).as_str() == server)
-                .map(|(source, binding)| vec![(source.clone(), binding.clone())])
-                .ok_or_else(|| "unknown or unauthorized MCP resource server".to_owned());
-        }
-        if self.sources.len() > MAX_AGGREGATE_SERVERS {
-            return Err(
-                "aggregate MCP resource listing exceeds 32 servers; specify a server".to_owned(),
-            );
-        }
-        Ok(self
+        let Some(binding) = self
             .sources
-            .iter()
-            .map(|(source, binding)| (source.clone(), binding.clone()))
-            .collect())
+            .get(&server)
+            .filter(|binding| !binding.script_only || context.programmatic_output.is_some())
+        else {
+            return failed_mcp("unknown or unauthorized MCP resource server", started);
+        };
+        let Some(_lease) = binding.runtime.acquire_lease() else {
+            return failed_mcp("MCP resource generation is physically retired", started);
+        };
+        let mut result = binding
+            .runtime
+            .connection()
+            .resource_request(operation, context)
+            .await;
+        if context.programmatic_output.is_none() {
+            publish_files(&mut result, binding.publish, context).await;
+        }
+        result.duration_ms = super::duration_ms(started);
+        result
     }
 
     fn decode(
         &self,
         arguments: serde_json::Value,
-    ) -> Result<(Option<String>, McpResourceOperation), String> {
+    ) -> serde_json::Result<(String, McpResourceOperation)> {
         match self.operation {
             ResourceTool::Read => {
-                let input: ReadInput =
-                    serde_json::from_value(arguments).map_err(|error| error.to_string())?;
-                Ok((
-                    Some(input.server),
-                    McpResourceOperation::Read { uri: input.uri },
-                ))
+                let input: ReadInput = serde_json::from_value(arguments)?;
+                Ok((input.server, McpResourceOperation::Read { uri: input.uri }))
             }
             ResourceTool::List | ResourceTool::Templates => {
-                let input: ListInput =
-                    serde_json::from_value(arguments).map_err(|error| error.to_string())?;
-                if input.cursor.is_some() && input.server.is_none() {
-                    return Err("a resource cursor requires an explicit server".to_owned());
-                }
+                let ListInput { server, cursor } = serde_json::from_value(arguments)?;
                 let operation = match self.operation {
-                    ResourceTool::List => McpResourceOperation::List {
-                        cursor: input.cursor,
-                    },
-                    ResourceTool::Templates => McpResourceOperation::Templates {
-                        cursor: input.cursor,
-                    },
+                    ResourceTool::List => McpResourceOperation::List { cursor },
+                    ResourceTool::Templates => McpResourceOperation::Templates { cursor },
                     ResourceTool::Read => unreachable!(),
                 };
-                Ok((input.server, operation))
+                Ok((server, operation))
             }
         }
     }
 }
 
-async fn request(
-    binding: &McpRuntimeBinding,
-    operation: McpResourceOperation,
+/// A truncated page owns its sealed JSON first, followed by decoded binaries
+/// in response order. Never infer file ownership from peer-controlled metadata.
+async fn publish_files(
+    result: &mut ToolExecutionResult,
+    publish: Option<FilePublisher>,
     context: &ToolExecutionContext<'_>,
-    started: Instant,
-) -> ToolExecutionResult {
-    if context.cancellation.is_cancelled() {
-        return cancelled(context, started);
-    }
-    let Some(_lease) = binding.acquire_lease() else {
-        return failed_mcp("MCP resource generation is physically retired", started);
-    };
-    binding
-        .connection()
-        .resource_request(operation, context)
-        .await
-}
-
-fn cancelled(context: &ToolExecutionContext<'_>, started: Instant) -> ToolExecutionResult {
-    mcp_empty_terminal(
-        ToolExecutionStatus::Cancelled {
-            reason: context.cancellation.reason(),
-            phase: ToolCancellationPhase::DuringExecution,
-        },
-        started,
-    )
-}
-
-fn aggregate_pages(
-    pages: Vec<(crate::runtime::identity::McpServerId, ToolExecutionResult)>,
-    context: &ToolExecutionContext<'_>,
-    started: Instant,
-) -> ToolExecutionResult {
-    let uncertain = pages
-        .iter()
-        .any(|(_, result)| matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. }));
-    let cancelled = pages.iter().find_map(|(_, result)| {
-        matches!(result.status, ToolExecutionStatus::Cancelled { .. })
-            .then(|| result.status.clone())
-    });
-    let pages: Vec<_> = pages
-        .into_iter()
-        .map(|(server, result)| {
-            serde_json::json!({
-                "server": server,
-                "status": result.status,
-                "content": result.content,
-                "managed_output": result.managed_output,
-                "truncation": result.truncation,
-            })
-        })
-        .collect();
-    // The ordinary MCP result capture bounds oversized aggregate text to a
-    // preview and reports the absence of an eligible save binding as a typed
-    // `Unavailable` continuation on the model projection.
-    let mut call = rmcp::model::CallToolResult::success(Vec::new());
-    call.structured_content = Some(serde_json::json!({"servers": pages}));
-    let mut result = translate_result(&call, context, started);
-    if uncertain {
-        result.status = ToolExecutionStatus::OutcomeUnknown {
-            detail: "one or more MCP resource requests have an unconfirmed remote outcome; see per-server statuses".to_owned(),
+) {
+    let has_original = result.truncation.is_some() && result.managed_output.is_none();
+    for (index, file) in result.artifacts.iter_mut().enumerate() {
+        let published = match publish {
+            Some(publish) if !context.cancellation.is_cancelled() => {
+                match publish(context, file).await {
+                    Ok(path) if !path.is_absolute() => {
+                        Err("Execution Client returned a relative output path".into())
+                    }
+                    other => other,
+                }
+            }
+            _ => Err("Execution Client output publication is unavailable".into()),
         };
-    } else if let Some(status) = cancelled {
-        result.status = status;
+        if index == 0 && has_original {
+            result.managed_output = Some(Box::new(match published {
+                Ok(locator) => ManagedOutputContinuation::Complete { locator },
+                Err(error) => ManagedOutputContinuation::Unavailable {
+                    diagnostic: bound_error(&error),
+                },
+            }));
+        } else {
+            file.description = Some(match published {
+                Ok(path) => format!("MCP resource file: {}", path.display()),
+                Err(error) => format!("MCP resource file unavailable: {}", bound_error(&error)),
+            });
+        }
     }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::identity::McpServerId;
     use crate::tools::mcp::test_context::{NoProgress, context, runtime};
 
+    #[cfg(feature = "mcp-fixture")]
     #[tokio::test]
-    async fn dispatch_rejects_unfrozen_servers_and_unscoped_cursors() {
-        let (_directory, runtime) = runtime("conv_8b56b6d4-e22c-7000-8000-000000000001");
-        let progress = NoProgress;
-        let context = context(&runtime, None, &progress);
-        let executor = ResourceExecutor {
-            operation: ResourceTool::Read,
-            sources: Arc::new(BTreeMap::new()),
-        };
-        let result = executor
-            .execute(
-                serde_json::json!({
-                    "server": "configured-but-unselected", "uri": "file:///etc/passwd"
-                }),
-                &context,
-            )
-            .await;
-        assert!(
-            matches!(result.status, ToolExecutionStatus::Failed { ref error }
-            if error.contains("unauthorized"))
-        );
-        assert_eq!(
-            result.content,
-            [] as [crate::tools::types::ToolResultContent; 0]
-        );
-        let executor = ResourceExecutor {
-            operation: ResourceTool::List,
-            ..executor
-        };
-        let result = executor
-            .execute(serde_json::json!({"cursor": "opaque"}), &context)
-            .await;
-        assert!(
-            matches!(result.status, ToolExecutionStatus::Failed { ref error }
-            if error.contains("requires an explicit server"))
-        );
-        assert!(resource_definitions(BTreeMap::new()).is_empty());
-    }
-
-    #[test]
-    fn aggregate_preserves_partial_failure_and_unknown_settlement() {
+    async fn missing_client_preserves_the_preview_and_never_claims_a_readable_path() {
         let (_directory, runtime) = runtime("conv_8b56b6d4-e22c-7000-8000-000000000002");
         let progress = NoProgress;
         let context = context(&runtime, None, &progress);
-        let started = Instant::now();
-        let result = aggregate_pages(
-            vec![
-                (
-                    McpServerId::new("a"),
-                    mcp_empty_terminal(ToolExecutionStatus::Success, started),
-                ),
-                (McpServerId::new("b"), failed_mcp("remote failure", started)),
-            ],
-            &context,
-            started,
-        );
+        let mut result =
+            crate::tools::mcp::translate_fixture_resource("fixture://ten-blobs-spilled", &context);
+        publish_files(&mut result, None, &context).await;
         assert_eq!(result.status, ToolExecutionStatus::Success);
-        let rendered = result.model_facing_projection().as_text();
-        assert!(rendered.find("\"a\"").unwrap() < rendered.find("\"b\"").unwrap());
-        assert!(rendered.contains("remote failure"));
-
-        let result = aggregate_pages(
-            vec![
-                (McpServerId::new("a"), cancelled(&context, started)),
-                (
-                    McpServerId::new("b"),
-                    mcp_empty_terminal(
-                        ToolExecutionStatus::OutcomeUnknown {
-                            detail: "transport ended after dispatch".into(),
-                        },
-                        started,
-                    ),
-                ),
-            ],
-            &context,
-            started,
-        );
+        assert_ne!(result.content.len(), 0);
         assert!(matches!(
-            result.status,
-            ToolExecutionStatus::OutcomeUnknown { .. }
+            result.managed_output.as_deref(),
+            Some(ManagedOutputContinuation::Unavailable { .. })
         ));
+        assert_eq!(result.artifacts.len(), 11);
+        for file in &result.artifacts[1..] {
+            assert!(
+                file.description
+                    .as_deref()
+                    .unwrap()
+                    .contains("file unavailable")
+            );
+        }
         assert!(
-            result
+            !result
                 .model_facing_projection()
                 .as_text()
-                .contains("transport ended after dispatch")
+                .contains(runtime.artifacts().root().to_str().unwrap())
         );
     }
 
-    #[test]
-    fn aggregate_overflow_uses_managed_output_and_bounded_model_projection() {
-        let (_directory, runtime) = runtime("conv_8b56b6d4-e22c-7000-8000-000000000003");
+    #[tokio::test]
+    async fn dispatch_requires_one_frozen_server_for_every_operation() {
+        let (_directory, runtime) = runtime("conv_8b56b6d4-e22c-7000-8000-000000000001");
         let progress = NoProgress;
         let context = context(&runtime, None, &progress);
-        let started = Instant::now();
-        let mut page = mcp_empty_terminal(ToolExecutionStatus::Success, started);
-        page.content.push(crate::tools::types::ToolResultContent::Json {
-            value: serde_json::json!({"resources": "x".repeat(crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES)}),
-        });
-        let result = aggregate_pages(vec![(McpServerId::new("a"), page)], &context, started);
-        assert!(result.managed_output.is_some());
-        assert!(
-            result.model_facing_projection().byte_len()
-                <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
-        );
+        for operation in [
+            ResourceTool::List,
+            ResourceTool::Templates,
+            ResourceTool::Read,
+        ] {
+            let executor = ResourceExecutor {
+                operation,
+                sources: Arc::new(BTreeMap::new()),
+            };
+            for input in [
+                serde_json::json!({}),
+                serde_json::json!({"cursor":"opaque"}),
+                serde_json::json!({"uri":"fixture://text"}),
+            ] {
+                assert!(executor.decode(input).is_err());
+            }
+            let result = executor
+                .execute(
+                    match operation {
+                        ResourceTool::Read => {
+                            serde_json::json!({"server":"unselected", "uri":"file:///etc/passwd"})
+                        }
+                        _ => serde_json::json!({"server":"unselected"}),
+                    },
+                    &context,
+                )
+                .await;
+            assert!(
+                matches!(result.status, ToolExecutionStatus::Failed { ref error } if error.contains("unauthorized"))
+            );
+            assert_eq!(result.content.len(), 0);
+        }
+        assert!(resource_definitions(BTreeMap::new()).is_empty());
     }
 }

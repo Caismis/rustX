@@ -3,7 +3,6 @@
 //! This adapter resolves creation authority once; it never decides whether a
 //! later message steers or resumes. Final reports use canonical parent inbound.
 
-use crate::runtime::subagent::SubagentInvocationOverride;
 use crate::runtime::subagent::catalog::{AgentCatalog, SubagentName};
 use crate::runtime::subagent::resolver::render_agent_routing;
 use crate::runtime::subagent::{
@@ -23,13 +22,18 @@ use super::support::{failed_result, success_json};
 
 /// Stable Agent identity and distinct first activation correlation. Reports are
 /// published canonically later, never returned through a parallel result channel.
-pub(crate) fn accepted_result(accepted: &SubagentAccepted) -> ToolExecutionResult {
-    success_json(serde_json::json!({
+fn accepted_result(accepted: &SubagentAccepted, description: Option<&str>) -> ToolExecutionResult {
+    let mut value = serde_json::json!({
         "agent_id": accepted.child_agent_id,
         "activation_id": accepted.subagent_id,
-        "state": "active",
+        "status": "running",
         "agent": accepted.agent,
-    }))
+        "background_job_ids": [],
+    });
+    if let Some(description) = description {
+        value["description"] = description.into();
+    }
+    success_json(value)
 }
 
 /// The model-facing projection of a failed subagent start: its own bounded
@@ -74,18 +78,7 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
         id: tool_id(),
         name: SUBAGENT_TOOL_NAME.to_owned(),
         description: format!(
-            "Create a durable child Agent and start its first activation asynchronously. \
-             The result returns a stable agent_id and a distinct activation_id. Use \
-             list_agents for state and topology, send_message for both active delivery and \
-             inactive continuation, wait_agent for the captured activation, and interrupt_agent \
-             to interrupt only current work. A final report arrives proactively through this \
-             conversation, correlated to its Agent and activation.\n\n\
-             Each named agent supplies default instructions, model, Tools, Skills, Plugins, \
-             deadline and workspace policy. The resolved authority is frozen for the Agent's \
-             lifetime, including later activations. An optional override replaces only its \
-             specified tools, skills or plugins dimension; omitted dimensions keep defaults. \
-             Empty selections remove that dimension. Selected capabilities must exist in the \
-             admitted generation and support child runtime execution.\n\n{}",
+            "Start a durable child Agent in the shared workspace. Choose a Named Agent Profile by name and give it a complete prompt. The Profile fixes its instructions, model and capabilities. The result confirms admission. Use agent_id to send_message, wait_agent or interrupt_agent. Each activation_id identifies one run. The final report arrives in this conversation. Ask the child to finish Jobs whose results it needs.\n\n{}",
             render_agent_routing(catalog)
         ),
         input_schema: input_schema::<SubagentInput>(),
@@ -102,41 +95,24 @@ pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SubagentInput {
-    /// A concise navigation title of 1 to 256 UTF-8 bytes, distinct from the agent name.
-    pub title: String,
-    /// The named agent to run, from this runtime's admitted catalog.
+    /// Name of an admitted Named Agent Profile.
     pub agent: String,
-    /// Complete delegated task. The runtime transfers more than 32 KiB of UTF-8 text by reference.
+    /// Complete task and context for the child.
     #[schemars(with = "String")]
-    pub task: crate::runtime::subagent::ActivationTask,
-    /// Complete context. The runtime transfers more than 64 KiB of UTF-8 text by reference.
-    #[serde(default)]
-    #[schemars(with = "Option<String>")]
-    pub context: Option<crate::runtime::subagent::ActivationContext>,
-    /// The optional invocation-scoped capability override (Issue #258).
-    ///
-    /// Omitting it runs the named agent's defaults exactly. A present field
-    /// inside it replaces that whole dimension; a missing field keeps the
-    /// definition's. `null` is not an accepted spelling for either.
-    #[serde(
-        rename = "override",
-        default,
-        deserialize_with = "crate::extensions::present_and_not_null"
-    )]
-    pub invocation_override: Option<SubagentInvocationOverride>,
+    pub prompt: crate::runtime::subagent::ActivationTask,
+    /// Optional concise label for this Agent in lists and tool rows.
+    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
+    pub description: Option<String>,
 }
 
 impl SubagentInput {
-    /// Deserializes one `subagent` invocation.
-    ///
-    /// # Errors
-    ///
-    /// Returns the deterministic rejection message of the first input
-    /// contract violation.
     fn parse(arguments: &serde_json::Value) -> Result<Self, String> {
-        let input: Self = decode(SUBAGENT_TOOL_NAME, arguments)?;
-        if input.title.trim().is_empty() || input.title.len() > 256 {
-            return Err("subagent title must contain 1 to 256 bytes".into());
+        let mut input: Self = decode(SUBAGENT_TOOL_NAME, arguments)?;
+        if let Some(description) = &mut input.description {
+            *description = description.trim().to_owned();
+            if description.is_empty() || description.len() > 256 {
+                return Err("subagent description must contain 1 to 256 UTF-8 bytes".into());
+            }
         }
         Ok(input)
     }
@@ -183,11 +159,7 @@ impl ToolExecutor for SubagentExecutor {
                 };
                 let child_cancellation = context.cancellation.child_signal();
                 let resolved = match subagent_context
-                    .resolve_admitted(
-                        &agent,
-                        input.invocation_override.as_ref(),
-                        &child_cancellation,
-                    )
+                    .resolve_admitted(&agent, None, &child_cancellation)
                     .await
                 {
                     Ok(resolved) => resolved,
@@ -195,20 +167,16 @@ impl ToolExecutor for SubagentExecutor {
                 };
                 let spec = SubagentStartSpec {
                     authority: crate::runtime::subagent::DurableAgentAuthority {
-                        title: input.title.trim().into(),
+                        title: input.description.as_deref().unwrap_or_default().into(),
                         execution_policy: subagent_context.execution_policy(),
                         resolved,
                     },
                     admission: crate::runtime::subagent::ActivationAdmission {
                         attachments: Vec::new(),
-                        task: input.task,
-                        context: input.context,
+                        task: input.prompt,
+                        context: None,
                         origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                            tool_call_id: invocation
-                                .id
-                                .canonical_call_id()
-                                .expect("Agent-owned invocation")
-                                .clone(),
+                            invocation_id: invocation.id,
                         },
                         terminal: SubagentTerminalMode::Normal,
                         approval_mode: subagent_context.approval_mode(),
@@ -219,7 +187,7 @@ impl ToolExecutor for SubagentExecutor {
                 // handshake, child external capability composition) AND the
                 // commit decision. There is no second, unrelated cancellation
                 // model for the same staged lifecycle.
-                let prepared = match self.subagents.prepare(&spec, &child_cancellation).await {
+                let mut prepared = match self.subagents.prepare(&spec, &child_cancellation).await {
                     Ok(prepared) => prepared,
                     Err(SubagentStartError::Cancelled) => {
                         // The attempt cancellation won while the child was
@@ -228,6 +196,7 @@ impl ToolExecutor for SubagentExecutor {
                         // and the tool result is the absorbing cancellation
                         // outcome.
                         return ToolExecutionResult {
+                            todo_effects: Vec::new(),
                             deliveries: Vec::new(),
                             status: ToolExecutionStatus::Cancelled {
                                 reason: context.cancellation.reason(),
@@ -244,13 +213,20 @@ impl ToolExecutor for SubagentExecutor {
                     }
                     Err(error) => return start_failure_result(&error),
                 };
+                prepared.report_reader = subagent_context
+                    .resources()
+                    .capability()
+                    .native_route("read");
                 match self.subagents.commit(prepared, &child_cancellation).await {
-                    Ok(SubagentStartOutcome::Accepted(accepted)) => accepted_result(&accepted),
+                    Ok(SubagentStartOutcome::Accepted(accepted)) => {
+                        accepted_result(&accepted, input.description.as_deref())
+                    }
                     // The attempt cancellation won the race against the
                     // ownership commit: nothing was published, the staged child
                     // is already torn down, and the tool result is the
                     // absorbing cancellation outcome.
                     Ok(SubagentStartOutcome::RolledBack) => ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status: ToolExecutionStatus::Cancelled {
                             reason: context.cancellation.reason(),
@@ -296,7 +272,7 @@ mod tests {
                     instructions: "instructions".to_owned(),
                     model: None,
                     execution_deadline: None,
-                    tools: Vec::new(),
+                    tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
@@ -314,7 +290,7 @@ mod tests {
                     instructions: "instructions".to_owned(),
                     model: None,
                     execution_deadline: None,
-                    tools: Vec::new(),
+                    tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     inherit_project_instructions: true,
                     permissions: None,
@@ -330,52 +306,45 @@ mod tests {
     }
 
     #[test]
-    fn the_input_contract_accepts_agent_and_rejects_the_obsolete_profile_field() {
-        let accepted = SubagentInput::parse(&serde_json::json!({
-            "agent": "explore",
-            "title": "Inspect workspace", "task": "inspect the tool plane",
-        }))
-        .expect("the named-agent contract is accepted");
-        assert_eq!(accepted.agent, "explore");
-        assert_eq!(accepted.context, None);
-
-        let rejected = SubagentInput::parse(&serde_json::json!({
-            "profile": "explore",
-            "title": "Inspect workspace", "task": "inspect the tool plane",
-        }))
-        .expect_err("the obsolete profile contract is rejected");
-        assert!(
-            rejected.contains("profile") || rejected.contains("agent"),
-            "the rejection names the contract violation: {rejected}"
-        );
-
-        // Not even alongside the new field: there is exactly one contract.
-        assert!(
-            SubagentInput::parse(&serde_json::json!({
-                "agent": "explore",
-                "profile": "explore",
-                "title": "Inspect workspace", "task": "inspect",
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn only_authored_text_can_become_a_delegation_reference() {
-        let task = format!("{}\r\n", "🦀".repeat(8192));
-        let context = format!("{} ", "é".repeat(32768));
-        let mut arguments = serde_json::json!({
-            "agent": "explore", "title": "Inspect workspace", "task": task, "context": context,
-        });
+    fn only_a_named_agent_prompt_and_optional_description_are_accepted() {
+        let prompt = format!("{}\r\n", "🦀".repeat(8192));
+        let mut arguments = serde_json::json!({"agent": "explore", "prompt": prompt});
         let input = SubagentInput::parse(&arguments).unwrap();
-        assert_eq!(input.task.as_str(), task);
-        assert_eq!(input.context.unwrap().as_str(), context);
-        for field in ["task", "context"] {
-            let original = arguments[field].take();
-            arguments[field] = serde_json::json!({"reference": {"artifactId":"artifact_1", "bytes":65537, "sha256":vec![0;32]}});
-            assert!(SubagentInput::parse(&arguments).is_err());
-            arguments[field] = original;
+        assert_eq!(input.prompt.as_str(), prompt);
+        assert!(input.description.is_none());
+        arguments["description"] = "  Inspect workspace  ".into();
+        assert_eq!(
+            SubagentInput::parse(&arguments)
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("Inspect workspace")
+        );
+        for field in [
+            "profile",
+            "title",
+            "task",
+            "context",
+            "override",
+            "authority",
+            "domain",
+            "invoking",
+            "model",
+            "provider",
+            "reasoning_effort",
+            "exposure",
+        ] {
+            let mut invalid = arguments.clone();
+            invalid[field] = "invalid".into();
+            assert!(SubagentInput::parse(&invalid).is_err(), "{field}");
         }
+        for description in [serde_json::Value::Null, "  ".into(), "é".repeat(129).into()] {
+            arguments["description"] = description;
+            assert!(SubagentInput::parse(&arguments).is_err());
+        }
+        arguments["description"] = "Inspect workspace".into();
+        arguments["prompt"] = serde_json::json!({"reference": {"artifactId":"artifact_1", "bytes":65537, "sha256":vec![0;32]}});
+        assert!(SubagentInput::parse(&arguments).is_err());
     }
 
     #[test]
@@ -390,7 +359,7 @@ mod tests {
             agent: "explore".to_owned(),
             definition_digest: "sha256:d1".to_owned(),
         };
-        let result = super::accepted_result(&accepted);
+        let result = super::accepted_result(&accepted, Some("Inspect workspace"));
         assert_eq!(result.status, ToolExecutionStatus::Success);
         let value = match &result.content[0] {
             ToolResultContent::Json { value } => value.clone(),
@@ -401,92 +370,12 @@ mod tests {
             serde_json::json!({
                 "agent_id": accepted.child_agent_id,
                 "activation_id": "conversation-1-subagent-2",
-                "state": "active",
+                "status": "running",
+                "description": "Inspect workspace",
+                "background_job_ids": [],
                 "agent": "explore",
             }),
             "the creation result separates durable Agent and activation identities"
-        );
-        let serialized = serde_json::to_string(&value).expect("serializes");
-        for removed in [
-            "definition_digest",
-            "sha256:d1",
-            "child_agent_id",
-            "child_conversation_id",
-            "tool_call_id",
-            "workspace",
-            "note",
-            "subagent_id",
-        ] {
-            assert!(
-                !serialized.contains(removed),
-                "runtime provenance is not model-facing: {removed} in {serialized}"
-            );
-        }
-    }
-
-    /// Issue #258 opened exactly three dimensions, and only inside
-    /// `override`. Every non-goal dimension stays unrepresentable, and the
-    /// three goal dimensions stay unrepresentable at the top level: an
-    /// override is an explicitly scoped request, not a loose argument.
-    #[test]
-    fn sub258_only_the_three_override_dimensions_are_representable() {
-        for field in [
-            "model",
-            "tools",
-            "skills",
-            "plugins",
-            "instructions",
-            "agents_md",
-            "workspace",
-            "worktree",
-            "timeoutMs",
-            "approval",
-        ] {
-            assert!(
-                SubagentInput::parse(&serde_json::json!({
-                    "agent": "explore",
-                    "title": "Inspect workspace", "task": "inspect",
-                    field: serde_json::json!("anything"),
-                }))
-                .is_err(),
-                "{field} must not be a per-call argument"
-            );
-        }
-        for dimension in ["model", "instructions", "timeoutMs", "worktree", "agentsMd"] {
-            assert!(
-                SubagentInput::parse(&serde_json::json!({
-                    "agent": "explore",
-                    "title": "Inspect workspace", "task": "inspect",
-                    "override": {dimension: serde_json::json!("anything")},
-                }))
-                .is_err(),
-                "{dimension} must not be an override dimension"
-            );
-        }
-        let accepted = SubagentInput::parse(&serde_json::json!({
-            "agent": "explore",
-            "title": "Inspect workspace", "task": "inspect",
-            "override": {
-                "tools": {"builtin": ["read"]},
-                "skills": ["code-review"],
-                "plugins": {"agentStatus": {"enabled": true}},
-            },
-        }))
-        .expect("the three goal dimensions are accepted together");
-        let requested = accepted
-            .invocation_override
-            .expect("the override is carried through the input contract");
-        assert!(requested.tools.is_some());
-        assert!(requested.skills.is_some());
-        assert!(requested.extensions.is_some());
-        assert!(
-            SubagentInput::parse(
-                &serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t"})
-            )
-            .expect("an omitted override parses")
-            .invocation_override
-            .is_none(),
-            "an omitted override is absent, never an empty request"
         );
     }
 
@@ -536,7 +425,7 @@ chat_reasoning_replay = "omit"
         use std::sync::Arc;
 
         use crate::capabilities::CapabilitySnapshot;
-        use crate::capabilities::selection::AgentToolSelection;
+        use crate::capabilities::selection::{SourceExposure, ToolSelectionDocument};
 
         use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
         use crate::model::invocation::ModelBindingRegistry;
@@ -621,9 +510,10 @@ chat_reasoning_replay = "omit"
                 instructions: "instructions".to_owned(),
                 model: Some(SessionModelConfig::of(model.clone())),
                 execution_deadline: None,
-                tools: vec![AgentToolSelection::Builtin {
-                    name: "read".to_owned(),
-                }],
+                tools: ToolSelectionDocument {
+                    builtin: [("read".to_owned(), SourceExposure::Direct)].into(),
+                    ..Default::default()
+                },
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 inherit_project_instructions: false,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -757,78 +647,25 @@ chat_reasoning_replay = "omit"
             .await
     }
 
-    /// Issue #258 — the pre-staging authorization boundary, at the real
-    /// model-facing tool.
-    ///
-    /// An unauthorized override must be refused with the authority verdict
-    /// *before* any child process is staged and long before ownership
-    /// commits. The registry is asked afterwards: cleanup after a spawn is
-    /// not an authorization boundary, so "no record was ever created" is the
-    /// assertion, not "the record was removed".
     #[cfg(unix)]
     #[tokio::test]
-    async fn cfg3_an_undefined_tool_override_starts_no_child_and_commits_no_ownership() {
+    async fn even_an_available_tool_cannot_override_the_named_agent() {
         let plane = delegation_plane();
         let result = invoke_subagent(
             &plane,
             serde_json::json!({
-                "agent": "reviewer",
-                "title": "Inspect workspace", "task": "review",
-                "override": {"tools": {"builtin": ["missing_tool"]}},
-            }),
-        )
-        .await;
-        let ToolExecutionStatus::Failed { error: rendered } = &result.status else {
-            panic!("an unauthorized override fails: {:?}", result.status);
-        };
-        assert!(
-            rendered.contains("missing_tool"),
-            "the refusal names the exact capability: {rendered}"
-        );
-        assert!(
-            !rendered.contains("nonexistent"),
-            "the refusal is the authority verdict, never a spawn failure: {rendered}"
-        );
-        assert!(
-            plane.subagents.listing(false, 16).snapshots.is_empty(),
-            "no child ownership was ever committed"
-        );
-        assert!(
-            !plane.runtime_root.join("subagents").exists(),
-            "no child runtime root was ever staged"
-        );
-    }
-
-    /// The same plane, with an override the caller is entitled to, reaches
-    /// staging — proving the refusal above is an authority decision and not
-    /// an inert code path that rejects everything.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn sub258_an_authorized_override_reaches_child_staging() {
-        let plane = delegation_plane();
-        let result = invoke_subagent(
-            &plane,
-            serde_json::json!({
-                "agent": "reviewer",
-                "title": "Inspect workspace", "task": "review",
+                "agent": "reviewer", "prompt": "review",
                 "override": {"tools": {"builtin": ["grep"]}},
             }),
         )
         .await;
-        let ToolExecutionStatus::Failed { error: rendered } = &result.status else {
-            panic!(
-                "the fixture's spawn program does not exist: {:?}",
-                result.status
-            );
+        let ToolExecutionStatus::Failed { error } = result.status else {
+            panic!("the override must be rejected before staging");
         };
-        assert!(
-            !rendered.contains("builtin:grep"),
-            "a parent-held capability is authorized rather than refused: {rendered}"
-        );
-        assert!(
-            plane.subagents.listing(false, 16).snapshots.is_empty(),
-            "the deliberately missing spawn program still commits no ownership"
-        );
+        assert!(error.contains("override"));
+        assert_eq!(plane.subagents.prepared_execution_policies().len(), 0);
+        assert_eq!(plane.subagents.listing(false, 16).snapshots.len(), 0);
+        assert!(!plane.runtime_root.join("subagents").exists());
     }
 
     /// T02: registry publication precedes the model-created delegation, but
@@ -850,8 +687,7 @@ chat_reasoning_replay = "omit"
             tool_deadline: future.tool_deadline_policy().unwrap(),
         };
         assert_ne!(old, new);
-        let arguments =
-            serde_json::json!({"agent":"reviewer", "title": "Inspect workspace", "task":"review"});
+        let arguments = serde_json::json!({"agent":"reviewer", "description": "Inspect workspace", "prompt":"review"});
         let _ = invoke_subagent(&plane, arguments.clone()).await;
         assert_eq!(plane.subagents.prepared_execution_policies(), vec![old]);
         plane.subagent_context = plane.subagent_context.with_test_policy(new);
@@ -880,8 +716,8 @@ chat_reasoning_replay = "omit"
                 .contains("- research: Deep multi-source research.")
         );
         assert!(
-            !described.description.contains("profile"),
-            "no hard-coded profile prose survives: {}",
+            described.description.contains("Named Agent Profile"),
+            "the launch contract should identify how to select the child: {}",
             described.description
         );
         assert!(
@@ -894,13 +730,12 @@ chat_reasoning_replay = "omit"
             "an unsatisfiable Agent control group never enters the model-facing capability set"
         );
 
-        // The schema stays small: exactly agent/task/context/override.
         let properties = described.input_schema["properties"]
             .as_object()
             .expect("object schema");
         let mut names = properties.keys().cloned().collect::<Vec<_>>();
         names.sort();
-        assert_eq!(names, vec!["agent", "context", "override", "task", "title"]);
+        assert_eq!(names, vec!["agent", "description", "prompt"]);
         for forbidden in [
             "timeout",
             "timeoutMs",
@@ -916,65 +751,7 @@ chat_reasoning_replay = "omit"
         }
         assert_eq!(
             described.input_schema["required"],
-            serde_json::json!(["title", "agent", "task"]),
-            "the override stays optional: omitting it runs the role's defaults exactly"
+            serde_json::json!(["agent", "prompt"])
         );
-    }
-
-    /// The model-facing schema is the whole delegation vocabulary the model
-    /// can reach. It must expose exactly the three override dimensions, and
-    /// must not advertise a spelling the deserializer refuses.
-    #[test]
-    fn sub258_the_override_schema_exposes_exactly_three_dimensions() {
-        let described = definition(&catalog());
-        let over = &described.input_schema["properties"]["override"];
-        let mut names = over["properties"]
-            .as_object()
-            .expect("the override is an object schema")
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        names.sort();
-        assert_eq!(names, vec!["plugins", "skills", "tools"]);
-        assert_eq!(
-            over["additionalProperties"],
-            serde_json::json!(false),
-            "an unknown or non-goal override dimension is refused by the published schema"
-        );
-        assert!(
-            over.get("required").is_none(),
-            "every dimension is optional: a missing dimension inherits the definition"
-        );
-        // `null` is not an accepted spelling anywhere in the override, so the
-        // published schema must never widen a dimension to include it.
-        let rendered = serde_json::to_string(over).expect("schema serializes");
-        assert!(
-            !rendered.contains("\"null\""),
-            "no override dimension advertises an explicit null: {rendered}"
-        );
-        assert_eq!(
-            over["properties"]["plugins"]["additionalProperties"],
-            serde_json::json!(false),
-            "the extension vocabulary stays closed: an unknown extension name is refused"
-        );
-    }
-
-    /// The delegation ceiling is a native decision. Nothing the model can put
-    /// in its arguments selects an authority mode, an admission domain, or an
-    /// authority snapshot.
-    #[test]
-    fn sub258_the_model_cannot_name_its_own_delegation_authority() {
-        for arguments in [
-            serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t", "authority": "trusted_program"}),
-            serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t", "domain": "workflow"}),
-            serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t", "invoking": {"tools": []}}),
-            serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t", "override": {"authority": "trusted_program"}}),
-            serde_json::json!({"agent": "explore", "title": "Inspect workspace", "task": "t", "override": null}),
-        ] {
-            assert!(
-                SubagentInput::parse(&arguments).is_err(),
-                "accepted {arguments}"
-            );
-        }
     }
 }

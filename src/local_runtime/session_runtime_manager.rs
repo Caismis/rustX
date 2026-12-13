@@ -44,7 +44,7 @@ pub(crate) use execution::{
 pub use execution::{
     EndpointAdmission, ExecutionListener, LocalExecutionEndpoint, SessionExecutionScope,
 };
-pub use schedule_catalog::{ScheduleCatalogCursor, ScheduleCatalogEntry, ScheduleCatalogPage};
+pub use schedule_catalog::{ScheduleCatalogCursor, ScheduleCatalogPage};
 mod session_inputs;
 mod sessions;
 pub(crate) use session_inputs::SessionInputError;
@@ -568,8 +568,6 @@ struct RegistryState {
     #[cfg(test)]
     probes: HashMap<ConversationId, Arc<tests::Probe>>,
     #[cfg(test)]
-    schedule_scan_done: Arc<tests::AsyncGate>,
-    #[cfg(test)]
     source_watch_captured: Arc<tests::AsyncGate>,
     #[cfg(test)]
     source_watch_signals: Option<Arc<source_watch::Pending>>,
@@ -717,8 +715,7 @@ pub struct SessionRuntimeManager {
     schedule_clock: Arc<dyn crate::runtime::types::RuntimeClock>,
     schedule_changed: Arc<tokio::sync::Notify>,
     schedule_catalog_changed: tokio::sync::watch::Sender<()>,
-    schedule_dirty:
-        Arc<Mutex<std::collections::BTreeMap<ConversationId, crate::scheduler::ScheduleBinding>>>,
+    scheduler: Arc<crate::scheduler::SchedulerStore>,
     schedule_stop: tokio_util::sync::CancellationToken,
     schedule_diagnostics: Arc<Mutex<crate::scheduler::ScheduleDriverDiagnostics>>,
     schedule_scan_read_lane: schedule::ScheduleScanReadLane,
@@ -884,6 +881,13 @@ impl SessionRuntimeManager {
         if policy.max_resident_runtimes == Some(0) || policy.idle_grace_ms == 0 {
             return Err(error("residency limits must be positive"));
         }
+        let product =
+            crate::runtime::local_storage::ProductRoot::existing(configuration.runtime_root())
+                .map_err(error)?;
+        let database = product
+            .confined(&product.root().join("scheduler.sqlite3"))
+            .map_err(error)?;
+        let scheduler = Arc::new(crate::scheduler::SchedulerStore::open(&database).map_err(error)?);
         sessions.runtime_owner.set(()).map_err(|()| {
             error("SessionController already allocated its runtime manager; clone that manager")
         })?;
@@ -916,8 +920,6 @@ impl SessionRuntimeManager {
                 unload_failures: 0,
                 #[cfg(test)]
                 probes: HashMap::new(),
-                #[cfg(test)]
-                schedule_scan_done: Arc::default(),
                 #[cfg(test)]
                 source_watch_captured: Arc::default(),
                 #[cfg(test)]
@@ -957,7 +959,7 @@ impl SessionRuntimeManager {
             schedule_clock: Arc::new(crate::runtime::types::SystemClock),
             schedule_changed: Arc::default(),
             schedule_catalog_changed: tokio::sync::watch::channel(()).0,
-            schedule_dirty: Arc::default(),
+            scheduler,
             schedule_stop: tokio_util::sync::CancellationToken::new(),
             schedule_diagnostics: Arc::default(),
             schedule_scan_read_lane: schedule::ScheduleScanReadLane::new(),

@@ -661,11 +661,7 @@ impl RuntimeInner {
                 images: BTreeMap::default(),
                 invocation: model.primary().invocation_config(),
                 messages: crate::model::SelectedModelInput::default(),
-                tools: resources
-                    .capability()
-                    .tool_registry()
-                    .for_model(model.primary().capabilities())
-                    .model_definitions(),
+                tools: resources.capability().tool_registry().model_definitions(),
                 effective_system_prompt: render_effective_system_prompt(&sections),
                 continuation: None,
                 continuation_source: None,

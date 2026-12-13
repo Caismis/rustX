@@ -206,5 +206,5 @@ pub mod durable {
     pub mod canonical;
 }
 pub mod scheduler {
-    pub mod calendar;
+    pub mod rrule;
 }

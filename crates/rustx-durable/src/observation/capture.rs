@@ -8,7 +8,7 @@ use super::bounded::{CHECKPOINT_TARGET_BYTES, bounded_item, bounded_item_bytes};
 use super::bounded::{bounded_len, prepare_capture_item};
 use super::cut::{CollectionFrontier, ContentBinding};
 use super::metadata::MetadataFragment;
-use crate::observation::content::ContentRef;
+use crate::observation::content::{CanonicalContentLocator, ContentRef, ContentSource};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -27,17 +27,20 @@ fn message_json_safe(message: &rustx_types::message::types::MessageBlock) -> boo
                     _ => true,
                 })
         }
-        MessageBlock::Tool(message) => message
-            .result
-            .content
-            .iter()
-            .take(CHECKPOINT_PAGE_ITEMS)
-            .all(|block| match block {
-                rustx_types::tools::types::ToolResultContent::Json { value } => {
-                    bounded_json_fits(value, CHECKPOINT_ITEM_BYTES)
-                }
-                _ => true,
-            }),
+        MessageBlock::Tool(message) => {
+            super::tool::inline_todo_effects(&message.result)
+                && message
+                    .result
+                    .content
+                    .iter()
+                    .take(CHECKPOINT_PAGE_ITEMS)
+                    .all(|block| match block {
+                        rustx_types::tools::types::ToolResultContent::Json { value } => {
+                            bounded_json_fits(value, CHECKPOINT_ITEM_BYTES)
+                        }
+                        _ => true,
+                    })
+        }
         MessageBlock::User(_) => true,
     }
 }
@@ -51,6 +54,7 @@ fn bounded_inbound_kind(
                 reference: goal.reference.clone(),
                 objective: goal.objective.chars().take(256).collect(),
                 phase: goal.phase,
+                activation: goal.activation,
                 blocked_reason: goal
                     .blocked_reason
                     .as_ref()
@@ -537,6 +541,23 @@ impl Capture {
         })
     }
 
+    pub(crate) fn defer_todo_effects(
+        &mut self,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        locator: CanonicalContentLocator,
+        path: &[String],
+    ) {
+        let mut field = path.to_vec();
+        field.extend(["result".into(), "todo_effects".into()]);
+        self.bind(
+            conversation,
+            ContentSource::todo_effects(locator),
+            field,
+            crate::observation::content::ContentRepresentation::CanonicalJsonV1,
+            0,
+        );
+    }
+
     fn tool_message(
         &mut self,
         tool: &rustx_types::message::types::ToolMessageBlock,
@@ -546,6 +567,18 @@ impl Capture {
         use crate::observation::content::ContentRepresentation as Rep;
         use rustx_types::message::types::MessageBlock;
         let id = &tool.id;
+        let todo_effects = if super::tool::inline_todo_effects(&tool.result) {
+            tool.result.todo_effects.clone()
+        } else {
+            self.defer_todo_effects(
+                conversation,
+                CanonicalContentLocator::ByMessageId {
+                    message_id: id.clone(),
+                },
+                path,
+            );
+            Vec::new()
+        };
 
         MessageBlock::Tool(rustx_types::message::types::ToolMessageBlock {
             id: tool.id.clone(),
@@ -615,6 +648,7 @@ impl Capture {
                         }
                     })
                     .collect(),
+                todo_effects,
                 workflow: bounded_clone(&tool.result.workflow, 1024).flatten(),
                 artifacts: self.page(
                     &format!("{}/artifacts", path.join("/")),
@@ -662,6 +696,31 @@ impl Capture {
         representation: crate::observation::content::ContentRepresentation,
         readable_end: u64,
     ) {
+        self.bind(
+            conversation,
+            ContentSource::CanonicalMessageBlock {
+                component: crate::observation::content::CanonicalContentComponent::Payload,
+                locator: CanonicalContentLocator::ByMessageId {
+                    message_id: id.clone(),
+                },
+                block_index: rustx_types::message::types::ContentBlockIndex::new(
+                    u32::try_from(index).expect("bounded block index"),
+                ),
+            },
+            path,
+            representation,
+            readable_end,
+        );
+    }
+
+    fn bind(
+        &mut self,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        source: ContentSource,
+        path: Vec<String>,
+        representation: crate::observation::content::ContentRepresentation,
+        readable_end: u64,
+    ) {
         self.content.push(
             ContentBinding {
                 source_path: None,
@@ -669,16 +728,7 @@ impl Capture {
                 deferred: true,
                 content_ref: ContentRef {
                     conversation_id: conversation.clone(),
-                    source: crate::observation::content::ContentSource::CanonicalMessageBlock {
-                        component: crate::observation::content::CanonicalContentComponent::Payload,
-                        locator:
-                            crate::observation::content::CanonicalContentLocator::ByMessageId {
-                                message_id: id.clone(),
-                            },
-                        block_index: rustx_types::message::types::ContentBlockIndex::new(
-                            u32::try_from(index).expect("bounded block index"),
-                        ),
-                    },
+                    source,
                     representation,
                     content_revision: 1,
                     readable_end,
@@ -741,7 +791,9 @@ impl Capture {
         path: &[String],
     ) -> Option<super::transcript::RuntimeClientTranscriptEntry> {
         use super::transcript::RuntimeClientTranscriptItem as Item;
-        if let Some(copy) = bounded_clone(entry, CHECKPOINT_ITEM_BYTES) {
+        if !matches!(&entry.item, Item::Message { message } if !message_json_safe(message))
+            && let Some(copy) = bounded_clone(entry, CHECKPOINT_ITEM_BYTES)
+        {
             return Some(copy);
         }
         let item = match &entry.item {

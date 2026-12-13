@@ -338,7 +338,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
     use crate::runtime::identity::{ToolCallId, ToolId};
     use crate::scripted_suites::support::fake::{FakeTool, success_result};
     use crate::tools::executor::ToolRegistry;
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
 
     // The real tool: registered in the base registry the capability
     // coordinator composes over, executed by the production
@@ -351,7 +351,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
             serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: crate::scripted_suites::common::fixture_origin("echo"),
     };
     let tool = FakeTool::new(definition.clone(), success_result("echoed"));
     let calls = tool.calls();
@@ -383,9 +383,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
                     id: ToolCallId::new(call_id),
                     tool_id: definition.id.clone(),
                     name: definition.name.clone(),
-                    arguments: crate::scripted_suites::common::tool_call_envelope(
-                        serde_json::json!({"text": "hi"}),
-                    ),
+                    arguments: serde_json::json!({"text": "hi"}),
                     arguments_error: None,
                 },
             }),
@@ -748,7 +746,7 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
             input_schema: serde_json::json!({"type": "object", "properties": {}}).into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
             replay_policy: ToolReplayPolicy::Never,
-            origin: ToolOrigin::Builtin,
+            origin: crate::scripted_suites::common::fixture_origin(name),
         };
         let tool = FakeTool::new(definition, success_result("unused"));
         let mut registry = ToolRegistry::new();

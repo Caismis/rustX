@@ -31,6 +31,7 @@ pub struct PreparedScheduledAgent {
 
 /// Immutable resources retained for the Workflow owner's later fenced Claim.
 pub struct PreparedScheduledWorkflow {
+    pub(super) binding: ScheduleBinding,
     contract: PinnedScheduledWorkflow,
     program: Arc<WorkflowProgram>,
     resources: Arc<RuntimeResourceSnapshot>,
@@ -160,21 +161,13 @@ impl ScheduledWorkflowPreparation {
         {
             return Err(Error::RootPermissionDenied);
         }
-        super::expressions::bounded_value_bytes(args).map_err(|_| Error::InvalidArguments)?;
         let program = self
             .resources
             .workflows()
             .executable(id)
             .map_err(|_| Error::DefinitionUnavailable)?
             .clone();
-        super::execution::validate_commit(program.input_schema(), args)
-            .map_err(|_| Error::InvalidArguments)?;
-        // Check the same normalized value execution will admit, but freeze the
-        // original arguments and their digest for reconstruction.
-        let mut normalized = args.clone();
-        super::apply_schema_defaults(program.input_schema(), &mut normalized)
-            .and_then(|()| super::execution::validate_commit(program.input_schema(), &normalized))
-            .map_err(|_| Error::InvalidArguments)?;
+        let arguments_digest = prepare_arguments(program.input_schema(), args)?;
         let mut dependencies = Vec::new();
         let mut agents = Vec::new();
         let mut models = Vec::new();
@@ -187,7 +180,6 @@ impl ScheduledWorkflowPreparation {
         )?;
         let contract = PinnedScheduledWorkflow {
             compiler_contract: SCHEDULED_WORKFLOW_COMPILER_CONTRACT,
-            binding: self.binding.clone(),
             workspace: self.resources.capability().workspace_root().to_path_buf(),
             root_agent_id: self.root_agent_id.clone(),
             root_extensions_digest: digest(
@@ -206,7 +198,8 @@ impl ScheduledWorkflowPreparation {
                     .authorized_entries(),
             ),
             definition: program.tool_identity(),
-            arguments_digest: digest(args),
+            input_schema: program.input_schema().clone(),
+            arguments_digest,
             limits: ScheduledWorkflowLimits {
                 policy: program.policy(),
                 steps: u32::try_from(program.execution_bound)
@@ -223,8 +216,9 @@ impl ScheduledWorkflowPreparation {
             dependencies,
             observed_resource_revision: self.resources.revision(),
         };
-        bounded(&contract)?;
+        validate_pin(&contract)?;
         Ok(PreparedScheduledWorkflow {
+            binding: self.binding.clone(),
             contract,
             program,
             resources: self.resources.clone(),
@@ -262,15 +256,9 @@ impl ScheduledWorkflowPreparation {
         saved: &PinnedScheduledWorkflow,
         args: &serde_json::Value,
     ) -> Result<PreparedScheduledWorkflow, Error> {
-        bounded(saved)?;
-        if saved.compiler_contract != SCHEDULED_WORKFLOW_COMPILER_CONTRACT {
-            return Err(Error::UnsupportedCompilerContract);
-        }
+        validate_pin(saved)?;
         let prepared = self.prepare(&saved.definition.workflow_id, args)?;
-        let mut expected = saved.clone();
-        // Audit revision never substitutes for complete semantic comparison.
-        expected.observed_resource_revision = prepared.contract.observed_resource_revision;
-        if expected != prepared.contract {
+        if !saved.matches_execution_contract(&prepared.contract) {
             return Err(Error::ContractChanged);
         }
         Ok(prepared)
@@ -410,7 +398,37 @@ impl ScheduledWorkflowPreparation {
     }
 }
 
-fn bounded(contract: &PinnedScheduledWorkflow) -> Result<(), Error> {
+/// An argument patch cannot select a newer Workflow or change its dependencies.
+pub(crate) fn reprepare_arguments(
+    pin: &PinnedScheduledWorkflow,
+    args: &serde_json::Value,
+) -> Result<PinnedScheduledWorkflow, String> {
+    validate_pin(pin).map_err(|e| e.to_string())?;
+    let arguments_digest = prepare_arguments(&pin.input_schema, args).map_err(|e| e.to_string())?;
+    Ok(PinnedScheduledWorkflow {
+        arguments_digest,
+        ..pin.clone()
+    })
+}
+
+fn prepare_arguments(
+    schema: &serde_json::Value,
+    args: &serde_json::Value,
+) -> Result<String, Error> {
+    super::expressions::bounded_value_bytes(args).map_err(|_| Error::InvalidArguments)?;
+    super::execution::validate_commit(schema, args).map_err(|_| Error::InvalidArguments)?;
+    // Check the normalized input execution will admit, but pin the original JSON.
+    let mut normalized = args.clone();
+    super::apply_schema_defaults(schema, &mut normalized)
+        .and_then(|()| super::execution::validate_commit(schema, &normalized))
+        .map_err(|_| Error::InvalidArguments)?;
+    Ok(digest(args))
+}
+
+fn validate_pin(contract: &PinnedScheduledWorkflow) -> Result<(), Error> {
+    if contract.compiler_contract != SCHEDULED_WORKFLOW_COMPILER_CONTRACT {
+        return Err(Error::UnsupportedCompilerContract);
+    }
     if serde_json::to_vec(contract)
         .map_err(|_| Error::ContractTooLarge)?
         .len()

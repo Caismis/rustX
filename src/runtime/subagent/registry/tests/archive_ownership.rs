@@ -522,12 +522,18 @@ async fn cancelled_production_reservation_wait_creates_no_child_allocation() {
 /// physical child is held at its control channel while reads run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_report_survives_child_shutdown_and_parent_reopen() {
-    use crate::durable::ConversationInboundCapability;
-    use crate::message::types::{UserContentBlock, UserSource};
     use crate::runtime::subagent::{REPORT_INLINE_BYTES, ipc, report};
     use crate::tools::ArtifactStore;
-    let fixture = ArchivePlane::new();
-    let (prepared, mut child) = fixture.prepare().await;
+    let mut fixture = ArchivePlane::new();
+    let execution = crate::session_execution_support::ExecutionFixture::new(
+        &fixture.plane.registry.config.workspace,
+    );
+    fixture.plane.registry = fixture
+        .plane
+        .registry
+        .with_execution_scope(Some(execution.scope.clone()));
+    let (mut prepared, mut child) = fixture.prepare().await;
+    prepared.report_reader = crate::capabilities::selection::SourceExposure::Direct;
     let SubagentStartOutcome::Accepted(accepted) = fixture
         .plane
         .registry
@@ -538,7 +544,15 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
         panic!("accepted")
     };
     child.accept_delegate().await;
-    let answer = format!("{}🦀final conclusion", "a".repeat(REPORT_INLINE_BYTES - 1));
+    // Number the lines so the model's repetition detector sees distinct output.
+    // The crab straddles the inline preview boundary.
+    let mut answer = String::with_capacity(REPORT_INLINE_BYTES + 32);
+    for line in 0..REPORT_INLINE_BYTES / 16 {
+        use std::fmt::Write as _;
+        writeln!(answer, "report {line:08}").unwrap();
+    }
+    assert_eq!(answer.pop(), Some('\n'));
+    answer.push_str("🦀final conclusion");
     let database = fixture.database();
     let frame = crate::local_runtime::subagent_child::tests::answer_activation_at(
         &fixture.plane.dir,
@@ -589,22 +603,17 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
         .collect();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].source, source);
-    let id = reports[0].artifact_id.as_ref().unwrap();
-    let pending = parent.select_pending_batch().unwrap().unwrap();
-    assert_eq!(pending.items.len(), 2);
-    let notice = &pending.items[0].message;
-    assert_eq!(notice.source, UserSource::Runtime);
-    assert!(
-        matches!(&notice.content[..], [UserContentBlock::Text(text)] if text.text.contains(id.as_str()) && text.text.contains(&source.sha256))
-    );
-    let preview = &pending.items[1].message;
-    assert!(
-        matches!(&preview.source, UserSource::Agent { agent_id } if *agent_id == accepted.child_agent_id)
-    );
-    assert!(
-        matches!(&preview.content[..], [UserContentBlock::Text(text)] if text.text == answer[..REPORT_INLINE_BYTES - 1])
-    );
+    assert_report_delivery(
+        &parent,
+        &owner,
+        execution,
+        &accepted.child_agent_id,
+        reports[0],
+        &answer,
+    )
+    .await;
     let artifacts = ArtifactStore::new(owner, &root).unwrap();
+    let id = &reports[0].archive.as_ref().unwrap().artifact_id;
     assert_eq!(artifacts.read_bounded(id).unwrap(), answer.as_bytes());
     let child_store =
         crate::durable::SqliteConversationStore::open(accepted.child_conversation_id, &database)
@@ -613,6 +622,83 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
     let mut stale = source;
     stale.message_id = MessageId::new("different-message");
     assert!(report::resolve(&child_store, &stale).is_err());
+}
+
+async fn assert_report_delivery(
+    parent: &crate::durable::SqliteConversationStore,
+    owner: &ConversationId,
+    execution: crate::session_execution_support::ExecutionFixture,
+    child_agent_id: &AgentId,
+    report: &rustx_types::runtime::subagent::ChildReport,
+    answer: &str,
+) {
+    use crate::durable::ConversationInboundCapability;
+    use crate::message::types::{UserContentBlock, UserSource};
+    use crate::runtime::subagent::REPORT_INLINE_BYTES;
+
+    let archive = report.archive.as_ref().unwrap();
+    let id = &archive.artifact_id;
+    let pending = parent.select_pending_batch().unwrap().unwrap();
+    assert_eq!(pending.items.len(), 2);
+    let notice = &pending.items[0].message;
+    assert_eq!(notice.source, UserSource::Runtime);
+    let [UserContentBlock::Text(text)] = &notice.content[..] else {
+        panic!("missing report notice")
+    };
+    assert!(text.text.contains(&report.source.sha256));
+    assert!(!text.text.contains(id.as_str()));
+    let args = text
+        .text
+        .split_once("read(")
+        .unwrap()
+        .1
+        .rsplit_once(").")
+        .unwrap()
+        .0;
+    let args: serde_json::Value = serde_json::from_str(args).unwrap();
+    let path = args["path"].as_str().unwrap();
+    assert_eq!(
+        archive.client_path.as_deref().unwrap(),
+        std::path::Path::new(path)
+    );
+    let locator = rustx_execution_protocol::save::Locator::parse(path).unwrap();
+    let conversation =
+        rustx_execution_protocol::save::ConversationId::parse(owner.as_str()).unwrap();
+    let mut offset = args["offset"].as_u64().unwrap();
+    let cancel = crate::runtime::ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        crate::runtime::types::CancellationReason::UserRequested,
+    );
+    let mut pages = Vec::new();
+    loop {
+        let page = execution
+            .scope
+            .read_saved_output(
+                locator.clone(),
+                conversation.clone(),
+                offset,
+                args["limit"].as_u64(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(page.shown_lines > 0);
+        pages.push(page.text);
+        if page.end == rustx_confined_fs::PageEnd::Complete {
+            break;
+        }
+        offset += u64::from(page.shown_lines);
+    }
+    assert!(pages.len() > 1);
+    assert_eq!(pages.join("\n"), answer);
+    execution.settle().await;
+    let preview = &pending.items[1].message;
+    assert!(
+        matches!(&preview.source, UserSource::Agent { agent_id } if agent_id == child_agent_id)
+    );
+    assert!(
+        matches!(&preview.content[..], [UserContentBlock::Text(text)] if text.text == answer[..REPORT_INLINE_BYTES - 1])
+    );
 }
 
 #[tokio::test]

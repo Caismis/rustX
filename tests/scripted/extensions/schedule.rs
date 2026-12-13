@@ -1,6 +1,10 @@
 //! Real `AgentExecution` grants and native Schedule command receipts.
 use super::*;
-use crate::scheduler::ScheduleBinding;
+use crate::scheduler::{ScheduleBinding, ScheduleContext, SchedulerStore};
+
+fn schedule_extensions() -> NativeAgentExtensions {
+    composition(serde_json::json!({"scheduler":{"enabled": true, "exposure":"direct"}}))
+}
 
 fn schedule_tools() -> ToolRegistry {
     let mut tools = ToolRegistry::new();
@@ -16,31 +20,37 @@ fn schedule_tools() -> ToolRegistry {
     }
     tools
 }
-fn bind(tools: &rustx::tools::runtime::ConversationToolRuntime) {
+fn bind(tools: &rustx::tools::runtime::ConversationToolRuntime) -> Arc<SchedulerStore> {
+    let store = Arc::new(SchedulerStore::open(std::path::Path::new(":memory:")).unwrap());
     tools
         .schedule()
         .bind(
-            ScheduleBinding {
-                session_id: crate::runtime::identity::SessionId::new(
-                    "ses_01900000-0000-7000-8000-000000000001",
-                ),
-                node_id: crate::runtime::identity::SessionNodeId::new(
-                    "node_01900000-0000-7000-8000-000000000001",
-                ),
-                conversation_id: tools.conversation_id().clone(),
+            ScheduleContext {
+                binding: ScheduleBinding {
+                    session_id: crate::runtime::identity::SessionId::new(
+                        "ses_01900000-0000-7000-8000-000000000001",
+                    ),
+                    node_id: crate::runtime::identity::SessionNodeId::new(
+                        "node_01900000-0000-7000-8000-000000000001",
+                    ),
+                    conversation_id: tools.conversation_id().clone(),
+                },
+                settings: serde_json::json!({}),
+                workspace_id: None,
             },
-            Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+            store.clone(),
             Arc::new(tokio::sync::Notify::new()),
             tokio::sync::watch::channel(()).0,
         )
         .unwrap();
+    store
 }
 fn reminder(id: &'static str, title: &str) -> ScriptedCall {
     ScriptedCall {
         id,
-        tool_id: "native.schedule_command",
-        name: "schedule_command",
-        arguments: serde_json::json!({"mutation":{"type":"create","title":title,"text":"Requested reminder","timing":{"type":"after","seconds":600}}}),
+        tool_id: "native.schedule_create",
+        name: "schedule_create",
+        arguments: serde_json::json!({"title":title,"prompt":"Requested reminder","target":"this_session","rrule":"DTSTART:20991023T100000Z\nRRULE:FREQ=DAILY;COUNT=1"}),
     }
 }
 fn statuses(result: &AgentExecutionResult) -> Vec<serde_json::Value> {
@@ -64,9 +74,9 @@ fn statuses(result: &AgentExecutionResult) -> Vec<serde_json::Value> {
 }
 #[tokio::test]
 async fn scheduler85_two_reminders_and_reused_provider_call_ids_have_distinct_native_occurrences() {
-    let extensions = NativeAgentExtensions::none();
+    let extensions = schedule_extensions();
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000001", &extensions);
-    bind(&tools);
+    let store = bind(&tools);
     let model = fake_model(vec![
         tool_turn(&[reminder("same-call", "Morning")]),
         tool_turn(&[reminder("same-call", "Evening")]),
@@ -85,30 +95,19 @@ async fn scheduler85_two_reminders_and_reused_provider_call_ids_have_distinct_na
         "{:?}",
         result.outcome
     );
-    let rows = tools.sqlite_store().schedule_list(0, 100).unwrap();
+    let rows = store.list(None, 0, 100, None, None).unwrap().items;
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].title, "Morning");
-    assert_eq!(rows[1].title, "Evening");
     let receipts = statuses(&result);
     assert_eq!(receipts.len(), 2);
-    assert_eq!(
-        receipts[0]["receipt"]["request_budget"]["mutations_used"],
-        1
-    );
-    assert_eq!(
-        receipts[1]["receipt"]["request_budget"]["mutations_used"],
-        2
-    );
-    assert_eq!(
-        receipts[1]["receipt"]["request_budget"]["human_message_id"],
-        "ext256-inbound"
-    );
+    assert_ne!(receipts[0]["id"], receipts[1]["id"]);
+    assert_eq!(receipts[0]["title"], "Morning");
+    assert_eq!(receipts[1]["title"], "Evening");
 }
 #[tokio::test]
-async fn scheduler85_ninth_model_mutation_is_refused_without_renewing_the_request() {
-    let extensions = NativeAgentExtensions::none();
+async fn scheduler_nine_model_mutations_share_one_live_human_grant() {
+    let extensions = schedule_extensions();
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000002", &extensions);
-    bind(&tools);
+    let store = bind(&tools);
     let calls = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
         .into_iter()
         .map(|id| reminder(id, id))
@@ -123,22 +122,79 @@ async fn scheduler85_ninth_model_mutation_is_refused_without_renewing_the_reques
     )
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(tools.sqlite_store().schedule_list(0, 100).unwrap().len(), 8);
+    assert_eq!(store.list(None, 0, 100, None, None).unwrap().total, 9);
     let results = statuses(&result);
     assert_eq!(results.len(), 9);
-    assert_eq!(results[7]["receipt"]["request_budget"]["mutations_used"], 8);
-    assert_eq!(results[8]["status"], "mutation_budget_exhausted");
+    assert!(results.iter().all(|value| value["revision"] == 1));
+}
+
+#[tokio::test]
+async fn schedule_list_saves_the_complete_selected_page_on_the_client() {
+    use rustx::tools::types::ManagedOutputContinuation;
+    let extensions = schedule_extensions();
+    let fixture = common::native_fixture_inner(
+        Vec::new(),
+        rustx::tools::NativeToolPolicies::default(),
+        &extensions,
+        true,
+    );
+    let store = bind(&fixture.runtime);
+    let calls = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+        .into_iter()
+        .map(|id| {
+            let mut call = reminder(id, id);
+            call.arguments["prompt"] = serde_json::json!(id.repeat(8500));
+            call
+        })
+        .collect::<Vec<_>>();
+    let list = ScriptedCall {
+        id: "page",
+        tool_id: "native.schedule_list",
+        name: "schedule_list",
+        arguments: serde_json::json!({"offset":1,"limit":8}),
+    };
+    let model = fake_model(vec![tool_turn(&calls), tool_turn(&[list]), stop_turn()]);
+    let (result, _) = run_with_text(
+        &extensions,
+        &fixture.runtime,
+        fixture.ordinary_registry,
+        model,
+        "Create these ten reminders and list the middle eight",
+    )
+    .await;
+    let page = result
+        .messages()
+        .iter()
+        .find_map(|m| match m {
+            MessageBlock::Tool(t) if t.tool_call_id.as_str() == "page" => Some(t.result.clone()),
+            _ => None,
+        })
+        .expect("schedule_list result");
+    let Some(ManagedOutputContinuation::Complete { locator }) = page.managed_output.as_deref()
+    else {
+        panic!("missing complete list: {:?}", page.status)
+    };
+    let bytes = std::fs::read(locator).unwrap();
+    let truncation = page.truncation.as_ref().unwrap();
+    assert!(truncation.truncated && bytes.len() > 64 * 1024);
+    assert_eq!(truncation.original_bytes, Some(bytes.len() as u64));
+    let selected = store.list(None, 1, 8, None, None).unwrap();
+    assert_eq!(selected.items.len(), 8);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!(selected)
+    );
 }
 
 async fn interleaving(source: UserSource, newer_human: bool) {
-    let extensions = NativeAgentExtensions::none();
+    let extensions = schedule_extensions();
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000003", &extensions);
-    bind(&tools);
+    let store = bind(&tools);
     let (release, wait) = support::fake::model_release();
     let mut first = tool_turn(&[ScriptedCall {
         id: "read",
-        tool_id: "native.list_schedules",
-        name: "list_schedules",
+        tool_id: "native.schedule_list",
+        name: "schedule_list",
         arguments: serde_json::json!({}),
     }]);
     first.insert(1, FakeStep::ParkUntilReleased(wait));
@@ -205,25 +261,16 @@ async fn interleaving(source: UserSource, newer_human: bool) {
         "{:?}",
         result.outcome
     );
-    let rows = tools.sqlite_store().schedule_list(0, 100).unwrap();
+    let rows = store.list(None, 0, 100, None, None).unwrap().items;
     if source == UserSource::Human || newer_human {
         assert_eq!(rows.len(), 1);
-        let receipts = statuses(&result);
-        let applied = receipts
-            .iter()
-            .find(|value| value["status"] == "applied")
-            .unwrap();
-        assert_eq!(
-            applied["receipt"]["request_budget"]["human_message_id"],
-            if newer_human {
-                "latest-human"
-            } else {
-                "initial-user-request"
-            }
+        assert!(
+            statuses(&result)
+                .iter()
+                .any(|value| value["id"] == rows[0].id.0)
         );
-        assert_eq!(applied["receipt"]["request_budget"]["mutations_used"], 1);
     } else {
-        assert_eq!(rows, [] as [crate::scheduler::ScheduleSnapshot; 0]);
+        assert_eq!(rows.len(), 0);
         assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
     }
 }
@@ -246,9 +293,9 @@ async fn scheduler85_fresh_human_handoff_can_authorize_an_eligible_root_runtime_
 
 #[tokio::test]
 async fn scheduler85_historical_human_transcript_does_not_reopen_request_authority() {
-    let extensions = NativeAgentExtensions::none();
+    let extensions = schedule_extensions();
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000004", &extensions);
-    bind(&tools);
+    let store = bind(&tools);
     let model = fake_model(vec![
         tool_turn(&[reminder("history", "Must be refused")]),
         stop_turn(),
@@ -279,15 +326,12 @@ async fn scheduler85_historical_human_transcript_does_not_reopen_request_authori
     .run()
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(
-        tools.sqlite_store().schedule_list(0, 100).unwrap(),
-        [] as [crate::scheduler::ScheduleSnapshot; 0]
-    );
+    assert_eq!(store.list(None, 0, 100, None, None).unwrap().total, 0);
     assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
 }
 #[tokio::test]
 async fn scheduler85_fresh_human_text_without_native_root_binding_cannot_create_a_schedule() {
-    let extensions = NativeAgentExtensions::none();
+    let extensions = schedule_extensions();
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000005", &extensions);
     let model = fake_model(vec![
         tool_turn(&[reminder("child-like", "No root binding")]),
@@ -302,10 +346,7 @@ async fn scheduler85_fresh_human_text_without_native_root_binding_cannot_create_
     )
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(
-        tools.sqlite_store().schedule_list(0, 100).unwrap(),
-        [] as [crate::scheduler::ScheduleSnapshot; 0]
-    );
+    assert!(tools.schedule().binding().is_none());
     assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("native root Session binding")))));
 }
 #[test]

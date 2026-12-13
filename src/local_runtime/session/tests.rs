@@ -14,6 +14,7 @@ mod lineage_cuts;
 mod projection;
 #[cfg(feature = "mcp-fixture")]
 mod resource_artifacts;
+mod scheduled_creation;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -291,6 +292,7 @@ fn source_history() -> Vec<MessageBlock> {
             tool_call_id: ToolCallId::new("source-call"),
             tool_id: ToolId::new("tool-test"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: Vec::new(),

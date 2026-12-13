@@ -575,7 +575,7 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         id: ToolCallId::new("workspace-http-questionnaire"),
         tool_id: expected_id.clone(),
         name: expected_name.clone(),
-        arguments: serde_json::json!({"arguments": {}}),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let outcome = registry.preflight(&call).unwrap();

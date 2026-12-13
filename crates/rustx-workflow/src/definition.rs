@@ -15,6 +15,7 @@ use crate::list::{WorkflowAggregateGroup, WorkflowListFilter, WorkflowListSort};
 use crate::review::WorkflowReviewAction;
 use crate::selections::{WorkflowModelPolicy, WorkflowToolSelector};
 use crate::tool_result::WorkflowToolResult;
+use rustx_types::capabilities::selection::{ChildPlugins, ToolSelectionDocument};
 use rustx_types::runtime::permission::resource::ResourcePermissionSet;
 use rustx_types::runtime::workflow::WorkflowPort;
 
@@ -55,6 +56,12 @@ pub struct WorkflowBlock {
     /// Ordinary sequential control-flow edges.
     #[serde(default)]
     pub edges: Vec<WorkflowEdgeDefinition>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// One Workflow node in the authoring/domain layer.
@@ -196,6 +203,28 @@ pub enum WorkflowNodeDefinition {
     Agent {
         /// The native named profile to resolve at `AgentRun` admission.
         profile: String,
+        /// Each present dimension replaces the Profile's whole selection, including an empty selection.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "ToolSelectionDocument")]
+        tools: Option<ToolSelectionDocument>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "Vec<String>")]
+        skills: Option<Vec<String>>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "ChildPlugins")]
+        plugins: Option<ChildPlugins>,
         /// The task instruction for this `AgentRun`: fixed text and explicit
         /// references, as a Model message's content.
         task: Vec<WorkflowValue>,

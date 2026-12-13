@@ -148,12 +148,12 @@ fn warmed_turn_write_work_is_fixed() {
     // The sparse Code Mode control and parent indexes add predicate checks to
     // ordinary turn writes. These turns add no rows to the new indexes and
     // retain the same WAL frame counts. The sparse checkpoint identity index
-    // also checks its predicate on every entry without adding ordinary rows.
+    // and the Code Mode store index likewise check each entry without adding rows.
     let expected = [
         TurnWork {
             calls: 244,
             prepares: 37,
-            steps: 11_759,
+            steps: 11_794,
             commits: 7,
             wal_frames: 141,
             event_index_entries: 31,
@@ -161,7 +161,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 617,
             prepares: 71,
-            steps: 26_990,
+            steps: 27_055,
             commits: 13,
             wal_frames: 319,
             event_index_entries: 63,

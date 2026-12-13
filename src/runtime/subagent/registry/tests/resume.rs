@@ -27,7 +27,10 @@ async fn resumed_cancellation_before_delegate_is_proven_not_delivered() {
                 &id,
                 "never delivered",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await
@@ -77,7 +80,10 @@ async fn resumed_delegate_without_acceptance_is_delivery_unknown() {
                 &id,
                 "possibly delivered",
                 AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await
@@ -187,7 +193,10 @@ async fn staged_rollback_uncertainty_survives_prepare_and_durable_admission_roll
             &accepted.child_agent_id,
             "next",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await;
@@ -262,7 +271,10 @@ async fn drain_cancels_reserved_resume_before_preparation() {
         &accepted.child_agent_id,
         "next",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     // One poll reserves the activation; its owner task has not run yet.
@@ -302,7 +314,10 @@ async fn stale_resume_cleanup_cannot_clear_a_newer_reservation() {
         &accepted.child_agent_id,
         "next",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     assert!(futures_util::poll!(&mut resume).is_pending());
@@ -339,7 +354,10 @@ async fn concurrent_resume_reserves_exactly_one_activation_before_preparation() 
         &accepted.child_agent_id,
         "resume winner",
         crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-        crate::runtime::types::ApprovalMode::FullAccess,
+        crate::runtime::subagent::ActivationPermissions::new(
+            crate::runtime::types::ApprovalMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
         CancellationSignal::new(),
     ));
     // On this current-thread executor the first poll commits reservation,
@@ -353,7 +371,10 @@ async fn concurrent_resume_reserves_exactly_one_activation_before_preparation() 
                 &accepted.child_agent_id,
                 "resume loser",
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 crate::runtime::cancellation::CancellationSignal::new()
             )
             .await,
@@ -412,7 +433,10 @@ async fn interrupt_settles_only_captured_activation_and_agent_resumes() {
                 &accepted.child_agent_id,
                 "too late",
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                crate::runtime::types::ApprovalMode::FullAccess,
+                crate::runtime::subagent::ActivationPermissions::new(
+                    crate::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new()
+                ),
                 crate::runtime::cancellation::CancellationSignal::new()
             )
             .await,
@@ -445,7 +469,10 @@ async fn interrupt_settles_only_captured_activation_and_agent_resumes() {
             &accepted.child_agent_id,
             "continue",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new()
+            ),
             CancellationSignal::new()
         ),
         next.accept_delegate(),
@@ -475,6 +502,12 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
     );
     let mut waiting = Box::pin(plane.registry.wait_agent(&agent_id));
     assert!(futures_util::poll!(&mut waiting).is_pending());
+    let mut model_wait = Box::pin(
+        plane
+            .registry
+            .wait_agent_event(Some(&agent_id), std::time::Duration::from_secs(30)),
+    );
+    assert!(futures_util::poll!(&mut model_wait).is_pending());
     first
         .send_result(ChildResultStatus::Succeeded, Some("first report"))
         .await;
@@ -487,22 +520,19 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
         plane.registry.agent_snapshot(&agent_id).unwrap().state,
         AgentState::Inactive
     );
-    assert!(
-        plane
-            .registry
-            .wait_agent(&agent_id)
-            .await
-            .unwrap()
-            .activation_id
-            .is_none()
-    );
+    let inactive = plane.registry.wait_agent(&agent_id).await.unwrap();
+    assert_eq!(inactive.activation_id.as_ref(), Some(&accepted.subagent_id));
+    assert!(inactive.outcome.unwrap().is_settled());
     let mut second = stage_exit0(&plane);
     let (resumed, delegate) = tokio::join!(
         plane.registry.send_message(
             &agent_id,
             "second activation",
             AgentActivationOrigin::ClientControl,
-            crate::runtime::types::ApprovalMode::FullAccess,
+            crate::runtime::subagent::ActivationPermissions::new(
+                crate::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new()
+            ),
             CancellationSignal::new()
         ),
         second.accept_delegate(),
@@ -532,6 +562,10 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
     assert!(matches!(result, std::task::Poll::Ready(Ok(AgentWaitResult {
         activation_id: Some(ref id), ..
     })) if id == &accepted.subagent_id));
+    assert!(
+        matches!(model_wait.await.unwrap(), AgentWaitEvent::Completed(snapshot)
+        if snapshot.subagent_id == accepted.subagent_id && snapshot.state == SubagentState::Succeeded)
+    );
     assert_eq!(delegate.task, WireText::Inline("second activation".into()));
     second
         .send_result(ChildResultStatus::Succeeded, Some("second report"))

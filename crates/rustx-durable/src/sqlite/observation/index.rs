@@ -326,6 +326,16 @@ fn captured_message_header(
         capture.frontier("display/content", count as u64, 0, Some(0));
     }
     if let Some(position) = position {
+        if display.is_none()
+            && let MessageBlock::Tool(tool) = message
+            && !crate::observation::tool::inline_todo_effects(&tool.result)
+        {
+            capture.defer_todo_effects(
+                conversation,
+                message_locator(message.id(), position),
+                &["display".into()],
+            );
+        }
         for frontier in &mut capture.collections {
             if frontier.domain == "display/content" {
                 frontier.domain = format!("messages.ledger:{position}.blocks");
@@ -355,7 +365,7 @@ fn captured_message_header(
         || message.id().as_str().len() > 256;
     let mut header = MessageHeader {
         deliveries: if let (Some(position), MessageBlock::Tool(tool)) = (position, message) {
-            (tool.result.status == rustx_types::tools::types::ToolExecutionStatus::Success)
+            crate::sqlite::observation_delivery::committed(tool)
                 .then(|| crate::sqlite::observation_delivery::head(connection, position, 0, 8))
                 .transpose()?
         } else {
@@ -543,11 +553,12 @@ pub fn message_header_bytes(header: &mut MessageHeader) -> Result<Vec<u8>, Conve
         }
         let old = header.content.len();
         header.content.retain(|binding| {
+            use rustx_types::observation::content::{CanonicalContentComponent, ContentSource};
             matches!(
                 &binding.content_ref.source,
-                rustx_types::observation::content::ContentSource::CanonicalMessageBlock {
-                    component:
-                        rustx_types::observation::content::CanonicalContentComponent::MessageMetadata,
+                ContentSource::CanonicalMessageBlock {
+                    component: CanonicalContentComponent::MessageMetadata
+                        | CanonicalContentComponent::TodoEffects,
                     ..
                 }
             )

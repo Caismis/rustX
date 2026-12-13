@@ -360,12 +360,7 @@ async fn child_fixture_scoped_at_with_mode(
             workspace: tool_runtime.workspace().clone(),
             agent_activation: {
                 let mut activation = rustx::capabilities::AgentActivation::default();
-                activation.profile.tools.builtin = tools
-                    .definitions()
-                    .into_iter()
-                    .filter(|tool| tool.origin.source().is_none())
-                    .map(|tool| tool.name.clone())
-                    .collect();
+                activation.profile.tools = common::fixture_tool_selection(&tools);
                 activation
             },
             base_tool_registry: Arc::new(tools),
@@ -490,14 +485,14 @@ fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
 
 /// Builds the one explicit child capability used by the routed questionnaire
 /// conformance cases. The route itself never changes this registry: the
-/// definition must select `ask_user` before the child can materialize it.
+/// definition must select `ask_user_question` before the child can materialize it.
 fn child_ask_user_tools() -> ToolRegistry {
     let policy = rustx::tools::types::ToolInvocationPolicy::default();
-    let definition = crate::tools::native::subagent_child_definition("ask_user", policy)
-        .expect("ask_user is a child-plane capability");
+    let definition = crate::tools::native::subagent_child_definition("ask_user_question", policy)
+        .expect("ask_user_question is a child-plane capability");
     let mut tools = ToolRegistry::new();
     rustx::tools::native::register_subagent_child_tools(&mut tools, &[definition])
-        .expect("explicit ask_user selection materializes");
+        .expect("explicit ask_user_question selection materializes");
     tools
 }
 
@@ -522,7 +517,10 @@ fn child_approval_tools() -> (
         .into(),
         execution_policy: rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
         replay_policy: rustx::tools::types::ToolReplayPolicy::Never,
-        origin: rustx::tools::types::ToolOrigin::Builtin,
+        origin: rustx::tools::types::ToolOrigin::Host {
+            namespace: None,
+            name: "approved_tool".into(),
+        },
     };
     let tool = FakeTool::new(
         definition,
@@ -710,7 +708,10 @@ async fn compose_parent_runtime_plane(
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
                     extensions: rustx::extensions::NativeAgentExtensionsDocument {
-                        goal: rustx::extensions::GoalExtensionDocument { enabled: with_goal },
+                        goal: rustx::extensions::GoalExtensionDocument {
+                            enabled: with_goal,
+                            exposure: None,
+                        },
                         ..Default::default()
                     },
                     ..Default::default()
@@ -949,7 +950,9 @@ async fn launch_wired_child_full(
                     task: task.into(),
                     context: context.map(Into::into),
                     origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                        tool_call_id: ToolCallId::new("call-138"),
+                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                            call_id: ToolCallId::new("call-138"),
+                        },
                     },
                     terminal: rustx::runtime::subagent::SubagentTerminalMode::Normal,
                     approval_mode,
@@ -1693,7 +1696,7 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
             FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
                 block_index: ContentBlockIndex::new(2),
                 call_id: ToolCallId::new("call-secret"),
-                arguments_delta: "{\"arguments\":{\"secret\":\"CHILD-SECRET-ARGS\"}}".to_owned(),
+                arguments_delta: "{\"secret\":\"CHILD-SECRET-ARGS\"}".to_owned(),
             }),
             // The proposal never completes: the stream fails transiently
             // with an uncommitted partial generation.
@@ -2390,6 +2393,8 @@ async fn retry_is_activity_never_lifecycle() {
         | SubagentState::PublishingTerminal
         | SubagentState::Succeeded
         | SubagentState::Failed
+        | SubagentState::TimedOut
+        | SubagentState::LimitExceeded
         | SubagentState::Cancelled => {
             panic!("a child in retry backoff is Running: {:?}", snapshot.state)
         }
@@ -2485,6 +2490,7 @@ fn tool_call_request(call: &support::fake::ScriptedCall) -> Vec<FakeStep> {
 fn ask_user_arguments(question: &str) -> serde_json::Value {
     serde_json::json!({
         "questions": [{
+            "id": "target",
             "question": question,
             "header": "Target",
             "options": [
@@ -2528,7 +2534,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-ask-user",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments(question),
             }),
             answer_script("CHILD-ASK-USER-CONTINUED"),
@@ -2545,7 +2551,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
             .current_snapshot()
             .tool_registry()
             .names()
-            .contains(&"ask_user"),
+            .contains(&"ask_user_question"),
         "the explicit child capability is active"
     );
     assert!(
@@ -2652,7 +2658,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         serde_json::to_string(&child_requests[1])
             .expect("child follow-up request JSON")
             .contains("staging"),
-        "the child model observes its own ask_user ToolResult"
+        "the child model observes its own ask_user_question ToolResult"
     );
 
     // The child's terminal publication is linearized before the settled
@@ -3045,7 +3051,7 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-reconnect-question",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments("Which environment after reconnect?"),
             }),
             answer_script("CHILD-RECONNECT-CONTINUED"),
@@ -3190,7 +3196,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-mixed-question",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments("HITL_PROMPT_ONLY_184"),
             }),
             answer_script("MIXED-QUESTION-ANSWER-OBSERVED-BY-CHILD-ONE"),
@@ -3481,7 +3487,7 @@ async fn child_death_removes_only_its_routed_interactions() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-dead-child-question",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments("DEAD-CHILD-QUESTION"),
             }),
             answer_script("NEVER-REACHED-DEAD-CHILD"),
@@ -3499,7 +3505,7 @@ async fn child_death_removes_only_its_routed_interactions() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-surviving-child-question",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments("SURVIVING-CHILD-QUESTION"),
             }),
             answer_script("SURVIVING-CHILD-CONTINUED"),
@@ -3701,7 +3707,7 @@ async fn child_questionnaire_fails_closed_without_root_provider() {
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-ask-user-unavailable",
                 tool_id: "tool-ask-user",
-                name: "ask_user",
+                name: "ask_user_question",
                 arguments: ask_user_arguments("This must never reach a human surface."),
             }),
             answer_script("CHILD-FAIL-CLOSED-CONTINUES"),
@@ -6343,7 +6349,10 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
             &wired.accepted.child_agent_id,
             "Focus on cancellation ownership and ignore TUI code.",
             crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-            rustx::runtime::types::ApprovalMode::FullAccess,
+            rustx::runtime::subagent::ActivationPermissions::new(
+                rustx::runtime::types::ApprovalMode::FullAccess,
+                &std::collections::BTreeMap::new(),
+            ),
             CancellationSignal::new(),
         )
         .await
@@ -6457,7 +6466,10 @@ async fn accepted_steers_are_observed_in_their_durable_acceptance_order() {
                 &wired.accepted.child_agent_id,
                 message,
                 crate::runtime::subagent::AgentActivationOrigin::ClientControl,
-                rustx::runtime::types::ApprovalMode::FullAccess,
+                rustx::runtime::subagent::ActivationPermissions::new(
+                    rustx::runtime::types::ApprovalMode::FullAccess,
+                    &std::collections::BTreeMap::new(),
+                ),
                 CancellationSignal::new(),
             )
             .await

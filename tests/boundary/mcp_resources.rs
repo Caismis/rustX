@@ -29,7 +29,8 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     let server_id = McpServerId::new("resources");
     let source = ToolSourceId::Mcp(server_id.clone());
     let mut activation = AgentActivation::default();
-    activation.profile.tools.builtin.clear();
+    activation.profile.tools.derived.mcp_resources =
+        Some(crate::capabilities::selection::ToolExposure::Direct);
     activation.profile.tools.sources.insert(
         source.clone(),
         crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
@@ -91,7 +92,8 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
         [
             "list_mcp_resources",
             "list_mcp_resource_templates",
-            "read_mcp_resource"
+            "read_mcp_resource",
+            "codemode",
         ]
     );
     assert!(

@@ -850,6 +850,7 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
         tool_call_id: call.id,
         tool_id: call.tool_id,
         result: ToolExecutionResult {
+            todo_effects: Vec::new(),
             deliveries: vec![],
             status: ToolExecutionStatus::Success,
             content: vec![],

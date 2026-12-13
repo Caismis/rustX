@@ -5,7 +5,6 @@
 //! configuration/lifecycle fence and durably claim the exact start before use.
 pub mod lifecycle;
 
-use crate::scheduler::ScheduleBinding;
 use rustx_types::capabilities::ToolSourceId;
 use rustx_types::capabilities::selection::ExactToolSelector;
 use rustx_types::runtime::identity::{AgentId, RuntimeResourceRevision};
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Changes to compilation or dependency framing require a new contract.
-pub const SCHEDULED_WORKFLOW_COMPILER_CONTRACT: u32 = 4;
+pub const SCHEDULED_WORKFLOW_COMPILER_CONTRACT: u32 = 5;
 /// Complete persisted descriptor bound, independent of argument payloads.
 pub const MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES: usize = 64 * 1024;
 /// Shared compact JSON budget for arguments and Return, including typed metadata.
@@ -81,12 +80,13 @@ pub enum ScheduledWorkflowDependency {
 #[serde(deny_unknown_fields)]
 pub struct PinnedScheduledWorkflow {
     pub compiler_contract: u32,
-    pub binding: ScheduleBinding,
     pub workspace: PathBuf,
     pub root_agent_id: AgentId,
     pub root_extensions_digest: String,
     pub environment_digest: String,
     pub definition: WorkflowToolIdentity,
+    /// Validate argument-only edits without consulting a live Session or catalog.
+    pub input_schema: serde_json::Value,
     pub arguments_digest: String,
     pub limits: ScheduledWorkflowLimits,
     pub execution_policy: InheritedExecutionPolicy,
@@ -94,4 +94,14 @@ pub struct PinnedScheduledWorkflow {
     pub dependencies: Vec<ScheduledWorkflowDependency>,
     /// Audit evidence only; unrelated generation changes are not mismatches.
     pub observed_resource_revision: RuntimeResourceRevision,
+}
+
+impl PinnedScheduledWorkflow {
+    /// An unrelated resource publication does not change the execution contract.
+    #[must_use]
+    pub fn matches_execution_contract(&self, other: &Self) -> bool {
+        let mut expected = self.clone();
+        expected.observed_resource_revision = other.observed_resource_revision;
+        expected == *other
+    }
 }

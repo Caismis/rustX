@@ -122,7 +122,11 @@ fn validate_canonical_shape(
     component: CanonicalContentComponent,
 ) -> Result<(), ConversationStoreError> {
     validate_canonical_locator(locator)?;
-    if component == CanonicalContentComponent::MessageMetadata && block_index.get() != 0 {
+    if matches!(
+        component,
+        CanonicalContentComponent::MessageMetadata | CanonicalContentComponent::TodoEffects
+    ) && block_index.get() != 0
+    {
         return Err(invalid());
     }
     Ok(())
@@ -244,15 +248,15 @@ fn descriptor_resolved(
     position: Option<u64>,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
     Ok(
-        representation_value(connection, source, representation, position)?.map(|value| {
-            ContentRef {
+        representation_value(connection, conversation, source, representation, position)?.map(
+            |value| ContentRef {
                 conversation_id: conversation.clone(),
                 source: source.clone(),
                 representation,
                 content_revision: 1,
                 readable_end: value.len(),
-            }
-        }),
+            },
+        ),
     )
 }
 
@@ -349,6 +353,7 @@ fn read_bytes_at_position(
     };
     let value = representation_value(
         connection,
+        conversation,
         &reference.source,
         reference.representation,
         position,
@@ -413,6 +418,10 @@ fn byte_range(bytes: &[u8], start: u64, end: u64) -> Result<&[u8], ConversationS
 
 enum Value {
     Bytes(Vec<u8>),
+    TodoEffects {
+        result: std::sync::Arc<rustx_types::tools::types::ToolExecutionResult>,
+        len: u64,
+    },
     Artifact(crate::artifacts::ArtifactReadHandle),
 }
 
@@ -420,6 +429,7 @@ impl Value {
     fn len(&self) -> u64 {
         match self {
             Self::Bytes(bytes) => bytes.len() as u64,
+            Self::TodoEffects { len, .. } => *len,
             Self::Artifact(reader) => reader.len,
         }
     }
@@ -427,6 +437,10 @@ impl Value {
     fn range(self, offset: u64, end: u64) -> Result<Vec<u8>, ConversationStoreError> {
         match self {
             Self::Bytes(bytes) => Ok(byte_range(&bytes, offset, end)?.to_vec()),
+            Self::TodoEffects { result, .. } => {
+                let bytes = canonical_json(&result.todo_effects)?;
+                Ok(byte_range(&bytes, offset, end)?.to_vec())
+            }
             Self::Artifact(mut reader) => {
                 let mut result = Vec::with_capacity(range_index(end - offset)?);
                 let mut buffer = vec![0; 65_536];
@@ -472,13 +486,61 @@ pub(crate) fn message_at(
     super::decode(&json, "canonical message")
 }
 
+// Sorting object keys changes no byte lengths in this typed array. Count
+// without allocating a JSON tree when only a descriptor is being captured.
+fn todo_effects_len(
+    result: &rustx_types::tools::types::ToolExecutionResult,
+) -> Result<u64, ConversationStoreError> {
+    crate::observation::bounded::encoded_len_admitted(&result.todo_effects, usize::MAX)
+        .map(|len| len as u64)
+        .ok_or_else(|| storage("cannot measure canonical Todo effects"))
+}
+
+fn message_metadata(
+    conversation: &ConversationId,
+    message: &MessageBlock,
+    locator: &CanonicalContentLocator,
+) -> Result<Vec<u8>, ConversationStoreError> {
+    let reference = match message {
+        MessageBlock::Tool(tool)
+            if !crate::observation::tool::inline_todo_effects(&tool.result) =>
+        {
+            Some(ContentRef {
+                conversation_id: conversation.clone(),
+                source: Source::todo_effects(locator.clone()),
+                representation: Rep::CanonicalJsonV1,
+                content_revision: 1,
+                readable_end: todo_effects_len(&tool.result)?,
+            })
+        }
+        _ => None,
+    };
+    canonical_json(&MessageMetadata(message, reference))
+}
+
+fn todo_effects_value(message: MessageBlock) -> Result<Option<Value>, ConversationStoreError> {
+    let MessageBlock::Tool(tool) = message else {
+        return Ok(None);
+    };
+    if tool.result.todo_effects.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Value::TodoEffects {
+        len: todo_effects_len(&tool.result)?,
+        result: tool.result,
+    }))
+}
+
 fn representation_value(
     connection: &Connection,
+    conversation: &ConversationId,
     source: &Source,
     rep: Rep,
     position: Option<u64>,
 ) -> Result<Option<Value>, ConversationStoreError> {
-    use CanonicalContentComponent::{BlockMetadata, MessageMetadata as Metadata, Payload};
+    use CanonicalContentComponent::{
+        BlockMetadata, MessageMetadata as Metadata, Payload, TodoEffects,
+    };
     let bytes = match source {
         Source::CanonicalMessageBlock {
             block_index,
@@ -494,7 +556,12 @@ fn representation_value(
             }
             let message = message_at(connection, position)?;
             match (component, rep) {
-                (Metadata, Rep::CanonicalJsonV1) => canonical_json(&MessageMetadata(&message))?,
+                (Metadata, Rep::CanonicalJsonV1) => message_metadata(
+                    conversation,
+                    &message,
+                    &super::observation::message_locator(message.id(), position),
+                )?,
+                (TodoEffects, Rep::CanonicalJsonV1) => return todo_effects_value(message),
                 (BlockMetadata, Rep::CanonicalJsonV1) => match &message {
                     MessageBlock::Assistant(message) => {
                         let Some(block) = message.content.get(index) else {
@@ -696,12 +763,16 @@ pub fn pending_message_metadata(
     source: Source,
     message: &MessageBlock,
 ) -> Result<ContentRef, ConversationStoreError> {
+    let Source::CanonicalMessageBlock { locator, .. } = &source else {
+        return Err(invalid());
+    };
+    let readable_end = message_metadata(conversation, message, locator)?.len() as u64;
     Ok(ContentRef {
         conversation_id: conversation.clone(),
         source,
         representation: Rep::CanonicalJsonV1,
         content_revision: 1,
-        readable_end: canonical_json(&MessageMetadata(message))?.len() as u64,
+        readable_end,
     })
 }
 

@@ -345,6 +345,25 @@ impl SessionCatalog {
         fs::create_dir(allocation)
     }
 
+    /// Called under the controller's preparation lock for an ID reserved by
+    /// the scheduler. A crash before publication can leave an inert private
+    /// seed. Its Conversation reservation stays consumed across the retry.
+    pub(crate) fn prepare_scheduled_session(
+        &self,
+        settings: &SessionPersistentState,
+        id: &SessionId,
+    ) -> Result<super::PreparedLineage, SessionError> {
+        if self.schedule_target_retired(id) || self.document.upload_preparations.contains_key(id) {
+            return Err(SessionError::Catalog {
+                detail: format!("scheduled Session {id} is unavailable"),
+            });
+        }
+        if self.root.join(id.as_str()).exists() {
+            self.discard_private_session_id(id)?;
+        }
+        self.prepare_session_for(settings, &[], Some(id))
+    }
+
     pub(super) fn allocate_ids(
         &self,
     ) -> Result<(SessionId, SessionNodeId, ConversationId), SessionError> {

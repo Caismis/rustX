@@ -183,7 +183,8 @@ fn admit_block(
                         agent.resource_permissions,
                         definition.profile().permissions,
                     );
-                    let resolved = resolve_agent_profile(definition.profile(), authority);
+                    let profile = agent.selection.effective_profile(definition);
+                    let resolved = resolve_agent_profile(&profile, authority);
                     diagnostics.extend(resolved.diagnostics.iter().cloned().map(|reason| {
                         WorkflowAdmissionDiagnostic {
                             path: path.clone(),

@@ -348,6 +348,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
             duration_ms: 1,
             exit_code: None,
             artifacts: vec![],
+            todo_effects: Vec::new(),
             deliveries: vec![],
             truncation: None,
             workflow: None,

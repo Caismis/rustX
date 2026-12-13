@@ -151,10 +151,6 @@ async fn capture_background(
 #[allow(clippy::too_many_lines)] // One ordered race proves loser cleanup before the winner's commit.
 async fn ready_background_cancels_and_joins_competing_blocking_scope() {
     use crate::model::event::ModelEvent;
-    use crate::model::types::ModelProtocol;
-    use crate::scripted_suites::support::model::{
-        FixtureModel, ScriptedAdapterFactory, fixture_session_model,
-    };
 
     let directory = tempfile::Builder::new()
         .prefix(&"recovery-native-owner-".repeat(6))
@@ -182,16 +178,10 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
         },
     )
     .await;
-    let adapter: Arc<dyn ModelAdapter> = model.clone();
-    runtime.inner.lock_state().config.model = fixture_session_model(
-        &[
-            FixtureModel::text("scripted/scripted", ModelProtocol::OpenAiChatCompletions)
-                .with_context_window(4_096)
-                .with_max_output_tokens(512),
-        ],
-        "scripted/scripted",
-        &ScriptedAdapterFactory::new(adapter),
-    );
+    let (context, mut request) = idle_fit::current_input(&runtime);
+    request.messages = runtime.inner.store.projected_history().unwrap().messages;
+    let old_input = context.engine.estimate_frozen_request(&request);
+    idle_fit::set_input_limit(&runtime, &model, old_input);
     let mode = runtime.inner.lock_state().config.effective_approval_mode;
     runtime
         .inner
@@ -207,11 +197,8 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
         parks.wait_for(|count| *count >= 1).await.unwrap();
     })
     .await;
-    // Leave headroom for the long native cwd and re-armed permission reminder.
-    // The complete old request must still exceed admission while the captured
-    // Summary replacement fits. The real blocking start and background commit
-    // below independently prove both inequalities.
-    let fresh_text = "new ".repeat(500);
+    // The old history fills the window regardless of the current tool catalog.
+    let fresh_text = "new ".repeat(250);
     runtime
         .submit_inbound(text_content(&fresh_text))
         .await
@@ -226,6 +213,10 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
             .unwrap();
     })
     .await;
+    assert!(
+        model.requests()[1].tools.is_empty(),
+        "expected a competing Summary"
+    );
     release_background.send(true).unwrap();
     let _ = within_liveness_guard("recovered Attempt settlement", async {
         let settled = runtime.attempt_settlement(0);

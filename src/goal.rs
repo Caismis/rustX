@@ -1,31 +1,51 @@
-//! Revisioned Goal authority. History and events are observations, never state.
-//!
-//! `GoalPhase` is the one product-visible Goal lifecycle authority (Issue
-//! #351). `GoalPhase::Active` **is** durable authorization to continue: the
-//! owning `ConversationRuntime` may admit an autonomous round whenever it
-//! reaches an eligible safe idle boundary. There is no second, process-local
-//! activation state, so no reader can observe an Active Goal that is
-//! silently inert.
+//! Durable Goal lifecycle, pursuit authorization and round admission.
+//! The runtime and tools share one store transaction for every transition.
 
 use std::sync::{Arc, Mutex};
 
 use crate::durable::{AcceptedInbound, ConversationStore, ConversationStoreError, InboundDraft};
-pub use rustx_types::goal::{GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot};
+pub use rustx_types::goal::{
+    GoalActivation, GoalChange, GoalFact, GoalOrigin, GoalPhase, GoalRef, GoalSnapshot,
+};
 pub use rustx_types::goal_lifecycle::*;
 
-/// Frozen when the current Human request is admitted, before any model Tool runs.
-#[derive(Clone)]
-pub(crate) struct GoalCreationAuthorization {
-    pub origin: GoalOrigin,
-    pub budget: u32,
+/// Fresh, ordinary Human input is the only source of this request authority.
+/// Creation consumes one use without ending the Human request for updates.
+pub(crate) struct GoalHumanGrant {
+    pub message_id: crate::runtime::identity::MessageId,
+    pub attempt_id: crate::runtime::identity::AttemptId,
+    pub created: bool,
 }
 
 /// Foreground-only authority borrowed from the owning `AgentExecution`.
 #[derive(Clone)]
 pub(crate) struct GoalToolContext<'a> {
     pub domain: GoalDomain,
-    pub creation_authorization: &'a Mutex<Option<GoalCreationAuthorization>>,
+    pub human: &'a Mutex<Option<GoalHumanGrant>>,
+    pub executor: Option<&'a GoalRef>,
     pub mailbox: crate::runtime::inbound::ConversationInboundMailbox,
+}
+
+/// The compact model and programmatic value contains no internal origin evidence.
+pub(crate) fn goal_value(current: Option<&GoalSnapshot>) -> serde_json::Value {
+    let Some(goal) = current else {
+        return serde_json::json!({"goal": null});
+    };
+    let mut value = serde_json::json!({
+        "goal": {
+            "id": goal.reference.id,
+            "revision": goal.reference.revision,
+            "objective": goal.objective,
+            "phase": goal.phase,
+            "roundsStarted": goal.autonomous_rounds_consumed,
+            "maxGoalRounds": goal.autonomous_round_budget,
+        },
+        "activation": goal.activation,
+    });
+    if let Some(reason) = &goal.blocked_reason {
+        value["goal"]["blockedReason"] = serde_json::json!(reason);
+    }
+    value
 }
 
 /// Leaf observer called under the domain publication mutex; never acquires
@@ -37,10 +57,8 @@ pub(crate) trait GoalObserver: Send + Sync {
 /// One durable state owner.
 ///
 /// The domain owns Goal identity, revision, objective, phase, blocker, round
-/// budget, round consumption and origin evidence — and nothing else. Runtime
-/// availability, admission, cancellation and synchronization belong to
-/// `ConversationRuntime`; this type holds no process-local lifecycle state
-/// that could change what `Active` means.
+/// budget, round consumption, activation and origin evidence. Runtime availability,
+/// admission, cancellation and synchronization belong to `ConversationRuntime`.
 #[derive(Clone)]
 pub struct GoalDomain {
     inner: Arc<GoalDomainInner>,
@@ -86,8 +104,7 @@ impl crate::context::ContextContributor for GoalContextContributor {
             let Some(goal) = goal else {
                 return Ok(Vec::new());
             };
-            let text = serde_json::to_string(&goal)
-                .map_err(|error| ContextAssemblyError::InvalidProposal(error.to_string()))?;
+            let text = goal_value(Some(&goal)).to_string();
             Ok(vec![ContextProposal::NativeUserMessage {
                 presentation: None,
                 emissions: Vec::new(),
@@ -113,7 +130,7 @@ struct GoalDomainInner {
     ///
     /// This is publication/commit ordering only. It holds no value, is never
     /// observed, and never decides whether continuation is authorized — that
-    /// answer lives exclusively in the durable `GoalSnapshot.phase`.
+    /// answer lives exclusively in the durable `GoalSnapshot`.
     publication: Mutex<()>,
     observer: std::sync::OnceLock<Arc<dyn GoalObserver>>,
     #[cfg(test)]
@@ -185,18 +202,34 @@ impl GoalDomain {
 
     /// Whether durable Goal state still authorizes future autonomous work.
     ///
-    /// This is a projection of `GoalSnapshot` alone — `Active` with budget
-    /// remaining — not a second lifecycle bit. `Paused`, `Blocked`,
-    /// `Complete`, an absent Goal, and an Active Goal whose autonomous budget
-    /// is exhausted all own no future continuation.
-    ///
     /// # Errors
     /// Returns a durable read failure.
     pub(crate) fn authorizes_continuation(&self) -> Result<bool, ConversationStoreError> {
-        Ok(self.inner.store.load_goal()?.is_some_and(|goal| {
-            goal.phase == GoalPhase::Active
-                && goal.autonomous_rounds_consumed < goal.autonomous_round_budget
-        }))
+        Ok(self
+            .inner
+            .store
+            .load_goal()?
+            .is_some_and(|goal| goal.can_continue()))
+    }
+
+    /// Disable pursuit at configuration publication. No Goal, or an already
+    /// disarmed Goal, requires no transaction or observation.
+    pub(crate) fn disarm(&self) -> Result<(), ConversationStoreError> {
+        let _publication = self
+            .inner
+            .publication
+            .lock()
+            .expect("Goal publication lock poisoned");
+        if self
+            .inner
+            .store
+            .load_goal()?
+            .is_some_and(|goal| goal.activation == GoalActivation::Armed)
+        {
+            self.commit(GoalWrite::Disarm)?
+                .map_err(|rejection| ConversationStoreError::InvalidReference(rejection.reason))?;
+        }
+        Ok(())
     }
 
     /// Installed at the inactive `ConversationRuntime` bootstrap cut. Model
@@ -270,7 +303,7 @@ impl GoalDomain {
     /// publication boundary.
     fn commit(&self, write: GoalWrite) -> Result<GoalResult, ConversationStoreError> {
         let (result, receipt) = self.inner.store.write_goal(write)?;
-        if result.is_ok()
+        if receipt.is_some()
             && let Some(observer) = self.inner.observer.get()
         {
             observer.changed(receipt.as_ref());
@@ -285,7 +318,7 @@ impl GoalDomain {
     /// The Goal-round durable frontier: Goal CAS/accounting and ordinary
     /// durable Pending Inbound acceptance commit in one transaction.
     ///
-    /// Eligibility is durable phase plus remaining budget — nothing else.
+    /// Eligibility requires an active, armed Goal with remaining budget.
     /// Runtime coordination conditions (idle boundary, owned background and
     /// Subagent work, human priority, lifecycle) are proven by the caller
     /// before this frontier is reached.
@@ -301,9 +334,7 @@ impl GoalDomain {
         let Some(goal) = self.inner.store.load_goal()? else {
             return Ok(None);
         };
-        if goal.phase != GoalPhase::Active
-            || goal.autonomous_rounds_consumed >= goal.autonomous_round_budget
-        {
+        if !goal.can_continue() {
             return Ok(None);
         }
         let expected = goal.reference.clone();
@@ -378,12 +409,32 @@ mod tests {
         }
     }
 
-    /// Issue #351: `GoalPhase` is the one lifecycle authority. Create lands
-    /// Active, Resume is a real `Paused|Blocked -> Active` transition rather
-    /// than a re-arm, Complete is terminal, and every successful mutation
-    /// advances the revision exactly once under CAS.
+    fn assert_completed_goal_is_final(domain: &GoalDomain, goal: &GoalSnapshot) {
+        for mutation in [
+            GoalMutation::Resume,
+            GoalMutation::Block {
+                reason: "too late".into(),
+            },
+            GoalMutation::Pause,
+            GoalMutation::Edit {
+                objective: "rewrite".into(),
+            },
+        ] {
+            assert!(
+                domain
+                    .write(GoalWrite::Mutate {
+                        expected: goal.reference.clone(),
+                        mutation
+                    })
+                    .unwrap()
+                    .is_err()
+            );
+        }
+    }
+
+    /// CAS covers the phase, pursuit authorization and remaining budget.
     #[test]
-    fn goal351_phase_is_the_only_lifecycle_authority_under_cas() {
+    fn goal_transitions_change_revision_only_for_real_effects() {
         let (store, domain) = fixture();
         assert_eq!(domain.view().unwrap(), GoalView { current: None });
         assert!(!domain.authorizes_continuation().unwrap());
@@ -405,17 +456,19 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
-        // `Active -> Active` no longer exists: Resume against an Active Goal
-        // is a rejected transition, not a silent revision bump.
-        let rejected = domain
-            .write(GoalWrite::Mutate {
-                expected: goal.reference.clone(),
-                mutation: GoalMutation::Resume,
-            })
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(rejected.current, Some(goal.clone()));
-        assert_eq!(store.load_goal().unwrap().unwrap().reference.revision, 1);
+        let unchanged = |current: &GoalSnapshot, mutation| {
+            let before = store.read_events(None, 64).unwrap().events;
+            let result = domain
+                .write(GoalWrite::Mutate {
+                    expected: current.reference.clone(),
+                    mutation,
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(&result, current);
+            assert_eq!(store.read_events(None, 64).unwrap().events, before);
+        };
+        unchanged(&goal, GoalMutation::Resume);
 
         let stale = goal.reference.clone();
         for (mutation, phase) in [
@@ -447,8 +500,13 @@ mod tests {
                 .unwrap();
             assert_eq!(goal.reference.revision, before + 1);
             assert_eq!(goal.phase, phase);
-            // Authorization is exactly the durable phase plus remaining
-            // budget. Nothing else can make an Active Goal inert.
+            if phase == GoalPhase::Paused {
+                unchanged(&goal, GoalMutation::Pause);
+            }
+            assert_eq!(
+                goal.activation == GoalActivation::Armed,
+                phase == GoalPhase::Active
+            );
             assert_eq!(
                 domain.authorizes_continuation().unwrap(),
                 phase == GoalPhase::Active
@@ -464,24 +522,8 @@ mod tests {
                 .unwrap_err();
             assert_eq!(rejected.current, Some(goal.clone()));
         }
-        for mutation in [
-            GoalMutation::Resume,
-            GoalMutation::Complete,
-            GoalMutation::Pause,
-            GoalMutation::Edit {
-                objective: "rewrite".into(),
-            },
-        ] {
-            assert!(
-                domain
-                    .write(GoalWrite::Mutate {
-                        expected: goal.reference.clone(),
-                        mutation
-                    })
-                    .unwrap()
-                    .is_err()
-            );
-        }
+        unchanged(&goal, GoalMutation::Complete);
+        assert_completed_goal_is_final(&domain, &goal);
         assert_eq!(store.load_goal().unwrap(), Some(goal.clone()));
         assert_ne!(create(&domain).reference.id, goal.reference.id);
     }
@@ -533,8 +575,17 @@ mod tests {
         let consumed = store.load_goal().unwrap().unwrap();
         assert_eq!(consumed.phase, GoalPhase::Active);
         assert_eq!(consumed.autonomous_rounds_consumed, 1);
+        assert_eq!(consumed.activation, GoalActivation::Disarmed);
         assert!(!domain.authorizes_continuation().unwrap());
         let facts = store.read_events(None, 64).unwrap().events;
+        let refusal = domain
+            .write(GoalWrite::Mutate {
+                expected: consumed.reference.clone(),
+                mutation: GoalMutation::Resume,
+            })
+            .unwrap()
+            .unwrap_err();
+        assert!(refusal.reason.contains("adjust the budget"));
         for _ in 0..4 {
             assert!(domain.reserve_and_accept(draft).unwrap().is_none());
         }
@@ -544,6 +595,73 @@ mod tests {
             goal.reference,
             store.load_goal().unwrap().unwrap().reference
         );
+    }
+
+    #[test]
+    fn disarm_preserves_admitted_work_and_resume_keeps_spent_rounds() {
+        let (store, domain) = fixture();
+        create(&domain);
+        domain.reserve_and_accept(draft).unwrap().unwrap();
+        let admitted = store.load_goal().unwrap().unwrap();
+        domain.disarm().unwrap();
+        let disarmed = store.load_goal().unwrap().unwrap();
+        assert_eq!(disarmed.reference, admitted.reference);
+        assert_eq!(disarmed.activation, GoalActivation::Disarmed);
+        assert_eq!(disarmed.phase, GoalPhase::Active);
+        let events = store.read_events(None, 64).unwrap().events;
+        domain.disarm().unwrap();
+        assert_eq!(store.read_events(None, 64).unwrap().events, events);
+        let reopened = GoalDomain::new(store.clone());
+        assert!(!reopened.authorizes_continuation().unwrap());
+        assert!(
+            reopened
+                .reserve_and_accept(|_| panic!("disarmed"))
+                .unwrap()
+                .is_none()
+        );
+        let resumed = reopened
+            .write(GoalWrite::Mutate {
+                expected: disarmed.reference,
+                mutation: GoalMutation::Resume,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.reference.revision, admitted.reference.revision + 1);
+        assert!(reopened.authorizes_continuation().unwrap());
+        assert_eq!(resumed.autonomous_rounds_consumed, 1);
+        assert_eq!(resumed.autonomous_round_budget, 2);
+        assert_eq!(
+            resumed.last_round_message_id,
+            admitted.last_round_message_id
+        );
+        assert_eq!(
+            reopened.pause_if_current(&admitted.reference).unwrap(),
+            None
+        );
+        let blocked = reopened
+            .write(GoalWrite::Mutate {
+                expected: resumed.reference,
+                mutation: GoalMutation::Block {
+                    reason: "Need access".into(),
+                },
+            })
+            .unwrap()
+            .unwrap();
+        let continued = reopened
+            .write(GoalWrite::Mutate {
+                expected: blocked.reference,
+                mutation: GoalMutation::Resume,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(continued.blocked_reason, None);
+        assert_eq!(continued.autonomous_rounds_consumed, 1);
+        assert_eq!(continued.autonomous_round_budget, 2);
+        assert_eq!(
+            continued.last_round_message_id,
+            admitted.last_round_message_id
+        );
+        assert_eq!(store.load_pending().unwrap().len(), 1);
     }
 
     #[test]
@@ -681,10 +799,8 @@ mod tests {
         );
     }
 
-    /// Issue #351 recovery: a fresh process-local domain owner over the same
-    /// durable store inherits the phase and nothing else. A durably Active
-    /// Goal is still authorized — the old "recovers disarmed" contract is
-    /// gone — while accepted rounds are never refunded or replayed.
+    /// A fresh domain inherits durable pursuit authorization. Accepted rounds
+    /// are never refunded or replayed.
     #[test]
     fn goal351_atomic_round_frontier_survives_a_fresh_domain_owner() {
         let (store, domain) = fixture();
@@ -780,8 +896,12 @@ mod tests {
                 AgentActivation {
                     profile: crate::local_runtime::config::AgentProfileDocument {
                         tools: crate::capabilities::selection::ToolSelectionDocument {
-                            builtin: vec![name.into()],
-                            sources: std::collections::BTreeMap::default(),
+                            builtin: [(
+                                name.into(),
+                                crate::capabilities::selection::SourceExposure::Direct,
+                            )]
+                            .into(),
+                            ..Default::default()
                         },
                         ..crate::local_runtime::config::builtin_root_profile()
                     },
@@ -790,7 +910,11 @@ mod tests {
                 AgentActivation {
                     profile: {
                         let mut profile = AgentActivation::default().profile;
-                        profile.tools.builtin = vec![name.into()];
+                        profile.tools.builtin = [(
+                            name.into(),
+                            crate::capabilities::selection::SourceExposure::Direct,
+                        )]
+                        .into();
                         profile
                     },
                     ..AgentActivation::default()
@@ -977,8 +1101,7 @@ mod tests {
             GoalMutation::Resume,
             GoalMutation::Complete,
         ] {
-            // Pause -> Resume -> Block -> Resume -> Complete is the complete
-            // #351 machine; each step is a legal transition from the last.
+            // The registered command surface stays stable across transitions.
             goal = domain
                 .write(GoalWrite::Mutate {
                     expected: goal.reference,
@@ -1000,18 +1123,46 @@ mod tests {
         );
         let schema = serde_json::to_value(&baseline[2].input_schema).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
-        for action in ["pause", "resume", "edit", "budget"] {
-            assert!(!validator.is_valid(
-                &serde_json::json!({"action": action, "expected": goal.reference, "rounds": 200})
-            ));
+        for action in ["pause", "resume", "edit", "complete", "blocked"] {
+            let mut args =
+                serde_json::json!({"action": action, "goal_id": "goal-1", "revision": 1});
+            if matches!(action, "edit" | "blocked") {
+                assert!(!validator.is_valid(&args));
+                args[if action == "edit" {
+                    "objective"
+                } else {
+                    "blocked_reason"
+                }] = serde_json::json!("details");
+            }
+            assert!(validator.is_valid(&args), "{action}");
+            for field in ["goal_id", "revision", "action"] {
+                let mut missing = args.clone();
+                missing.as_object_mut().unwrap().remove(field);
+                assert!(!validator.is_valid(&missing));
+            }
+            for field in [
+                "max_goal_rounds",
+                "origin",
+                "expected",
+                "objective",
+                "blocked_reason",
+            ] {
+                if args.get(field).is_none() {
+                    let mut forged = args.clone();
+                    forged[field] = serde_json::json!("forged");
+                    assert!(!validator.is_valid(&forged));
+                }
+            }
         }
         let schema = serde_json::to_value(&baseline[1].input_schema).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
         assert!(validator.is_valid(&serde_json::json!({"objective": "task"})));
         for budget in [1, 10, 200, u32::MAX] {
-            assert!(!validator.is_valid(&serde_json::json!({
-                "objective": "task", "autonomous_round_budget": budget
-            })));
+            for key in ["max_goal_rounds", "autonomous_round_budget"] {
+                assert!(
+                    !validator.is_valid(&serde_json::json!({"objective": "task", (key): budget}))
+                );
+            }
         }
         assert!(
             !validator

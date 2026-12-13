@@ -140,8 +140,8 @@ pub(crate) enum ResourceNode<'a> {
     Diagnostic(&'a crate::runtime::capability_inspection::ResourceDiagnostic),
     Tools(&'a [crate::runtime::capability_inspection::ToolInspection]),
     Tool(&'a crate::runtime::capability_inspection::ToolInspection),
-    Selections(&'a [crate::capabilities::selection::AgentToolSelection]),
-    Selection(&'a crate::capabilities::selection::AgentToolSelection),
+    Selection(&'a crate::capabilities::selection::ToolSelectionDocument),
+    Routes(&'a crate::runtime::capability_inspection::EffectiveToolRoutes),
     Skills(&'a [crate::skills::SkillProvenance]),
     Skill(&'a crate::skills::SkillProvenance),
     ShadowedSkills(&'a [crate::skills::ShadowedSkill]),
@@ -196,7 +196,7 @@ impl ResourceNode<'_> {
     pub(crate) fn children(&self) -> Option<usize> {
         Some(match self {
             Self::Inspection(_) => 8,
-            Self::Agent(_) => 10,
+            Self::Agent(_) => 11,
             Self::Tool(_) | Self::Location(_) => 3,
             Self::Diagnostic(_) => 4,
             Self::Skill(value) => 4 + usize::from(value.plugin.is_some()),
@@ -217,7 +217,6 @@ impl ResourceNode<'_> {
             Self::Definitions(v) => v.len(),
             Self::Diagnostics(v) => v.len(),
             Self::Tools(v) => v.len(),
-            Self::Selections(v) => v.len(),
             Self::Skills(v) => v.len(),
             Self::ShadowedSkills(v) => v.len(),
             Self::SkillDiagnostics(v) => v.len(),
@@ -284,6 +283,7 @@ impl ResourceReadSource {
                 "workflows",
                 "plugins",
                 "diagnostics",
+                "routes",
             ]
             .iter()
             .position(|field| *field == name),
@@ -384,7 +384,6 @@ impl ResourceReadSource {
             Node::Definitions(v) => item!(v, Definition),
             Node::Diagnostics(v) => item!(v, Diagnostic),
             Node::Tools(v) => item!(v, Tool),
-            Node::Selections(v) => item!(v, Selection),
             Node::Skills(v) => item!(v, Skill),
             Node::SkillDiagnostics(v) => item!(v, SkillDiagnostic),
             Node::AgentNames(v) => item!(v, AgentName),
@@ -528,12 +527,13 @@ fn agent_child(
         ),
         2 => ("tools", Node::Tools(&value.tools)),
         3 => ("agent_controls", Node::Tools(&value.agent_controls)),
-        4 => ("tool_selection", Node::Selections(&value.tool_selection)),
+        4 => ("tool_selection", Node::Selection(&value.tool_selection)),
         5 => ("skills", Node::Skills(&value.skills)),
         6 => ("agents", Node::AgentNames(&value.agents)),
         7 => ("workflows", Node::WorkflowNames(&value.workflows)),
         8 => ("plugins", Node::Extensions(&value.extensions)),
         9 => ("diagnostics", Node::AgentDiagnostics(&value.diagnostics)),
+        10 => ("routes", Node::Routes(&value.routes)),
         _ => return None,
     };
     Some((Some(name), selected))

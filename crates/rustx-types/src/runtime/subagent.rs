@@ -1,6 +1,7 @@
 //! Subagent admission vocabulary shared across layers.
 
 use crate::runtime::identity::ToolCallId;
+use crate::tools::types::ToolInvocationId;
 use serde::{Deserialize, Serialize};
 
 /// Truthful admission source. Client controls have no model `ToolCall` identity.
@@ -10,10 +11,10 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentActivationOrigin {
     CreationTool {
-        tool_call_id: ToolCallId,
+        invocation_id: ToolInvocationId,
     },
     MessageTool {
-        tool_call_id: ToolCallId,
+        invocation_id: ToolInvocationId,
     },
     ClientControl,
     Workflow {
@@ -23,13 +24,20 @@ pub enum AgentActivationOrigin {
 
 impl AgentActivationOrigin {
     #[must_use]
-    pub fn tool_call_id(&self) -> Option<&ToolCallId> {
+    pub fn invocation_id(&self) -> Option<&ToolInvocationId> {
         match self {
-            Self::CreationTool { tool_call_id } | Self::MessageTool { tool_call_id } => {
-                Some(tool_call_id)
+            Self::CreationTool { invocation_id } | Self::MessageTool { invocation_id } => {
+                Some(invocation_id)
             }
             Self::ClientControl | Self::Workflow { .. } => None,
         }
+    }
+
+    /// Only a direct model call has a canonical call ID of its own.
+    #[must_use]
+    pub fn tool_call_id(&self) -> Option<&ToolCallId> {
+        self.invocation_id()
+            .and_then(ToolInvocationId::canonical_call_id)
     }
 }
 
@@ -195,5 +203,15 @@ impl ChildReportSource {
 #[serde(deny_unknown_fields)]
 pub struct ChildReport {
     pub source: ChildReportSource,
-    pub artifact_id: Option<crate::runtime::identity::ArtifactId>,
+    pub archive: Option<ReportArchive>,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ReportArchive {
+    pub artifact_id: crate::runtime::identity::ArtifactId,
+    pub client_path: Option<std::path::PathBuf>,
+    pub reader: crate::capabilities::selection::SourceExposure,
 }

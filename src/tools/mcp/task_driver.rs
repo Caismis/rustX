@@ -311,7 +311,7 @@ impl McpServerRuntime {
             Err(error) => return Err(unsupported(&error.diagnostic)),
         };
         // The one runtime-owned human-interaction authority — the same
-        // crate-private capability the native `ask_user` tool and the
+        // crate-private capability the native `ask_user_question` tool and the
         // synchronous MRTR path consume. A background invocation holds none,
         // and rustX advertised no elicitation capability for it, so a task
         // that asks a background execution for a human fails honestly rather

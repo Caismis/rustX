@@ -34,13 +34,13 @@ use support::fake::{FakeModel, FakeStep, fake_model, model_release};
 fn questionnaire_arguments() -> Value {
     json!({
         "questions": [{
+            "id": "style",
             "question": "您希望首页采用哪一种视觉风格？",
             "header": "首页风格",
             "options": [
                 {
                     "label": "清晰简洁",
-                    "description": "突出核心信息，减少视觉干扰。",
-                    "preview": "## 首页预览\n欢迎探索我们的产品。"
+                    "description": "突出核心信息，减少视觉干扰。"
                 },
                 {
                     "label": "生动叙事",
@@ -58,6 +58,7 @@ fn questionnaire_arguments() -> Value {
 fn expected_questionnaire() -> QuestionnaireSpecification {
     QuestionnaireSpecification {
         questions: vec![QuestionSpecification {
+            id: Some("style".to_owned()),
             question: "您希望首页采用哪一种视觉风格？".to_owned(),
             header: "首页风格".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
@@ -65,7 +66,7 @@ fn expected_questionnaire() -> QuestionnaireSpecification {
                     OptionSpecification {
                         label: "清晰简洁".to_owned(),
                         description: "突出核心信息，减少视觉干扰。".to_owned(),
-                        preview: Some("## 首页预览\n欢迎探索我们的产品。".to_owned()),
+                        preview: None,
                     },
                     OptionSpecification {
                         label: "生动叙事".to_owned(),
@@ -88,8 +89,8 @@ fn call(id: &str, arguments: Value) -> ToolCall {
     ToolCall {
         id: ToolCallId::new(id),
         tool_id: ToolId::new("tool-ask-user"),
-        name: "ask_user".to_owned(),
-        arguments: common::tool_call_envelope(arguments),
+        name: "ask_user_question".to_owned(),
+        arguments,
         arguments_error: None,
     }
 }
@@ -343,14 +344,7 @@ fn assert_answer(tool: &ToolMessageBlock) {
         tool.result.content,
         vec![ToolResultContent::Json {
             value: json!({
-                "cancelled": false,
-                "answers": [{
-                    "question_index": 0,
-                    "question": "您希望首页采用哪一种视觉风格？",
-                    "header": "首页风格",
-                    "kind": "option",
-                    "answer": "生动叙事"
-                }]
+                "answers": [{"id":"style", "selected":["生动叙事"]}]
             }),
         }]
     );
@@ -367,7 +361,7 @@ async fn unicode_arguments_survive_stream_normalization_history_and_questionnair
     else {
         panic!("the Unicode questionnaire is valid");
     };
-    let mut normalized = proposal.arguments["arguments"].clone();
+    let mut normalized = proposal.arguments.clone();
     normalized["questions"][0]["multi_select"] = json!(false);
     assert_eq!(
         prepared.invocation.arguments, normalized,
