@@ -16,6 +16,8 @@ pub struct ClassificationHints<'a> {
     pub mutation_target: Option<&'a Path>,
     /// Bash command text when the tool is Bash.
     pub bash_command: Option<&'a str>,
+    /// Literal `update_goal` action, if known before execution.
+    pub goal_action: Option<&'a str>,
 }
 
 /// Classifies one tool into the built-in permission matrix family.
@@ -45,7 +47,7 @@ pub fn classify_tool_kind(
         return (BuiltinToolKind::ProgrammaticOrchestration, None);
     }
     match tool_name {
-        "read" | "read_image" | "glob" | "grep" => (BuiltinToolKind::NativeRead, None),
+        "read" | "find" | "ls" | "grep" => (BuiltinToolKind::NativeRead, None),
         "write" | "edit" => {
             if is_workspace_plan_file(hints.workspace_root, hints.mutation_target) {
                 (BuiltinToolKind::PlanFileMutation, None)
@@ -66,26 +68,31 @@ pub fn classify_tool_kind(
             };
             (kind, Some(class))
         }
-        "ask_user" | "present" => (BuiltinToolKind::Interaction, None),
-        "todo" | "todo_create" | "todo_update" | "todo_list" | "todo_get" | "todo_delete"
-        | "todo_clear" => (BuiltinToolKind::Todo, None),
+        "ask_user_question" | "present" => (BuiltinToolKind::Interaction, None),
+        "todo_write" => (BuiltinToolKind::Todo, None),
         "get_goal" => (BuiltinToolKind::GoalRead, None),
-        "create_goal" => (BuiltinToolKind::GoalCreate, None),
-        "update_goal" => (BuiltinToolKind::GoalStatusUpdate, None),
-        "get_schedule" | "list_schedules" => (BuiltinToolKind::ScheduleRead, None),
-        "schedule_command" => (BuiltinToolKind::ScheduleMutation, None),
-        "job_list" | "job_status" | "job_wait" => (BuiltinToolKind::JobObserve, None),
-        "job_cancel" | "interrupt_agent" => (BuiltinToolKind::JobControl, None),
+        "update_goal" if matches!(hints.goal_action, Some("complete" | "blocked")) => {
+            (BuiltinToolKind::GoalStatusUpdate, None)
+        }
+        "create_goal" | "update_goal" => (BuiltinToolKind::GoalMutation, None),
+        "schedule_view" | "schedule_list" => (BuiltinToolKind::ScheduleRead, None),
+        "schedule_create" | "schedule_edit" => (BuiltinToolKind::ScheduleMutation, None),
+        "job_list" | "job_output" => (BuiltinToolKind::JobObserve, None),
+        "job_kill" | "interrupt_agent" => (BuiltinToolKind::JobControl, None),
         "list_agents" | "wait_agent" => (BuiltinToolKind::AgentObserve, None),
         _ => (BuiltinToolKind::ExternalOrDelegated, None),
     }
 }
 
-/// Whether any built-in mode can escalate a call to this tool. Without call
-/// arguments, Bash and file mutations use their non-fast-path classification.
+/// Whether the model may supply a reason. Code Mode exposes the field even
+/// when orchestration itself is allowed. Bash and file mutations use their
+/// non-fast-path classification without arguments.
 #[must_use]
 pub fn supports_elevation(tool: &ToolDefinition) -> bool {
     use super::{BuiltinPermissionAction, ExecutionPermissionMode, builtin_action_for};
+    if crate::tools::code_mode::is_wrapper(tool) {
+        return true;
+    }
     let (kind, _) = classify_tool_kind(
         &tool.id,
         &tool.name,
@@ -94,6 +101,7 @@ pub fn supports_elevation(tool: &ToolDefinition) -> bool {
             workspace_root: None,
             mutation_target: None,
             bash_command: None,
+            goal_action: None,
         },
     );
     [
@@ -142,15 +150,21 @@ mod tests {
         };
         for (name, expected) in [
             ("read", false),
-            ("read_image", false),
-            ("glob", false),
+            ("find", false),
+            ("ls", false),
             ("grep", false),
-            ("todo", false),
+            ("todo_write", false),
             ("get_goal", false),
-            ("update_goal", false),
-            ("ask_user", false),
+            ("update_goal", true),
+            ("ask_user_question", false),
             ("present", false),
-            ("job_status", false),
+            ("job_list", false),
+            ("job_output", false),
+            ("job_kill", true),
+            ("schedule_list", false),
+            ("schedule_view", false),
+            ("schedule_create", true),
+            ("schedule_edit", true),
             ("write", true),
             ("edit", true),
             ("bash", true),
@@ -168,6 +182,39 @@ mod tests {
             name: "read".into(),
         };
         assert!(supports_elevation(&hosted));
+    }
+
+    #[test]
+    fn goal_status_exceptions_require_an_explicit_action() {
+        for action in [
+            None,
+            Some("pause"),
+            Some("resume"),
+            Some("edit"),
+            Some("complete"),
+            Some("blocked"),
+        ] {
+            let hints = ClassificationHints {
+                workspace_root: None,
+                mutation_target: None,
+                bash_command: None,
+                goal_action: action,
+            };
+            let (kind, _) = classify_tool_kind(
+                &ToolId::new("native.update_goal"),
+                "update_goal",
+                &ToolOrigin::Builtin,
+                &hints,
+            );
+            assert_eq!(
+                kind,
+                if matches!(action, Some("blocked" | "complete")) {
+                    BuiltinToolKind::GoalStatusUpdate
+                } else {
+                    BuiltinToolKind::GoalMutation
+                }
+            );
+        }
     }
 
     #[test]
@@ -214,6 +261,7 @@ mod tests {
             workspace_root: None,
             mutation_target: None,
             bash_command: Some("ls -la"),
+            goal_action: None,
         };
         let (kind, bash) = classify_tool_kind(
             &ToolId::new("tool-bash"),
@@ -251,6 +299,7 @@ mod tests {
                     workspace_root: None,
                     mutation_target: None,
                     bash_command: Some(command),
+                    goal_action: None,
                 },
             );
             assert_eq!(kind, BuiltinToolKind::BashOther, "{command}");

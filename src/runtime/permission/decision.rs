@@ -5,7 +5,7 @@ use super::matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for
 use super::mode::ExecutionPermissionMode;
 use rustx_types::runtime::permission::resource::ResourcePermissionValue;
 
-/// Bounded runtime-owned elevation reason extracted from tool metadata.
+/// Runtime-owned elevation reason extracted from tool metadata.
 ///
 /// A nonblank reason requests human escalation. It is never approval evidence
 /// and never reaches MCP/Python/Hosted/native business executors.
@@ -120,6 +120,13 @@ pub fn evaluate_permission(facts: &PermissionFacts) -> PermissionDecision {
         ResourcePermissionValue::Default => {}
     }
 
+    if facts.kind == BuiltinToolKind::ProgrammaticOrchestration && facts.elevation_reason.is_some()
+    {
+        return PermissionDecision::ask(
+            "Human approval requested for the complete Code Mode input",
+        );
+    }
+
     match builtin_action_for(facts.kind, facts.mode) {
         BuiltinPermissionAction::Allow => PermissionDecision::allow(),
         BuiltinPermissionAction::Elevate => match &facts.elevation_reason {
@@ -174,6 +181,25 @@ mod tests {
             resource,
             elevation_reason: elevation.and_then(ElevationReason::new),
             bash: None,
+        }
+    }
+
+    #[test]
+    fn code_mode_reviews_the_outer_input_once_and_honors_explicit_requests() {
+        use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+        use PermissionDecisionKind::{Allow, Ask, Deny, Review};
+        for (mode, expected) in [(Plan, Allow), (Automatic, Review), (FullAccess, Allow)] {
+            let mut input = facts(
+                mode,
+                BuiltinToolKind::ProgrammaticOrchestration,
+                ResourcePermissionValue::Default,
+                None,
+            );
+            assert_eq!(evaluate_permission(&input).kind, expected);
+            input.elevation_reason = ElevationReason::new("approve this script");
+            assert_eq!(evaluate_permission(&input).kind, Ask);
+            input.resource = ResourcePermissionValue::Deny;
+            assert_eq!(evaluate_permission(&input).kind, Deny);
         }
     }
 
@@ -239,7 +265,7 @@ mod tests {
         assert!(ElevationReason::new("   ").is_none());
         let decision = evaluate_permission(&facts(
             ExecutionPermissionMode::Plan,
-            BuiltinToolKind::GoalCreate,
+            BuiltinToolKind::GoalMutation,
             ResourcePermissionValue::Default,
             Some("  "),
         ));

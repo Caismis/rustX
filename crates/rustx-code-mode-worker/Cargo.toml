@@ -8,6 +8,7 @@ description = "One-shot native QuickJS companion for rustX Code Mode."
 publish = false
 
 [dependencies]
+base64 = "0.22"
 rquickjs = "0.15.0"
 rustx-code-mode-protocol = { path = "../rustx-code-mode-protocol" }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

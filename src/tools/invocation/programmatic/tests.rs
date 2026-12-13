@@ -13,7 +13,8 @@ use crate::tools::executor::{ProgressReporter, ToolExecutionHandle, ToolExecutor
 use crate::tools::invocation::{NativeChildScope, NativeInvocationServices, terminal};
 use crate::tools::runtime::ConversationToolRuntime;
 use crate::tools::types::{
-    ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolProgress, ToolReplayPolicy,
+    ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolProgress,
+    ToolReplayPolicy,
 };
 
 struct NoProgress;
@@ -226,18 +227,164 @@ async fn code_mode_arms_the_configured_foreground_hard_deadline() {
     ));
 }
 
+fn ask_submission() -> crate::runtime::interaction::InteractionResponse {
+    use crate::runtime::interaction::{
+        InteractionResponse, OptionsAnswer, QuestionnaireAnswer, QuestionnaireAnswerEntry,
+        QuestionnaireResponse, QuestionnaireSubmission, TextAnswer,
+    };
+    InteractionResponse::Questionnaire {
+        response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
+            answers: vec![
+                QuestionnaireAnswerEntry {
+                    question_index: 0,
+                    answer: QuestionnaireAnswer::Text(TextAnswer {
+                        value: "Deploy".into(),
+                    }),
+                },
+                QuestionnaireAnswerEntry {
+                    question_index: 1,
+                    answer: QuestionnaireAnswer::Options(OptionsAnswer {
+                        option_indices: vec![1, 0],
+                    }),
+                },
+            ],
+        }),
+    }
+}
+
+#[tokio::test]
+async fn programmatic_ask_waits_for_submission_and_drops_late_answers_on_stop() {
+    use crate::runtime::interaction::{
+        InteractionCoordinator, InteractionKind, RecordingInteractionAudit,
+    };
+    use crate::runtime::types::{CancellationReason, ConversationLifecycle};
+
+    for cancel in [false, true] {
+        let mut fixture = Fixture::new();
+        let services = Arc::get_mut(&mut fixture.services).unwrap();
+        let conversation = services.runtime.conversation_id().clone();
+        let lifecycle = ConversationLifecycle::new();
+        assert!(lifecycle.activate());
+        let audit = RecordingInteractionAudit::new(conversation.clone());
+        let owner = Arc::new(InteractionCoordinator::new(
+            conversation,
+            lifecycle,
+            audit.clone(),
+        ));
+        owner.set_provider_available(true);
+        services.lifecycle = services
+            .lifecycle
+            .clone()
+            .with_native_interaction(owner.clone());
+        let context = fixture.context();
+        let program = ProgrammaticInvocationScope::new(
+            &context,
+            crate::tools::invocation::Review::ModeCleared,
+        )
+        .unwrap();
+        let registrations = [crate::tools::native::test_ask_user_registration()];
+        let scope = NativeInvocationScope::new(
+            &fixture.services,
+            &registrations,
+            context.environment,
+            program.cancellation(),
+        );
+        let id = ToolInvocationId::Programmatic {
+            attempt_id: AttemptId::new("a"),
+            parent: fixture.parent.clone(),
+            child_sequence: 1,
+        };
+        let arguments = json!({"questions":[
+            {"id":"note","question":"Any notes?"},
+            {"id":"target","question":"Which targets?","multi_select":true,"options":[{"label":"A"},{"label":"B"}]},
+            {"id":"skip","question":"Choose?","options":[{"label":"Default"}]}
+        ]});
+        let call = async {
+            let output = ProgrammaticOutput::new();
+            let settled = invoke(
+                &scope,
+                id.clone(),
+                &registrations[0],
+                &arguments,
+                LeafExecutionOptions {
+                    parent: Some((&context, program.review)),
+                    programmatic_output: Some(&output),
+                    ..Default::default()
+                },
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+            output.finish(settled)
+        };
+        tokio::pin!(call);
+        tokio::select! {
+            result = &mut call => panic!("Ask completed before publication: {result:?}"),
+            () = owner.pending_published.notified() => {}
+        }
+        let request = owner.pending_snapshot().pop().unwrap();
+        assert!(
+            matches!(&request.kind, InteractionKind::Questionnaire { invocation_id, questionnaire, .. }
+            if invocation_id == &id && questionnaire.questions[0].id.as_deref() == Some("note"))
+        );
+        assert!(futures_util::poll!(&mut call).is_pending());
+        let response = ask_submission();
+        if cancel {
+            program.stop(ToolCancellationCause::Attempt(
+                CancellationReason::UserRequested,
+            ));
+        } else {
+            owner
+                .respond_async(&request.id, response.clone())
+                .await
+                .unwrap();
+        }
+        let result = call.await;
+        assert_eq!(owner.pending_snapshot().len(), 0);
+        assert!(owner.respond_async(&request.id, response).await.is_err());
+        assert_eq!(audit.events().len(), 2);
+        assert_ask_result(cancel, &result);
+    }
+}
+
+fn assert_ask_result(cancel: bool, result: &ProgrammaticInvocationResult) {
+    if cancel {
+        assert!(matches!(
+            result.status,
+            ToolExecutionStatus::Cancelled { .. }
+        ));
+        assert_eq!(result.output, ProgrammaticResultContent::Unavailable);
+    } else {
+        assert_eq!(result.status, ToolExecutionStatus::Success);
+        assert_eq!(
+            result.output,
+            ProgrammaticResultContent::Complete {
+                structured_content: Some(json!({"answers":[
+                    {"id":"note","selected":[],"custom":"Deploy"},
+                    {"id":"target","selected":["A","B"]},
+                    {"id":"skip","selected":[]}
+                ]})),
+                content: vec![]
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     let fixture = Fixture::new();
     let context = fixture.context();
     assert!(context.subagent_context().is_none());
-    let program = ProgrammaticInvocationScope::new(&context).unwrap();
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
+            .unwrap();
     let mut tool = definition();
     tool.name = crate::tools::executor::WORKFLOW_OUTPUT_TOOL_NAME.into();
     assert!(matches!(
         ToolRegistry::new().register(tool.clone(), Arc::new(Probe)),
         Err(crate::tools::executor::ToolRegistryError::ReservedName(_))
     ));
+    let tool = definition();
     let registrations = [ToolRegistration::plain(tool.clone(), Arc::new(Probe))];
     let events = Mutex::new(Vec::new());
     let record = |id: &ToolInvocationId, _: &ToolId, fact| {
@@ -247,12 +394,12 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     let fail = |_: &str| panic!("unexpected control failure");
     let invoke = async |arguments| {
         program
-            .invoke_leaf(&registrations, &tool, &arguments, 1, record, &fail)
+            .invoke_leaf(&registrations, &tool, &arguments, record, &fail)
             .await
     };
     assert!(matches!(
         program
-            .invoke_leaf(&[], &tool, &json!({"value":0}), 1, record, &fail)
+            .invoke_leaf(&[], &tool, &json!({"value":0}), record, &fail)
             .await,
         Err(LeafInvocationError::Unavailable(_))
     ));
@@ -393,10 +540,11 @@ async fn streamable_http_preserves_structured_content_presence() {
         tool.clone(),
         Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
     )];
-    let mut program = ProgrammaticInvocationScope::new(&context).unwrap();
-    program.slots = Semaphore::new(1);
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
+            .unwrap();
     for sse in [false, true] {
-        for (result, structured_content) in [
+        for (result, _) in [
             (json!({"content": []}), None),
             (
                 json!({"content": [], "structuredContent": null}),
@@ -418,7 +566,6 @@ async fn streamable_http_preserves_structured_content_presence() {
                     &registrations,
                     &tool,
                     &arguments,
-                    1,
                     |_, _, _| Ok(()),
                     &|reason| {
                         panic!("unexpected control failure: {reason}");
@@ -433,10 +580,16 @@ async fn streamable_http_preserves_structured_content_presence() {
                 ToolExecutionStatus::Success,
                 "sse={sse}, result={result}"
             );
+            let mut expected = result.clone();
+            expected
+                .as_object_mut()
+                .unwrap()
+                .entry("content")
+                .or_insert_with(|| json!([]));
             assert_eq!(
                 actual.output,
                 ProgrammaticResultContent::Complete {
-                    structured_content,
+                    structured_content: Some(expected),
                     content: Vec::new(),
                 },
                 "sse={sse}, result={result}"
@@ -448,12 +601,8 @@ async fn streamable_http_preserves_structured_content_presence() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn programmatic_reply_frame_boundary_saves_the_oversized_output() {
-    use rustx_code_mode_protocol::MAX_RECORD_BYTES;
-
+async fn programmatic_reply_crosses_the_transport_frame_boundary() {
     use crate::tools::mcp::McpToolExecutor;
-    use crate::tools::types::ManagedOutputContinuation;
-
     let (fixture, execution) = Fixture::with_execution().await;
     let context = fixture.context();
     let (runtime, _server) = raw_http_fixture(context.workspace).await;
@@ -462,80 +611,30 @@ async fn programmatic_reply_frame_boundary_saves_the_oversized_output() {
         tool.clone(),
         Arc::new(McpToolExecutor::new(runtime.clone(), "probe".into())),
     )];
-    let program = ProgrammaticInvocationScope::new(&context).unwrap();
-    let reply = |id, value| HostMessage::Reply {
-        id,
-        reply: Reply::Fulfilled { value },
-    };
-    let empty = json!({
-        "status": {"type": "success"},
-        "settlement": "confirmed",
-        "isError": false,
-        "projection": "complete",
-        "content": [{"type": "text", "text": ""}]
-    });
-    let overhead = encode_host(&reply(9, empty)).unwrap().as_bytes().len();
-    let text = "x".repeat(MAX_RECORD_BYTES - overhead);
-    let arguments = json!({"value": {"result": {"isError": false, "content": [{"type":"text", "text": text}]}}});
-    for id in [9, 10] {
-        let result = program
-            .invoke_leaf(
-                &registrations,
-                &tool,
-                &arguments,
-                id,
-                |_, _, _| Ok(()),
-                &|reason| {
-                    panic!("unexpected control failure: {reason}");
-                },
-            )
-            .await
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
             .unwrap();
-        let value = serde_json::to_value(&result).unwrap();
-        let frame = encode_host(&reply(id, value)).expect("the actual IPC reply must fit");
-        assert_eq!(result.status, ToolExecutionStatus::Success);
-        if id == 9 {
-            assert_eq!(frame.as_bytes().len(), MAX_RECORD_BYTES);
-            assert!(matches!(
-                result.output,
-                ProgrammaticResultContent::Complete { .. }
-            ));
-            assert!(result.managed_output.is_none());
-        } else {
-            let ProgrammaticResultContent::Referenced { original } = &result.output else {
-                panic!("oversized result missing original")
-            };
-            let reader = crate::tools::ArtifactStore::open_owned_reader(
-                context.artifacts.root(),
-                context.conversation_id,
-                &original.artifact_id,
-            )
-            .unwrap();
-            let mut bytes = Vec::new();
-            reader
-                .stream_verified(|page| {
-                    bytes.extend_from_slice(page);
-                    Ok(())
-                })
-                .unwrap();
-            let recovered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(recovered["content"][0]["text"], text);
-            let Some(ManagedOutputContinuation::Complete { locator }) =
-                result.managed_output.as_deref()
-            else {
-                panic!("oversized result lost its available managed output: {result:?}");
-            };
-            let reader =
-                crate::tools::capture::open(context.artifacts, locator, program.cancellation())
-                    .await
-                    .unwrap()
-                    .expect("Session publication");
-            let last_byte = u64::try_from(text.len() - 1).unwrap();
-            let (bytes, length) = reader.bytes(last_byte).unwrap();
-            assert_eq!(bytes, b"x");
-            assert_eq!(length, last_byte + 1);
+    let text = "x".repeat(rustx_code_mode_protocol::MAX_RECORD_BYTES + 1);
+    let expected = json!({"isError":false,"content":[{"type":"text","text":text}]});
+    let arguments = json!({"value":{"result": expected}});
+    let result = program
+        .invoke_leaf(
+            &registrations,
+            &tool,
+            &arguments,
+            |_, _, _| Ok(()),
+            &|reason| panic!("{reason}"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::Success);
+    assert_eq!(
+        result.output,
+        ProgrammaticResultContent::Complete {
+            structured_content: Some(expected),
+            content: Vec::new()
         }
-    }
+    );
     runtime.close().await.unwrap();
     execution.shutdown().await.unwrap();
 }
@@ -575,7 +674,9 @@ impl ToolExecutor for LateSettlement {
 async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
     let fixture = Fixture::new();
     let context = fixture.context();
-    let program = ProgrammaticInvocationScope::new(&context).unwrap();
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
+            .unwrap();
     let tool = definition();
     let probe = Arc::new(LateSettlement {
         started: Notify::new(),
@@ -591,7 +692,7 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
     };
     let guard_failed = |_: &str| panic!("no physical settlement expected");
     let arguments = json!({"value": 0});
-    let call = || program.invoke_leaf(&registrations, &tool, &arguments, 1, record, &guard_failed);
+    let call = || program.invoke_leaf(&registrations, &tool, &arguments, record, &guard_failed);
     let result = tokio::select! {
         () = probe.started.notified() => panic!("dispatched without a committed start"),
         result = call() => result,
@@ -608,12 +709,13 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
 }
 
 #[tokio::test]
-async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
+async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
     use crate::tools::invocation::InvocationFact;
     let fixture = Fixture::new();
     let context = fixture.context();
-    let mut program = ProgrammaticInvocationScope::new(&context).unwrap();
-    program.slots = Semaphore::new(1);
+    let program =
+        ProgrammaticInvocationScope::new(&context, crate::tools::invocation::Review::ModeCleared)
+            .unwrap();
     let tool = definition();
     let probe = Arc::new(LateSettlement {
         started: Notify::new(),
@@ -629,13 +731,9 @@ async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
     let failed = Notify::new();
     let report = |_: &str| failed.notify_one();
     let arguments = json!({"value":0});
-    let call = program.invoke_leaf(&registrations, &tool, &arguments, 1, record, &report);
+    let call = program.invoke_leaf(&registrations, &tool, &arguments, record, &report);
     let exercise = async {
         probe.started.notified().await;
-        let queued = program.invoke_leaf(&registrations, &tool, &arguments, 2, record, &report);
-        tokio::pin!(queued);
-        assert!(futures_util::poll!(&mut queued).is_pending());
-        assert_eq!(program.slots.available_permits(), 0);
         program.stop(ToolCancellationCause::Attempt(
             crate::runtime::types::CancellationReason::UserRequested,
         ));
@@ -643,9 +741,10 @@ async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
         fixture.clock.advance(30_000);
         failed.notified().await;
         assert_eq!(fixture.services.descendants.active_for_test(), 1);
-        assert_eq!(program.slots.available_permits(), 0);
         assert!(matches!(
-            queued.await,
+            program
+                .invoke_leaf(&registrations, &tool, &arguments, record, &report)
+                .await,
             Err(LeafInvocationError::Rejected(_))
         ));
         probe.release.notify_one();
@@ -658,7 +757,6 @@ async fn single_leaf_slot_queues_and_cancels_until_physical_cleanup() {
         ))
     ));
     assert_eq!(fixture.services.descendants.active_for_test(), 0);
-    assert_eq!(program.slots.available_permits(), 1);
     let facts = facts.into_inner().unwrap();
     assert!(facts.iter().any(|fact| matches!(
         fact,

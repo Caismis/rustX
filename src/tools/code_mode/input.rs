@@ -1,0 +1,331 @@
+use oxc::allocator::Allocator;
+use oxc::ast::ast::{Expression, ObjectPropertyKind};
+use oxc::ast::{AstKind, Comment};
+use oxc::parser::{ParseOptions, Parser};
+use oxc::semantic::{AstNode, AstNodes, SemanticBuilder};
+use oxc::span::SourceType;
+use oxc::syntax::operator::UnaryOperator;
+use serde_json::{Map, Number, Value};
+
+#[derive(Debug)]
+pub(crate) struct ProgramInput {
+    pub(crate) options: ProgramOptions,
+    pub(crate) references: Vec<LiteralReference>,
+}
+
+use rustx_code_mode_protocol::ScriptOptions as ProgramOptions;
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct LiteralReference {
+    pub(crate) chain: Vec<String>,
+    pub(crate) arguments: Option<Value>,
+}
+
+const PREFIX: &str = "async function program() {\"use strict\";\n";
+const SUFFIX: &str = "\n}";
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
+    if code.trim().is_empty() {
+        return Err("Expected nonempty JavaScript source".into());
+    }
+    let source = format!("{PREFIX}{code}{SUFFIX}");
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &source, SourceType::script())
+        .with_options(ParseOptions {
+            parse_regular_expression: true,
+            preserve_parens: false,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if let Some(error) = parsed.diagnostics.errors().next() {
+        return Err(format!("JavaScript syntax error: {error}"));
+    }
+    if parsed.program.body.len() != 1 {
+        return Err("Expected the body of one async JavaScript function".into());
+    }
+    let options = options(&source, &parsed.program.comments)?;
+    // Oxc defers early errors (e.g. duplicate lexical bindings) to this pass.
+    let checked = SemanticBuilder::new_compiler()
+        .with_build_nodes(true)
+        .build(&parsed.program);
+    if let Some(error) = checked.diagnostics.errors().next() {
+        return Err(format!("JavaScript syntax error: {error}"));
+    }
+    let nodes = checked.semantic.nodes();
+    let references = nodes
+        .iter()
+        .filter_map(|node| reference(nodes, node))
+        .collect();
+    Ok(ProgramInput {
+        options,
+        references,
+    })
+}
+
+fn options(source: &str, comments: &[Comment]) -> Result<ProgramOptions, String> {
+    for comment in comments.iter().filter(|comment| comment.is_line()) {
+        let line = comment.span.source_text(source);
+        if !line
+            .strip_prefix("//")
+            .is_some_and(|text| text.trim_start().starts_with("@options"))
+        {
+            continue;
+        }
+        let before = &source[PREFIX.len()..comment.span.start as usize];
+        if !before.trim_matches([' ', '\t']).is_empty() {
+            return Err("// @options: must be the first line of the input".into());
+        }
+        if !line.starts_with("// @options:") {
+            return Err("Expected // @options: followed by a JSON object".into());
+        }
+    }
+    rustx_code_mode_protocol::parse_options(&source[PREFIX.len()..source.len() - SUFFIX.len()])
+        .map_err(|reason| format!("@options: {reason}"))
+}
+
+fn reference(nodes: &AstNodes<'_>, node: &AstNode<'_>) -> Option<LiteralReference> {
+    if !matches!(node.kind(), AstKind::IdentifierReference(id) if id.name == "tools") {
+        return None;
+    }
+    let mut id = node.id();
+    let mut chain = Vec::new();
+    let mut arguments = None;
+    for parent in nodes.ancestors(id) {
+        match parent.kind() {
+            AstKind::StaticMemberExpression(member) if member.object.node_id() == id => {
+                chain.push(member.property.name.to_string());
+            }
+            AstKind::ComputedMemberExpression(member) if member.object.node_id() == id => {
+                chain.push(string_literal(&member.expression)?.to_owned());
+            }
+            AstKind::ChainExpression(_) => {}
+            AstKind::CallExpression(call) if call.callee.node_id() == id => {
+                if let [argument] = call.arguments.as_slice() {
+                    arguments = argument.as_expression().and_then(|expr| literal(expr, 0));
+                }
+                break;
+            }
+            _ => break,
+        }
+        id = parent.id();
+    }
+    (!chain.is_empty()).then_some(LiteralReference { chain, arguments })
+}
+
+fn string_literal<'a>(expr: &Expression<'a>) -> Option<&'a str> {
+    match expr {
+        Expression::StringLiteral(string) => string.value.as_str(),
+        Expression::TemplateLiteral(template) => template.single_quasi()?.as_str(),
+        _ => None,
+    }
+}
+
+fn literal(expr: &Expression<'_>, depth: usize) -> Option<Value> {
+    if depth > 64 {
+        return None;
+    }
+    match expr {
+        Expression::NullLiteral(_) => Some(Value::Null),
+        Expression::BooleanLiteral(boolean) => Some(Value::Bool(boolean.value)),
+        Expression::NumericLiteral(number) => number_literal(number.value),
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
+            let Expression::NumericLiteral(number) = &unary.argument else {
+                return None;
+            };
+            number_literal(-number.value)
+        }
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .map(|element| literal(element.as_expression()?, depth + 1))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        Expression::ObjectExpression(object) => {
+            let mut fields = Map::new();
+            for property in &object.properties {
+                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                    return None;
+                };
+                let name = property.key.literal_name()?;
+                let key = name.as_str()?;
+                // In JS object literals this changes the prototype, not an own data field.
+                if key == "__proto__" {
+                    return None;
+                }
+                fields.insert(key.to_owned(), literal(&property.value, depth + 1)?);
+            }
+            Some(Value::Object(fields))
+        }
+        _ => Some(Value::String(string_literal(expr)?.to_owned())),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn number_literal(number: f64) -> Option<Value> {
+    if number.fract() == 0.0 && !(number == 0.0 && number.is_sign_negative()) {
+        return (number.abs() <= MAX_SAFE_INTEGER).then_some(Value::from(number as i64));
+    }
+    Number::from_f64(number).map(Value::Number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_whole_chains_and_one_literal_argument_even_in_dead_code() {
+        let input = parse(
+            r#"
+            if (false) await tools.write({path: 'PLAN.md', content: "ok"});
+            const result = await (tools["\u0072ead"])({path: `a\nb`});
+            return await tools?.['server-name'].ns[`run`]?.({
+                "data": [false, null, -5, 0.25, {nested: true}],
+            });
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            input.references,
+            [
+                LiteralReference {
+                    chain: vec!["write".into()],
+                    arguments: Some(json!({"path":"PLAN.md", "content":"ok"})),
+                },
+                LiteralReference {
+                    chain: vec!["read".into()],
+                    arguments: Some(json!({"path":"a\nb"})),
+                },
+                LiteralReference {
+                    chain: vec!["server-name".into(), "ns".into(), "run".into()],
+                    arguments: Some(json!({"data":[false, null, -5, 0.25, {"nested":true}]})),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_text_and_dynamic_targets_but_visits_real_nested_references() {
+        let input = parse(
+            r#"
+            // tools.write({})
+            /* tools["edit"]({}) */
+            const name = 'tools.write()', alias = tools;
+            /tools.write\(\)/.test(name);
+            other.tools.write({}); alias.write({}); tools[name]({});
+            tools.ns[name].write({}); tools['w' + 'rite']({});
+            const f = tools.bash; f({command: 'pwd'});
+            return `tools.edit() ${await tools.read({path: await tools.lookup({})})}`;
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            input.references,
+            [
+                LiteralReference {
+                    chain: vec!["bash".into()],
+                    arguments: None
+                },
+                LiteralReference {
+                    chain: vec!["read".into()],
+                    arguments: None
+                },
+                LiteralReference {
+                    chain: vec!["lookup".into()],
+                    arguments: Some(json!({}))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn never_uses_partial_or_computed_arguments_for_an_exception() {
+        for args in [
+            "",
+            "arg",
+            "...args",
+            "{}, {}",
+            "{path}",
+            "{path: load('key')}",
+            "{path: 'PLAN.md', ...more}",
+            "{['path']: 'PLAN.md'}",
+            "{path: `PLAN.${ext}`}",
+            "{path: 'PLAN' + '.md'}",
+            "{get path() {return 'PLAN.md'}}",
+            "{__proto__: null}",
+            "{path: 'PLAN.md', data: [1,,3]}",
+            "{data: [1, ...rest]}",
+            "{data: 9007199254740993}",
+        ] {
+            let input = parse(&format!("tools['write']({args})")).unwrap();
+            assert_eq!(
+                input.references,
+                [LiteralReference {
+                    chain: vec!["write".into()],
+                    arguments: None,
+                }],
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_strict_async_function_bodies() {
+        for code in [
+            "  ",
+            "return await tools.read(",
+            "let x; let x;",
+            "with ({}) {}",
+            "return 1; }; text('outside'); async function injected() {",
+        ] {
+            assert!(parse(code).is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn validates_first_line_options_without_scanning_string_contents() {
+        let defaults = parse("return `\n// @options: bad\n`;").unwrap().options;
+        assert_eq!(defaults.timeout_ms, None);
+        assert_eq!(defaults.max_output_tokens, 10_000);
+        let options = parse(concat!(
+            " \t// @options: {\"max_output_tokens\": 0, \"timeout_ms\": 60000}\r\n",
+            "return await tools.read({});",
+        ))
+        .unwrap()
+        .options;
+        assert_eq!(options.timeout_ms, Some(60_000));
+        assert_eq!(options.max_output_tokens, 0);
+    }
+
+    #[test]
+    fn rejects_malformed_misplaced_and_unsupported_options() {
+        for code in [
+            "// @options: {}",
+            "// @options {}\nreturn 1",
+            "\n// @options: {}\nreturn 1",
+            "// @options: {}\n// @options: {}\nreturn 1",
+            "tools.read({}); // @options: {}",
+            "await tools.write({});\n// @options: {}",
+        ] {
+            assert!(parse(code).unwrap_err().contains("@options"), "{code}");
+        }
+        for raw in [
+            "",
+            "{",
+            "null",
+            "[]",
+            r#"{"options": {}}"#,
+            r#"{"timeout_ms": null}"#,
+            r#"{"timeout_ms": 0}"#,
+            r#"{"timeout_ms": 2147483648}"#,
+            r#"{"timeout_ms": 1.5}"#,
+            r#"{"max_output_tokens": -1}"#,
+            r#"{"max_output_tokens": 9007199254740992}"#,
+            r#"{"max_output_tokens": "2"}"#,
+        ] {
+            let code = format!("// @options: {raw}\nawait tools.read({{}})");
+            assert!(parse(&code).unwrap_err().contains("@options"), "{raw}");
+        }
+    }
+}

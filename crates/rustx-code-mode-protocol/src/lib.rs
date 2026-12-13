@@ -1,53 +1,50 @@
-//! The Code Mode companion handles one invocation over stdin/stdout. A host
-//! sends `Start` followed by correlated `Reply` messages as needed. The
-//! worker sends increasing IDs starting at one, then one `Finished` if the
-//! transport is still usable. The host independently owns authorization,
-//! cancellation of dispatched tools, and confirmation of physical exit.
-//!
-//! Frames use the execution protocol's four-byte big-endian JSON length
-//! prefix. The 1 MiB limit includes the prefix. Application values are plain
-//! JSON, with 64-bit integers serialized as numbers. No JavaScript engine is
-//! needed to produce or consume these frames.
+//! One invocation per supervised process. The host owns authorization, child
+//! settlement and physical cancellation. Request IDs are worker message IDs.
+//! JSON values (including i64/u64) are never passed through a JS string parser.
 
 #![allow(clippy::missing_errors_doc)]
 
-use std::io::{self, Read};
+use std::collections::{BTreeMap, BTreeSet};
 
-use rustx_execution_protocol::transport::{
-    decode_record_body, encode_record, read_optional_record,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub use rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES as MAX_FRAME_BYTES;
-pub use rustx_execution_protocol::transport::{EncodedRecord as EncodedFrame, MAX_RECORD_BYTES};
+mod options;
+mod wire;
 
-pub const FRAME_PREFIX_BYTES: usize = 4;
-pub const MAX_BRIDGE_BYTES: usize = 8 * MAX_FRAME_BYTES;
+pub use options::{ScriptOptions, parse_options};
+pub use rustx_execution_protocol::transport::{EncodedRecord as EncodedFrame, MAX_RECORD_BYTES};
+pub use rustx_execution_protocol::{
+    MAX_ENCODED_FRAME_BYTES as MAX_FRAME_BYTES, MAX_RAW_CHUNK_BYTES,
+};
+pub use wire::{Decoder, EncodedMessage, encode_host, encode_worker, read_host, read_worker};
+
+pub const VM_HEAP_BYTES: usize = 256 * 1024 * 1024;
+/// Flow-control window. Further calls wait inside the worker until a reply arrives.
 pub const MAX_PENDING_REQUESTS: usize = 64;
-pub const MAX_PENDING_TOOL_CALLS: usize = 4;
-pub const MAX_TOOL_CALLS: usize = 256;
-/// The existing model tool result cap. The host can pass a smaller budget.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_BRIDGE_BYTES: usize = 8 * MAX_FRAME_BYTES;
+pub const MAX_OUTPUT_CHARS: usize = 16_777_216;
+pub const MAX_OUTPUT_ITEMS: usize = 100_000;
+pub const MAX_STORE_VALUE_CHARS: usize = 262_144;
+pub const MAX_STORE_CHARS: usize = 1_048_576;
 pub const MAX_DIAGNOSTIC_BYTES: usize = 2048;
 
 pub type RequestId = u32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HostMessage<T = Value> {
+pub enum HostMessage {
     Start {
         code: String,
-        /// Remaining budget from the host's hard deadline at dispatch.
-        timeout_ms: u64,
-        output_limit: usize,
+        /// Remaining time at dispatch, if the script or an ancestor set a deadline.
+        timeout_ms: Option<u64>,
+        store: BTreeMap<String, Value>,
     },
     Reply {
         id: RequestId,
-        reply: Reply<T>,
+        reply: Reply,
     },
-    /// Cooperative stop when the pipe is available. Physical stop uses the
-    /// supervisor's independent control channel.
+    /// Best effort. Supervisor shutdown is independent of the data pipes.
     Cancel {},
 }
 
@@ -62,48 +59,37 @@ pub enum WorkerMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Sources {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
-    },
-    SearchTools {
-        source: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cursor: Option<String>,
-    },
-    DescribeTool {
-        reference: ToolRef,
-    },
-    ReadResult {
-        artifact_id: String,
-        #[serde(default)]
-        byte_offset: u64,
-    },
+    /// The host resolves the literal property path against its admitted directory.
     Call {
-        reference: ToolRef,
+        path: Vec<String>,
         arguments: Map<String, Value>,
+    },
+    Discover {
+        method: Discovery,
+        arguments: Vec<Value>,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolRef {
-    pub source: String,
-    pub tool: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Discovery {
+    Api,
+    SearchTools,
+    DescribeTool,
+    DescribeNamespace,
+    AllTools,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Reply<T = Value> {
-    /// The host supplies the complete script-facing data. In particular, a
-    /// settled tool call fulfills with its typed business status, even when
-    /// that status indicates a known failure.
-    Fulfilled { value: T },
-    /// The bridge request could not be admitted. Rejects the JS promise with
-    /// an Error carrying the host's `code` and `message`.
-    Rejected { error: HostError },
+pub enum Reply {
+    /// Complete script-facing data, including structured business failures.
+    Fulfilled {
+        value: Value,
+    },
+    Rejected {
+        error: HostError,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,23 +104,22 @@ pub struct HostError {
 pub enum Output {
     Text { value: Value },
     Return { value: Value },
-    Image { reference: ImageRef },
+    Console { line: String },
+    Image { data: String, mime_type: String },
 }
 
-/// An opaque managed-image reference. The host must validate it within the
-/// invocation's authority before projecting any image into model output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Separate tombstones keep deletion distinct from storing JSON null.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ImageRef {
-    pub artifact_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alt: Option<String>,
+pub struct StoreChanges {
+    pub set: BTreeMap<String, Value>,
+    pub delete: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunResult {
-    Succeeded {},
+    Succeeded { changes: StoreChanges },
     Failed { error: Diagnostic },
 }
 
@@ -152,39 +137,10 @@ pub enum FailureKind {
     Script,
     InvalidValue,
     OutputLimit,
-    PendingRequests,
     StalledPromise,
     DeadlineExceeded,
     Cancelled,
     Protocol,
     HostDisconnected,
     Worker,
-}
-
-pub fn encode_host<T: Serialize>(message: &HostMessage<T>) -> io::Result<EncodedFrame> {
-    encode_record(message)
-}
-
-pub fn encode_worker(message: &WorkerMessage) -> io::Result<EncodedFrame> {
-    encode_record(message)
-}
-
-/// Decode a framed host message body after consuming its length prefix.
-pub fn decode_host(body: &[u8]) -> io::Result<HostMessage> {
-    decode_record_body(body)
-}
-
-/// Decode a framed worker message body after consuming its length prefix.
-pub fn decode_worker(body: &[u8]) -> io::Result<WorkerMessage> {
-    decode_record_body(body)
-}
-
-/// Clean EOF before the prefix returns `None`. A truncated frame is an error.
-pub fn read_host(reader: &mut impl Read) -> io::Result<Option<HostMessage>> {
-    read_optional_record(reader)
-}
-
-/// Clean EOF before the prefix returns `None`. A truncated frame is an error.
-pub fn read_worker(reader: &mut impl Read) -> io::Result<Option<WorkerMessage>> {
-    read_optional_record(reader)
 }

@@ -16,22 +16,27 @@ fn cancellation(signal: CancellationSignal) -> ExecutionCancellation {
 
 #[tokio::test]
 async fn real_worker_finishes_only_after_selected_output_and_reap() {
-    let cancellation = cancellation(CancellationSignal::new());
+    let cancellation = ExecutionCancellation::detached(
+        CancellationSignal::new(),
+        CancellationReason::ParentCancelled,
+    );
+    assert!(cancellation.hard_deadline().is_none());
     let (trigger, children) = cancellation.child_execution();
     let stop = |cause| trigger.cancel(cause);
     let request = |id, request| {
         Box::pin(async move {
             assert_eq!(id, 1);
-            assert!(matches!(request, Request::Sources { cursor: None }));
+            assert!(matches!(request, Request::Call { .. }));
             Response::Reply(Reply::Fulfilled {
-                value: json!(u64::MAX),
+                value: json!({"seq":u64::MAX, "body":"x".repeat(1_500_000)}),
             })
         }) as BoxFuture<'_, Response>
     };
     let mut outputs = Vec::new();
     let terminal = Run {
         executable: crate::tools::code_mode::process::executable(),
-        code: "return await sources()".into(),
+        code: "const data = await tools.read({}); store('bytes', data.body.length); return [load('start'), data.seq];".into(),
+        store: BTreeMap::from([("start".into(), json!(false))]),
         cancellation: &cancellation,
         child_cancellation: &children,
         request: &request,
@@ -43,13 +48,85 @@ async fn real_worker_finishes_only_after_selected_output_and_reap() {
         Ok(())
     })
     .await;
-    assert!(matches!(terminal, Stop::Finished));
+    assert!(matches!(terminal, Stop::Finished(changes) if changes.set["bytes"] == 1_500_000));
     assert_eq!(
         outputs,
         vec![Output::Return {
-            value: json!(u64::MAX)
+            value: json!([false, u64::MAX])
         }]
     );
+}
+
+#[tokio::test]
+async fn two_waiting_workers_get_a_nested_result_or_immediate_capacity_failure() {
+    use crate::tools::code_mode::process::{TEST_CAPACITY, executable};
+
+    let waiting = &Barrier::new(2);
+    let parent = |limited: bool| async move {
+        let signal = cancellation(CancellationSignal::new());
+        let (trigger, children) = signal.child_execution();
+        let request = |_, call| {
+            let children = &children;
+            Box::pin(async move {
+                assert!(matches!(call, Request::Call { .. }));
+                waiting.wait().await;
+                let (nested_trigger, nested_children) = children.child_execution();
+                let business = |_, _| {
+                    assert!(!limited, "a refused worker dispatched a business call");
+                    Box::pin(async { Response::Reply(Reply::Fulfilled { value: json!(42) }) })
+                        as BoxFuture<'_, Response>
+                };
+                let stop = |cause| nested_trigger.cancel(cause);
+                let nested = Run {
+                    executable: if limited {
+                        PathBuf::new()
+                    } else {
+                        executable()
+                    },
+                    code: "store('answer', await tools.read({}));".into(),
+                    store: BTreeMap::new(),
+                    cancellation: children,
+                    child_cancellation: &nested_children,
+                    request: &business,
+                    stop_children: &stop,
+                    write_pending: None,
+                };
+                let available = if limited { 0 } else { usize::MAX };
+                let result = TEST_CAPACITY
+                    .scope(available, nested.execute(|_| Ok(())))
+                    .await;
+                let value = match result {
+                    Stop::CapacityUnavailable if limited => json!("capacity"),
+                    Stop::Finished(changes) if !limited => changes.set["answer"].clone(),
+                    _ => panic!("nested admission or physical settlement failed"),
+                };
+                Response::Reply(Reply::Fulfilled { value })
+            }) as BoxFuture<'_, Response>
+        };
+        let stop = |cause| trigger.cancel(cause);
+        let result = Run {
+            executable: executable(),
+            code: "store('result', await tools.delegate({}));".into(),
+            store: BTreeMap::new(),
+            cancellation: &signal,
+            child_cancellation: &children,
+            request: &request,
+            stop_children: &stop,
+            write_pending: None,
+        }
+        .execute(|_| Ok(()))
+        .await;
+        let Stop::Finished(changes) = result else {
+            panic!("parent did not settle")
+        };
+        changes.set["result"].clone()
+    };
+    let results = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(parent(false), parent(true))
+    })
+    .await
+    .unwrap();
+    assert_eq!(results, (json!(42), json!("capacity")));
 }
 
 #[tokio::test(start_paused = true)]
@@ -64,15 +141,10 @@ async fn start_frame_uses_remaining_parent_budget() {
     let (_, child) = parent.child_execution();
     let child = child.with_hard_deadline(deadline + Duration::from_secs(1));
     tokio::time::advance(Duration::from_millis(500)).await;
-    let (tx, mut rx) = mpsc::channel(1);
-    let bytes = Arc::new(Semaphore::new(MAX_BRIDGE_BYTES));
-    queue_start(&tx, &bytes, String::new(), child.hard_deadline().unwrap()).unwrap();
-    let frame = rx.try_recv().unwrap();
-    let message = rustx_code_mode_protocol::decode_host(frame.payload.as_bytes()).unwrap();
-    assert!(matches!(
-        message,
-        HostMessage::Start { timeout_ms, .. } if u128::from(timeout_ms) == budget.as_millis() - 500
-    ));
+    assert_eq!(
+        u128::from(remaining_ms(child.hard_deadline().unwrap())),
+        budget.as_millis() - 500
+    );
 }
 
 #[tokio::test]
@@ -102,20 +174,20 @@ async fn real_worker_stop_drains_admitted_children_during_reply_backpressure() {
                         value: json!({"status":"cancelled"}),
                     })
                 }
-                Request::Sources { cursor: None } => {
+                Request::Discover { arguments, .. } if arguments.is_empty() => {
                     Response::Reply(Reply::Fulfilled { value: json!(null) })
                 }
-                Request::Sources { cursor: Some(_) } => Response::Reply(Reply::Fulfilled {
-                    value: json!("x".repeat(768 * 1024)),
+                Request::Discover { .. } => Response::Reply(Reply::Fulfilled {
+                    value: json!("x".repeat(1_500_000)),
                 }),
-                _ => panic!("unexpected worker request"),
             }
         }) as BoxFuture<'_, Response>
     };
     let run = async {
         let terminal = Run {
             executable: crate::tools::code_mode::process::executable(),
-            code: r"tools.call({source:'fixture',tool:'blocked'}, {}); sources(); sources({cursor:'next'}); for (;;) {}".into(),
+            code: r"tools.blocked({}); api(); api('next'); for (;;) {}".into(),
+            store: BTreeMap::new(),
             cancellation: &cancellation,
             child_cancellation: &children,
             request: &request,
@@ -164,12 +236,74 @@ async fn real_worker_cannot_catch_and_replace_a_native_unknown_outcome() {
     };
     let terminal = Run {
         executable: crate::tools::code_mode::process::executable(),
-        code: "try { await tools.call({source:'fixture',tool:'write'}, {}); } catch {} await sources(); return true;".into(),
+        code: "try { await tools.write({}); } catch {} return true;".into(),
+        store: BTreeMap::new(),
         cancellation: &cancellation,
         child_cancellation: &children,
         request: &request,
         stop_children: &stop,
         write_pending: None,
-    }.execute(|_| panic!("unknown outcome cannot produce a successful return")).await;
+    }
+    .execute(|_| panic!("unknown outcome cannot produce a successful return"))
+    .await;
     assert!(matches!(terminal, Stop::Unknown(detail) if detail == "native write outcome unknown"));
+}
+
+#[tokio::test]
+async fn return_exit_and_rejection_all_drain_children_and_preserve_native_uncertainty() {
+    for body in [
+        "tools.ask({}); return;",
+        "tools.ask({}); exit();",
+        "await Promise.all([tools.ask({}), tools.fail({})]);",
+    ] {
+        let cancellation = cancellation(CancellationSignal::new());
+        let (trigger, children) = cancellation.child_execution();
+        let stop = |cause| trigger.cancel(cause);
+        let request = |_, request| {
+            let children = &children;
+            Box::pin(async move {
+                let Request::Call { path, .. } = request else {
+                    panic!("expected tool call")
+                };
+                if path[0] == "fail" {
+                    return Response::Reply(Reply::Rejected {
+                        error: HostError {
+                            code: "denied".into(),
+                            message: "rejected".into(),
+                        },
+                    });
+                }
+                children.cancelled().await;
+                Response::Stop(Stop::Unknown("late native uncertainty".into()))
+            }) as BoxFuture<'_, Response>
+        };
+        let terminal = Run {
+            executable: crate::tools::code_mode::process::executable(),
+            code: format!("store('discard', true); {body}"),
+            store: BTreeMap::new(),
+            cancellation: &cancellation,
+            child_cancellation: &children,
+            request: &request,
+            stop_children: &stop,
+            write_pending: None,
+        }
+        .execute(|_| panic!("unexpected output"))
+        .await;
+        assert!(matches!(terminal, Stop::Unknown(detail) if detail == "late native uncertainty"));
+    }
+}
+
+#[test]
+fn invalid_options_and_parent_cancellation_precede_worker_or_business_start() {
+    let signal = CancellationSignal::new();
+    let parent = cancellation(signal.clone());
+    let missing = PathBuf::from("/no-such-worker");
+    assert!(
+        matches!(start_worker(missing.clone(), "// @options: []\ntools.write({});", &parent), Err(Stop::Failed(error)) if error.contains("JSON object"))
+    );
+    signal.cancel();
+    assert!(matches!(
+        start_worker(missing, "tools.write({})", &parent),
+        Err(Stop::Cancelled(_))
+    ));
 }

@@ -1,24 +1,27 @@
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 
 use rustx_code_mode_protocol::{
-    FailureKind, HostError, HostMessage, ImageRef, MAX_BRIDGE_BYTES, MAX_DIAGNOSTIC_BYTES,
-    MAX_FRAME_BYTES, MAX_OUTPUT_BYTES, MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, MAX_TOOL_CALLS,
-    Output, Reply, Request, RequestId, RunResult, ToolRef, WorkerMessage, decode_worker,
-    encode_host,
+    Decoder, Discovery, FailureKind, HostError, HostMessage, MAX_DIAGNOSTIC_BYTES, MAX_FRAME_BYTES,
+    MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply, Request, RequestId, RunResult,
+    StoreChanges, WorkerMessage, encode_host,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
-const FIXTURE_TIMEOUT: Duration = Duration::from_secs(6);
+const FIXTURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Host {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     next_id: RequestId,
+    wire_bytes: usize,
+    largest_frame: usize,
+    frames: usize,
 }
 
 impl Host {
@@ -37,15 +40,22 @@ impl Host {
             stdin,
             stdout,
             next_id: 1,
+            wire_bytes: 0,
+            largest_frame: 0,
+            frames: 0,
         }
     }
 
-    async fn start(code: &str, timeout_ms: u64, output_limit: usize) -> Self {
+    async fn start(code: &str) -> Self {
+        Self::with_store(code, BTreeMap::new()).await
+    }
+
+    async fn with_store(code: &str, store: BTreeMap<String, Value>) -> Self {
         let mut host = Self::spawn();
         host.send(HostMessage::Start {
             code: code.into(),
-            timeout_ms,
-            output_limit,
+            timeout_ms: None,
+            store,
         })
         .await;
         host
@@ -68,23 +78,32 @@ impl Host {
     }
 
     async fn read(&mut self) -> WorkerMessage {
-        let frame = timeout(FIXTURE_TIMEOUT, async {
-            let len = self.stdout.read_u32().await.unwrap() as usize;
-            assert!(len <= MAX_RECORD_BYTES);
-            let mut bytes = vec![0; len];
-            self.stdout.read_exact(&mut bytes).await.unwrap();
-            decode_worker(&bytes).unwrap()
+        let message = timeout(FIXTURE_TIMEOUT, async {
+            let mut decoder = Decoder::default();
+            loop {
+                let len = self.stdout.read_u32().await.unwrap() as usize;
+                assert!(len <= MAX_RECORD_BYTES);
+                let frame = len + size_of::<u32>();
+                self.wire_bytes += frame;
+                self.largest_frame = self.largest_frame.max(frame);
+                self.frames += 1;
+                let mut bytes = vec![0; len];
+                self.stdout.read_exact(&mut bytes).await.unwrap();
+                if let Some(message) = decoder.push::<WorkerMessage>(&bytes).unwrap() {
+                    break message;
+                }
+            }
         })
         .await
-        .expect("worker must send a frame");
-        let id = match &frame {
+        .expect("worker must send a message");
+        let id = match &message {
             WorkerMessage::Request { id, .. }
             | WorkerMessage::Output { id, .. }
             | WorkerMessage::Finished { id, .. } => *id,
         };
         assert_eq!(id, self.next_id);
         self.next_id += 1;
-        frame
+        message
     }
 
     async fn request(&mut self) -> (RequestId, Request) {
@@ -140,219 +159,336 @@ impl Host {
         result
     }
 
+    async fn success(self) -> StoreChanges {
+        match self.finish().await {
+            RunResult::Succeeded { changes } => changes,
+            RunResult::Failed { error } => panic!("unexpected failure: {error:?}"),
+        }
+    }
+
     async fn failed(self, expected: FailureKind) -> String {
         let RunResult::Failed { error } = self.finish().await else {
             panic!("expected worker failure {expected:?}");
         };
-        assert_eq!(error.kind, expected);
+        assert_eq!(error.kind, expected, "{}", error.message);
         error.message
     }
 }
 
-fn reference() -> ToolRef {
-    ToolRef {
-        source: "docs".into(),
-        tool: "lookup/raw".into(),
+#[tokio::test]
+async fn discovery_is_demand_driven_and_synchronous_listing_correlates_interleaved_replies() {
+    let mut host = Host::start(
+        r"
+        const query = api('docs', {query: 'lookup'});
+        const entries = ALL_TOOLS;
+        const results = await searchTools('read', {limit: 2, namespace: 'docs'});
+        const tool = await describeTool('missing');
+        const ns = await describeNamespace('missing');
+        return [await query, entries, results, tool === undefined, ns === undefined];
+    ",
+    )
+    .await;
+    let (query, first) = host.request().await;
+    assert_eq!(
+        first,
+        Request::Discover {
+            method: Discovery::Api,
+            arguments: vec![json!("docs"), json!({"query":"lookup"})]
+        }
+    );
+    let (listing, second) = host.request().await;
+    assert_eq!(
+        second,
+        Request::Discover {
+            method: Discovery::AllTools,
+            arguments: vec![]
+        }
+    );
+    host.resolve(query, json!("declarations")).await;
+    let entries = json!([{"name":"read","description":"read a file"}]);
+    host.resolve(listing, entries.clone()).await;
+    for (method, arguments, value) in [
+        (
+            Discovery::SearchTools,
+            vec![json!("read"), json!({"limit":2,"namespace":"docs"})],
+            entries.clone(),
+        ),
+        (Discovery::DescribeTool, vec![json!("missing")], Value::Null),
+        (
+            Discovery::DescribeNamespace,
+            vec![json!("missing")],
+            Value::Null,
+        ),
+    ] {
+        let (id, request) = host.request().await;
+        assert_eq!(request, Request::Discover { method, arguments });
+        host.resolve(id, value).await;
+    }
+    host.output(Output::Return {
+        value: json!(["declarations", entries, entries, true, true]),
+    })
+    .await;
+    assert_eq!(host.success().await, StoreChanges::default());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "offline worker memory and frame measurements, requires procfs"]
+async fn measure_worker_output() {
+    let mut sizes = [
+        32,
+        4 * 1024 * 1024,
+        rustx_code_mode_protocol::MAX_OUTPUT_CHARS,
+    ];
+    for _ in 0..5 {
+        for chars in sizes {
+            let mut host = Host::start(&format!(
+                "text('x'.repeat({chars})); await tools.read({{path:'barrier'}});"
+            ))
+            .await;
+            let WorkerMessage::Output {
+                output:
+                    Output::Text {
+                        value: Value::String(text),
+                    },
+                ..
+            } = host.read().await
+            else {
+                panic!("expected an uninterrupted text output");
+            };
+            assert_eq!(text.len(), chars);
+            assert!(text.bytes().all(|byte| byte == b'x'));
+            let (wire, largest, chunks) = (host.wire_bytes, host.largest_frame, host.frames);
+            let (id, request) = host.request().await;
+            assert!(matches!(request, Request::Call { path, arguments }
+                if path == ["read"] && arguments["path"] == "barrier"));
+            let pid = host.child.id().unwrap();
+            let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            let peak = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            host.resolve(id, Value::Null).await;
+            host.success().await;
+            let sample = json!({"chars": chars, "peak_kib": peak, "wire": wire, "largest": largest, "chunks": chunks});
+            println!("WORKER_MEASUREMENT {sample}");
+        }
+        sizes.rotate_left(1);
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn discovery_calls_and_selected_outputs_are_lossless() {
+#[tokio::test]
+async fn literal_tool_paths_and_complete_large_typed_results_round_trip() {
     let mut host = Host::start(r#"
-        const page = await sources({ cursor: 'next' });
-        const matches = await api({ source: 'docs', query: 'lookup', cursor: 'more' });
-        const ref = matches.tools[0].reference;
-        const schema = await api(ref);
-        const outcome = await tools.call(ref, { seq: schema.max, min: -9223372036854775808n });
-        const data = outcome.structuredContent;
-        if (typeof data.seq !== 'bigint' || typeof data.safe !== 'number') throw Error('wrong integer types');
-        const sent = await tools.call(ref, { ...data, hidden: data.hidden === undefined });
-        text({ title: page.sources[0].title, tool: matches.tools[0].title, seq: data.seq, min: data.min });
+        const name = 'look-up/raw';
+        const result = await tools.MCP.Docs[name]({min:-9223372036854775808n});
+        if (typeof result.seq !== 'bigint' || typeof result.safe !== 'number') throw Error('integer conversion');
+        const response = await tools['tools.write']({...result, hidden:result.hidden === undefined});
         text('{"ordinary":"text"}');
-        image(outcome.content[0].reference);
-        return { count: data.body.length, status: sent.status, isError: sent.isError };
-    "#, 5000, MAX_OUTPUT_BYTES).await;
-
-    let (id, request) = host.request().await;
-    assert_eq!(
-        request,
-        Request::Sources {
-            cursor: Some("next".into())
-        }
-    );
-    host.resolve(
-        id,
-        json!({"sources":[{"id":"docs","title":"Document library","state":"ready"}]}),
-    )
-    .await;
-    let (id, request) = host.request().await;
-    assert_eq!(
-        request,
-        Request::SearchTools {
-            source: "docs".into(),
-            query: Some("lookup".into()),
-            cursor: Some("more".into())
-        }
-    );
-    host.resolve(
-        id,
-        json!({"tools": [{"reference": reference(), "title": "Lookup"}]}),
-    )
-    .await;
-    let (id, request) = host.request().await;
-    assert_eq!(
-        request,
-        Request::DescribeTool {
-            reference: reference()
-        }
-    );
-    host.resolve(id, json!({"max":u64::MAX,"inputSchema":{"type":"object"}}))
-        .await;
+        text(result.body);
+        return [result.seq, result.min, result.isError, response];
+    "#).await;
     let (id, request) = host.request().await;
     assert_eq!(
         request,
         Request::Call {
-            reference: reference(),
-            arguments: json!({"seq":u64::MAX,"min":i64::MIN})
-                .as_object()
-                .unwrap()
-                .clone()
+            path: vec!["MCP".into(), "Docs".into(), "look-up/raw".into()],
+            arguments: json!({"min": i64::MIN}).as_object().unwrap().clone(),
         }
     );
-    let image = ImageRef {
-        artifact_id: "managed-image-001".into(),
-        alt: Some("Preview".into()),
-    };
-    let mut data = json!({"seq":u64::MAX,"min":i64::MIN,"safe": 9_007_199_254_740_991_i64,
-        "body":"z".repeat(200_000),"null":null,"false":false,"zero":0,"array":[],"object":{},"__proto__":{"kept":true}});
-    host.resolve(id, json!({"status":"succeeded","isError":false,"structuredContent":data,"content":[{"type":"image","reference":image}]})).await;
+    let body = "z🦀".repeat(300_000);
+    let mut data = json!({"seq":u64::MAX,"min":i64::MIN,"safe":9_007_199_254_740_991_i64,
+        "body":body,"null":null,"false":false,"zero":0,"array":[],"object":{},"__proto__":{"kept":true},"isError":true});
+    host.resolve(id, data.clone()).await;
     let (id, request) = host.request().await;
     data["hidden"] = json!(true);
     assert_eq!(
         request,
         Request::Call {
-            reference: reference(),
+            path: vec!["tools.write".into()],
             arguments: data.as_object().unwrap().clone()
         }
     );
-    host.resolve(id, json!({"status":"failed","isError":true}))
-        .await;
-    host.output(Output::Text {
-        value: json!({"title":"Document library","tool":"Lookup","seq":u64::MAX,"min":i64::MIN}),
-    })
-    .await;
+    host.resolve(id, Value::Null).await;
     host.output(Output::Text {
         value: json!(r#"{"ordinary":"text"}"#),
     })
     .await;
-    host.output(Output::Image { reference: image }).await;
+    host.output(Output::Text { value: json!(body) }).await;
     host.output(Output::Return {
-        value: json!({"count":200_000,"status":"failed","isError":true}),
+        value: json!([u64::MAX, i64::MIN, true, null]),
     })
     .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
+    host.success().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn referenced_result_pages_round_trip_byte_offsets() {
+#[tokio::test]
+async fn promise_rejection_retains_host_diagnostics_and_early_return_discards_pending_work() {
     let mut host = Host::start(
         r"
-        const result = await tools.call({source:'docs',tool:'lookup/raw'}, {});
-        const artifact_id = result.original.artifact_id;
-        const first = await tools.readResult({artifact_id});
-        const last = await tools.readResult({artifact_id, byte_offset:first.next_byte_offset});
-        if (last.next_byte_offset !== null) throw Error('missing EOF');
-        return JSON.parse(first.text + last.text);
+        const one = tools.read({}).catch(e => [e.code, e.message]);
+        const two = tools.bash({});
+        return await Promise.all([one, two]);
     ",
-        5000,
-        MAX_OUTPUT_BYTES,
     )
     .await;
-    let (id, _) = host.request().await;
-    host.resolve(
-        id,
-        json!({"projection":"referenced","original":{"artifact_id":"artifact_3"}}),
+    let (one, _) = host.request().await;
+    let (two, _) = host.request().await;
+    host.resolve(two, json!({"exit_code":3, "output":"failed"}))
+        .await;
+    host.reject(one, "denied", "path was not approved").await;
+    host.output(Output::Return {
+        value: json!([["denied","path was not approved"],{"exit_code":3,"output":"failed"}]),
+    })
+    .await;
+    host.success().await;
+
+    let mut host = Host::start("tools.read({}); return 1;").await;
+    let _ = host.request().await;
+    host.output(Output::Return { value: json!(1) }).await;
+    host.success().await;
+
+    let mut host = Host::start("await Promise.all([tools.read({}), tools.ask({})]);").await;
+    let (first, _) = host.request().await;
+    let _ = host.request().await;
+    host.reject(first, "denied", "one child remains").await;
+    assert_eq!(host.failed(FailureKind::Script).await, "one child remains");
+}
+
+#[tokio::test]
+async fn an_unrepresentable_native_number_rejects_one_call_without_losing_siblings() {
+    let mut host = Host::start(r"
+        const bad = tools.large({}).catch(e => [e.code, e.message.includes('unsafe floating-point integer')]);
+        const sibling = tools.read({});
+        return [await bad, await sibling, await tools.next({})];
+    ").await;
+    let (bad, _) = host.request().await;
+    let (sibling, _) = host.request().await;
+    host.resolve(bad, json!(1.0e30)).await;
+    host.resolve(sibling, json!(false)).await;
+    let (next, _) = host.request().await;
+    host.resolve(next, json!(0)).await;
+    host.output(Output::Return {
+        value: json!([["invalid_value", true], false, 0]),
+    })
+    .await;
+    host.success().await;
+}
+
+#[tokio::test]
+async fn queued_calls_keep_argument_snapshots_beyond_both_old_quotas() {
+    let mut host = Host::start(
+        r"
+        const args = {i:0};
+        const work = Array.from({length:300}, (_, i) => {args.i = i; return tools.read(args);});
+        args.i = -1;
+        const values = await Promise.all(work);
+        return [values.length, values[0], values[299]];
+    ",
     )
     .await;
-    for (offset, text, next) in [(0, "[\"尾\",", Some(7)), (7, "null]", None)] {
+    let mut outstanding = std::collections::VecDeque::new();
+    for i in 0..300 {
         let (id, request) = host.request().await;
-        assert_eq!(
-            request,
-            Request::ReadResult {
-                artifact_id: "artifact_3".into(),
-                byte_offset: offset
-            }
-        );
-        host.resolve(id, json!({"text":text, "next_byte_offset":next}))
-            .await;
+        let Request::Call { arguments, .. } = request else {
+            panic!("expected a call");
+        };
+        assert_eq!(arguments["i"], i);
+        outstanding.push_back((id, i));
+        if outstanding.len() == MAX_PENDING_REQUESTS {
+            let (id, index) = outstanding.pop_front().unwrap();
+            host.resolve(id, json!(index)).await;
+        }
+    }
+    for (id, index) in outstanding.into_iter().rev() {
+        host.resolve(id, json!(index)).await;
     }
     host.output(Output::Return {
-        value: json!(["尾", null]),
+        value: json!([300, 0, 299]),
     })
     .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
+    host.success().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn replies_are_correlated_and_only_admission_failures_reject() {
-    let mut host = Host::start(
+#[tokio::test]
+async fn exit_freezes_overlay_and_discards_remaining_calls_even_if_caught() {
+    let mut host = Host::with_store(
         r"
-        const results = await Promise.all([
-            tools.call({source:'docs',tool:'lookup/raw'}, {i:1}).catch(e => [e.code, e.message]),
-            tools.call({source:'docs',tool:'lookup/raw'}, {i:2})
-        ]);
-        return results;
+        const v = load('old'); v.x++; text(load('old'));
+        store('old', v); v.x++; text(load('old'));
+        store('zero', 0); store('flag', false); store('n', null);
+        store('gone', undefined); store('absent', undefined);
+        text([load('gone') === undefined, load('zero'), load('flag'), load('n')]);
+        tools.ask({});
+        try { exit(); } catch { store('ignored', true); }
+        return 'never';
     ",
-        5000,
-        MAX_OUTPUT_BYTES,
+        BTreeMap::from([("old".into(), json!({"x":1})), ("gone".into(), json!(3))]),
     )
     .await;
-    let (first, _) = host.request().await;
-    let (second, _) = host.request().await;
-    host.resolve(second, json!({"status":"failed","isError":true}))
-        .await;
-    host.reject(first, "unknown_source", "source is unavailable")
-        .await;
-    host.output(Output::Return { value: json!([["unknown_source", "source is unavailable"], {"status":"failed","isError":true}]) }).await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn returning_with_pending_work_and_early_rejection_are_terminal() {
-    let ref_js = "{source:'docs',tool:'lookup/raw'}";
-    let mut host = Host::start(
-        &format!("tools.call({ref_js}, {{}}); return 1;"),
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
+    for value in [
+        json!({"x":1}),
+        json!({"x":2}),
+        json!([true, 0, false, null]),
+    ] {
+        host.output(Output::Text { value }).await;
+    }
     let _ = host.request().await;
-    assert!(
-        host.failed(FailureKind::PendingRequests)
-            .await
-            .contains("unresolved")
-    );
-
-    let mut host = Host::start(
-        &format!(
-            "await Promise.all([tools.call({ref_js}, {{i:1}}), tools.call({ref_js}, {{i:2}})]);"
-        ),
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
-    let (first, _) = host.request().await;
-    let _ = host.request().await;
-    host.reject(first, "denied", "independent child still pending")
-        .await;
+    let changes = host.success().await;
     assert_eq!(
-        host.failed(FailureKind::Script).await,
-        "independent child still pending"
+        changes.set,
+        BTreeMap::from([
+            ("old".into(), json!({"x":2})),
+            ("zero".into(), json!(0)),
+            ("flag".into(), json!(false)),
+            ("n".into(), Value::Null)
+        ])
+    );
+    assert_eq!(
+        changes.delete,
+        ["gone".to_owned(), "absent".to_owned()].into()
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn vm_rejects_non_json_without_coercing_values() {
+#[tokio::test]
+async fn store_json_counts_utf16_units_and_chunked_snapshot_and_changes_are_complete() {
+    let data = "雪".repeat(262_141);
+    let snapshot = BTreeMap::from([("a".into(), json!(data)), ("b".into(), json!(data))]);
+    let mut host = Host::with_store(
+        r"
+        store('c', load('a')); store('d', load('b'));
+        try { store('e', 0); } catch (e) { text(e.message); }
+        return load('e') === undefined;
+    ",
+        snapshot,
+    )
+    .await;
+    let WorkerMessage::Output {
+        output: Output::Text { value },
+        ..
+    } = host.read().await
+    else {
+        panic!("missing store error")
+    };
+    assert!(value.as_str().unwrap().contains("1048576"));
+    host.output(Output::Return { value: json!(true) }).await;
+    let changes = host.success().await;
+    assert_eq!(changes.set["c"], data);
+    assert_eq!(changes.set["d"], data);
+    let reason = Host::start("store('k', '🦀'.repeat(131072));")
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(reason.contains("262144"));
+}
+
+#[tokio::test]
+async fn invalid_values_do_not_invoke_getters_or_silently_coerce_data() {
     for expression in [
         "NaN",
         "Infinity",
@@ -361,139 +497,133 @@ async fn vm_rejects_non_json_without_coercing_values() {
         "new Map()",
         "18446744073709551616n",
         "-9223372036854775809n",
+        "9007199254740993",
         "[,0]",
         "({x: undefined})",
         "'\\ud800'",
         "new Proxy({}, {})",
     ] {
-        Host::start(&format!("return {expression};"), 5000, MAX_OUTPUT_BYTES)
+        Host::start(&format!("return {expression};"))
             .await
             .failed(FailureKind::InvalidValue)
             .await;
     }
-    Host::start(
-        "const o = {}; o.self = o; return o;",
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await
-    .failed(FailureKind::InvalidValue)
-    .await;
-    let mut host = Host::start(
-        r"
+    Host::start("const o = {}; o.self = o; return o;")
+        .await
+        .failed(FailureKind::InvalidValue)
+        .await;
+    for expression in ["tools.read", "Promise.resolve({})", "{x:NaN}", "() => 1"] {
+        Host::start(&format!("store('key', {expression});"))
+            .await
+            .failed(FailureKind::Script)
+            .await;
+    }
+    let mut host = Host::start(r"
         let touched = false;
         const object = {get danger() { touched = true; return 1; }};
-        try { await tools.call({source:'docs',tool:'lookup/raw'}, object); }
-        catch (e) { return [e.code, touched]; }
-    ",
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
+        const errors = await Promise.all([tools.read(object), tools.read(), tools.read({}, {}), tools.read([])].map(p => p.catch(e => e.code)));
+        return [errors, touched];
+    ").await;
     host.output(Output::Return {
-        value: json!(["invalid_value", false]),
+        value: json!([
+            [
+                "invalid_value",
+                "invalid_value",
+                "invalid_value",
+                "invalid_value"
+            ],
+            false
+        ]),
     })
     .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
+    host.success().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn output_has_a_shared_budget_and_diagnostics_are_bounded() {
-    let mut host = Host::start("text('x'.repeat(100)); return 'y'.repeat(100);", 5000, 300).await;
+#[tokio::test]
+async fn console_and_detected_images_survive_script_failure_in_emission_order() {
+    let mut host = Host::start(
+        r"
+        store('discard', true);
+        console.log('one', {a:false}, 0); console.info(null); console.warn('warn');
+        image('data:image/jpeg;base64,iVBORw0KGgo=');
+        image({image_url:'data:;base64,R0lG ODlh'});
+        image({type:'image',data:'/9j/4A==',mimeType:'image/jpeg',note:'note'});
+        image({type:'image',data:'UklGRgAAAABXRUJQ',mimeType:'image/webp'});
+        console.error(new Error('oops')); console.debug('debug', undefined);
+        throw Error('failure after output');
+    ",
+    )
+    .await;
+    for line in [r#"one {"a":false} 0"#, "null", "warn"] {
+        host.output(Output::Console { line: line.into() }).await;
+    }
+    for (data, mime_type) in [
+        ("iVBORw0KGgo=", "image/png"),
+        ("R0lGODlh", "image/gif"),
+        ("/9j/4A==", "image/jpeg"),
+        ("UklGRgAAAABXRUJQ", "image/webp"),
+    ] {
+        host.output(Output::Image {
+            data: data.into(),
+            mime_type: mime_type.into(),
+        })
+        .await;
+    }
+    for line in ["Error: oops", "debug undefined"] {
+        host.output(Output::Console { line: line.into() }).await;
+    }
+    assert_eq!(
+        host.failed(FailureKind::Script).await,
+        "failure after output"
+    );
+    for invalid in [
+        "'https://example.org/photo'",
+        "{image_url:'http://example.org/'}",
+        "{path:'/tmp/file'}",
+        "'data:;base64,bad'",
+        "'data:;base64,AAAA'",
+    ] {
+        Host::start(&format!("image({invalid});"))
+            .await
+            .failed(FailureKind::Script)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn budgets_and_stalls_are_terminal_and_retain_partial_output() {
+    let mut host =
+        Host::start("text('first'); try {text('x'.repeat(16777216))} catch {} return 3;").await;
     host.output(Output::Text {
-        value: json!("x".repeat(100)),
+        value: json!("first"),
     })
     .await;
     host.failed(FailureKind::OutputLimit).await;
-
-    let mut host = Host::start("text(null); return;", 5000, MAX_OUTPUT_BYTES).await;
+    let mut host =
+        Host::start("store('discard',0); text(null); await new Promise(() => {});").await;
     host.output(Output::Text { value: Value::Null }).await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
-
-    let error = Host::start("throw Error('😀'.repeat(3000));", 5000, MAX_OUTPUT_BYTES)
+    host.failed(FailureKind::StalledPromise).await;
+    let error = Host::start("throw Error('😀'.repeat(3000));")
         .await
         .failed(FailureKind::Script)
         .await;
-    assert_ne!(error, "");
-    assert!(error.len() <= MAX_DIAGNOSTIC_BYTES);
+    assert!(!error.is_empty() && error.len() <= MAX_DIAGNOSTIC_BYTES);
     assert!(error.chars().all(|c| c == '😀'));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn worker_limits_and_retires_a_stalled_or_cancelled_vm() {
-    Host::start("while (true) {}", 180, MAX_OUTPUT_BYTES)
+    Host::start("return new ArrayBuffer(257 * 1024 * 1024);")
         .await
-        .failed(FailureKind::DeadlineExceeded)
+        .failed(FailureKind::Script)
         .await;
-    Host::start(
-        "while (true) { await Promise.resolve(); }",
-        180,
-        MAX_OUTPUT_BYTES,
-    )
-    .await
-    .failed(FailureKind::DeadlineExceeded)
-    .await;
-    Host::start("await new Promise(() => {});", 5000, MAX_OUTPUT_BYTES)
-        .await
-        .failed(FailureKind::StalledPromise)
-        .await;
-    Host::start(
-        "return new ArrayBuffer(65 * 1024 * 1024);",
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await
-    .failed(FailureKind::Script)
-    .await;
-    Host::start(
-        "return 1; }; text('outside'); async function injected() {",
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await
-    .failed(FailureKind::Syntax)
-    .await;
-    let mut host = Host::start("text('running'); while (true) {}", 5000, MAX_OUTPUT_BYTES).await;
-    host.output(Output::Text {
-        value: json!("running"),
-    })
-    .await;
-    host.send(HostMessage::Cancel {}).await;
-    host.failed(FailureKind::Cancelled).await;
-
-    let mut host = Host::start("return await sources();", 350, MAX_OUTPUT_BYTES).await;
-    let _ = host.request().await;
-    host.failed(FailureKind::DeadlineExceeded).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn stdout_backpressure_cannot_keep_the_worker_alive_past_its_deadline() {
-    let mut host = Host::start(
-        "await sources({cursor:'x'.repeat(900000)});",
-        250,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
-    let status = timeout(FIXTURE_TIMEOUT, host.child.wait())
-        .await
-        .expect("worker must exit even when stdout is full")
-        .unwrap();
-    assert!(!status.success());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn code_has_no_host_io_and_images_require_managed_references() {
+#[tokio::test]
+async fn runtime_has_no_ambient_io_models_or_deleted_helpers() {
     let mut host = Host::start(
         r"
         let imported = true;
         try { await import('os'); } catch { imported = false; }
-        let invalidImage;
-        try { image({ path: '/tmp/image.png' }); } catch (e) { invalidImage = e.code; }
         return [typeof require, typeof process, typeof fetch, typeof std, typeof os,
-                typeof setTimeout, typeof load, imported, invalidImage];
+                typeof setTimeout, typeof models, typeof sources, imported];
     ",
-        5000,
-        MAX_OUTPUT_BYTES,
     )
     .await;
     host.output(Output::Return {
@@ -505,15 +635,51 @@ async fn code_has_no_host_io_and_images_require_managed_references() {
             "undefined",
             "undefined",
             "undefined",
-            false,
-            "invalid_value"
+            "undefined",
+            false
         ]),
     })
     .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
+    host.success().await;
+    Host::start("return 1; }; text('outside'); async function injected() {")
+        .await
+        .failed(FailureKind::Syntax)
+        .await;
+    Host::start("// @options: {\"timeout_ms\":-1}\nawait tools.write({});")
+        .await
+        .failed(FailureKind::Syntax)
+        .await;
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
+async fn explicit_timeout_interrupts_vm_host_wait_and_blocked_output() {
+    for body in ["while(true) {}", "while(true) { await Promise.resolve(); }"] {
+        Host::start(&format!("// @options: {{\"timeout_ms\":180}}\n{body}"))
+            .await
+            .failed(FailureKind::DeadlineExceeded)
+            .await;
+    }
+    let mut host = Host::start("// @options: {\"timeout_ms\":350}\nawait tools.ask({});").await;
+    let _ = host.request().await;
+    host.failed(FailureKind::DeadlineExceeded).await;
+    let mut host =
+        Host::start("// @options: {\"timeout_ms\":250}\ntext('x'.repeat(1500000));").await;
+    let status = timeout(FIXTURE_TIMEOUT, host.child.wait())
+        .await
+        .expect("worker must exit despite a full pipe")
+        .unwrap();
+    assert!(!status.success());
+
+    let mut host = Host::start("text('running'); while(true) {}").await;
+    host.output(Output::Text {
+        value: json!("running"),
+    })
+    .await;
+    host.send(HostMessage::Cancel {}).await;
+    host.failed(FailureKind::Cancelled).await;
+}
+
+#[tokio::test]
 async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
     let mut host = Host::spawn();
     host.write(&u32::try_from(MAX_FRAME_BYTES + 1).unwrap().to_be_bytes())
@@ -526,9 +692,8 @@ async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
             .success()
     );
     assert_eq!(host.stdout.read(&mut [0]).await.unwrap(), 0);
-
     for bytes in [&[][..], &[0, 0, 0, 12, b'{'][..]] {
-        let mut host = Host::start("await sources();", 5000, MAX_OUTPUT_BYTES).await;
+        let mut host = Host::start("await api();").await;
         let _ = host.request().await;
         host.write(bytes).await;
         drop(host.stdin.take());
@@ -539,101 +704,8 @@ async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
         };
         host.failed(kind).await;
     }
-    let mut host = Host::start("await sources();", 5000, MAX_OUTPUT_BYTES).await;
+    let mut host = Host::start("await api();").await;
     let (id, _) = host.request().await;
     host.resolve(id + 1, json!({})).await;
     host.failed(FailureKind::Protocol).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn admission_respects_count_and_aggregate_bytes_until_replies_arrive() {
-    let mut host = Host::start(
-        &format!(
-            r"
-        const waiting = Array.from({{length: {MAX_PENDING_REQUESTS}}}, () => sources());
-        const early = await sources().catch(e => e.code);
-        await Promise.all(waiting);
-        return [early, await sources()];
-    "
-        ),
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
-    let mut ids = Vec::new();
-    for _ in 0..MAX_PENDING_REQUESTS {
-        ids.push(host.request().await.0);
-    }
-    for id in ids.into_iter().rev() {
-        host.resolve(id, Value::Null).await;
-    }
-    let (id, _) = host.request().await;
-    host.resolve(id, json!(true)).await;
-    host.output(Output::Return {
-        value: json!(["bridge_limit", true]),
-    })
-    .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
-
-    let mut host = Host::start(
-        r"
-        const cursor = 'x'.repeat(900000);
-        const pending = Array.from({length: 9}, () => sources({cursor}).catch(e => e.code));
-        const values = await Promise.all(pending);
-        return values.filter(v => v === 'bridge_limit').length;
-    ",
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
-    let count = (MAX_BRIDGE_BYTES - 3 * MAX_FRAME_BYTES) / 900_000;
-    let mut ids = Vec::new();
-    for _ in 0..count {
-        let (id, request) = host.request().await;
-        assert!(matches!(request, Request::Sources { cursor: Some(ref c) } if c.len() == 900_000));
-        ids.push(id);
-    }
-    for id in ids.into_iter().rev() {
-        host.resolve(id, Value::Null).await;
-    }
-    host.output(Output::Return {
-        value: json!(9 - count),
-    })
-    .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn tool_call_caps_are_enforced_and_released_at_the_right_boundaries() {
-    let mut host = Host::start(
-        &format!(
-            r"
-        const ref = {{source:'docs',tool:'lookup/raw'}};
-        const pending = Array.from({{length: 4}}, () => tools.call(ref, {{}}));
-        const blocked = await tools.call(ref, {{}}).catch(e => e.code);
-        await Promise.all(pending);
-        for (let i = 4; i < {MAX_TOOL_CALLS}; i++) await tools.call(ref, {{}});
-        return [blocked, await tools.call(ref, {{}}).catch(e => e.code)];
-    "
-        ),
-        5000,
-        MAX_OUTPUT_BYTES,
-    )
-    .await;
-    let mut ids = Vec::new();
-    for _ in 0..4 {
-        ids.push(host.request().await.0);
-    }
-    for id in ids.into_iter().rev() {
-        host.resolve(id, Value::Null).await;
-    }
-    for _ in 4..MAX_TOOL_CALLS {
-        let (id, _) = host.request().await;
-        host.resolve(id, Value::Null).await;
-    }
-    host.output(Output::Return {
-        value: json!(["bridge_limit", "bridge_limit"]),
-    })
-    .await;
-    assert_eq!(host.finish().await, RunResult::Succeeded {});
 }

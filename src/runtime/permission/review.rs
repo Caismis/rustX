@@ -188,7 +188,7 @@ fn review_schema() -> Result<ResponseSchema, crate::model::ModelError> {
 /// never be inferred from a truncated prefix of the invocation that will run.
 const REVIEW_ARGUMENTS_BUDGET: usize = 8_192;
 
-const WRITE_ARGUMENTS_BUDGET: usize = 64 * 1024;
+const LARGE_ARGUMENTS_BUDGET: usize = 64 * 1024;
 // Leave room for the task, native findings and reviewer instructions.
 const REVIEW_PROMPT_OVERHEAD: usize = 24 * 1024;
 
@@ -204,11 +204,11 @@ fn is_builtin_write(view: &PreToolView<'_>) -> bool {
 /// A write that cannot be inspected in full needs the ordinary human approval gate.
 pub(crate) fn oversized_write_approval(view: &PreToolView<'_>) -> Option<String> {
     if is_builtin_write(view)
-        && crate::context::resources::bounded_encoded_len(view.arguments, WRITE_ARGUMENTS_BUDGET)
+        && crate::context::resources::bounded_encoded_len(view.arguments, LARGE_ARGUMENTS_BUDGET)
             .is_err()
     {
         Some(format!(
-            "Write arguments exceed the {WRITE_ARGUMENTS_BUDGET}-byte automatic review limit. Human approval is required for this write."
+            "Write arguments exceed the {LARGE_ARGUMENTS_BUDGET}-byte automatic review limit. Human approval is required for this write."
         ))
     } else {
         None
@@ -216,8 +216,11 @@ pub(crate) fn oversized_write_approval(view: &PreToolView<'_>) -> Option<String>
 }
 
 fn arguments_budget(view: &PreToolView<'_>) -> usize {
-    if is_builtin_write(view) {
-        WRITE_ARGUMENTS_BUDGET
+    if is_builtin_write(view)
+        || (view.origin == &crate::tools::types::ToolOrigin::Builtin
+            && crate::tools::code_mode::is_wrapper_id(view.tool_id))
+    {
+        LARGE_ARGUMENTS_BUDGET
     } else {
         REVIEW_ARGUMENTS_BUDGET
     }
@@ -233,6 +236,8 @@ fn check_review_arguments(view: &PreToolView<'_>) -> Result<(), String> {
 #[derive(serde::Serialize)]
 struct ReviewFacts<'a> {
     task_evidence: Option<&'a super::PermissionTaskEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_capabilities: Option<&'a serde_json::Value>,
     native_findings: NativeFindings<'a>,
     invocation: ReviewInvocation<'a>,
 }
@@ -274,6 +279,7 @@ fn build_prompt(view: &PreToolView<'_>, matrix_reason: &str) -> Result<String, S
         });
     let facts = ReviewFacts {
         task_evidence: view.task,
+        script_capabilities: view.script_capabilities,
         native_findings: NativeFindings {
             matrix_reason,
             bash_analysis,
@@ -663,6 +669,7 @@ mod tests {
         let tool_id = crate::runtime::identity::ToolId::new("tool-bash");
         let origin = crate::tools::types::ToolOrigin::Builtin;
         let view = crate::agent::lifecycle::PreToolView {
+            script_capabilities: None,
             task: None,
             conversation_id: &conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {
@@ -696,7 +703,7 @@ mod tests {
         };
         let tool = ToolId::new("write");
         let mut arguments = serde_json::json!({"path": "file", "content": ""});
-        let content_len = WRITE_ARGUMENTS_BUDGET - arguments.to_string().len();
+        let content_len = LARGE_ARGUMENTS_BUDGET - arguments.to_string().len();
         arguments["content"] = "x".repeat(content_len).into();
         let task = super::super::PermissionTaskEvidence::ScheduledClaim {
             claim: serde_json::json!({"task": "write file"}),
@@ -777,6 +784,39 @@ mod tests {
         assert!(check_review_arguments(&view).is_ok());
     }
 
+    #[test]
+    fn automatic_review_checks_the_entire_script_or_fails_closed() {
+        let conversation = crate::runtime::identity::ConversationId::new(
+            "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
+        );
+        let attempt = crate::runtime::identity::AttemptId::new("attempt_script");
+        let invocation = crate::tools::types::ToolInvocationId::Agent {
+            call_id: crate::runtime::identity::ToolCallId::new("call_script"),
+        };
+        let tool = crate::runtime::identity::ToolId::new(crate::tools::code_mode::TOOL_ID);
+        let arguments =
+            serde_json::json!({"code": format!("/* {} */ return 'tail'", "x".repeat(9 * 1024))});
+        let mut view = review_view(
+            &conversation,
+            &attempt,
+            &invocation,
+            &tool,
+            &crate::tools::types::ToolOrigin::Builtin,
+            "codemode",
+            &arguments,
+            None,
+        );
+        check_review_arguments(&view).unwrap();
+        assert!(
+            build_prompt(&view, "review")
+                .unwrap()
+                .contains("return 'tail'")
+        );
+        let oversized = serde_json::json!({"code": "x".repeat(LARGE_ARGUMENTS_BUDGET)});
+        view.arguments = &oversized;
+        assert!(check_review_arguments(&view).is_err());
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn review_view<'a>(
         conversation_id: &'a crate::runtime::identity::ConversationId,
@@ -789,6 +829,7 @@ mod tests {
         mutation_target: Option<&'a std::path::Path>,
     ) -> crate::agent::lifecycle::PreToolView<'a> {
         crate::agent::lifecycle::PreToolView {
+            script_capabilities: None,
             task: None,
             conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {
