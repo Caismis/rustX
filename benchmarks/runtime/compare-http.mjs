@@ -14,10 +14,10 @@ function isPlainObject(value) {
  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseEnvelopeArguments(raw) {
+function parseToolArguments(raw) {
  const parsed=typeof raw==='string'?JSON.parse(raw):raw;
  assert(isPlainObject(parsed),'rust tool call arguments must decode to an object');
- assert(isPlainObject(parsed.arguments),'rust tool call must keep its invocation arguments envelope');
+ assert(!Object.hasOwn(parsed,'arguments'),'rust benchmark tool arguments must be flat');
  return parsed;
 }
 
@@ -81,11 +81,11 @@ export function normalizedRustBody(body,workspace,dynamic=true) {
    }
   }
   for(const call of message.tool_calls??[]) {
-   const args=parseEnvelopeArguments(call.function.arguments);
+   const args=parseToolArguments(call.function.arguments);
    if(dynamic && call.function.name==='read') {
-    assert.equal(args.arguments.path,`${workspace}/note.txt`,
+    assert.equal(args.path,`${workspace}/note.txt`,
      `read tool path must target declared fixture workspace ${workspace}`);
-    args.arguments.path='<WORKSPACE>/note.txt';
+    args.path='<WORKSPACE>/note.txt';
    }
    call.function.arguments=args;
   }
@@ -95,6 +95,21 @@ export function normalizedRustBody(body,workspace,dynamic=true) {
   assert.equal(reminders,1,'request must contain exactly one fixed-clock reminder');
  }
  return cloned;
+}
+
+// The Rust oracle checks the entire native prompt. Only the shared dialogue
+// is paired with Pi, whose assistant and tool text uses content blocks.
+function sharedRustCore(core) {
+ const [system,first,clock,permission,...history]=core.messages;
+ assert.equal(system.role,'system');
+ assert.deepEqual(permission,{role:'user',tool_calls:null,content:[{type:'text',
+  text:'<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>'}]},'unexpected Rust permission reminder');
+ const messages=[first,clock,...history.map(message=>{
+  if(typeof message.content!=='string') return message;
+  const content=message.content===''?[]:[{type:'text',text:message.content}];
+  return {...message,content};
+ })];
+ return {...core,messages};
 }
 
 function piWorkspaceOf(wire) {
@@ -122,10 +137,10 @@ export function comparePayloads(rust,pi) {
   // Compare the core independently, and retain the meaningful schema differences
   // for cross-engine comparisons; same-engine enforces full normalized equality.
   const {tools:rustTools,...rustCore}=a,{tools:piTools,...piCore}=b;
-  assert.deepEqual(rustCore,piCore);
+  assert.deepEqual(sameEngine?rustCore:sharedRustCore(rustCore),piCore);
   if(sameEngine) assert.deepEqual(a,b);
   const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-  checked.push({index:i,coreEqual:true,fullRequestEqual:sameEngine || JSON.stringify(a)===JSON.stringify(b),rustToolNames:rustTools.map(t=>t.function.name),piToolNames:piTools.map(t=>t.function.name),rustToolsSha256:digest(rustTools),piToolsSha256:digest(piTools)});
+  checked.push({index:i,coreEqual:true,fullRequestEqual:sameEngine || JSON.stringify(a)===JSON.stringify(b),rustSystemSha256:digest(a.messages[0]),rustToolNames:rustTools.map(t=>t.function.name),piToolNames:piTools.map(t=>t.function.name),rustToolsSha256:digest(rustTools),piToolsSha256:digest(piTools)});
  }
  return {workload_version:3,model_time:MODEL_TIME,observer_mode:observerMode,case:rust.case,checked};
 }

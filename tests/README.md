@@ -49,6 +49,10 @@ counted as such:
   The separate `t08_t15_t20_layout_construction_buffers_tokens_and_scopes_preview_reader`
   unit test proves exact preview bytes and bounded construction-write / scoped
   reader counts; its correctness result does not depend on elapsed time.
+  The [tool acceptance index](../docs/tool-acceptance.md) links each scenario
+  to its tests and explains how to repeat the catalog, Client transfer and
+  worker memory measurements. The Linux `measure_worker_output` test uses
+  the real IPC decoder and checks every character before recording frame sizes.
   The ignored `measure_native_scheduler_reconciliation` records native historical
   store measurements. Its explicit `RUSTX_SCHEDULER_BENCH_RELEASE_GATE` mode also
   checks predeclared supported-host resource/latency budgets; ordinary correctness
@@ -128,7 +132,7 @@ execution endpoint for a real catalog Session, launches the staged
 `rustx-execution-client` sibling, admits it, and kills/reaps the child on
 drop — compiled once for lib unit tests and once per integration target
 via `tests/common`, so any fixture that dispatches the native `read`,
-`read_image`, `glob`, or `grep` tool needs a bound route
+`find`, `ls`, or `grep` tool needs a bound route
 (`native_fixture_with_execution`);
 an unbound fixture honestly answers `Session execution unavailable`.
 
@@ -298,7 +302,7 @@ meaningful domain/boundary/dependency topology:
 | `durable` | file-backed SQLite | recovery classification, pending-inbound inbox, publication store contract, interaction audit store, transcript history |
 | `process` | the real `rustx` binary / local composition | the public CLI contract (bare help, retired launch grammar rejected without effects), App Server over real stdio and WebSocket processes, composition identity, capability startup isolation, runtime config, committed-example resource composition, the explicit local-execution composition (Session Client launch/admission/drain and `sessionId`-routed file queries — plus the ignored, Linux-only `explicit_composition_reads_from_client_mount_namespace` opt-in proof, run only via `test-support/prove_execution_mount_view.sh` alongside the boundary-layer `filesystem_operations_use_the_private_mount_view`; the process proof runs a bound `command/exec`, and the script separately runs the native Agent Write/Read/Bash/Grep continuation test through an isolated Client mount) |
 | `subagent` | the child-process boundary | named definition admission/resolution, frozen-policy handshake through a real launched child, end-to-end parent/child composition under a real App Server parent, the running child's internal read-only inspection socket |
-| `tools` | OS/tooling boundary | Bash supervision, Read/Write/Edit/Grep/Glob, Skills, MCP config/runtime, uv backend, managed `FastMCP` materialization |
+| `tools` | OS/tooling boundary | Bash supervision, Read/Write/Edit/Grep/Find/Ls, Skills, MCP config/runtime, uv backend, managed `FastMCP` materialization |
 | `cfg3_catalog` | real configuration source files | CFG3 source resolution, shadowing and replacement, native writers' commit races and stale-write refusal, frozen model/provider invocation identity |
 | `cfg3_managed_output` | durable identity domains | typed Session/Node/Conversation/execution identity validation and serialization; output locators are independent of execution IDs |
 | `contracts` | none (pure) | serialization fixture round-trips, committed configuration examples |

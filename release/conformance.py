@@ -36,6 +36,28 @@ BINARIES = {
 }
 PYTHON_GUARD = {"python", "python3"}
 PROCESS_CASES = (
+    "code_mode_permissions::plan_checks_literal_references_before_dispatch_and_leaves_dynamic_calls_alone",
+    "code_mode_permissions::automatic_reviews_complete_input_once_before_any_child_runs",
+    "code_mode_permissions::automatic_denial_invalid_review_and_cancel_never_dispatch_or_replay",
+    "code_mode_permissions::automatic_review_timeout_fails_closed",
+    "code_mode_permissions::outer_approval_is_bound_to_one_occurrence_and_unchanged_input",
+    "code_mode_permissions::cancelling_a_pending_human_approval_prevents_dispatch",
+    "code_mode_permissions::child_ask_requires_outer_human_approval_even_after_auxiliary_allow",
+    "code_mode_permissions::approval_cannot_override_deny_or_restore_disabled_or_absent_tools",
+    "code_mode_permissions::approved_script_still_needs_a_current_goal_revision_and_unused_human_grant",
+    "code_mode_permissions::a_delegated_activation_gets_its_own_review_and_cannot_inherit_the_parent_allow",
+    "code_mode_permissions::delegated_mcp_deny_survives_parent_approval_in_every_mode",
+    "code_mode_permissions::workflow_nodes_do_not_inherit_the_calling_scripts_review",
+    "code_mode_permissions::distinct_schedule_children_survive_a_failed_script_exactly_once",
+    "code_mode_permissions::a_future_occurrence_reviews_the_pinned_workflow_under_its_own_claim",
+    "code_mode_permissions::handing_off_the_same_bash_command_neither_restarts_it_nor_reviews_it_again",
+    "code_mode_permissions::contracts::cancelling_a_question_preserves_prior_todo_children_in_one_canonical_result",
+    "code_mode_permissions::contracts::deferred_scheduler_discovery_and_creation_leave_provider_tools_unchanged",
+    "code_mode_permissions::contracts::disabled_and_retired_names_and_recursive_scripts_cannot_dispatch",
+    "code_mode_permissions::contracts::hosted_callbacks_distinguish_siblings_and_enforce_resource_denial",
+    "code_mode_permissions::contracts::invalid_children_reject_and_bash_failures_keep_typed_job_results",
+    "code_mode_permissions::contracts::output_limit_preserves_partial_output_and_the_transferred_job",
+    "code_mode_permissions::contracts::stalled_promise_retains_partial_output_and_a_pending_question_can_resume",
     "standalone_server_reads_cold_sessions_without_workspace_or_helpers",
     "app_server_concurrent_sessions_finish_across_external_disconnect",
     "t10_stdio_cli_eof_preserves_gated_attempt_and_original_canonical_commit",
@@ -252,7 +274,7 @@ def configure(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Path
     defaults = Path(environment["HOME"]) / "rustx/rustx.toml"
     config = cwd / "config.toml"
     authored = 'approval_mode = "full_access"\n' + defaults.read_text()
-    authored += '\n[agent.tools]\nbuiltin = ["read", "bash", "write"]\n'
+    authored += '\n[agent.tools]\nbuiltin = { read = "direct", bash = "direct", write = "direct" }\n'
     config.write_text(authored)
     return config
 

@@ -6,7 +6,7 @@ product Agent Server measurements. Each
 sample starts a new peer process and Client; fixtures are warm-cache. rchar
 counts process-wide logical reads, not disk traffic or source-only reads.
 
-The current results carry `"probe": "paired-v8"`. The data `Hello` receives
+The machine opens a Session context before sampling. The data `Hello` receives
 a fresh 256-bit pairing challenge, and the independent `ControlHello` must
 echo it. The Client paces `ControlPoll` and `ControlTurn` for the whole
 session. Older single-lane measurements exclude the control traffic.
@@ -34,8 +34,8 @@ import time
 FRAME = 1024 * 1024
 WIDTH = 128
 MARKER = 'needle:"\\\t' + chr(0x96EA)
-PROBE_REVISION = "paired-v8"
-WIRE_VERSION = 8
+WIRE_VERSION = 15
+PROBE_REVISION = f"paired-v{WIRE_VERSION}"
 WRITE_CHUNK_BYTES = 64 * 1024
 CANCELLATION_TOMBSTONES = 4096
 
@@ -84,6 +84,7 @@ class PollResponder:
         self.bytes_sent = 0
         self.bytes_received = 0
         self.cancel_plan = deque()
+        self.cancel_commands = 0
         self.cancel_signal = threading.Event()
         self.cancel_error = None
         self.revoking = threading.Event()
@@ -97,16 +98,16 @@ class PollResponder:
         with self.lock:
             return self.bytes_sent, self.bytes_received
 
-    def start_cancellation_capacity(self, identity, count):
+    def start_cancellation_capacity(self, identity, context, count):
         def key():
-            return dict(incarnation=identity["server_incarnation"], session=identity["session"],
-                        instance=identity["instance"], generation=identity["generation"],
+            return dict(incarnation=identity["server_incarnation"], session=context["session"],
+                        instance=identity["instance"], generation=context["generation"],
                         operation=str(uuid.uuid4()))
 
         first = key()
-        admitted = [first] + [key() for _ in range(count - 1)]
-        self.cancel_plan = deque([(entry, "cancelled-before-start") for entry in admitted]
-                                 + [(key(), "unknown"), (first, "already-settled")])
+        # Exercise one more unique operation beyond the old capacity, then
+        # replay the first cancellation against the retained generation.
+        self.cancel_plan = deque([first, *(key() for _ in range(count)), first])
         return first
 
     def _serve(self):
@@ -117,17 +118,20 @@ class PollResponder:
                 with self.lock:
                     self.bytes_received += received
                 if pending is not None:
-                    key, disposition = pending
-                    expected = {"process-cancelled": {"key": key, "disposition": disposition}}
-                    assert poll["receipt"] == expected, poll["receipt"]
-                    pending = None
-                    if not self.cancel_plan:
-                        self.cancel_signal.set()
+                    receipt = poll["receipt"]["process-cancelled"]
+                    assert receipt["key"] == pending, receipt
+                    if receipt["disposition"] != "pending":
+                        assert receipt["disposition"] == "cancelled-before-start", receipt
+                        pending = None
+                        if not self.cancel_plan:
+                            self.cancel_signal.set()
                 settled = poll["receipt"] == "revoked"
                 request = "revoke" if self.revoking.is_set() and not settled else None
-                if request is None and self.cancel_plan:
-                    pending = self.cancel_plan.popleft()
-                    request = {"cancel-process": {"key": pending[0]}}
+                if request is None and (pending is not None or self.cancel_plan):
+                    if pending is None:
+                        pending = self.cancel_plan.popleft()
+                    self.cancel_commands += 1
+                    request = {"cancel-process": {"key": pending}}
                 turn = {
                     "sequence": poll["sequence"],
                     "health": poll["health"],
@@ -140,7 +144,7 @@ class PollResponder:
                 if settled:
                     self.revoked.set()
                     return
-        except AssertionError as error:
+        except (AssertionError, KeyError, TypeError) as error:
             self.cancel_error = error
             self.cancel_signal.set()
         except (EOFError, OSError, socket.timeout):
@@ -165,13 +169,17 @@ class PollResponder:
         assert not self.thread.is_alive(), "control responder did not exit"
 
 
-def write_sample(conn, workspace, size):
-    assert 0 < size <= 2 * 1024 * 1024
+def session_frame(context, request):
+    return pack({"session": {"context": context, "request": request}})
+
+
+def write_sample(conn, context, workspace, size):
+    assert size > 0
     request_bytes = reply_bytes = requests = 0
 
     def exchange(operation, **content):
         nonlocal request_bytes, reply_bytes, requests
-        frame = pack({operation: content})
+        frame = session_frame(context, {operation: content})
         conn.sendall(frame)
         reply, received = receive(conn)
         requests += 1
@@ -214,8 +222,9 @@ def sample(client, size, operation):
         listener.bind(address)
         listener.listen(2)
         listener.settimeout(10)
-        identity = dict(version=WIRE_VERSION, session="probe", environment="probe-env",
-                        instance="probe-client", generation="1", workspace=str(workspace))
+        identity = dict(version=WIRE_VERSION, environment="probe-env",
+                        instance="probe-client", generation="1")
+        context = dict(session="probe", generation="1")
         # server_incarnation is Server-assigned: it exists in the bootstrap
         # bundle and admission replies but never in a Client Hello.
         server_identity = dict(identity, server_incarnation=str(uuid.uuid4()))
@@ -225,8 +234,8 @@ def sample(client, size, operation):
             f.write(pack(dict(server_identity, endpoint={
                 "transport": "unix", "socket_path": address}, credential=secret)))
         started = time.perf_counter_ns()
-        proc = subprocess.Popen([client, "--binding-file", bundle, "--workspace", workspace],
-                                cwd="/", env={}, stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen([client, "--binding-file", bundle],
+                                cwd=workspace, env={"HOME": str(private)}, stdin=subprocess.DEVNULL)
         try:
             with listener.accept()[0] as conn:
                 conn.settimeout(65)
@@ -255,8 +264,9 @@ def sample(client, size, operation):
                     responder = PollResponder(control)
                     responder.start()
                     try:
-                        conn.sendall(pack("ping"))
-                        assert receive(conn)[0] == "pong"
+                        conn.sendall(pack({"open-context": dict(context=context,
+                                                               workspace=str(workspace), expected=None)}))
+                        assert receive(conn)[0] == "context-opened"
                         startup_ns = time.perf_counter_ns() - started
                         if operation == "lines":
                             request = {"read-lines": dict(relative_path="input", offset=str(rows + 1),
@@ -264,17 +274,17 @@ def sample(client, size, operation):
                         elif operation == "grep":
                             request = {"search": dict(relative_root="input", spec={"grep": dict(
                                 pattern="needle:", glob=None, literal=True, ignore_case=False,
-                                context=0, limit="1")})}
+                                context=0, limit="1", conversation="probe")})}
                         before = counter(proc.pid, "io", "rchar")
                         writes_before = counter(proc.pid, "io", "wchar")
                         control_tx_before, control_rx_before = responder.traffic()
                         start = time.perf_counter_ns()
                         if operation == "tombstones":
-                            key = responder.start_cancellation_capacity(server_identity, size)
+                            key = responder.start_cancellation_capacity(server_identity, context, size)
                             assert responder.cancel_signal.wait(15), "Client cancellation receipts did not settle"
                             if responder.cancel_error is not None:
                                 raise responder.cancel_error
-                            frame = pack({"process": {"start": {"key": key}}})
+                            frame = session_frame(context, {"process": {"start": {"key": key}}})
                             conn.sendall(frame)
                             reply, rx = receive(conn)
                             terminal = reply["process"]["state"]["state"]["settled"]
@@ -283,11 +293,11 @@ def sample(client, size, operation):
                             assert terminal["stdout_total"] == terminal["stderr_total"] == "0"
                             tx, rpc, selected_bytes, scan_bytes = len(frame), 1, 0, 0
                         elif operation == "write":
-                            tx, rx, rpc = write_sample(conn, workspace, size)
+                            tx, rx, rpc = write_sample(conn, context, workspace, size)
                             selected_bytes = size
                             scan_bytes = 0
                         else:
-                            frame = pack(request)
+                            frame = session_frame(context, request)
                             conn.sendall(frame)
                             reply, rx = receive(conn)
                             tx, rpc = len(frame), 1
@@ -300,7 +310,8 @@ def sample(client, size, operation):
                             else:
                                 page = reply["search-page"]
                                 assert page["matches"] == "1" and page["body"] == f"input:{rows+1}: {MARKER}"
-                                assert not any(page[k] for k in ("short_lines", "hit_limit", "byte_limit"))
+                                assert not any(page[k] for k in ("short_lines", "hit_limit", "byte_limit",
+                                                                  "full_output", "incomplete"))
                                 selection = page["body"]
                             selected_bytes = len(selection.encode())
                             scan_bytes = source_size * (1 if operation == "lines" else 2)
@@ -323,8 +334,8 @@ def sample(client, size, operation):
                         if operation == "tombstones":
                             result.update(
                                 control_rx_sample=control_rx - control_rx_before,
-                                admitted_tombstones=size,
-                                control_commands=size + 2,
+                                admitted_tombstones=size + 1,
+                                control_commands=responder.cancel_commands,
                                 cancelled_start_replays=1,
                             )
                         if operation == "write":

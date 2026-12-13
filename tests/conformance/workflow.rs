@@ -45,7 +45,7 @@ block:
       type: start
     inspect:
       type: tool
-      selector: {origin: builtin, name: glob}
+      selector: {origin: builtin, name: find}
       arguments:
         type: literal
         value: {path: .agents/workflows, pattern: '*.yaml'}
@@ -70,7 +70,7 @@ async fn fixed_tool_only_has_one_outer_result_and_zero_additional_provider_reque
             .capability()
             .tool_registry()
             .names()
-            .contains(&"glob")
+            .contains(&"find")
     );
     let handoff = driver.submit();
     let (events, outcome) = driver.settle(handoff).await;
@@ -103,7 +103,7 @@ async fn fixed_tool_only_has_one_outer_result_and_zero_additional_provider_reque
         1
     );
     assert!(
-        !messages.contains("tool-glob"),
+        !messages.contains("tool-find"),
         "internal native execution is not canonical history"
     );
     emulator.finish().await;
@@ -270,7 +270,7 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
     );
     let history = serde_json::to_string(&canonical).unwrap();
     assert!(history.contains("review_pr.yaml"));
-    assert!(!history.contains("tool-glob"));
+    assert!(!history.contains("tool-find"));
     emulator.finish().await;
 }
 
@@ -306,7 +306,7 @@ model = "emulator/workflow-model"
 
 
 [agent.tools]
-builtin = ["read"]
+builtin = {read = 'direct'}
 "#;
 
 /// A Workspace enables its own Workflow files.
@@ -1645,12 +1645,12 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
         let mut definition: serde_json::Value = serde_yaml_ng::from_str(TOOL_WORKFLOW).unwrap();
         definition["block"]["edges"][0]["to"] = serde_json::json!("question");
         definition["block"]["nodes"]["question"] = serde_json::json!({
-            "type":"tool","selector":{"origin":"builtin","name":"ask_user"},
-            "arguments":{"type":"literal","value":{"questions":[{"question":"PRIVATE QUESTION: choose a priority","header":"Priority","options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}]}},
-            "result":{"type":"json","schema":{"type":"object","properties":{"cancelled":{"type":"boolean"},"answers":{"type":"array","items":{"type":"object"}}},"required":["cancelled","answers"],"additionalProperties":false}}
+            "type":"tool","selector":{"origin":"builtin","name":"ask_user_question"},
+            "arguments":{"type":"literal","value":{"questions":[{"id":"priority","question":"PRIVATE QUESTION: choose a priority","header":"Priority","options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]}]}},
+            "result":{"type":"json","schema":{"type":"object","properties":{"answers":{"type":"array","items":{"type":"object"}}},"required":["answers"],"additionalProperties":false}}
         });
         definition["block"]["nodes"]["human"] = serde_json::json!({"type":"review",
-            "content":[{"type":"literal","value":"Proceed with review_pr.yaml? "},{"type":"reference","path":["question","cancelled"]}],
+            "content":[{"type":"literal","value":"Proceed with review_pr.yaml?"}],
             "actions":[{"id":"approve","title":"Approve"},{"id":"reject","title":"Reject"}],"timeout_ms":3_600_000});
         definition["block"]["nodes"]["rejected"] = serde_json::json!({"type":"return","outputs":[{"variable":"files","value_selector":["human","content"]}]});
         definition["block"]["edges"]

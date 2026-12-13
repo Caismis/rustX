@@ -235,7 +235,7 @@ async fn selected_invalid_python_refuses_composition_without_publication() {
     let (_canonical, paths) = startup(
         &root,
         &format!(
-            "{SESSION_TOML}\n[agent.tools]\nbuiltin = [\"read\", \"write\", \"edit\", \"glob\", \"grep\", \"bash\", \"job_status\"]\n[agent.tools.sources.\"python:broken-tool\"]\nexposure = 'direct'\nselection = \"all\"\n"
+            "{SESSION_TOML}\n[agent.tools]\nbuiltin = {{read = 'direct', write = 'direct', edit = 'direct', find = 'direct', grep = 'direct', bash = 'direct'}}\nderived = {{jobs = 'direct'}}\n[agent.tools.sources.\"python:broken-tool\"]\nexposure = 'direct'\nselection = \"all\"\n"
         ),
     );
     // A package without `requirements.txt`: demanded preparation rejects it in place,
@@ -267,7 +267,7 @@ async fn unselected_python_never_opens_its_unusable_store() {
     let (_, paths) = startup(
         &root,
         &format!(
-            "{SESSION_TOML}\n[agent.tools]\nbuiltin = [\"read\", \"bash\"]\n[agent.tools.sources.\"python:fixture-tool\"]\nexposure = \"disabled\"\nselection = \"all\"\n"
+            "{SESSION_TOML}\n[agent.tools]\nbuiltin = {{read = 'direct', bash = 'direct'}}\n[agent.tools.sources.\"python:fixture-tool\"]\nexposure = \"disabled\"\nselection = \"all\"\n"
         ),
     );
     // A valid Python package exists, so the failure cannot be attributed
@@ -361,10 +361,7 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
         .prepare_base_only_candidate()
         .expect("base-only preparation must not depend on Python storage");
     let snapshot = coordinator.commit(candidate).expect("base-only commit");
-    assert_eq!(
-        snapshot.tool_registry().definitions(),
-        [] as [rustx::tools::ToolDefinition; 0]
-    );
+    assert_eq!(snapshot.tool_registry().names(), ["codemode"]);
     assert_eq!(snapshot.available_tools().tools(), []);
     let repeated = coordinator.prepare_base_only_candidate().unwrap();
     assert_eq!(
@@ -655,7 +652,7 @@ mod mcp {
                 },
             }),
         );
-        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"good": {"exposure":"direct","selection":"all"}, "bad": {"exposure":"direct","selection":"all"}}}}}))
+        toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"good": {"exposure":"direct","selection":"all"}, "bad": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap()
     }
 
@@ -689,8 +686,9 @@ mod mcp {
             .expect("composition task")
             .expect_err("failed Direct source refuses the candidate");
         assert!(
-            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("source:bad"))
+            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("selector: \"bad\"")),
+            "{error}"
         );
 
         // A corrected selection can start and execute the complete healthy catalog.
@@ -825,7 +823,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"alien": {"exposure":"direct","selection":"all"}}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"alien": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -840,8 +838,9 @@ mod mcp {
             .expect("composition task")
             .expect_err("failed Direct source refuses the candidate");
         assert!(
-            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("source:alien") && detail.len() < 4096)
+            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("selector: \"alien\"") && detail.len() < 4096),
+            "{error}"
         );
     }
 
@@ -884,7 +883,7 @@ mod mcp {
                 },
             }),
         );
-        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"loud": {"exposure":"direct","selection":"all"}}}}}))
+        let session = toml::to_string_pretty(&serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"loud": {"exposure":"direct","selection":"all"}}}}}))
         .unwrap();
         let (_canonical, paths) = startup(&root, &session);
 
@@ -899,8 +898,9 @@ mod mcp {
             .expect("composition task")
             .expect_err("failed Direct source refuses the candidate");
         assert!(
-            matches!(error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
-            if detail.contains("SourceUnavailable") && detail.contains("source:loud") && detail.contains("[truncated]") && detail.len() < 4096)
+            matches!(&error, rustx::local_runtime::LocalRuntimeError::Capability { detail }
+            if detail.contains("SourceUnavailable") && detail.contains("selector: \"loud\"") && detail.contains("[truncated]") && detail.len() < 4096),
+            "{error}"
         );
     }
 }
@@ -980,7 +980,7 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
     )
     .expect("server source without the required requirements.txt");
     // ... and an MCP server whose program does not exist.
-    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"], "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
+    let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}, "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &format!(

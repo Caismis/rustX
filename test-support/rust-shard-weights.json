@@ -5099,7 +5099,7 @@
   "tool_plane::read_line_accounting_handles_empty_and_final_newline_cases": 0.26,
   "tool_plane::read_normalizes_zero_offset_and_reports_user_page_continuation": 0.184,
   "tool_plane::read_uses_contiguous_complete_line_head_for_line_and_byte_limits": 0.298,
-  "tool_plane::write_creates_parents_accepts_absolute_paths_and_reports_utf8_bytes": 0.184,
+  "tool_plane::write_creates_parents_accepts_absolute_paths_and_preserves_utf8": 0.184,
   "tool_plane::write_overwrites_empty_content_and_failed_commit_leaves_target_unchanged": 0.26,
   "tools::background::tests::a_background_input_parse_failure_retains_the_advertised_locator": 0.274,
   "tools::background::tests::a_background_output_write_failure_is_truthful_at_settlement": 0.207,

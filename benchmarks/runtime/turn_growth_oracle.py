@@ -4,15 +4,16 @@ import json
 PROMPT, RESPONSE = 'turn growth', 'ok'
 TOOL_TEXT = 'fixed tool result'
 PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: plan. All selected tools remain visible. Native reads and approved bookkeeping are allowed; Write/Edit may change only workspace-root PLAN.md; Bash must be proven read-only. Other defaults require elevation_reason for human approval.\n</system-reminder>'
+FULL_ACCESS_REMINDER = '<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>'
 MUTATION_COMMAND = "printf 'in-turn\\n' > growth-modified.txt\nprintf 'created\\n' > turn-created.txt\nrm turn-deleted.txt\ncat fixture.txt"
 
 
 def tool_call(turn, mutations):
     if mutations and turn == 1:
         return (f'change-{turn:08}', 'bash', {
-            'arguments': {'description': 'Verify workspace changes', 'command': MUTATION_COMMAND},
+            'description': 'Verify workspace changes', 'command': MUTATION_COMMAND,
         })
-    return f'read-{turn:08}', 'read', {'arguments': {'path': 'fixture.txt'}}
+    return f'read-{turn:08}', 'read', {'path': 'fixture.txt'}
 
 
 def text_content(value):
@@ -40,7 +41,7 @@ def verify_request(body, index, kind, mutations=False):
     for turn in range(current + 1):
         expected.append(('user', PROMPT))
         if turn == 0:
-            expected.append(('user', PERMISSION_REMINDER))
+            expected.append(('user', FULL_ACCESS_REMINDER if mutations else PERMISSION_REMINDER))
         if kind == 'tool' and (turn < current or index % 2):
             expected.extend([('call', tool_call(turn, mutations)), ('tool', tool_call(turn, mutations)[0])])
         if turn < current:
@@ -56,7 +57,7 @@ def verify_request(body, index, kind, mutations=False):
             call = calls[0]
             assert call['type'] == 'function' and call['id'] == call_id, ('tool call identity', position)
             assert call['function']['name'] == name, ('tool name', position)
-            assert json.loads(call['function']['arguments']) == arguments, ('tool envelope', position)
+            assert json.loads(call['function']['arguments']) == arguments, ('tool arguments', position)
         else:
             assert not calls, ('unexpected tool call', position)
             content = text_content(message['content'])

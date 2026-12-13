@@ -30,6 +30,8 @@ mod app_server_conformance;
 #[cfg(target_os = "macos")]
 #[path = "../support/case_insensitive_volume.rs"]
 mod case_insensitive_volume;
+#[cfg(feature = "mcp-fixture")]
+mod code_mode_permissions;
 #[path = "../support/app_server_driver.rs"]
 mod driver;
 #[cfg(feature = "mcp-fixture")]
@@ -82,7 +84,7 @@ impl Fixture {
         let authored = config.join("rustx.toml");
         let mut source: toml::Value =
             toml::from_str(&std::fs::read_to_string(&authored).unwrap()).unwrap();
-        source["agent"].as_table_mut().unwrap().insert("tools".into(), toml::Value::try_from(serde_json::json!({"builtin": ["read", "write", "edit", "glob", "grep", "bash", "job_status"]})).unwrap());
+        source["agent"].as_table_mut().unwrap().insert("tools".into(), toml::Value::try_from(serde_json::json!({"builtin": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "derived": {"jobs": "direct"}})).unwrap());
         source["agent"].as_table_mut().unwrap().insert(
             "plugins".into(),
             toml::Value::try_from(
@@ -118,7 +120,7 @@ impl Fixture {
         }
     }
     fn command(&self, listen: &str) -> Command {
-        let mut command = self.command_with_program(server_program(), listen);
+        let mut command = self.command_with_program(bundled_program(), listen);
         for directory in ["a", "b"] {
             command
                 .arg("--local-session-root")
@@ -198,7 +200,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":90,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":91,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -546,10 +548,10 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
                         "delta": {"role": "assistant", "tool_calls": [
                             {"index": 0, "id": "call_client_reference", "type": "function",
                              "function": {"name": "read", "arguments":
-                                 serde_json::json!({"arguments": {"path": reference}}).to_string()}},
+                                 serde_json::json!({"path": reference}).to_string()}},
                             {"index": 1, "id": "call_client_script", "type": "function",
                              "function": {"name": "bash", "arguments":
-                                 serde_json::json!({"arguments": {"command": format!("/bin/bash {script}")}}).to_string()}}
+                                 serde_json::json!({"command": format!("/bin/bash {script}")}).to_string()}}
                         ]},
                         "finish_reason": "tool_calls"
                     }]
@@ -577,7 +579,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             "skills".into(), toml::Value::String("all".into())
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "builtin".into(), toml::Value::Array(vec!["read".into(), "bash".into()])
+            "builtin".into(), toml::from_str("read = 'direct'\nbash = 'direct'").unwrap()
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let (bin, rustx) = isolated_server_pair();
@@ -949,6 +951,15 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
         .find(|path| path.is_file())
         .expect("Client Python");
     let uv_path = seed_managed_python_wheel_cache(bin.path(), &uv, interpreter).await;
+    if !bin.path().join(CODE_MODE_WORKER).exists() {
+        stage_binary(
+            bin.path(),
+            CODE_MODE_WORKER,
+            &std::env::current_exe()
+                .unwrap()
+                .with_file_name(CODE_MODE_WORKER),
+        );
+    }
     bounded(Box::pin(async {
         use rustx::app_server::{protocol::{Method, MethodResult}, session_deletion::SessionDeletionResult};
         use std::os::unix::fs::PermissionsExt as _;
@@ -956,7 +967,12 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
         let fixture = Fixture::new().await;
         let provider = crate::common::FixtureServer::start(move |attempt, _| match attempt {
             0 => crate::common::sse_fixture("openai_chat", "mcp_overflow_tool_call.sse"),
-            1 => crate::common::sse_fixture("openai_chat", "plain_text.sse"),
+            1 => installed_code_mode::code_mode_reply("python-script", r"
+                try { await tools.python__echo__private({}); throw Error('unselected tool ran'); }
+                catch (error) { if (error.code !== 'tool_unavailable') throw error; }
+                return await tools.python__echo__echo({});
+            "),
+            2 => crate::common::sse_fixture("openai_chat", "plain_text.sse"),
             _ => panic!("unexpected model request"),
         }).await;
         let workspace = fixture.root.path().join("a").canonicalize().unwrap();
@@ -965,6 +981,7 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
             .replace("http://127.0.0.1:9/v1", &provider.url("/v1"));
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert("approval_mode".into(), "full_access".into());
+        authored["agent"]["tools"].as_table_mut().unwrap().insert("codemode".into(), "on".into());
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".into(), toml::from_str("'python:echo' = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
@@ -991,6 +1008,12 @@ def echo() -> str:
     with Path('managed-calls').open('a') as calls:
         calls.write('echo\n')
     return answer
+
+@mcp.tool
+def private() -> str:
+    with Path('managed-calls').open('a') as calls:
+        calls.write('private\n')
+    return 'unexpected access'
 ").unwrap();
         let launch = if isolated_mount {
             assert!(!workspace.join(".agents/tools").exists());
@@ -1025,9 +1048,13 @@ export XDG_DATA_HOME="$HOME/.local/share"
         let state = settled(&peer, &target).await;
         assert_eq!(state["attempt"]["phase"]["outcome"]["type"], "completed");
         let requests = provider.request_bodies();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         assert!(requests[1].contains("isolated-managed-python-result"), "{}", requests[1]);
-        assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\n");
+        let final_request: serde_json::Value = serde_json::from_str(&requests[2]).unwrap();
+        assert!(final_request["messages"].as_array().unwrap().iter().any(|message|
+            message["tool_call_id"] == "python-script" && message["content"].as_str().unwrap().contains("isolated-managed-python-result")
+        ), "{final_request}");
+        assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\necho\n");
         if isolated_mount {
             assert!(!workspace.join("managed-calls").exists());
         }
@@ -1056,7 +1083,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
             assert!(stage.path().exists(), "Session deletion leaves the machine's staging root live");
         }
         assert!(installed.path().join("source/common.py").is_file());
-        assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\n");
+        assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\necho\n");
         peer.close().await;
         detach_then_shutdown(&mut server).await;
         assert!(server.wait().await.unwrap().success());
@@ -1099,7 +1126,6 @@ pub(super) fn process_cpu_and_write_counters(process: &std::path::Path) -> (u64,
 
 #[cfg(feature = "mcp-fixture")]
 async fn http_mcp_output(case: HttpMcpOutput) {
-    use rustx::tools::artifacts::ArtifactStore;
     bounded(Box::pin(async {
         use super::app_server_host::peer::settlement_outcome;
         use app_server_conformance::AppServerConformanceDriver as _;
@@ -1248,11 +1274,17 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let binding = assert_only_client_binding(&scratch);
         assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
         assert!(binding.join("b").metadata().unwrap().len() <= 4096);
-        if with_storage {
-            assert!(std::fs::read_dir(&client_scratch).unwrap().all(|entry| {
-                !entry.unwrap().file_name().to_string_lossy().starts_with("rustx-save-")
-            }), "Server-owned MCP text must not allocate a Client Save");
-        }
+        let saved = with_storage.then(|| {
+            let mut files = ignore::WalkBuilder::new(&client_scratch)
+                .standard_filters(false)
+                .build()
+                .map(Result::unwrap)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"));
+            let saved = files.next().expect("Client saved the complete MCP text").into_path();
+            assert!(files.next().is_none(), "one Client publication");
+            assert_eq!(std::fs::read(&saved).unwrap(), vec![b'x'; original_bytes]);
+            saved
+        });
         result(&client, Method::SessionDetach { target }).await;
         client.close().await;
         detach_then_shutdown(&mut child).await;
@@ -1337,20 +1369,32 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 tool.result.truncation.as_ref().and_then(|cut| cut.original_bytes),
                 Some(original_bytes as u64)
             );
-            let Some(ManagedOutputContinuation::Complete { locator }) = tool.result.managed_output.as_deref() else {
-                panic!("expected a Session publication: {:?}", tool.result.managed_output);
+            match (saved, tool.result.managed_output.as_deref()) {
+                (Some(path), Some(ManagedOutputContinuation::Complete { locator })) => {
+                    assert_eq!(&path, locator);
+                    assert!(preview.as_text().contains(path.to_str().unwrap()));
+                }
+                (None, Some(ManagedOutputContinuation::Unavailable { diagnostic })) => {
+                    assert_ne!(diagnostic, "");
+                    assert!(preview.as_text().contains("Full output unavailable"));
+                }
+                other => panic!("publication must match Client storage: {other:?}"),
+            }
+            let [original] = tool.result.artifacts.as_slice() else {
+                panic!("one canonical MCP response");
             };
-            assert!(locator.starts_with("/.rustx-output/import"));
-            assert!(preview.as_text().contains("Read or Grep"));
-            let root = ArtifactStore::session_root(&access.database_path);
-            let reader = ArtifactStore::open_owned_reader(
-                &root, &access.node.conversation_id, &rustx::runtime::ArtifactId::new("artifact_1"),
+            assert!(!preview.as_text().contains(original.artifact_id.as_str()));
+            let reader = rustx::tools::artifacts::ArtifactStore::open_owned_reader(
+                &rustx::tools::artifacts::ArtifactStore::session_root(&access.database_path),
+                &access.node.conversation_id, &original.artifact_id,
             ).unwrap();
-            assert_eq!(reader.len, original_bytes as u64);
+            let mut bytes = Vec::new();
             reader.stream_verified(|chunk| {
-                assert!(chunk.iter().all(|byte| *byte == b'x'));
+                bytes.extend_from_slice(chunk);
                 Ok(())
             }).unwrap();
+            let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(response["content"][0]["text"], "x".repeat(original_bytes));
         }
         for entry in ignore::WalkBuilder::new(&runtime)
             .standard_filters(false)
@@ -1382,6 +1426,10 @@ fn installed_binary(product: &str, name: &str) -> Option<PathBuf> {
 pub(super) fn server_program() -> PathBuf {
     installed_binary("rustx-server", "rustx-server")
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rustx")))
+}
+
+pub(super) fn bundled_program() -> PathBuf {
+    installed_binary("rustx", "rustx").unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rustx")))
 }
 
 fn staged_execution_client() -> PathBuf {
@@ -3788,10 +3836,10 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         std::fs::remove_file(a.join("rustx.toml")).unwrap();
         let a_settings = request(settings(a_id)).await;
         let b_settings = request(settings(b_id)).await;
-        let edit = |id: &str, doc: &serde_json::Value, tool| json!({
+        let edit = |id: &str, doc: &serde_json::Value, tool: &str| json!({
             "workspace_id": id,
             "expected_revision": doc["Ok"]["workspace"]["revision"],
-            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": [tool]}}
+            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": {(tool): "direct"}}}
         });
         let (a_saved, b_view) = tokio::join!(request(edit(a_id, &a_settings, "read")), request(settings(b_id)));
         assert!(a_saved.get("Ok").is_some(), "{a_saved}");
@@ -4045,7 +4093,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(settings["Ok"]["workspace"]["diagnostic"].is_null(), "{settings}");
         let written = request(json!({
             "workspace_id": id, "expected_revision": settings["Ok"]["workspace"]["revision"],
-            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": ["read"]}}
+            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": {"read": "direct"}}}
         })).await;
         assert!(written.get("Ok").is_some(), "{written}");
         assert_eq!(std::fs::read(decoy).unwrap(), b"decoy [");
@@ -4525,14 +4573,14 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         let f = Fixture::new().await;
         let (mut child, url, _stderr) = f.ws().await;
         let old_offer = format!(
-            "rustx.app-server.v88, {}",
+            "rustx.app-server.v90, {}",
             driver::credential_offer(driver::TOKEN)
         );
         for offer in [
             None,
-            Some("rustx.app-server.v90"),
+            Some("rustx.app-server.v91"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v90, rustx-token.wrong"),
+            Some("rustx.app-server.v91, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5152,7 +5200,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v90".parse().unwrap(),
+                            "rustx.app-server.v91".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6227,7 +6275,8 @@ async fn app_server_stdio_serves_a_real_conversation_from_host_defaults() {
 
 [agent]
 [agent.tools]
-builtin = ["read", "write", "bash", "job_status"]
+builtin = {{read = 'direct', write = 'direct', bash = 'direct'}}
+derived = {{jobs = 'direct'}}
 [agent.model]
 model = "fixture/process-model"
 
@@ -6297,7 +6346,7 @@ chat_reasoning_replay = "omit"
         assert_eq!(model.configured.model.to_string(), "fixture/process-model");
         assert_eq!(model.effective.as_ref().unwrap().context_window, 128_000);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
-        for expected in ["job_status", "read", "write", "bash"] {
+        for expected in ["job_output", "read", "write", "bash"] {
             assert!(names.contains(&expected), "{expected} missing from {names:?}");
         }
         let MethodResult::DomainPage { page } = result(
@@ -6535,7 +6584,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v90, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v91, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

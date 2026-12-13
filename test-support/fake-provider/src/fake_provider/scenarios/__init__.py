@@ -19,7 +19,6 @@ substitutes the concrete root at build time. A placeholder without a
 from __future__ import annotations
 
 import dataclasses
-import json
 from typing import Callable
 
 from fake_provider.scenario import AdaptiveScenario, Scenario, Step, Stream, ToolCall
@@ -60,7 +59,7 @@ def build(name: str, workspace: str | None = None) -> Scenario | AdaptiveScenari
             f"unknown scenario {name!r}; registered: {', '.join(sorted(SCENARIOS))}"
         )
     scenario = factory()
-    return _compile_calls(_substitute_workspace(scenario, workspace))
+    return _substitute_workspace(scenario, workspace)
 
 
 def _map_steps(
@@ -74,34 +73,6 @@ def _map_steps(
 
         return dataclasses.replace(scenario, select=select)
     return Scenario(scenario.name, *(transform(step) for step in scenario.steps))
-
-
-def _compile_calls(scenario: Scenario | AdaptiveScenario) -> Scenario | AdaptiveScenario:
-    """Compile the scenario business-call DSL into the runtime envelope.
-
-    Codec/Raw framing fixtures keep their literal bytes. Workflow output and
-    Code Mode have their own flat contracts.
-    """
-    def compile_step(step: Step) -> Step:
-        if not isinstance(step.respond, Stream):
-            return step
-        chunks = []
-        for chunk in step.respond.script:
-            if isinstance(chunk, ToolCall) and chunk.name not in {"workflow_output", "code_mode"}:
-                try:
-                    business = json.loads(chunk.arguments)
-                except json.JSONDecodeError:
-                    chunks.append(chunk)  # Deliberately malformed argument fixture.
-                    continue
-                if isinstance(business, dict):
-                    envelope = {"arguments": business}
-                    if "elevation_reason" in business:
-                        envelope["elevation_reason"] = business.pop("elevation_reason")
-                    chunk = dataclasses.replace(chunk, arguments=json.dumps(envelope, separators=(",", ":")))
-            chunks.append(chunk)
-        return dataclasses.replace(step, respond=Stream(*chunks))
-
-    return _map_steps(scenario, compile_step)
 
 
 def _substitute_workspace(

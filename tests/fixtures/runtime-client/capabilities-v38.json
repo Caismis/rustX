@@ -68,16 +68,24 @@
         }
       }
     ],
-    "tool_selection": [
-      {
-        "origin": "builtin",
-        "name": "read"
+    "tool_selection": {
+      "codemode": "on",
+      "builtin": { "read": "direct" },
+      "derived": {},
+      "sources": { "optional": { "exposure": "direct", "selection": "all" } }
+    },
+    "routes": {
+      "native": {
+        "read": { "owner": "builtin", "configured": "direct", "direct": "allowed", "script": "allowed", "origin": "configured" }
       },
-      {
-        "origin": "all",
-        "source_id": "optional"
+      "registered": {},
+      "sources": {
+        "optional": {
+          "exposure": "direct", "demand": "prepare", "status": "unresolved", "script": "unresolved", "tools": {}, "resource_tools": {},
+          "resources": { "owner": "mcp_resources", "configured": null, "direct": "unresolved", "script": "unresolved", "origin": "automatic" }
+        }
       }
-    ],
+    },
     "plugins": [
       {
         "identity": "todo",

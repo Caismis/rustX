@@ -127,9 +127,8 @@ fn model_calls<const N: usize>(calls: [(&str, Value); N]) -> crate::common::Fixt
         .into_iter()
         .enumerate()
         .map(|(index, (name, arguments))| {
-            let envelope = json!({"arguments": arguments});
             json!({"index": index, "id": format!("call_{name}"), "type": "function", "function":
-            {"name": name, "arguments": envelope.to_string()}})
+            {"name": name, "arguments": arguments.to_string()}})
         })
         .collect::<Vec<_>>();
     let response = json!({
@@ -225,7 +224,7 @@ async fn installed_file_tools(spill: bool) {
         std::fs::write(root.path().join("token"), "trusted-host-test").unwrap();
         std::fs::write(root.path().join("rustx.toml"), toml::to_string_pretty(&json!({
             "approval_mode": "full_access",
-            "agent": {"model": {"model": "emulator/chat-model"}, "tools": {"builtin": ["read", "grep", "edit", "bash"]}},
+            "agent": {"model": {"model": "emulator/chat-model"}, "tools": {"builtin": {"read": "direct", "grep": "direct", "edit": "direct", "bash": "direct"}}},
             "providers": {"emulator": {"protocol": "openai_chat_completions", "base_url": fixture.url("/v1"), "api_key": "$HOST_TEST_KEY"}},
             "models": {"emulator/chat-model": {"provider": "emulator", "id": "chat-model", "context_window": 128_000, "max_output_tokens": 1024, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
             "app_server": {"environment_roots": [workspace]}

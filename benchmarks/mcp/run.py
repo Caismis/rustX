@@ -245,12 +245,18 @@ def configure(root, url, policy, mode):
     (agents / "mcp.toml").write_text("\n".join(
         f"[mcp_servers.{source}]\nurl = {json.dumps(f'{url}/mcp/{source}')}\n"
         for source in ("fixture", "spare")))
-    selection = '"all"' if policy == "base" else f'{{exposure="{mode}", selection="all"}}'
+    if policy == "base":
+        tools = "builtin = []"
+        selection = '"all"'
+    else:
+        codemode = "only" if mode == "code_mode" else "off"
+        tools = f'builtin = {{}}\ncodemode = "{codemode}"'
+        selection = f'{{exposure="{mode}", selection="all"}}'
     (workspace / "rustx.toml").write_text(f"approval_mode='full_access'\n[agent.tools.sources]\nfixture={selection}\nspare={selection}\n")
     (root / "rustx.toml").write_text(f'''[agent.model]
 model = "bench/{MODEL}"
 [agent.tools]
-builtin = []
+{tools}
 [providers.bench]
 protocol = "openai_chat_completions"
 base_url = "{url}/v1"
@@ -399,7 +405,8 @@ async def trial(side, mode, binary, binary_id, catalog_tools, timeout, row, trac
     version = binary_id["protocol_version"]
     phases, processes = row["phases"], row["processes"]
     row["clock_anchor_ns"] = {"monotonic": monotonic_ns(), "wall": time_ns()}
-    with tempfile.TemporaryDirectory(prefix="rustx-mcp-bench-") as work, fixture(catalog_tools, timeout) as (url, journal):
+    with tempfile.TemporaryDirectory(prefix="rustx-mcp-bench-") as work, fixture(
+            catalog_tools, timeout, historical_base=side == "base") as (url, journal):
         root = Path(work)
         workspace = configure(root, url, side, mode)
 

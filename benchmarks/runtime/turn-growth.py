@@ -15,7 +15,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import sqlite3
@@ -30,11 +29,8 @@ REPO = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('capacity', Path(__file__).with_name('app-server-capacity.py'))
 CAPACITY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CAPACITY)
-# A changed protocol must actually handshake; no legacy wire vocabulary/fallback.
-VERSION = int(re.search(r'APP_SERVER_PROTOCOL_VERSION: u16 = (\d+)',
-                       (REPO / 'src/app_server/protocol.rs').read_text())[1])
-CAPACITY.PROTOCOL_VERSION = VERSION
-from turn_growth_oracle import PERMISSION_REMINDER, PROMPT, RESPONSE, text_content, tool_call, verify_request
+from turn_growth_oracle import (FULL_ACCESS_REMINDER, PERMISSION_REMINDER, PROMPT, RESPONSE,
+                                text_content, tool_call, verify_request)
 
 
 def write(path, value):
@@ -80,7 +76,7 @@ def delta(before, after):
 
 def dbstat(runtime, pages=False):
     result = []
-    for db in sorted(runtime.rglob('conversation.sqlite')):
+    for db in sorted(runtime.rglob('sessions/*/store.sqlite')):
         with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as connection:
             item = {'path': str(db.relative_to(runtime)),
                 'page_size': connection.execute('PRAGMA page_size').fetchone()[0],
@@ -121,8 +117,8 @@ async def provider_main(a):
     steps = []
     for i in range(a.turns):
         if a.provider == 'tool':
-            call_id, name, envelope = tool_call(i, a.git_workspace_mutations)
-            call = ToolCall(call_id, name, json.dumps(envelope))
+            call_id, name, arguments = tool_call(i, a.git_workspace_mutations)
+            call = ToolCall(call_id, name, json.dumps(arguments))
             steps.append(Step(expect, Stream(call, Finish('tool_calls'), Usage(16, 1))))
         steps.append(Step(expect, Stream(Text(RESPONSE), Finish(), Usage(16, 1))))
     state = ScenarioRun(Scenario('turn_growth_' + a.provider, *steps))
@@ -152,7 +148,7 @@ class Server:
         self.a, self.out, self.generation = a, out, 0
         self.runtime = out / 'runtime'
 
-    async def start(self):
+    async def start(self, workspace):
         self.generation += 1
         prefix = self.out / f'server-{self.generation}'
         env = os.environ | {'RUSTX_CAPACITY_KEY': 'fixture', 'TOKIO_WORKER_THREADS': '4'}
@@ -162,7 +158,7 @@ class Server:
                        CPUPROFILE_FREQUENCY='500')
         argv = [str(self.a.binary.resolve()), 'app-server', '--listen', 'ws://127.0.0.1:0',
                 '--config', str(self.out / 'rustx.toml'), '--runtime-root', str(self.runtime),
-                '--token-file', str(self.out / 'token')]
+                '--token-file', str(self.out / 'token'), '--local-session-root', str(workspace)]
         if self.a.strace:
             argv = ['strace', '-f', '-ttt', '-yy', '-xx', '-s', '128', '-e',
                     'trace=write,writev,pwrite64,pwritev,fsync,fdatasync', '-o', str(prefix) + '.strace', *argv]
@@ -264,7 +260,8 @@ async def scenario(a, kind, out):
         permission = 'approval_mode = "full_access"\n' if a.git_workspace_mutations else ''
         (out / 'rustx.toml').write_text(f'''{permission}[agent]
 [agent.tools]
-builtin = ["read", "write", "edit", "glob", "grep", "bash", "job_status"]
+codemode = "off"
+builtin = {{read = "direct", write = "direct", edit = "direct", find = "direct", grep = "direct", bash = "direct"}}
 [agent.model]
 model = "fixture/turn-growth"
 [providers.fixture]
@@ -279,8 +276,6 @@ max_output_tokens = 4096
 [models."fixture/turn-growth".capabilities]
 input_modalities = ["text"]
 output_modalities = ["text"]
-tool_calls = true
-reasoning = false
 [models."fixture/turn-growth".compat]
 chat_reasoning_replay = "omit"
 [app_server]
@@ -288,7 +283,7 @@ max_resident_runtimes = 8
 idle_grace_ms = 1000
 shutdown_deadline_ms = 30000
 ''')
-        await server.start()
+        await server.start(workspace)
         result = await server.client.call('thread/start', {'settings': {'cwd': str(workspace)}})
         session, thread = result['session']['id'], result['thread']['id']
         await server.client.call('session/name', {'session_id': session, 'name': 'Turn growth'})
@@ -322,7 +317,7 @@ shutdown_deadline_ms = 30000
                 await asyncio.sleep(0)
             if a.git_workspace_mutations:
                 result = await server.client.call('conversation/changes',
-                    {'target': server.target, 'attempt_id': ack['turnId']})
+                    {'target': server.target, 'attempt_id': ack['turnId'], 'offset': 0})
                 summary = result['summary']
                 comparisons = {}
                 if turn == 2:
@@ -373,7 +368,7 @@ shutdown_deadline_ms = 30000
                       f'DB {after["sqlite_main_bytes"]/1048576:8.2f} WAL {after["sqlite_wal_bytes"]/1048576:6.2f} MiB', flush=True)
                 if turn in a.reopen:
                     snapshot = out / f'cut-{turn}.sqlite'
-                    db = next(server.runtime.rglob('conversation.sqlite'))
+                    db = next(server.runtime.rglob(f'sessions/{session}/store.sqlite'))
                     # Capture a transaction-consistent cut. The hot server
                     # remains resident; a separate process opens its copy.
                     source = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
@@ -395,7 +390,7 @@ shutdown_deadline_ms = 30000
                         destination.close()
                         source.close()
                     cold = Server(a, cold_dir)
-                    empty = await cold.start()
+                    empty = await cold.start(workspace)
                     began = time.monotonic_ns()
                     await cold.attach(thread)
                     attached_ns = time.monotonic_ns()
@@ -432,13 +427,14 @@ shutdown_deadline_ms = 30000
         assert await asyncio.wait_for(provider.wait(), 60) == 0
         report = json.loads((out / 'provider.json').read_text())
         assert report['ok'] and report['requestCount'] == ready['steps'], report
-        db = next(server.runtime.rglob('conversation.sqlite'))
+        db = next(server.runtime.rglob(f'sessions/{session}/store.sqlite'))
         with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as connection:
             assert connection.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
-            messages = [json.loads(r[0]) for r in connection.execute('SELECT message_json FROM message_ledger ORDER BY position')]
+            messages = CAPACITY.canonical_messages(connection, thread)
             counts = collections.Counter(m['role'] for m in messages)
             assert counts['user'] == a.turns + 1, counts
-            assert sum(m['role'] == 'user' and text_content(m['content']) == PERMISSION_REMINDER for m in messages) == 1, counts
+            reminder = FULL_ACCESS_REMINDER if a.git_workspace_mutations else PERMISSION_REMINDER
+            assert sum(m['role'] == 'user' and text_content(m['content']) == reminder for m in messages) == 1, counts
             assert counts['tool'] == (a.turns if kind == 'tool' else 0), counts
             for turn, message in enumerate(m for m in messages if m['role'] == 'tool'):
                 call_id, name, _ = tool_call(turn, a.git_workspace_mutations)
@@ -466,7 +462,8 @@ shutdown_deadline_ms = 30000
 
 async def main(a):
     if not a.skip_build:
-        subprocess.run(['cargo', 'build', '--release', '--locked', '--bin', 'rustx'], cwd=REPO, check=True)
+        subprocess.run(['cargo', 'build', '--release', '--locked', '--bins', '-p', 'rustx',
+                        '-p', 'rustx-execution-client', '-p', 'rustx-process-supervisor'], cwd=REPO, check=True)
     if a.affinity:
         os.sched_setaffinity(0, a.affinity)
     out = a.output.resolve()
@@ -476,7 +473,7 @@ async def main(a):
     write(out / 'identity.json', {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip(),
         'binary': str(a.binary.resolve()), 'binary_sha256': hashlib.sha256(a.binary.read_bytes()).hexdigest(),
         'inputs': {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
-        'protocol_version': VERSION, 'python': sys.version, 'websockets': CAPACITY.websockets.__version__,
+        'protocol_version': CAPACITY.PROTOCOL_VERSION, 'python': sys.version, 'websockets': CAPACITY.websockets.__version__,
         'affinity': sorted(os.sched_getaffinity(0)), 'tokio_workers': 4, 'turns': a.turns, 'window': a.window,
         'settle_seconds': a.settle, 'reopen_at': a.reopen, 'strace': a.strace,
         'strace_counts': a.strace_counts, 'git_workspace': a.git_workspace,
