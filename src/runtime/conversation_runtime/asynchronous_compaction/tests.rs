@@ -203,14 +203,13 @@ async fn ready_background_cancels_and_joins_competing_blocking_scope() {
         .submit_inbound(text_content(&fresh_text))
         .await
         .unwrap();
-    // The admitted blocking scope may still be queued by Auxiliary capacity;
-    // its ownership, cancellation and physical join must precede activation.
-    within_liveness_guard("competing blocking Summary start", async {
+    within_liveness_guard("competing blocking Summary park", async {
         model
             .streams_started()
             .wait_for(|count| *count >= 2)
             .await
             .unwrap();
+        parks.wait_for(|count| *count >= 1).await.unwrap();
     })
     .await;
     assert!(
