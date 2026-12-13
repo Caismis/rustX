@@ -34,7 +34,7 @@ fn request_with_tools(prompt: &str) -> ModelRequest {
 }
 
 #[tokio::test]
-async fn compiled_kimi_tools_inline_single_use_business_objects() {
+async fn compiled_kimi_tools_expose_flat_business_fields() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "plain_text.sse")
     })
@@ -42,7 +42,7 @@ async fn compiled_kimi_tools_inline_single_use_business_objects() {
     let mut request = simple_request(
         ModelProtocol::OpenAiChatCompletions,
         "kimi-k3",
-        "Read a file",
+        "Update the task list",
     );
     let tool = rustx::tools::native::todo_tool_definition();
     request.tools = vec![
@@ -58,16 +58,19 @@ async fn compiled_kimi_tools_inline_single_use_business_objects() {
     assert_eq!(bodies.len(), 1);
     let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
     let parameters = &body["tools"][0]["function"]["parameters"];
-    let arguments = &parameters["properties"]["arguments"];
-    assert_eq!(arguments["type"], "object");
+    assert_eq!(parameters["type"], "object");
+    assert!(parameters["properties"].get("arguments").is_none());
+    let todos = &parameters["properties"]["todos"];
+    assert_eq!(todos["type"], "array");
+    assert_eq!(todos["items"]["additionalProperties"], false);
     assert_eq!(
-        arguments["properties"]["metadata"]["additionalProperties"],
-        true
+        todos["items"]["required"],
+        serde_json::json!(["content", "status"])
     );
     assert!(parameters.get("$defs").is_none());
     assert!(parameters.get("definitions").is_none());
     assert!(!parameters.to_string().contains("json-schema:///"));
-    assert_eq!(parameters["required"], serde_json::json!(["arguments"]));
+    assert_eq!(parameters["required"], serde_json::json!(["todos"]));
 }
 
 /// A request for a model that declares the Qwen in-band tool dialect.
@@ -1024,6 +1027,7 @@ async fn failed_argument_call_replays_only_the_placeholder() {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 truncation: None,
                 workflow: None,
@@ -1531,6 +1535,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
             tool_call_id: rustx::runtime::identity::ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
             result: rustx::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: rustx::tools::types::ToolExecutionStatus::Success,
                 content: vec![rustx::tools::types::ToolResultContent::Text(

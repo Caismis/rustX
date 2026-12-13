@@ -517,10 +517,44 @@ pub fn bind_accepted_continuation_source(
     );
 }
 
+// Synthetic tools outside the product catalog are hosted by the fixture.
+pub(crate) fn fixture_origin(name: &str) -> rustx::tools::types::ToolOrigin {
+    use rustx::tools::types::ToolOrigin;
+    if rustx::capabilities::selection::BUILTIN_TOOL_NAMES.contains(&name) {
+        ToolOrigin::Builtin
+    } else {
+        ToolOrigin::Host {
+            namespace: None,
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// Select the ordinary native entries. Hosted and composed tools have separate owners.
+pub fn fixture_tool_selection(
+    tools: &rustx::tools::executor::ToolRegistry,
+) -> rustx::capabilities::selection::ToolSelectionDocument {
+    use rustx::capabilities::selection::{
+        BUILTIN_TOOL_NAMES, SourceExposure, ToolSelectionDocument,
+    };
+    ToolSelectionDocument {
+        builtin: tools
+            .definitions()
+            .into_iter()
+            .filter(|tool| {
+                tool.origin == rustx::tools::types::ToolOrigin::Builtin
+                    && BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
+            })
+            .map(|tool| (tool.name, SourceExposure::Direct))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 /// One canonical tool definition used by adapter tests.
 pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
-    use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
     ToolDefinition {
         id: ToolId::new(id),
         name: name.to_owned(),
@@ -528,7 +562,7 @@ pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
         input_schema: serde_json::json!({"type": "object", "properties": {}}).into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Idempotent,
-        origin: ToolOrigin::Builtin,
+        origin: fixture_origin(name),
     }
 }
 
@@ -1026,7 +1060,7 @@ pub fn tool_policies(
     execution: rustx::tools::types::ToolExecutionPolicy,
 ) -> rustx::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
-    use rustx::tools::types::{ToolDefinition, ToolOrigin, ToolReplayPolicy};
+    use rustx::tools::types::{ToolDefinition, ToolReplayPolicy};
     ToolDefinition {
         id: ToolId::new(id),
         name: name.to_owned(),
@@ -1034,7 +1068,7 @@ pub fn tool_policies(
         input_schema: serde_json::json!({"type": "object", "properties": {}}).into(),
         execution_policy: execution,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: fixture_origin(name),
     }
 }
 
@@ -1278,9 +1312,7 @@ fn native_fixture_inner_with_mount(
     }
 }
 
-/// One canonical `todo` result message, exactly as the Agent Loop commits
-/// one: the settled result whose structured content is the complete post-call
-/// snapshot (Issue #259).
+/// One canonical `todo_write` result with the accepted snapshot in its sidecar.
 ///
 /// This is what makes a `TodoBatch` settlement truthful in a test — settling
 /// asserts that canonical history already carries the list being installed —
@@ -1301,9 +1333,11 @@ pub fn todo_result_message(
         result: rustx::tools::types::ToolExecutionResult {
             deliveries: Vec::new(),
             status: rustx::tools::types::ToolExecutionStatus::Success,
-            content: vec![rustx::tools::types::ToolResultContent::Json {
-                value: serde_json::to_value(snapshot).expect("a Todo snapshot serializes"),
+            todo_effects: vec![rustx::tools::todo::TodoEffect {
+                child: None,
+                snapshot: snapshot.clone().into(),
             }],
+            content: Vec::new(),
             duration_ms: 0,
             exit_code: None,
             artifacts: Vec::new(),
@@ -1344,7 +1378,7 @@ pub async fn run_tool_with_cancellation(
         id: ToolCallId::new("call-m5"),
         tool_id: definition.id,
         name: name.to_owned(),
-        arguments: tool_call_envelope(arguments),
+        arguments,
         arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
@@ -1370,6 +1404,7 @@ pub async fn run_tool_with_cancellation(
         Ok(context) => context,
         Err(error) => {
             return rustx::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: rustx::tools::types::ToolExecutionStatus::Failed { error },
                 content: Vec::new(),
@@ -1425,35 +1460,27 @@ pub fn compiled_bash() -> rustx::tools::types::ModelToolDefinition {
         .expect("compiled Bash definition")
 }
 
-/// Asserts that the provider sees the optional Bash background flag inside arguments.
+/// Checks the flat Bash contract sent to each provider.
 pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
     use serde_json::json;
 
     let properties = &parameters["properties"];
-    assert_eq!(parameters["required"], json!(["arguments"]));
-    assert_eq!(properties.as_object().unwrap().len(), 2);
-    let arguments = &properties["arguments"];
-    assert_eq!(arguments["required"], json!(["command"]));
-    assert_eq!(
-        arguments["properties"]["run_in_background"]["type"],
-        "boolean"
-    );
+    assert_eq!(parameters["required"], json!(["command"]));
+    assert_eq!(properties["run_in_background"]["type"], "boolean");
+    assert!(properties["elevation_reason"].is_object());
     let validator = jsonschema::Validator::new(parameters).expect("compiled provider schema");
-    for business in [
+    for valid in [
         json!({"command":"true"}),
         json!({"command":"true","run_in_background":false}),
-        json!({"command":"true","run_in_background":true}),
+        json!({"command":"true","run_in_background":true,"elevation_reason":"x".repeat(1024)}),
     ] {
-        assert!(
-            validator.is_valid(&json!({"arguments":business})),
-            "{business}"
-        );
+        assert!(validator.is_valid(&valid), "{valid}");
     }
     for invalid in [
-        json!({"arguments":{}}),
-        json!({"arguments":{"command":"true","run_in_background":"true"}}),
-        json!({"arguments":{"command":"true","run_in_background":null}}),
-        json!({"arguments":{"command":"true"},"run_in_background":true}),
+        json!({}),
+        json!({"command":"true","run_in_background":"true"}),
+        json!({"command":"true","run_in_background":null}),
+        json!({"arguments":{"command":"true"}}),
     ] {
         assert!(!validator.is_valid(&invalid), "{invalid}");
     }
@@ -1573,12 +1600,7 @@ pub async fn capability_lease(
 ) -> CapabilityFixture {
     let mut activation = rustx::capabilities::AgentActivation::default();
     activation.profile.extensions = plugin_document(tool_runtime.extensions());
-    activation.profile.tools.builtin = tools
-        .definitions()
-        .into_iter()
-        .filter(|tool| tool.origin.source().is_none())
-        .map(|tool| tool.name.clone())
-        .collect();
+    activation.profile.tools = fixture_tool_selection(&tools);
     capability_lease_with(tools, tool_runtime, activation).await
 }
 
@@ -1806,17 +1828,4 @@ pub fn native_domain_catalog(
         panic!("bounded native catalog page");
     };
     native_catalog_page(page)
-}
-
-/// Compile this suite's business-call DSL to the current invocation envelope.
-pub fn tool_call_envelope(arguments: serde_json::Value) -> serde_json::Value {
-    let mut business = arguments;
-    let reason = business
-        .as_object_mut()
-        .and_then(|fields| fields.remove("elevation_reason"));
-    let mut envelope = serde_json::json!({"arguments":business});
-    if let Some(reason) = reason {
-        envelope["elevation_reason"] = reason;
-    }
-    envelope
 }

@@ -89,7 +89,9 @@ fn flat_frozen(scope: &ConversationId, messages: &[ModelInputMessage]) -> Vec<Fr
                     content_digest: format!("{:x}", Sha256::digest(bytes)),
                 })
             }
-            ModelInputMessage::Derived(message) => FrozenModelInput::Derived(message.clone()),
+            ModelInputMessage::Derived(message) => {
+                FrozenModelInput::Derived(Box::new(message.clone()))
+            }
             ModelInputMessage::RequestOnly(message) => {
                 FrozenModelInput::RequestOnly(message.clone())
             }

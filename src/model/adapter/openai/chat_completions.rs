@@ -2256,12 +2256,12 @@ mod tests {
         let schema = crate::model::adapter::nested_questionnaire_schema();
         let encoded = serde_json::to_value(translate_tools(&[ModelToolDefinition {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-            name: "ask_user".to_owned(),
+            name: "ask_user_question".to_owned(),
             description: "structured questionnaire".to_owned(),
             input_schema: schema.clone().into(),
         }]))
         .expect("Chat Completions tools serialize");
-        assert_eq!(encoded[0]["function"]["name"], "ask_user");
+        assert_eq!(encoded[0]["function"]["name"], "ask_user_question");
         assert_eq!(encoded[0]["function"]["parameters"], schema);
     }
 
@@ -2316,6 +2316,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-1"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled {
                     reason: CancellationReason::RuntimeShutdown,
@@ -2372,6 +2373,7 @@ mod tests {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-1"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status,
                     content: Vec::new(),
@@ -2419,6 +2421,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-failed"),
             tool_id: ToolId::new("tool-web-search-exa"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Failed {
                     error: "input schema validation failed: query is required".to_owned(),
@@ -2476,22 +2479,25 @@ mod tests {
         })
     }
 
-    fn encode_ordered_tool_media(groups: &[Vec<ToolResultContent>]) -> serde_json::Value {
-        use crate::message::types::{
-            AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
-            ToolCallOccurrenceRef,
-        };
-        use crate::model::images::FrozenImage;
-        use crate::model::{ModelInputMessage, ModelProtocol};
-        use crate::tools::types::ToolCall;
-
+    fn one_pixel_image() -> crate::model::images::FrozenImage {
         let mut bytes = Vec::new();
         png::Encoder::new(&mut bytes, 1, 1)
             .write_header()
             .unwrap()
             .write_image_data(&[128])
             .unwrap();
-        let frozen = FrozenImage::new(bytes).unwrap();
+        crate::model::images::FrozenImage::new(bytes).unwrap()
+    }
+
+    fn encode_ordered_tool_media(groups: &[Vec<ToolResultContent>]) -> serde_json::Value {
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
+            ToolCallOccurrenceRef,
+        };
+        use crate::model::{ModelInputMessage, ModelProtocol};
+        use crate::tools::types::ToolCall;
+
+        let frozen = one_pixel_image();
         let mut request = crate::scripted_suites::common::simple_request(
             ModelProtocol::OpenAiChatCompletions,
             "fixture",
@@ -2552,6 +2558,7 @@ mod tests {
                         tool_call_id: ToolCallId::new(id),
                         tool_id: ToolId::new("inspect"),
                         result: ToolExecutionResult {
+                            todo_effects: Vec::new(),
                             deliveries: Vec::new(),
                             status: ToolExecutionStatus::Success,
                             content: content.clone(),

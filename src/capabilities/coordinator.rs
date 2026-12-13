@@ -624,14 +624,24 @@ impl PreparedCapabilityCandidate {
                 ordinary.push(registration.clone());
             }
         }
-        let extensions: Vec<_> = self
-            .candidate_registry
+        // In on/only the script plane contains every enabled extension,
+        // including those hidden from provider declarations.
+        let registry = if self.resource_inputs.agent_activation.profile.tools.codemode
+            == super::selection::CodeMode::Off
+        {
+            &self.candidate_registry
+        } else {
+            &self.available_tools.script_registry
+        };
+        let extensions: Vec<_> = registry
             .registrations()
             .into_iter()
-            .filter(|registration| {
-                !ordinary
-                    .iter()
-                    .any(|entry| entry.definition.id == registration.definition.id)
+            .filter(|entry| {
+                entry.definition.origin == crate::tools::ToolOrigin::Builtin
+                    && super::extension_provided_tool(&entry.definition.name).is_some()
+                    && !ordinary
+                        .iter()
+                        .any(|tool| tool.definition.id == entry.definition.id)
             })
             .collect();
         let mut available: Vec<_> = ordinary
@@ -1466,32 +1476,14 @@ impl CapabilityCoordinator {
         let mut mcp_epochs = BTreeMap::new();
         let mut mcp_runtimes = Vec::new();
         let mut resource_bindings = BTreeMap::new();
-        let code_resources: std::collections::BTreeSet<_> = inputs
-            .agent_activation
-            .profile
-            .tools
-            .selectors()
-            .iter()
-            .filter_map(|selection| match selection {
-                super::selection::AgentToolSelection::CodeMode {
-                    source_id,
-                    selection: super::selection::SourceToolSelection::All,
-                } => Some(source_id.clone()),
-                _ => None,
-            })
+        let selection = &inputs.agent_activation.profile.tools;
+        let lazy_sources: std::collections::BTreeSet<_> = selection
+            .sources
+            .keys()
+            .filter(|source| selection.demand(source) == super::selection::SourceDemand::Lazy)
+            .cloned()
             .collect();
-        let code_sources = inputs
-            .agent_activation
-            .profile
-            .tools
-            .selectors()
-            .into_iter()
-            .filter_map(|selector| match selector {
-                super::selection::AgentToolSelection::CodeMode { source_id, .. } => Some(source_id),
-                _ => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        for source in &code_sources {
+        for source in &lazy_sources {
             let server = crate::tools::mcp::source_server_id(source);
             // Workflow and hook demand keeps its own admission contract. An
             // unavailable shared MCP source contributes no Code Mode binding.
@@ -1523,13 +1515,24 @@ impl CapabilityCoordinator {
                 .cloned()
                 .unwrap_or_else(|| ToolSourceId::Mcp(server_id.clone()));
             if !inputs.source_demand.sources.contains(&source_id) {
-                if code_sources.contains(&source_id) {
-                    let generation = self.inner.mcp_owner.lazy_mcp_generation(
+                if lazy_sources.contains(&source_id) {
+                    let generation = match self.inner.mcp_owner.lazy_mcp_generation(
                         server_id,
                         binding,
                         self.capture_mcp_catalog(server_id, binding),
-                    )?;
-                    if code_resources.contains(&source_id) {
+                    ) {
+                        Ok(generation) => generation,
+                        Err(error) => {
+                            mcp_runtimes.extend(prepared_mcp.into_values().filter_map(|outcome| {
+                                outcome.ok().map(|(_, generation, _)| generation)
+                            }));
+                            retire_candidate_runtimes(mcp_runtimes).await;
+                            return Err(error);
+                        }
+                    };
+                    if selection.sources[&source_id].selection
+                        == super::selection::SourceToolSelection::All
+                    {
                         resource_bindings.insert(
                             source_id.clone(),
                             crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1767,29 +1770,32 @@ impl CapabilityCoordinator {
         &self,
         snapshot: &CapabilitySnapshot,
     ) -> crate::tools::code_mode::Directory {
-        let selectors = snapshot
-            .resolved_profile()
-            .into_iter()
-            .flat_map(|profile| &profile.tool_selection);
-        let grants = selectors.filter_map(|selector| {
-            let super::selection::AgentToolSelection::CodeMode {
-                source_id,
-                selection,
-            } = selector
-            else {
-                return None;
-            };
-            let server = crate::tools::mcp::source_server_id(source_id);
-            let binding = snapshot.mcp_servers().get(&server)?;
-            let runtime = snapshot.hook_mcp_binding(&server)?;
-            Some((
-                source_id.clone(),
-                selection.clone(),
-                binding.clone(),
-                runtime,
-            ))
+        use super::selection::{RouteStatus, SourceDemand};
+        let grants = snapshot.resolved_profile().into_iter().flat_map(|profile| {
+            profile
+                .routes
+                .sources
+                .iter()
+                .filter_map(move |(source, route)| {
+                    // A Workflow or hook may already have prepared an otherwise
+                    // lazy source. Such a catalog belongs in the frozen entries.
+                    if route.script != RouteStatus::Pending || route.demand != SourceDemand::Lazy {
+                        return None;
+                    }
+                    let server = crate::tools::mcp::source_server_id(source);
+                    Some((
+                        source.clone(),
+                        profile.tool_selection.sources.get(source)?.clone(),
+                        snapshot.mcp_servers().get(&server)?.clone(),
+                        snapshot.hook_mcp_binding(&server)?,
+                    ))
+                })
         });
-        crate::tools::code_mode::Directory::new(grants, self.inner.source_preparation_slots.clone())
+        crate::tools::code_mode::Directory::new(
+            snapshot.script_registrations(),
+            grants,
+            self.inner.source_preparation_slots.clone(),
+        )
     }
 
     fn capture_mcp_catalog(
@@ -1978,7 +1984,7 @@ impl CapabilityCoordinator {
     ///                               ordinary frozen MCP bindings
     /// no "every configured server"  only the servers the selection names
     ///                               are connected at all
-    /// no activation policy pass     the frozen set IS the active set
+    /// no activation policy pass     replay the frozen routes after verification
     /// ```
     ///
     /// Each externally sourced capability is verified against the identity
@@ -2054,30 +2060,16 @@ impl CapabilityCoordinator {
         let mut mcp_runtimes: Vec<McpRuntimeGeneration> = Vec::new();
         let mut mcp_epochs = BTreeMap::new();
         let mut resource_bindings = BTreeMap::new();
-        let mut required = plan.required_sources();
-        required.extend(
-            plan.code_sources
-                .iter()
-                .filter(|source| matches!(source, ToolSourceId::ManagedPython(_)))
-                .cloned(),
-        );
-        let lazy: Vec<_> = plan
-            .code_sources
-            .iter()
-            .filter(|source| {
-                !matches!(source, ToolSourceId::ManagedPython(_))
-                    && !plan
-                        .source_tools
-                        .iter()
-                        .any(|tool| &tool.source_id == *source)
-            })
-            .collect();
-        for source in &lazy {
-            required.remove(*source);
-        }
+        let (lazy, required): (Vec<_>, Vec<_>) =
+            plan.required_sources().into_iter().partition(|source| {
+                plan.routes.sources.get(source).is_some_and(|route| {
+                    route.demand == super::selection::SourceDemand::Lazy
+                        && route.script == super::selection::RouteStatus::Pending
+                })
+            });
         // Validate the entire frozen binding set before starting external work.
-        let mut bindings = Vec::with_capacity(required.len());
-        for source_id in required.iter().chain(lazy.iter().copied()) {
+        let mut bindings = Vec::with_capacity(required.len() + lazy.len());
+        for source_id in required.iter().chain(&lazy) {
             let server_id = crate::tools::mcp::source_server_id(source_id);
             let Some(binding) = inputs.mcp_servers.get(&server_id) else {
                 return Err(CapabilityPreparationError::Mcp(format!(
@@ -2085,28 +2077,31 @@ impl CapabilityCoordinator {
                      child was not given a binding for"
                 )));
             };
-            if required.contains(source_id) {
-                bindings.push((server_id, binding.clone()));
-            } else {
-                let generation = self.inner.mcp_owner.lazy_mcp_generation(
-                    &server_id,
-                    binding,
-                    self.capture_mcp_catalog(&server_id, binding),
-                )?;
-                if plan.resource_sources.contains(source_id) {
-                    resource_bindings.insert(
-                        source_id.clone(),
-                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                            .with_permissions(
-                                binding.permissions,
-                                binding.tool_permissions.clone(),
-                            ),
-                    );
-                }
-                mcp_runtimes.push(generation);
-            }
+            bindings.push((server_id, binding.clone()));
         }
+        let pending = bindings.split_off(required.len());
         check_stdio_generation(bindings.iter().map(|(_, binding)| binding), 0)?;
+        for (source, (server, binding)) in lazy.iter().zip(pending) {
+            let generation = match self.inner.mcp_owner.lazy_mcp_generation(
+                &server,
+                &binding,
+                self.capture_mcp_catalog(&server, &binding),
+            ) {
+                Ok(generation) => generation,
+                Err(error) => {
+                    retire_candidate_runtimes(mcp_runtimes).await;
+                    return Err(error);
+                }
+            };
+            if plan.resource_sources.contains(source) {
+                resource_bindings.insert(
+                    source.clone(),
+                    crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                        .with_permissions(binding.permissions, binding.tool_permissions),
+                );
+            }
+            mcp_runtimes.push(generation);
+        }
         let outcomes = self
             .prepare_mcp_bindings(bindings, Some(preparation_cancellation), None, None)
             .await;
@@ -2157,41 +2152,27 @@ impl CapabilityCoordinator {
             return Err(error);
         }
 
-        // The frozen set IS the active set: activation policy has nothing
-        // left to decide, so the default (activate everything composed) is
-        // exactly the authorized projection. The child's extension-provided
-        // Tools are composed alongside it from the extension set its invoking
-        // generation froze into `ResolvedSubagentSpec` — never from its
-        // ordinary selection, and never from a document it reads itself.
-        let available_registry = match ToolRegistry::from_registrations(registrations) {
-            Ok(registry) => registry,
+        // The child materializes the frozen union. Route filtering occurs only
+        // after canonical identity verification, exactly as it does for Root.
+        let selection = super::tools::capture_tools(
+            &registrations,
+            self.inner.extension_tools.registrations(),
+            &resource_bindings,
+        )
+        .and_then(|(mut catalog, registrations)| {
+            let registry = super::tools::routed_registries(
+                &mut catalog,
+                registrations,
+                &resource_bindings,
+                &plan.routes,
+            )?;
+            Ok((catalog, registry))
+        });
+        let (available_tools, candidate_registry) = match selection {
+            Ok(selection) => selection,
             Err(error) => {
                 retire_candidate_runtimes(mcp_runtimes).await;
-                return Err(CapabilityPreparationError::ToolActivation(
-                    error.to_string(),
-                ));
-            }
-        };
-        let available_tools =
-            AvailableToolCatalog::new(available_registry.validated_registrations())
-                .with_resource_sources(resource_bindings.keys().cloned().collect());
-        let candidate_registry = match ToolRegistry::from_registrations(
-            available_tools
-                .registrations()
-                .iter()
-                .cloned()
-                .chain(crate::tools::mcp::resource_definitions(
-                    resource_bindings.clone(),
-                ))
-                .chain(self.inner.extension_tools.registrations().iter().cloned())
-                .chain((!plan.code_sources.is_empty()).then(crate::tools::code_mode::registration)),
-        ) {
-            Ok(registry) => registry,
-            Err(error) => {
-                retire_candidate_runtimes(mcp_runtimes).await;
-                return Err(CapabilityPreparationError::ToolActivation(
-                    error.to_string(),
-                ));
+                return Err(CapabilityPreparationError::ToolActivation(error));
             }
         };
         Ok(PreparedCapabilityCandidate {
@@ -2204,10 +2185,13 @@ impl CapabilityCoordinator {
             resource_bindings,
             mcp_epochs,
             retained_mcp: BTreeMap::new(),
-            availability: plan
-                .required_sources()
+            availability: required
                 .into_iter()
                 .map(|source| (source, CapabilitySourceState::Ready))
+                .chain(
+                    lazy.into_iter()
+                        .map(|source| (source, CapabilitySourceState::Unprepared)),
+                )
                 .collect(),
             mcp_runtimes,
             // A child composition has no prior authoritative generation to
@@ -3116,6 +3100,9 @@ fn candidate_is_noop(
         && candidate.skills.publication_equivalent(current.skills())
         && candidate.candidate_registry.definitions() == current.tool_registry().definitions()
         && candidate.available_tools.as_ref() == current.available_tools()
+        && candidate.resolved_profile.as_ref().map(|profile| &profile.routes) == current.tool_routes()
+        && candidate.resolved_profile.as_ref().map(|profile| &profile.extensions)
+            == current.resolved_profile().map(|profile| &profile.extensions)
         && candidate.resolved_profile.as_ref().map(|profile| &profile.tool_selection)
             == current.resolved_profile().map(|profile| &profile.tool_selection)
         // The three generic schemas intentionally do not encode each source.
@@ -3702,7 +3689,11 @@ body
             .agent_activation
             .profile
             .tools
-            .builtin = vec!["not-a-builtin".into()];
+            .builtin = [(
+            "not-a-builtin".into(),
+            crate::capabilities::selection::SourceExposure::Direct,
+        )]
+        .into();
         let error = coordinator
             .prepare_candidate()
             .await
@@ -4097,6 +4088,7 @@ mod mcp_race_tests {
         let code_mode = SourcePolicyDocument {
             exposure: SourceExposure::CodeMode,
             selection: crate::capabilities::selection::SourceToolSelection::All,
+            tool_exposure: std::collections::BTreeMap::default(),
         };
         policies.insert(first.clone(), code_mode.clone());
         let candidate = coordinator
@@ -4112,9 +4104,11 @@ mod mcp_race_tests {
         let activation = coordinator
             .acquire_attempt_lease_for(frozen.clone())
             .with_instance_code_directory(Some(&instance));
-        let before = activation
+        let first_path = [format!("mcp__{first}"), fixtures[0].control.echo()];
+        let second_path = [format!("mcp__{second}"), fixtures[1].control.echo()];
+        let (before, _) = activation
             .code_directory()
-            .search(&first.to_string(), None, None, &cancellation)
+            .resolve(&first_path, &cancellation)
             .await
             .unwrap();
         drop(activation);
@@ -4130,13 +4124,13 @@ mod mcp_race_tests {
         let root = coordinator.acquire_attempt_lease_for(updated);
         assert!(
             root.code_directory()
-                .search(&first.to_string(), None, None, &cancellation)
+                .resolve(&first_path, &cancellation)
                 .await
                 .is_err()
         );
         assert!(
             root.code_directory()
-                .search(&second.to_string(), None, None, &cancellation)
+                .resolve(&second_path, &cancellation)
                 .await
                 .is_ok()
         );
@@ -4149,18 +4143,16 @@ mod mcp_race_tests {
             resumed.code_directory(),
             Arc::as_ref(&instance)
         ));
-        assert_eq!(
-            resumed
-                .code_directory()
-                .search(&first.to_string(), None, None, &cancellation)
-                .await
-                .unwrap(),
-            before
-        );
+        let (after, _) = resumed
+            .code_directory()
+            .resolve(&first_path, &cancellation)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&before.executor, &after.executor));
         assert!(
             resumed
                 .code_directory()
-                .search(&second.to_string(), None, None, &cancellation)
+                .resolve(&second_path, &cancellation)
                 .await
                 .is_err()
         );
@@ -4170,6 +4162,109 @@ mod mcp_race_tests {
         coordinator.drain_conversation_owned().await.unwrap();
         for fixture in fixtures {
             fixture.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_override_prepares_once_and_exact_script_grants_stay_lazy() {
+        use crate::capabilities::selection::{
+            CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+        };
+        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use crate::runtime::types::CancellationReason;
+
+        for mode in [CodeMode::On, CodeMode::Only] {
+            let (_dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(2).await;
+            let tools = &mut inputs.agent_activation.profile.tools;
+            tools.codemode = mode;
+            let eager = tools.sources.keys().next().unwrap().clone();
+            let lazy = tools.sources.keys().last().unwrap().clone();
+            let first = &fixtures[0].control;
+            let second = &fixtures[1].control;
+            tools.sources.insert(
+                eager.clone(),
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: SourceToolSelection::All,
+                    tool_exposure: [
+                        (first.echo(), SourceExposure::Direct),
+                        (first.pulse(), SourceExposure::Disabled),
+                    ]
+                    .into(),
+                },
+            );
+            tools.sources.insert(
+                lazy.clone(),
+                SourcePolicyDocument {
+                    exposure: SourceExposure::CodeMode,
+                    selection: SourceToolSelection::exact(vec![second.echo()]).unwrap(),
+                    tool_exposure: std::collections::BTreeMap::default(),
+                },
+            );
+            inputs.source_demand.sources = tools.preparation_sources().cloned().collect();
+            let candidate = coordinator
+                .prepare_candidate_with_inputs(inputs)
+                .await
+                .unwrap();
+            let snapshot = coordinator.commit(candidate).unwrap();
+            assert_eq!((first.catalog_reads(), second.catalog_reads()), (1, 0));
+            let directory = coordinator.build_code_directory(&snapshot);
+            let cancellation = ExecutionCancellation::detached(
+                CancellationSignal::new(),
+                CancellationReason::UserRequested,
+            );
+            let path =
+                |source: &crate::capabilities::ToolSourceId, name| [format!("mcp__{source}"), name];
+            let (echo, _) = directory
+                .resolve(&path(&eager, first.echo()), &cancellation)
+                .await
+                .unwrap();
+            let direct = snapshot
+                .tool_registry()
+                .registrations()
+                .into_iter()
+                .filter(|registration| registration.definition.origin.source().is_some())
+                .collect::<Vec<_>>();
+            if mode == CodeMode::On {
+                assert_eq!(direct.len(), 1);
+                assert!(Arc::ptr_eq(&direct[0].executor, &echo.executor));
+            } else {
+                assert_eq!(
+                    snapshot.tool_registry().names(),
+                    [crate::tools::code_mode::NAME]
+                );
+            }
+            assert!(
+                directory
+                    .resolve(&path(&eager, first.announce()), &cancellation)
+                    .await
+                    .is_ok()
+            );
+            assert!(
+                directory
+                    .resolve(&path(&eager, first.pulse()), &cancellation)
+                    .await
+                    .is_err()
+            );
+            assert_eq!((first.catalog_reads(), second.catalog_reads()), (1, 0));
+            assert!(
+                directory
+                    .resolve(&path(&lazy, second.echo()), &cancellation)
+                    .await
+                    .is_ok()
+            );
+            assert!(
+                directory
+                    .resolve(&path(&lazy, second.pulse()), &cancellation)
+                    .await
+                    .is_err()
+            );
+            assert_eq!((first.catalog_reads(), second.catalog_reads()), (1, 1));
+            drop(directory);
+            coordinator.drain_conversation_owned().await.unwrap();
+            for fixture in fixtures {
+                fixture.shutdown().await;
+            }
         }
     }
 
@@ -4187,6 +4282,7 @@ mod mcp_race_tests {
         let policy = |names| SourcePolicyDocument {
             exposure: SourceExposure::Direct,
             selection: SourceToolSelection::exact(names).unwrap(),
+            tool_exposure: std::collections::BTreeMap::default(),
         };
         let profile = &mut inputs.agent_activation.profile.tools.sources;
         let source = profile.keys().next().unwrap().clone();
@@ -4600,26 +4696,23 @@ mod mcp_race_tests {
             .await
             .unwrap();
         assert!(candidate.mcp_runtimes.is_empty());
+        let inert = coordinator.commit(candidate).unwrap();
         assert_eq!(
-            coordinator
-                .commit(candidate)
-                .unwrap()
-                .tool_registry()
-                .definitions(),
-            [] as [crate::tools::types::ToolDefinition; 0]
+            inert.tool_registry().names(),
+            [crate::tools::code_mode::NAME]
         );
         let candidate = coordinator
             .prepare_candidate_with_inputs(demanded)
             .await
             .unwrap();
         assert_eq!(candidate.mcp_runtimes.len(), 1);
-        assert_ne!(
-            coordinator
-                .commit(candidate)
-                .unwrap()
+        let active = coordinator.commit(candidate).unwrap();
+        assert!(
+            active
                 .tool_registry()
-                .definitions(),
-            [] as [crate::tools::types::ToolDefinition; 0]
+                .definitions()
+                .iter()
+                .any(|tool| tool.origin.source().is_some())
         );
         coordinator.drain_conversation_owned().await.unwrap();
     }
@@ -4712,6 +4805,7 @@ mod mcp_race_tests {
                             crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                         )]
                         .into(),
+                        ..Default::default()
                     },
                     ..crate::local_runtime::config::builtin_root_profile()
                 },
@@ -4819,6 +4913,7 @@ mod mcp_race_tests {
                                 )
                             })
                             .collect(),
+                        ..Default::default()
                     },
                     ..crate::local_runtime::config::builtin_root_profile()
                 },

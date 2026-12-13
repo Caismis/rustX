@@ -2403,13 +2403,13 @@ mod tests {
         let schema = crate::model::adapter::nested_questionnaire_schema();
         let encoded = serde_json::to_value(translate_tools(&[ModelToolDefinition {
             id: crate::runtime::identity::ToolId::new("tool-ask-user"),
-            name: "ask_user".to_owned(),
+            name: "ask_user_question".to_owned(),
             description: "structured questionnaire".to_owned(),
             input_schema: schema.clone().into(),
         }]))
         .unwrap();
         assert_eq!(encoded[0]["type"], "function");
-        assert_eq!(encoded[0]["name"], "ask_user");
+        assert_eq!(encoded[0]["name"], "ask_user_question");
         assert_eq!(encoded[0]["parameters"], schema);
     }
 
@@ -2424,6 +2424,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-1"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled {
                     reason: CancellationReason::UserRequested,
@@ -2479,6 +2480,7 @@ mod tests {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-1"),
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status,
                     content: Vec::new(),
@@ -2522,6 +2524,7 @@ mod tests {
             tool_call_id: ToolCallId::new("call-failed"),
             tool_id: ToolId::new("tool-web-search-exa"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Failed {
                     error: "input schema validation failed: query is required".to_owned(),

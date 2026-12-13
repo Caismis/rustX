@@ -61,7 +61,26 @@ pub fn prepare_image(bytes: Vec<u8>, extension: Option<&OsStr>) -> Result<Prepar
             };
             raster
         }
-        _ => return Err("only static PNG, JPEG and WebP images are supported".into()),
+        ImageFormat::Gif | ImageFormat::Bmp => {
+            let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(MAX_DECODE as u64);
+            reader.limits(limits);
+            let decoder = reader.into_decoder().map_err(|_| "invalid image header")?;
+            let (width, height) = decoder.dimensions();
+            let source = source_size(width, height)?;
+            if decoder.total_bytes() > MAX_DECODE as u64 {
+                return Err("image exceeds decoder working memory budget".into());
+            }
+            let pixels =
+                DynamicImage::from_decoder(decoder).map_err(|_| "invalid or truncated image")?;
+            Raster {
+                source,
+                pixels,
+                orientation: Orientation::NoTransforms,
+            }
+        }
+        _ => return Err("expected PNG, JPEG, WebP, GIF or BMP".into()),
     };
     raster.pixels.apply_orientation(raster.orientation);
     Ok(PreparedImage {

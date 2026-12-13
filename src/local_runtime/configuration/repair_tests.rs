@@ -338,11 +338,11 @@ fn unknown_tool(position: u32) -> ConfigRepairChange {
 
 #[test]
 fn the_issue_example_converges_to_its_documented_result() {
-    let before = "[agent.tools]\nbuiltin = [\"read\", \"old_tool\", \"grep\", \"read\"]\n\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
+    let before = "[agent.tools.builtin]\nread = 'direct'\nold_tool = 'direct'\ngrep = 'code_mode'\n\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
+        "[agent.tools.builtin]\nread = 'direct'\ngrep = 'code_mode'\n\n[agent.plugins.todo]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
@@ -351,7 +351,6 @@ fn the_issue_example_converges_to_its_documented_result() {
             removed(""),
             removed("agent.plugins.todo"),
             unknown_tool(1),
-            tool(3, "read", NativeToolRemoval::Duplicate),
         ]
     );
     // One finite pass reaches the fixed point.
@@ -490,24 +489,20 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
+    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\n[agent.tools.builtin]\nread = 'direct' # first\nnope = 'direct'\ngrep = 'direct'\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
+        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\n[agent.tools.builtin]\nread = 'direct' # first\ngrep = 'direct'\n"
     );
 }
 
 #[test]
 fn native_tool_entries_are_classified_by_the_native_domain() {
     use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};
-    let ordinary: Vec<String> = crate::tools::native::definitions(
-        crate::tools::native::NativeToolPolicies::default(),
-        &crate::runtime::subagent::AgentCatalog::default(),
-    )
-    .into_iter()
-    .map(|(definition, _)| definition.name)
-    .collect();
+    let ordinary = crate::capabilities::selection::BUILTIN_TOOL_NAMES
+        .map(str::to_owned)
+        .to_vec();
     assert!(
         ordinary
             .iter()
@@ -516,20 +511,21 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
     let controls = crate::tools::native::AGENT_CONTROL_TOOL_NAMES;
     let plugins: Vec<&str> = std::iter::once(crate::tools::native::TODO_TOOL_NAME)
         .chain(crate::tools::native::GOAL_TOOL_NAMES.iter().copied())
+        .chain(crate::tools::native::SCHEDULE_TOOL_NAMES.iter().copied())
         .collect();
     let mut selection: Vec<String> = ordinary.clone();
     selection.extend(controls.iter().map(|name| (*name).to_owned()));
     selection.extend(plugins.iter().map(|name| (*name).to_owned()));
-    selection.push(ordinary[0].clone());
+    selection.push("job_list".into());
     selection.push("not_a_native_tool".into());
     selection.push(String::new());
     let text = format!(
-        "[agent.tools]\nbuiltin = [{}]\n",
+        "[agent.tools.builtin]\n{}\n",
         selection
             .iter()
-            .map(|name| format!("{name:?}"))
+            .map(|name| format!("{name:?} = 'direct'"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join("\n")
     );
     let position = |name: &str| {
         u32::try_from(selection.iter().rposition(|entry| entry == name).unwrap()).unwrap()
@@ -544,9 +540,9 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
             .map(|name| tool(position(name), name, NativeToolRemoval::PluginOwned)),
     );
     expected.push(tool(
-        position(&ordinary[0]),
-        &ordinary[0],
-        NativeToolRemoval::Duplicate,
+        position("job_list"),
+        "job_list",
+        NativeToolRemoval::Derived,
     ));
     expected.push(unknown_tool(position("not_a_native_tool")));
     expected.push(unknown_tool(position("")));
@@ -555,6 +551,9 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
     assert_eq!(
         repaired.agent.unwrap().tools.unwrap().builtin.unwrap(),
         ordinary
+            .into_iter()
+            .map(|name| (name, crate::capabilities::selection::SourceExposure::Direct))
+            .collect::<BTreeMap<_, _>>()
     );
     // A non-string element is a known-field type error, never a selection edit.
     assert_eq!(
@@ -1021,23 +1020,17 @@ fn the_ledger_forgets_the_least_recent_workspace_beyond_its_bound() {
 }
 
 #[test]
-fn array_removals_keep_neighbouring_layout_and_comments() {
-    for (before, after) in [
-        (r#"["nope", "read", "grep"]"#, r#"["read", "grep"]"#),
-        (r#"["read", "nope"]"#, r#"["read"]"#),
-        (r#"[ "read" , "nope" , "grep" ]"#, r#"[ "read" , "grep" ]"#),
-        (
-            "[\n  \"nope\", # about nope\n  # about read\n  \"read\", # first\n  \"bad\", # about bad\n  \"grep\", # last ok\n  \"gone\", # about gone\n]",
-            "[\n  # about read\n  \"read\", # first\n  \"grep\", # last ok\n]",
-        ),
-    ] {
-        let text = format!("[agent.tools]\nbuiltin = {before}\n");
-        assert_eq!(
-            candidate(&text),
-            format!("[agent.tools]\nbuiltin = {after}\n"),
-            "{before}"
-        );
-    }
+fn inline_tool_removals_preserve_other_exposures() {
+    let repaired = candidate(
+        "[agent.tools]\nbuiltin = { read = 'direct', nope = 'direct', grep = 'disabled' }\n",
+    );
+    let repaired: RuntimeLayer = crate::toml_authoring::parse(repaired.as_bytes()).unwrap();
+    let builtin = repaired.agent.unwrap().tools.unwrap().builtin.unwrap();
+    assert_eq!(builtin.len(), 2);
+    assert_eq!(
+        builtin["grep"],
+        crate::capabilities::selection::SourceExposure::Disabled
+    );
 }
 
 /// A Workspace that defines a Provider and Model the User selects.
@@ -2025,7 +2018,7 @@ fn every_writer_takes_one_bounded_lock_per_document() {
     let source = SourceDirectory::open(&directory.join("rustx.toml"))
         .unwrap()
         .unwrap();
-    let mut inodes = BTreeSet::new();
+    let mut inodes = std::collections::BTreeSet::new();
     let excluded = |lock: &Path| {
         matches!(
             std::fs::File::open(lock).unwrap().try_lock(),
@@ -3537,7 +3530,7 @@ ZSECRETZ_ENV = "zsecretz-value"
 model = "zsecretz-provider/zsecretz-model"
 
 [agent.tools]
-builtin = ["read", "zsecretz_tool", "read", "zsecretz-\u0007-tool"]
+builtin = {read = 'direct', zsecretz_tool = 'direct', "zsecretz-\u0007-tool" = 'direct'}
 
 [agent.tools.sources."mcp:zsecretz-source"]
 exposure = 'direct'
@@ -3584,11 +3577,10 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
             removed("models.*"),
             removed("models.*.profiles.*"),
             unknown_tool(1),
-            tool(2, "read", NativeToolRemoval::Duplicate),
-            unknown_tool(3),
+            unknown_tool(2),
         ]
     );
-    assert_eq!(receipt.changed_count, 9);
+    assert_eq!(receipt.changed_count, 8);
     assert_no_sentinel(&receipt);
     // The edit itself still used the exact authored keys: every known
     // identity, value and opaque request_params survives, every unknown key
@@ -3600,7 +3592,7 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         "[models.\"zsecretz-provider/zsecretz-model\".profiles.\"zsecretz-profile\"]",
         "request_params = '{\"zsecretz_param\":\"zsecretz-value\"}'",
         "ZSECRETZ_ENV = \"zsecretz-value\"",
-        "builtin = [\"read\"]",
+        "read = 'direct'",
     ] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
@@ -3669,20 +3661,20 @@ fn known_native_tool_removals_keep_their_native_identity() {
     let control = crate::tools::native::AGENT_CONTROL_TOOL_NAMES[0];
     let plugin = crate::tools::native::TODO_TOOL_NAME;
     let text = format!(
-        "[agent.tools]\nbuiltin = [\"grep\", \"{control}\", \"{plugin}\", \"grep\", \"zsecretz\"]\n"
+        "[agent.tools.builtin]\ngrep = 'direct'\n{control} = 'direct'\n{plugin} = 'direct'\njob_list = 'direct'\nzsecretz = 'direct'\n"
     );
     assert_eq!(
         changes(&text),
         vec![
             tool(1, control, NativeToolRemoval::AgentControl),
             tool(2, plugin, NativeToolRemoval::PluginOwned),
-            tool(3, "grep", NativeToolRemoval::Duplicate),
+            tool(3, "job_list", NativeToolRemoval::Derived),
             unknown_tool(4),
         ]
     );
     // A name differing from a native one only by case is not that Tool.
     assert_eq!(
-        changes("[agent.tools]\nbuiltin = [\"GREP\"]\n"),
+        changes("[agent.tools.builtin]\nGREP = 'direct'\n"),
         vec![unknown_tool(0)]
     );
 }
@@ -3734,7 +3726,7 @@ fn occurrences_are_distinct_from_content_and_from_ordering() {
     let ledger = RepairLedger::default();
     let sequence = || *ledger.subscribe().borrow();
     let latest = || ledger.latest(&SourceTarget::User).unwrap();
-    let mut seen = BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     for status in [
         ConfigRepairStatus::Repaired,
         ConfigRepairStatus::Repaired,

@@ -1,7 +1,10 @@
 use super::{
     SettingsError, SourceDirectory, SourceScope, SourceTarget, UserConfigManager, revision,
 };
-use crate::capabilities::{ToolSourceId, selection::SourcePolicyDocument};
+use crate::capabilities::{
+    ToolSourceId,
+    selection::{SourcePolicyDocument, ToolSelectionDocument},
+};
 use crate::local_runtime::{
     agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
     plugin_management::directory, resource_directory::BoundDefinitions,
@@ -9,7 +12,7 @@ use crate::local_runtime::{
 };
 use crate::runtime::{
     identity::McpServerId,
-    subagent::{AgentCatalog, NamedAgentDefinition, SubagentName},
+    subagent::{AgentCatalog, SubagentName},
     workflow::{WorkflowCatalog, WorkflowId, WorkflowProgram},
 };
 use serde::{Deserialize, Serialize};
@@ -229,12 +232,11 @@ impl ResourceTransfer {
     }
 }
 
-fn selects_mcp(agent: &NamedAgentDefinition, id: &McpServerId) -> bool {
-    let source = ToolSourceId::Mcp(id.clone());
-    agent
-        .tools()
-        .iter()
-        .any(|selector| selector.source() == Some(&source))
+fn selects_mcp(tools: &ToolSelectionDocument, id: &McpServerId) -> bool {
+    tools
+        .sources
+        .get(&ToolSourceId::Mcp(id.clone()))
+        .is_some_and(SourcePolicyDocument::is_enabled)
 }
 
 /// Programs whose winning file [`WorkflowCatalog::enabled_by_owning_scope`]
@@ -537,17 +539,12 @@ impl UserConfigManager {
         match resource {
             ResourceTransfer::Mcp { destination, .. } => {
                 selected_agents.iter().any(|name| {
-                    agents
-                        .get(name)
-                        .is_some_and(|definition| selects_mcp(definition, destination))
+                    agents.get(name).is_some_and(|definition| selects_mcp(&definition.profile().tools, destination))
                 }) || programs.iter().any(|program| {
-                    let inspection = program.inspect();
-                    inspection.tools.iter().any(|selector| {
+                    program.inspect().tools.iter().any(|selector| {
                         matches!(selector.source(), Some(ToolSourceId::Mcp(source)) if source == destination)
-                    }) || inspection.profiles.iter().any(|name| {
-                        agents
-                            .get(name)
-                            .is_some_and(|definition| selects_mcp(definition, destination))
+                    }) || program.agent_nodes().iter().any(|node| {
+                        agents.get(&node.profile).is_some_and(|definition| selects_mcp(&node.selection.effective_tools(definition), destination))
                     })
                 })
             }

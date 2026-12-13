@@ -70,7 +70,7 @@ pub trait ProgressReporter: Send + Sync {
 /// the artifact store, the managed tool-output store, and the explicit
 /// authorized environment. **rustX-owned** executors additionally receive one
 /// crate-private, attempt-bound Questionnaire requester: the native
-/// `ask_user` tool, and (Issue #242) the MCP adapter's multi-round-trip
+/// `ask_user_question` tool, and (Issue #242) the MCP adapter's multi-round-trip
 /// elicitation path. Neither can obtain the Agent Loop's cancellation
 /// authority or any generic interaction extension seam. Executor-specific
 /// resources (process ids, MCP SDK types) belong inside executor
@@ -112,7 +112,7 @@ pub struct ToolExecutionContext<'a> {
     /// The conversation-owned managed tool-output store: the runtime-owned
     /// auxiliary textual output region — lazy result spills of oversized
     /// foreground output, and the dispatch-allocated live-output channel of
-    /// background executions. Read/Grep/Glob may inspect it; Write/Edit are
+    /// background executions. Read/Grep/Find may inspect it; Write/Edit are
     /// rejected by its model-mutation guard.
     pub tool_output: &'a ManagedToolOutput,
     /// The explicit authorized tool environment.
@@ -126,7 +126,7 @@ pub struct ToolExecutionContext<'a> {
     /// runtime-bound requester through an internal construction seam.
     ///
     /// Two consumers share it, and both are rustX's own code in this crate:
-    /// the native `ask_user` tool, and the MCP adapter's multi-round-trip
+    /// the native `ask_user_question` tool, and the MCP adapter's multi-round-trip
     /// elicitation path (Issue #242). Sharing the seam is deliberate — a
     /// second interaction mechanism would mean a second pending-user state
     /// machine — and it stays narrow: the requester can publish and await one
@@ -172,6 +172,7 @@ pub struct ToolExecutionContext<'a> {
     pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
     pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
     pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
+    pub(crate) bash_route: crate::capabilities::selection::SourceExposure,
     /// Bound Write/Edit mutation target authorized for this invocation.
     /// Absent for non-mutation tools; Write/Edit fail closed when missing.
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
@@ -212,6 +213,7 @@ impl<'a> ToolExecutionContext<'a> {
             canonical_occurrence: self.canonical_occurrence,
             code_mode: self.code_mode,
             programmatic_output: self.programmatic_output,
+            bash_route: self.bash_route,
             bound_mutation: self.bound_mutation.clone(),
         }
     }
@@ -258,6 +260,7 @@ impl<'a> ToolExecutionContext<'a> {
             programmatic_output: None,
             #[cfg(test)]
             workspace_changes: None,
+            bash_route: crate::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
         }
     }
@@ -348,7 +351,7 @@ impl<'a> ToolExecutionContext<'a> {
     }
 
     /// Returns the bounded questionnaire requester to the rustX-owned
-    /// execution paths that may use it: the native `ask_user` tool and the
+    /// execution paths that may use it: the native `ask_user_question` tool and the
     /// MCP multi-round-trip elicitation path (Issue #242).
     ///
     /// The concrete type and this accessor are crate-private, so a
@@ -521,6 +524,7 @@ pub(crate) fn start_tool_execution<'a>(
 
 fn execution_boundary_result(status: ToolExecutionStatus) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status,
         content: Vec::new(),
@@ -966,8 +970,7 @@ impl ToolRegistration {
         self
     }
 
-    /// Prepares a fixed foreground invocation against an exact frozen
-    /// definition. These are business inputs, with no runtime envelope to decode.
+    /// Workflow receives validated business input. A script may also send root metadata.
     pub(crate) fn prepare_fixed(
         &self,
         id: crate::tools::types::ToolInvocationId,
@@ -977,7 +980,8 @@ impl ToolRegistration {
         let entry = self;
         if entry.definition != *expected
             || entry.business.schema != expected.input_schema
-            || entry.foreground != crate::tools::deadline::ForegroundPolicy::Leaf
+            || (matches!(id, crate::tools::types::ToolInvocationId::Workflow { .. })
+                && entry.foreground != crate::tools::deadline::ForegroundPolicy::Leaf)
         {
             return Err("frozen capability identity changed".into());
         }
@@ -986,6 +990,19 @@ impl ToolRegistration {
             crate::tools::types::ToolExecutionPolicy::BackgroundOnly
         ) {
             return Err("background-only capability is not a foreground leaf".into());
+        }
+        if matches!(
+            id,
+            crate::tools::types::ToolInvocationId::Programmatic { .. }
+        ) {
+            if crate::tools::code_mode::is_wrapper(expected) || expected.name == "workflow_output" {
+                return Err("runtime control tools cannot be invoked by scripts".into());
+            }
+            let (mode, _, business) = resolve_invocation_metadata(expected, arguments, true)
+                .map_err(|error| error.to_string())?;
+            return Ok(ToolRegistry::prepare_arguments(
+                entry, id, mode, None, &business,
+            ));
         }
         Ok(ToolRegistry::prepare_arguments(
             entry,
@@ -1010,7 +1027,7 @@ impl ToolRegistration {
 }
 
 /// The native human-questionnaire tool.
-pub const ASK_USER_TOOL_NAME: &str = "ask_user";
+pub const ASK_USER_TOOL_NAME: &str = "ask_user_question";
 /// The model-facing name reserved for Workflow Agent terminalization.
 ///
 /// This is a runtime protocol identity, not an ordinary Tool capability. It
@@ -1052,10 +1069,10 @@ impl ToolRegistry {
     /// Registration validates the definition before insertion: duplicate
     /// `ToolId`s and duplicate model-facing names are rejected, empty
     /// identities are rejected, the canonical input schema must be a valid
-    /// root object schema. Runtime metadata lives in a separate envelope.
+    /// root object schema. The model projection adds supported metadata.
     /// `workflow_output` is reserved for Workflow Agent
     /// terminalization, and the runtime intrinsics are fixed to
-    /// foreground-only, sequential execution; `ask_user` is also fixed to
+    /// foreground-only, sequential execution; `ask_user_question` is also fixed to
     /// approval-never.
     ///
     /// # Errors
@@ -1073,7 +1090,7 @@ impl ToolRegistry {
     ///
     /// Runtime metadata has already been removed when the normalizer runs,
     /// and the normalized value is still validated against the one canonical
-    /// schema before an executor can receive it. Native Edit and `ask_user`
+    /// schema before an executor can receive it. Native Edit and `ask_user_question`
     /// use this seam for tool-owned argument normalization.
     pub(crate) fn register_with_argument_normalizer(
         &mut self,
@@ -1155,20 +1172,11 @@ impl ToolRegistry {
         {
             contract
         } else {
-            let model = if crate::tools::code_mode::is_wrapper(definition) {
-                ModelToolDefinition {
-                    id: definition.id.clone(),
-                    name: definition.name.clone(),
-                    description: definition.description.clone(),
-                    input_schema: definition.input_schema.clone(),
-                }
-            } else {
-                compile_model_definition(
-                    definition,
-                    crate::runtime::permission::supports_elevation(definition),
-                )
-                .map_err(schema_error)?
-            };
+            let model = compile_model_definition(
+                definition,
+                crate::runtime::permission::supports_elevation(definition),
+            )
+            .map_err(schema_error)?;
             Arc::new(ModelToolContract {
                 definition: definition.clone(),
                 model,
@@ -1234,19 +1242,6 @@ impl ToolRegistry {
         Ok(composed)
     }
 
-    /// Freeze the executable catalog for one exact effective model invocation.
-    pub(crate) fn for_model(
-        &self,
-        capabilities: &crate::model::catalog::ModelCapabilities,
-    ) -> Self {
-        Self::from_registrations(
-            self.registrations()
-                .into_iter()
-                .filter(|entry| model_allows_tool(&entry.definition.id, capabilities)),
-        )
-        .expect("filtering validated registrations preserves validity")
-    }
-
     /// Rebuilds a validated registry from a selected set of registrations.
     /// The capability coordinator uses this after startup activation
     /// selection; no inactive registration can enter the active registry.
@@ -1282,9 +1277,6 @@ impl ToolRegistry {
     /// Borrowed canonical definitions; observation never clones the whole registry.
     pub(crate) fn definition_at(&self, ordinal: usize) -> Option<&ToolDefinition> {
         self.entries.get(ordinal).map(|entry| &entry.definition)
-    }
-    pub(crate) fn definition_ordinal(&self, id: &ToolId) -> Option<usize> {
-        self.by_id.get(id).copied()
     }
     pub(crate) fn definition_refs(&self) -> impl ExactSizeIterator<Item = &ToolDefinition> {
         self.entries.iter().map(|entry| &entry.definition)
@@ -1383,17 +1375,7 @@ impl ToolRegistry {
                 ),
             });
         }
-        if crate::tools::code_mode::is_wrapper(&entry.definition) {
-            return Ok(Self::prepare_arguments(
-                entry,
-                crate::tools::types::ToolInvocationId::Agent {
-                    call_id: call.id.clone(),
-                },
-                crate::tools::types::ToolInvocationMode::Foreground,
-                None,
-                &call.arguments,
-            ));
-        }
+
         let (mode, elevation_reason, stripped) = match resolve_invocation_metadata(
             &entry.definition,
             &call.arguments,
@@ -1446,27 +1428,19 @@ impl ToolRegistry {
                 };
             }
         };
-        let invalid = if crate::tools::code_mode::is_wrapper(&entry.definition) {
-            (!validator.is_valid(&normalized))
-                .then(|| "code_mode requires an object with one string field, code".to_owned())
-        } else {
-            validate_with(
-                validator,
-                &entry.definition.input_schema,
-                &normalized,
-                elevation_reason.as_deref(),
-            )
-            .err()
-            .map(|error| error.to_string())
-        };
-        if let Some(error) = invalid {
+        if let Err(error) = validate_with(
+            validator,
+            &entry.definition.input_schema,
+            &normalized,
+            elevation_reason.as_deref(),
+        ) {
             return PreflightOutcome::Rejected {
                 tool_id: entry.definition.id.clone(),
                 origin: entry.definition.origin.clone(),
-                error,
+                error: error.to_string(),
             };
         }
-        PreflightOutcome::Ready(PreparedInvocation {
+        let mut prepared = PreparedInvocation {
             invocation: ToolInvocation {
                 id,
                 tool_id: entry.definition.id.clone(),
@@ -1484,7 +1458,14 @@ impl ToolRegistry {
             resource_permissions: entry.resource_permissions,
             resource_permission_targets: entry.resource_permission_targets.clone(),
             mutation_target: None,
-        })
+        };
+        if !matches!(
+            prepared.invocation.id,
+            crate::tools::types::ToolInvocationId::Workflow { .. }
+        ) {
+            crate::tools::invocation::resolve_background(&mut prepared);
+        }
+        PreflightOutcome::Ready(prepared)
     }
 
     /// The executor of a preflighted tool.
@@ -1592,6 +1573,7 @@ mod tests {
         fn success() -> Self {
             Self {
                 result: ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1628,17 +1610,7 @@ mod tests {
             id: ToolCallId::new("call-1"),
             tool_id: ToolId::new(tool_id),
             name: name.to_owned(),
-            arguments: {
-                let mut business = arguments;
-                let reason = business
-                    .as_object_mut()
-                    .and_then(|map| map.remove("elevation_reason"));
-                let mut call = json!({"arguments":business});
-                if let Some(reason) = reason {
-                    call["elevation_reason"] = reason;
-                }
-                call
-            },
+            arguments,
             arguments_error: None,
         }
     }
@@ -1651,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_has_one_flat_schema_and_rejects_the_native_envelope() {
+    fn code_mode_accepts_peer_metadata_and_rejects_wrapped_code() {
         let mut registry = ToolRegistry::new();
         let registration = crate::tools::code_mode::registration();
         let id = registration.definition.id.clone();
@@ -1659,17 +1631,32 @@ mod tests {
         let models = registry.model_definitions();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].input_schema["required"], json!(["code"]));
+        assert!(models[0].input_schema["properties"]["elevation_reason"].is_object());
         let code = json!({"code":"return 42"});
-        let mut requested = call(id.as_str(), crate::tools::code_mode::NAME, code.clone());
+        let mut requested = call(
+            id.as_str(),
+            crate::tools::code_mode::NAME,
+            json!({"arguments":code}),
+        );
         assert!(matches!(
             registry.preflight(&requested),
             Ok(PreflightOutcome::Rejected { .. })
         ));
-        requested.arguments = code.clone();
-        let PreflightOutcome::Ready(prepared) = registry.preflight(&requested).unwrap() else {
-            panic!("flat Code Mode call was not admitted");
-        };
-        assert_eq!(prepared.invocation.arguments, code);
+        for (arguments, expected_reason) in [
+            (code.clone(), None),
+            (json!({"code":"return 42", "elevation_reason":null}), None),
+            (
+                json!({"code":"return 42", "elevation_reason":"  ask  "}),
+                Some("ask"),
+            ),
+        ] {
+            requested.arguments = arguments;
+            let PreflightOutcome::Ready(prepared) = registry.preflight(&requested).unwrap() else {
+                panic!("flat Code Mode call was not admitted");
+            };
+            assert_eq!(prepared.invocation.arguments, code);
+            assert_eq!(prepared.elevation_reason.as_deref(), expected_reason);
+        }
     }
 
     /// Duplicate tool ids are rejected.
@@ -1880,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_envelopes_accept_legal_business_schemas_for_every_policy() {
+    fn peer_metadata_preserves_business_arguments_for_every_policy() {
         for policy in [
             ToolExecutionPolicy::ForegroundOnly,
             ToolExecutionPolicy::BackgroundOnly,
@@ -1892,29 +1879,28 @@ mod tests {
                     json!({"command":"status"}),
                 ),
                 (
-                    json!({"type":"object","patternProperties":{"^e":{"type":"integer"}}}),
-                    json!({"elevation_reason":1}),
+                    json!({"type":"object","patternProperties":{"^extra":{"type":"integer"}}}),
+                    json!({"extra":1}),
                 ),
                 (
-                    json!({"type":"object","properties":{"business_mode":{"type":"integer"},"elevation_reason":{"type":"boolean"}},"required":["business_mode","elevation_reason"],"additionalProperties":false}),
-                    json!({"business_mode":1,"elevation_reason":true}),
+                    json!({"type":"object","properties":{"arguments":{"type":"object"}},"required":["arguments"],"additionalProperties":false}),
+                    json!({"arguments":{"elevation_reason":true}}),
                 ),
             ] {
                 let mut registry = ToolRegistry::new();
                 register(&mut registry, definition("x", "x", policy, schema)).unwrap();
-                let envelope = json!({"arguments":business,"elevation_reason":"ask"});
+                let mut request = call("x", "x", business.clone());
+                request.arguments["elevation_reason"] = json!("ask");
                 assert!(
                     crate::tools::schema::build_validator(
                         &registry.model_definitions()[0].input_schema
                     )
                     .unwrap()
-                    .is_valid(&envelope)
+                    .is_valid(&request.arguments)
                 );
-                let mut request = call("x", "x", json!({}));
-                request.arguments = envelope;
                 let PreflightOutcome::Ready(prepared) = registry.preflight(&request).unwrap()
                 else {
-                    panic!("valid wrapped business call rejected")
+                    panic!("valid flat business call rejected")
                 };
                 assert_eq!(prepared.invocation.arguments, business);
                 assert_eq!(prepared.elevation_reason.as_deref(), Some("ask"));
@@ -2149,6 +2135,7 @@ mod tests {
                     .push(invocation.arguments.clone());
                 super::ToolExecutionHandle::settled_by_operation(
                     Box::pin(ready(ToolExecutionResult {
+                        todo_effects: Vec::new(),
                         deliveries: Vec::new(),
                         status: ToolExecutionStatus::Success,
                         content: Vec::new(),
@@ -2232,6 +2219,7 @@ mod tests {
             canonical_occurrence: None,
             code_mode: None,
             programmatic_output: None,
+            bash_route: crate::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
             workspace_changes: None,
         };
@@ -2304,15 +2292,4 @@ mod settlement_conformance_tests {
         assert!(futures_util::poll!(&mut handle.completion).is_pending());
         assert_eq!(effects.load(Ordering::SeqCst), 1);
     }
-}
-
-/// Model gating shared by execution, configuration inspection and request surfaces.
-pub(crate) fn model_allows_tool(
-    id: &ToolId,
-    capabilities: &crate::model::catalog::ModelCapabilities,
-) -> bool {
-    id.as_str() != "tool-read-image"
-        || capabilities
-            .input_modalities
-            .contains(&crate::model::catalog::Modality::Image)
 }

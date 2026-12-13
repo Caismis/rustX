@@ -402,12 +402,16 @@ mod tests {
             );
             let alpha = SubagentName::parse("alpha").unwrap();
             assert_eq!(catalog.get(&alpha).unwrap().skills(), [] as [String; 0]);
-            assert_eq!(catalog.get(&alpha).unwrap().tools(), []);
+            assert!(catalog.get(&alpha).unwrap().profile().tools.is_empty());
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
                 "project instructions"
             );
             assert_eq!(sources[&alpha].overridden, Some(user.join("alpha.toml")));
+            write(&project, "alpha", "[plugins.scheduler]\nenabled = false");
+            let (invalid, _) = load_authorized(Some(&workspace), &user).unwrap();
+            assert!(invalid.get(&alpha).is_none());
+            assert!(invalid.invalid().contains_key(&alpha));
             std::fs::remove_file(project.join("alpha.toml")).unwrap();
             assert_eq!(
                 catalog.get(&alpha).unwrap().instructions(),
@@ -416,9 +420,16 @@ mod tests {
             let (restored, _) = load_authorized(Some(&workspace), &user).unwrap();
             let restored = restored.get(&alpha).unwrap();
             assert_eq!(restored.instructions(), "user instructions");
-            assert!(
-                matches!(restored.tools(), [crate::capabilities::selection::AgentToolSelection::CodeMode { source_id, selection }]
-                if source_id.to_string() == "docs" && *selection == crate::capabilities::selection::SourceToolSelection::exact(vec!["fetch".into()]).unwrap())
+            let (id, policy) = restored.profile().tools.sources.first_key_value().unwrap();
+            assert_eq!(id.to_string(), "docs");
+            assert_eq!(
+                policy.exposure,
+                crate::capabilities::selection::SourceExposure::CodeMode
+            );
+            assert_eq!(
+                policy.selection,
+                crate::capabilities::selection::SourceToolSelection::exact(vec!["fetch".into()])
+                    .unwrap()
             );
         }
     }
@@ -426,6 +437,11 @@ mod tests {
     fn strict_toml_and_filename_identity_are_the_only_agent_reader() {
         for text in [
             "---\ndescription: old\n---\nbody",
+            "[plugins.goal]\nenabled = false",
+            "[plugins.scheduler]\nexposure = 'direct'",
+            "[tools.derived]\nagents = 'direct'",
+            "workflows = ['forbidden']",
+            "[tools.builtin]\nsubagent = 'disabled'",
             "description = 'x'\ninstructions = 'x'\nname = 'other'",
             "description = 'x'\ninstructions = 'x'\nunknown = true",
         ] {

@@ -66,8 +66,7 @@ use rustx::tools::types::{
 use support::audit::{assert_outcome, assert_single_terminal};
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{
-    FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, scripted_call_envelope,
-    success_result, tool_call_events,
+    FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
 };
 
 const CONVERSATION: &str = "conv_2478d054-bec9-70c5-a4d2-7571989fe1a7";
@@ -294,7 +293,7 @@ fn accepted_call(call: &ScriptedCall) -> ToolCall {
         id: ToolCallId::new(call.id),
         tool_id: ToolId::new(call.tool_id),
         name: call.name.to_owned(),
-        arguments: scripted_call_envelope(call.name, &call.arguments),
+        arguments: call.arguments.clone(),
         arguments_error: None,
     }
 }

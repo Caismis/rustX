@@ -1,13 +1,88 @@
 //! Agent source policy and exact executable tool identities.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::source::ToolSourceId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema, strum::EnumString)]
+/// Global projection is applied after composing the principal's dependencies.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeMode {
+    Off,
+    #[default]
+    On,
+    Only,
+}
+
+/// A preference cannot enable or disable its owning group.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolExposure {
+    Direct,
+    CodeMode,
+}
+
+impl From<ToolExposure> for SourceExposure {
+    fn from(value: ToolExposure) -> Self {
+        match value {
+            ToolExposure::Direct => Self::Direct,
+            ToolExposure::CodeMode => Self::CodeMode,
+        }
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct DerivedToolPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<ToolExposure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<ToolExposure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_resources: Option<ToolExposure>,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    schemars::JsonSchema,
+    strum::EnumString,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum SourceExposure {
@@ -25,12 +100,320 @@ impl<'de> Deserialize<'de> for SourceExposure {
     }
 }
 
+/// A native tool extension owns a whole group. Exposure alone never composes it.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolExtensionDocument {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<ToolExposure>,
+}
+
+/// A child may replace exactly these native extensions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChildPlugins {
+    pub agent_status: ChildAgentStatus,
+    pub todo: ToolExtensionDocument,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChildAgentStatus {
+    pub enabled: bool,
+    pub time: ChildTimeStatus,
+    pub background: ChildBackgroundStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChildTimeStatus {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub timezone: Option<chrono_tz::Tz>,
+}
+
+impl Default for ChildTimeStatus {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timezone: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChildBackgroundStatus {
+    pub enabled: bool,
+}
+
+impl Default for ChildBackgroundStatus {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Complete tool selection shared by Root, Named and Workflow Agents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolSelectionDocument {
+    pub codemode: CodeMode,
+    pub builtin: BTreeMap<String, SourceExposure>,
+    pub derived: DerivedToolPreferences,
+    pub sources: BTreeMap<ToolSourceId, SourcePolicyDocument>,
+}
+
+/// The nine independently configurable tools. All other native names have a separate owner.
+pub const BUILTIN_TOOL_NAMES: [&str; 9] = [
+    "read",
+    "write",
+    "edit",
+    "grep",
+    "find",
+    "ls",
+    "bash",
+    "ask_user_question",
+    "present",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceDemand {
+    None,
+    Lazy,
+    Prepare,
+}
+
+/// Native ownership and route decisions are frozen together. An unavailable route
+/// remains inspectable without authorizing discovery or invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOwner {
+    Builtin,
+    Todo,
+    Goal,
+    Scheduler,
+    Jobs,
+    Agents,
+    McpResources,
+    Source,
+    Hosted,
+    Workflow,
+    CodeMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteStatus {
+    Allowed,
+    Disabled,
+    OutOfScope,
+    MissingDependency,
+    JobsUnavailable,
+    CodeModeOff,
+    HiddenByOnly,
+    ScriptOnly,
+    Unresolved,
+    Pending,
+    UnmatchedOverride,
+    WrapperRecursion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRoute {
+    pub owner: ToolOwner,
+    /// None denotes an inherited or automatic value. Absent builtins are disabled.
+    pub configured: Option<SourceExposure>,
+    pub direct: RouteStatus,
+    pub script: RouteStatus,
+}
+
+impl ToolRoute {
+    #[must_use]
+    pub fn blocked(
+        owner: ToolOwner,
+        configured: Option<SourceExposure>,
+        reason: RouteStatus,
+    ) -> Self {
+        Self {
+            owner,
+            configured,
+            direct: reason,
+            script: reason,
+        }
+    }
+
+    /// Apply the global mode only after scope, dependencies and selection.
+    #[must_use]
+    pub fn project(
+        owner: ToolOwner,
+        configured: Option<SourceExposure>,
+        exposure: SourceExposure,
+        mode: CodeMode,
+    ) -> Self {
+        use RouteStatus::{Allowed, CodeModeOff, Disabled, HiddenByOnly, ScriptOnly};
+        if exposure == SourceExposure::Disabled {
+            return Self::blocked(owner, configured, Disabled);
+        }
+        if owner == ToolOwner::CodeMode {
+            return if mode == CodeMode::Off {
+                Self::blocked(owner, configured, CodeModeOff)
+            } else {
+                Self {
+                    owner,
+                    configured,
+                    direct: Allowed,
+                    script: RouteStatus::WrapperRecursion,
+                }
+            };
+        }
+        let direct = match (mode, exposure) {
+            (CodeMode::Only, _) => HiddenByOnly,
+            (CodeMode::Off, SourceExposure::CodeMode) => CodeModeOff,
+            (_, SourceExposure::CodeMode) => ScriptOnly,
+            _ => Allowed,
+        };
+        Self {
+            owner,
+            configured,
+            direct,
+            script: if mode == CodeMode::Off {
+                CodeModeOff
+            } else {
+                Allowed
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn reachable(self) -> bool {
+        self.direct == RouteStatus::Allowed || self.script == RouteStatus::Allowed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRoutes {
+    /// Inherited exposure for raw names without an exact override.
+    pub exposure: SourceExposure,
+    pub demand: SourceDemand,
+    /// Pending represents an admitted namespace that has not bound a catalog yet.
+    pub status: RouteStatus,
+    /// Namespace admission is separate from direct preparation demand.
+    pub script: RouteStatus,
+    /// Keys are raw server tool names. Missing All overrides are inactive records.
+    pub tools: BTreeMap<String, ToolRoute>,
+    pub resources: ToolRoute,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolRouteProjection {
+    pub native: BTreeMap<String, ToolRoute>,
+    /// Hosted and Workflow tools retain their registration owner's identity.
+    pub registered: BTreeMap<crate::runtime::identity::ToolId, ToolRoute>,
+    pub sources: BTreeMap<ToolSourceId, SourceRoutes>,
+}
+
+impl ToolRouteProjection {
+    pub fn resource_sources(&self, script: bool) -> impl Iterator<Item = &ToolSourceId> {
+        self.sources.iter().filter_map(move |(id, source)| {
+            let status = if script {
+                source.resources.script
+            } else {
+                source.resources.direct
+            };
+            (status == RouteStatus::Allowed).then_some(id)
+        })
+    }
+
+    pub fn script_sources(&self) -> impl Iterator<Item = &ToolSourceId> {
+        self.sources.iter().filter_map(|(id, source)| {
+            matches!(source.script, RouteStatus::Allowed | RouteStatus::Pending).then_some(id)
+        })
+    }
+
+    pub fn admitted_sources(&self) -> impl Iterator<Item = &ToolSourceId> {
+        self.sources.iter().filter_map(|(id, source)| {
+            matches!(source.status, RouteStatus::Allowed | RouteStatus::Pending).then_some(id)
+        })
+    }
+}
+
+impl ToolSelectionDocument {
+    /// Preparation precedes global hiding. Managed Python needs a prepared environment
+    /// even when only the script directory uses the source.
+    #[must_use]
+    pub fn demand(&self, source: &ToolSourceId) -> SourceDemand {
+        let Some(policy) = self.sources.get(source) else {
+            return SourceDemand::None;
+        };
+        if policy.demands(SourceExposure::Direct) {
+            SourceDemand::Prepare
+        } else if self.codemode != CodeMode::Off && policy.demands(SourceExposure::CodeMode) {
+            match source {
+                ToolSourceId::Mcp(_) => SourceDemand::Lazy,
+                ToolSourceId::ManagedPython(_) => SourceDemand::Prepare,
+            }
+        } else {
+            SourceDemand::None
+        }
+    }
+
+    pub fn preparation_sources(&self) -> impl Iterator<Item = &ToolSourceId> {
+        self.sources
+            .keys()
+            .filter(|source| self.demand(source) == SourceDemand::Prepare)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.builtin
+            .values()
+            .all(|value| *value == SourceExposure::Disabled)
+            && self.sources.values().all(|policy| !policy.is_enabled())
+    }
+
+    /// # Errors
+    /// Reject names owned by extensions, derived groups and runtime protocols.
+    pub fn validate_spelling(&self) -> Result<(), String> {
+        for name in self.builtin.keys() {
+            if !BUILTIN_TOOL_NAMES.contains(&name.as_str()) {
+                return Err(format!(
+                    "{name:?} is not an ordinary Native Tool. Plugin tools and dependencies are composed automatically and cannot be selected through tools.builtin"
+                ));
+            }
+        }
+        for policy in self.sources.values() {
+            policy.validate()?;
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Delegation has no child owner, even as an exposure preference.
+    pub fn validate_child(&self) -> Result<(), String> {
+        self.validate_spelling()?;
+        if self.derived.agents.is_some() {
+            return Err("tools.derived.agents is only available to the Root Agent".into());
+        }
+        Ok(())
+    }
+}
+
 /// One authored Agent policy. A higher layer replaces this value as a unit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourcePolicyDocument {
     pub exposure: SourceExposure,
     pub selection: SourceToolSelection,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_exposure: BTreeMap<String, SourceExposure>,
 }
 
 impl<'de> Deserialize<'de> for SourcePolicyDocument {
@@ -40,6 +423,8 @@ impl<'de> Deserialize<'de> for SourcePolicyDocument {
         struct Fields {
             exposure: SourceExposure,
             selection: SourceToolSelection,
+            #[serde(default)]
+            tool_exposure: BTreeMap<String, SourceExposure>,
         }
 
         struct PolicyVisitor;
@@ -55,11 +440,15 @@ impl<'de> Deserialize<'de> for SourcePolicyDocument {
                 let Fields {
                     exposure,
                     selection,
+                    tool_exposure,
                 } = Fields::deserialize(MapAccessDeserializer::new(map))?;
-                Ok(SourcePolicyDocument {
+                let policy = SourcePolicyDocument {
                     exposure,
                     selection,
-                })
+                    tool_exposure,
+                };
+                policy.validate().map_err(serde::de::Error::custom)?;
+                Ok(policy)
             }
         }
 
@@ -75,7 +464,48 @@ impl SourcePolicyDocument {
         Self {
             exposure: SourceExposure::Direct,
             selection,
+            tool_exposure: BTreeMap::new(),
         }
+    }
+
+    /// # Errors
+    /// An override is an exact raw name inside this grant, never an additional grant.
+    pub fn validate(&self) -> Result<(), String> {
+        for name in self.tool_exposure.keys() {
+            if name.is_empty() || !self.selection.contains(name) {
+                return Err(format!(
+                    "tool_exposure key {name:?} must name a selected Tool"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn exposure_for(&self, raw_name: &str) -> SourceExposure {
+        if !self.is_enabled() || !self.selection.contains(raw_name) {
+            return SourceExposure::Disabled;
+        }
+        self.tool_exposure
+            .get(raw_name)
+            .copied()
+            .unwrap_or(self.exposure)
+    }
+
+    /// Direct All must inspect the catalog even if every known name is overridden.
+    #[must_use]
+    pub fn demands(&self, exposure: SourceExposure) -> bool {
+        self.is_enabled()
+            && match &self.selection {
+                SourceToolSelection::All => {
+                    self.exposure == exposure
+                        || self.tool_exposure.values().any(|value| *value == exposure)
+                }
+                SourceToolSelection::Exact(names) => names
+                    .as_slice()
+                    .iter()
+                    .any(|name| self.exposure_for(name) == exposure),
+            }
     }
 
     #[must_use]
@@ -106,6 +536,14 @@ pub enum SourceToolSelection {
 }
 
 impl SourceToolSelection {
+    #[must_use]
+    pub fn contains(&self, raw_name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Exact(names) => names.as_slice().iter().any(|name| name == raw_name),
+        }
+    }
+
     /// # Errors
     /// Rejects an empty selection, empty names, and duplicate names.
     pub fn exact(names: Vec<String>) -> Result<Self, String> {

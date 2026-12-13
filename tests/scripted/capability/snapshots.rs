@@ -91,7 +91,11 @@ fn node_deps(json: &str) -> (&'static str, &'static str) {
 /// This fixture explicitly admits Read and all eligible Skill metadata.
 fn fixture_activation() -> rustx::capabilities::AgentActivation {
     let mut selection = rustx::capabilities::AgentActivation::default();
-    selection.profile.tools.builtin = vec!["read".into()];
+    selection.profile.tools.builtin = [(
+        "read".into(),
+        rustx::capabilities::selection::SourceExposure::Direct,
+    )]
+    .into();
     selection.profile.skills = Some(rustx::runtime::agent_profile::AgentSkillSelection::All);
     selection
 }
@@ -242,7 +246,6 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
     let client_view = crate::runtime_client::projection::views::capability_view(
         &snapshot,
         &crate::capabilities::CapabilityAvailability::new(),
-        None,
     );
     assert_eq!(
         client_view
@@ -266,7 +269,15 @@ async fn skill_prompt_uses_the_available_reader() {
         (vec!["read", "bash"], Some("Use the read tool to load")),
     ] {
         let mut policy = fixture_activation();
-        policy.profile.tools.builtin = tools.into_iter().map(str::to_owned).collect();
+        policy.profile.tools.builtin = tools
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    rustx::capabilities::selection::SourceExposure::Direct,
+                )
+            })
+            .collect();
         let conversation = conversation_with_options(policy);
         write_skill(
             conversation.workspace.root(),
@@ -665,7 +676,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
         let view = crate::runtime_client::projection::views::capability_view(
             &second,
             &crate::capabilities::CapabilityAvailability::new(),
-            None,
         );
         assert_eq!(
             view.skills
@@ -1225,6 +1235,7 @@ impl ToolExecutor for RecordingParkingExecutor {
                     .await
                     .expect("background release channel stays open");
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1449,25 +1460,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         extension_tools: rustx::extensions::ExtensionToolPlane::none(),
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    builtin: tools
-                        .definitions()
-                        .into_iter()
-                        .filter(|tool| tool.origin.source().is_none())
-                        .map(|tool| tool.name.clone())
-                        .collect(),
-                    sources: tools
-                        .definitions()
-                        .into_iter()
-                        .filter_map(|definition| definition.origin.source())
-                        .map(|source| {
-                            (
-                                source,
-                                rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
-                            )
-                        })
-                        .collect(),
-                },
+                tools: common::fixture_tool_selection(&tools),
                 ..fixture_activation().profile
             },
             ..Default::default()
@@ -1577,7 +1570,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         "turns never append or re-resolve generation diagnostics"
     );
     let expected_base = format!(
-        "{}\n\nCurrent working directory: {}\n\n{catalog}",
+        "{}\n\nCurrent working directory: {}\n\n{catalog}\nInspect and control background jobs. Inspect this group in codemode with api('jobs').",
         rustx::context::DEFAULT_SYSTEM_PROMPT,
         conversation.workspace.root().display()
     );

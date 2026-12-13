@@ -286,6 +286,7 @@ impl DeadlineProbeTool {
         self.cancel_observed.send_replace(true);
         match self.on_cancel {
             ProbeCancelSettlement::Cancelled => ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled {
                     reason: CancellationReason::UserRequested,
@@ -300,6 +301,7 @@ impl DeadlineProbeTool {
                 managed_output: None,
             },
             ProbeCancelSettlement::OutcomeUnknown => ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::OutcomeUnknown {
                     detail: "request crossed the external-effect frontier; remote termination \
@@ -616,6 +618,7 @@ impl ToolExecutor for DetachedSettlementTool {
                 .await
                 .expect("confirm gate stays open");
             ToolSettlement::Confirmed(ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Cancelled {
                     reason: context.cancellation.reason(),

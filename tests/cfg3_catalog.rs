@@ -297,9 +297,14 @@ async fn unused_invalid_resource_collections_warn_without_blocking_unrelated_sta
             !inspection.resource_diagnostics.is_empty() || !inspection.skill_diagnostics.is_empty(),
             "{family}"
         );
-        assert_eq!(
-            resources.capability().tool_registry().definitions(),
-            [] as [rustx::tools::ToolDefinition; 0]
+        assert_eq!(resources.capability().tool_registry().names(), ["codemode"]);
+        assert!(
+            resources
+                .capability()
+                .available_tools()
+                .tools()
+                .iter()
+                .all(|tool| tool.definition.origin == rustx::tools::ToolOrigin::Builtin)
         );
         product.shutdown().await.unwrap();
     }
@@ -382,7 +387,7 @@ fn root_defaults_grant_no_native_tools_skills_or_plugins() {
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let resolved = analyze(&request, &host).unwrap();
     let agent = &resolved.config().agent;
-    assert_eq!(agent.tools.builtin, [] as [std::string::String; 0]);
+    assert!(agent.tools.builtin.is_empty());
     assert!(agent.tools.sources.is_empty());
     assert!(agent.skills.is_none());
     assert!(!agent.extensions.todo.enabled);
@@ -413,11 +418,24 @@ fn plugin_replacement_is_atomic_per_identity() {
 
 #[test]
 fn native_whitelist_empty_replaces_while_absence_inherits() {
-    for (workspace, expected) in [("", vec!["read"]), ("[agent.tools]\nbuiltin = []", vec![])] {
+    for (workspace, expected) in [
+        (
+            "",
+            [(
+                "read".into(),
+                rustx::capabilities::selection::SourceExposure::Direct,
+            )]
+            .into(),
+        ),
+        (
+            "[agent.tools]\nbuiltin = {}",
+            std::collections::BTreeMap::new(),
+        ),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let (host, request) = sources(
             root.path(),
-            &format!("{PROVIDER}{MODEL}{ROOT}\n[agent.tools]\nbuiltin = ['read']"),
+            &format!("{PROVIDER}{MODEL}{ROOT}\n[agent.tools]\nbuiltin = {{read = 'direct'}}"),
             workspace,
         );
         let resolved = analyze(&request, &host).unwrap();
@@ -824,7 +842,7 @@ async fn skill_prompt_requires_an_available_reader() {
             "{}{MODEL}{ROOT}",
             PROVIDER.replace("$USER_KEY", "fixture-key")
         ),
-        "[agent]\n[agent.tools]\nbuiltin = []\n",
+        "[agent]\n[agent.tools]\nbuiltin = {}\n",
     );
     let package = host.launch_directory.join(".agents/skills/review");
     std::fs::create_dir_all(&package).unwrap();
@@ -843,7 +861,10 @@ async fn skill_prompt_requires_an_available_reader() {
     let runtime = core.runtime();
     runtime.activate();
     let generation = runtime.runtime_resources();
-    assert!(generation.capability().tool_registry().is_empty());
+    assert_eq!(
+        generation.capability().tool_registry().names(),
+        ["codemode"]
+    );
     assert_eq!(
         generation.capability().model_skill_entries()[0].name,
         "review"
@@ -1148,7 +1169,11 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
             projected.get("instructions").is_some(),
             !original_text.1.is_empty()
         );
-        profile.tools.builtin = vec!["read".into()];
+        profile.tools.builtin = [(
+            "read".into(),
+            rustx::capabilities::selection::SourceExposure::Direct,
+        )]
+        .into();
         let saved = owner
             .write_source_settings(
                 &rustx_target(&input.cwd),
@@ -1176,7 +1201,14 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
             (&saved_profile.description, &saved_profile.instructions),
             (&original_text.0, &original_text.1)
         );
-        assert_eq!(saved_profile.tools.builtin, ["read"]);
+        assert_eq!(
+            saved_profile.tools.builtin,
+            [(
+                "read".into(),
+                rustx::capabilities::selection::SourceExposure::Direct
+            )]
+            .into()
+        );
         let saved_text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             saved_text.contains("description ="),

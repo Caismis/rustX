@@ -3,6 +3,8 @@
 //! Fixed callers submit through one native leaf boundary. Their orchestration
 //! and publication remain outside the driver.
 
+mod bash;
+pub(crate) use bash::{BashHandoff, dispatch_bash, is_native_bash, resolve_background};
 mod leaf;
 mod programmatic;
 
@@ -10,14 +12,8 @@ pub(crate) use leaf::{
     FixedLeafArguments, InvocationControlFailure, LeafInvocationError, LeafInvocationEvent,
     NativeInvocationScope, WorkflowBashIo, invoke_fixed_leaf,
 };
-#[allow(
-    unused_imports,
-    reason = "the Code Mode bridge is integrated separately"
-)]
 pub(crate) use programmatic::ProgrammaticInvocationScope;
-pub(crate) use programmatic::{
-    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
-};
+pub(crate) use programmatic::{ProgrammaticOutput, ProgrammaticResultContent};
 
 use crate::runtime::MonotonicClock;
 use crate::tools::deadline::{
@@ -86,18 +82,74 @@ impl Drop for NativeChildLease {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Review {
+    ModeCleared,
+    HumanApproved,
+}
+
+pub(crate) enum Authorization {
+    Granted(Review),
+    Stopped(ToolExecutionResult),
+}
+
+pub(crate) fn resource_permission(
+    prepared: &crate::tools::executor::PreparedInvocation,
+    subagent: Option<&crate::runtime::subagent::NativeExecutionContext>,
+    mode: crate::runtime::permission::ExecutionPermissionMode,
+) -> crate::runtime::permission::ResourcePermissionValue {
+    let mut permission_arguments = prepared.invocation.arguments.clone();
+    // `send_message` authorizes against durable agent_id; bind it to the
+    // named profile used by frozen resource_permission_targets first.
+    if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
+        && let Some(agent_id) = permission_arguments
+            .get("agent_id")
+            .and_then(serde_json::Value::as_str)
+        && let Ok(parsed) = crate::runtime::identity::AgentId::parse(agent_id)
+        && let Some(name) = subagent.and_then(|context| context.named_agent_for_id(&parsed))
+        && let Some(object) = permission_arguments.as_object_mut()
+    {
+        object.insert("agent".into(), serde_json::Value::String(name));
+    }
+    crate::runtime::permission::effective_invocation_resource_permission(
+        prepared.resource_permissions,
+        &prepared.resource_permission_targets,
+        &permission_arguments,
+        mode,
+    )
+}
+
+impl Review {
+    fn authorize_child(
+        self,
+        permission: crate::runtime::permission::ResourcePermissionValue,
+    ) -> Authorization {
+        use crate::runtime::permission::ResourcePermissionValue;
+        let reason = match permission {
+            ResourcePermissionValue::Deny => "This resource is denied by the active policy.",
+            ResourcePermissionValue::Ask if self != Self::HumanApproved => {
+                "Human approval of the entire codemode input is required for this resource. Request approval with an outer elevation_reason. Earlier actions may already have taken effect."
+            }
+            _ => return Authorization::Granted(self),
+        };
+        Authorization::Stopped(terminal(ToolExecutionStatus::Denied {
+            reason: reason.into(),
+        }))
+    }
+}
+
 /// One permission gate over immutable, already prepared invocation facts.
 /// The interaction response has no replacement argument or selector channel.
 pub(crate) async fn authorize(
     lifecycle: &crate::agent::lifecycle::AttemptLifecycle,
     view: &crate::agent::lifecycle::PreToolView<'_>,
     cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-) -> Result<Option<ToolExecutionResult>, crate::runtime::interaction::InteractionFailure> {
+) -> Result<Authorization, crate::runtime::interaction::InteractionFailure> {
     use crate::agent::lifecycle::PreToolDecision;
     use crate::runtime::interaction::{ApprovalDecision, InteractionOutcome, InteractionResponse};
     let cancelled = || terminal(cancellation.native_status(ToolCancellationPhase::BeforeStart));
     if cancellation.is_cancelled() {
-        return Ok(Some(cancelled()));
+        return Ok(Authorization::Stopped(cancelled()));
     }
     let policy = lifecycle.pre_tool_policy();
     // Await evaluate to completion so Automatic Review can cancel and settle
@@ -106,35 +158,37 @@ pub(crate) async fn authorize(
     // capacity while a sibling already started.
     let raw = policy.evaluate(view, cancellation).await;
     if cancellation.is_cancelled() {
-        return Ok(Some(cancelled()));
+        return Ok(Authorization::Stopped(cancelled()));
     }
     let decision = raw.unwrap_or_else(|error| PreToolDecision::Deny {
         reason: format!("pre-tool policy failed closed: {}", error.message),
     });
     let reason = match decision {
-        PreToolDecision::Allow => return Ok(None),
+        PreToolDecision::Allow => return Ok(Authorization::Granted(Review::ModeCleared)),
         PreToolDecision::Deny { reason } => reason,
         PreToolDecision::Ask { reason } => {
             let response = lifecycle
                 .request_approval(
                     view.execution.clone(),
-                    view.approval_facts(reason),
+                    view.approval_facts(lifecycle.approval_mode(), reason),
                     cancellation.clone(),
                 )
                 .await;
             if cancellation.is_cancelled() {
-                return Ok(Some(cancelled()));
+                return Ok(Authorization::Stopped(cancelled()));
             }
             match response {
                 Ok(InteractionOutcome::DeadlineExpired { .. }) => {
-                    return Ok(Some(terminal(ToolExecutionStatus::TimedOut)));
+                    return Ok(Authorization::Stopped(terminal(
+                        ToolExecutionStatus::TimedOut,
+                    )));
                 }
                 Ok(InteractionOutcome::Responded {
                     response:
                         InteractionResponse::Approval {
                             decision: ApprovalDecision::Allow,
                         },
-                }) => return Ok(None),
+                }) => return Ok(Authorization::Granted(Review::HumanApproved)),
                 Ok(InteractionOutcome::Responded {
                     response:
                         InteractionResponse::Approval {
@@ -145,10 +199,12 @@ pub(crate) async fn authorize(
                     "approval interaction returned a mismatched response".into()
                 }
                 Ok(InteractionOutcome::Cancelled { reason }) => {
-                    return Ok(Some(terminal(ToolExecutionStatus::Cancelled {
-                        reason,
-                        phase: ToolCancellationPhase::BeforeStart,
-                    })));
+                    return Ok(Authorization::Stopped(terminal(
+                        ToolExecutionStatus::Cancelled {
+                            reason,
+                            phase: ToolCancellationPhase::BeforeStart,
+                        },
+                    )));
                 }
                 Err(failure) if failure.is_unavailable() => {
                     "interaction provider unavailable; approval failed closed".into()
@@ -157,11 +213,14 @@ pub(crate) async fn authorize(
             }
         }
     };
-    Ok(Some(terminal(ToolExecutionStatus::Denied { reason })))
+    Ok(Authorization::Stopped(terminal(
+        ToolExecutionStatus::Denied { reason },
+    )))
 }
 
 pub(crate) fn terminal(status: ToolExecutionStatus) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status,
         content: Vec::new(),
@@ -269,9 +328,7 @@ impl ForegroundInvocation<'_> {
         let policy = self.registration.resolve(self.policy);
         // The handoff budget covers the foreground wait. Ownership commit
         // can still be in progress after that budget expires.
-        let hard_deadline = self
-            .handoff
-            .is_none()
+        let hard_deadline = (self.handoff.is_none() && context.code_mode.is_none())
             .then(|| policy.hard_deadline_millis(started));
         #[cfg(test)]
         if let (Some(armed), Some(hard_deadline)) = (self.deadline_armed, hard_deadline) {

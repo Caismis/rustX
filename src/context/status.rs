@@ -1407,9 +1407,9 @@ mod tests {
     use crate::runtime::identity::{RequestId, ToolCallId, ToolExecutionId, ToolId};
     use crate::tools::background::BackgroundLifecycle;
     use crate::tools::todo::{
-        ConversationTodoList, TODO_TOOL_ID, TodoCreate, TodoSnapshot, TodoWriter,
+        ConversationTodoList, TODO_TOOL_ID, TodoEffect, TodoSnapshot, TodoTask, TodoWriter,
     };
-    use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+    use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
     fn opportunity() -> ContributionOpportunities {
         ContributionOpportunities {
@@ -1613,9 +1613,11 @@ mod tests {
             result: ToolExecutionResult {
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
-                content: vec![ToolResultContent::Json {
-                    value: serde_json::to_value(snapshot).expect("Todo snapshot serializes"),
+                todo_effects: vec![TodoEffect {
+                    child: None,
+                    snapshot: snapshot.clone().into(),
                 }],
+                content: Vec::new(),
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
@@ -1632,9 +1634,9 @@ mod tests {
             "conv_ab6090bc-32c7-79da-847b-e2ea6a3b00e6",
         ));
         let batch = list.open_batch().expect("Todo batch opens");
-        let writer = batch.writer();
+        let writer = batch.test_writer();
         build(&writer);
-        let snapshot = writer.snapshot().expect("Todo batch remains open");
+        let snapshot = list.snapshot();
         batch.settle(&[todo_result(&snapshot)]);
         list
     }
@@ -1833,12 +1835,10 @@ mod tests {
         let mut engine = engine(todo_only_config()).with_test_seam(seam.clone());
         let (_fixture, registry) = empty_background();
         let todos = todo_list_with(|writer| {
-            writer
-                .create(TodoCreate {
-                    subject: "One combined opportunity".to_owned(),
-                    ..TodoCreate::default()
-                })
-                .expect("create Todo");
+            writer.replace_direct(vec![TodoTask {
+                content: "One combined opportunity".to_owned(),
+                status: TodoStatus::Pending,
+            }]);
         });
         let prepared = engine
             .prepare_with_inputs(
@@ -2714,12 +2714,10 @@ mod tests {
         ] {
             assert!(!opportunities.is_empty());
             let todos = todo_list_with(|writer| {
-                writer
-                    .create(TodoCreate {
-                        subject: "Keep the plan visible".to_owned(),
-                        ..TodoCreate::default()
-                    })
-                    .expect("create Todo");
+                writer.replace_direct(vec![TodoTask {
+                    content: "Keep the plan visible".to_owned(),
+                    status: TodoStatus::Pending,
+                }]);
             });
             let seam = AgentStatusTestSeam::new();
             let mut engine = engine(todo_only_config()).with_test_seam(seam.clone());
@@ -2750,13 +2748,11 @@ mod tests {
             "conv_eec76f02-9f57-77ff-8396-8037888d943a",
         ));
         let batch = list.open_batch().expect("Todo batch opens");
-        let writer = batch.writer();
-        writer
-            .create(TodoCreate {
-                subject: "Provisional work".to_owned(),
-                ..TodoCreate::default()
-            })
-            .expect("stage Todo");
+        let writer = batch.test_writer();
+        writer.replace_direct(vec![TodoTask {
+            content: "Provisional work".to_owned(),
+            status: TodoStatus::Pending,
+        }]);
 
         let registry = empty_background().1;
         let lookup = FixedEmissionLookup {
@@ -2776,13 +2772,13 @@ mod tests {
                 )
                 .is_none()
         );
-        assert_eq!(list.snapshot().tasks.len(), 1, "the test has staged work");
+        assert_eq!(list.snapshot().todos.len(), 1, "the test has staged work");
         assert_eq!(
-            list.committed().tasks,
+            list.committed().todos,
             [] as [crate::tools::todo::TodoTask; 0]
         );
 
-        let committed = writer.snapshot().expect("batch remains open");
+        let committed = list.snapshot();
         batch.settle(&[todo_result(&committed)]);
         let mut after_commit = engine(todo_only_config());
         let prepared = after_commit
@@ -2813,21 +2809,10 @@ mod tests {
                 "conv_2e1cfa82-b035-726c-8bbd-ae632cea0705",
             )),
             todo_list_with(|writer| {
-                let (task, _) = writer
-                    .create(TodoCreate {
-                        subject: "Finished work".to_owned(),
-                        ..TodoCreate::default()
-                    })
-                    .expect("create Todo");
-                writer
-                    .update(
-                        task.id,
-                        crate::tools::todo::TodoChange {
-                            status: Some(TodoStatus::Completed),
-                            ..crate::tools::todo::TodoChange::default()
-                        },
-                    )
-                    .expect("complete Todo");
+                writer.replace_direct(vec![TodoTask {
+                    content: "Finished work".to_owned(),
+                    status: TodoStatus::Completed,
+                }]);
             }),
         ] {
             let mut engine = engine(todo_only_config());
@@ -2848,12 +2833,10 @@ mod tests {
     #[test]
     fn todo_status_repeats_identical_fingerprint_at_inclusive_model_progress_boundary() {
         let todos = todo_list_with(|writer| {
-            writer
-                .create(TodoCreate {
-                    subject: "Keep reminding me".to_owned(),
-                    ..TodoCreate::default()
-                })
-                .expect("create Todo");
+            writer.replace_direct(vec![TodoTask {
+                content: "Keep reminding me".to_owned(),
+                status: TodoStatus::Pending,
+            }]);
         });
         let registry = empty_background().1;
         let first = engine(todo_only_config())
@@ -2943,14 +2926,14 @@ mod tests {
     #[test]
     fn todo_status_is_bounded_deterministic_and_fingerprinted_by_semantics() {
         let todos = todo_list_with(|writer| {
-            for index in 0..(MAX_TODO_STATUS_TASKS + 4) {
-                writer
-                    .create(TodoCreate {
-                        subject: format!("Task {index} {}", "😀".repeat(200)),
-                        ..TodoCreate::default()
+            writer.replace_direct(
+                (0..MAX_TODO_STATUS_TASKS + 4)
+                    .map(|index| TodoTask {
+                        content: format!("Task {index} {}", "😀".repeat(200)),
+                        status: TodoStatus::Pending,
                     })
-                    .expect("create Todo");
-            }
+                    .collect(),
+            );
         });
         let registry = empty_background().1;
         let first_lookup = FixedEmissionLookup {
@@ -2978,7 +2961,7 @@ mod tests {
             presentation
                 .tasks
                 .iter()
-                .all(|task| task.subject.len() <= MAX_TODO_STATUS_TEXT_BYTES)
+                .all(|task| task.content.len() <= MAX_TODO_STATUS_TEXT_BYTES)
         );
         assert!(render_agent_status(&first.status).len() <= GLOBAL_AGENT_STATUS_BYTE_CAP);
 
@@ -3005,12 +2988,10 @@ mod tests {
         );
 
         let changed_todos = todo_list_with(|writer| {
-            writer
-                .create(TodoCreate {
-                    subject: "A materially different task".to_owned(),
-                    ..TodoCreate::default()
-                })
-                .expect("create changed Todo");
+            writer.replace_direct(vec![TodoTask {
+                content: "A materially different task".to_owned(),
+                status: TodoStatus::Pending,
+            }]);
         });
         let mut changed_engine = engine(todo_only_config());
         let changed = changed_engine

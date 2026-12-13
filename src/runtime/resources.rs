@@ -432,6 +432,13 @@ impl RuntimeResourceSnapshot {
         self.index_inspection();
     }
     fn index_inspection(&mut self) {
+        Arc::make_mut(&mut self.inspection).bind_live_policies(
+            self.configuration
+                .as_ref()
+                .map(|configuration| configuration.config.as_ref()),
+            &self.capability,
+            &self.managed_python,
+        );
         self.inspection_agents = self.inspection.agents.keys().cloned().collect();
         self.inspection_workflows = self.inspection.workflows.keys().cloned().collect();
     }
@@ -508,13 +515,15 @@ impl RuntimeResourceSnapshot {
             .into_iter()
             .map(PathBuf::from)
             .collect::<Vec<_>>();
-        let inspection = crate::runtime::capability_inspection::CapabilityInspection::collect(
+        let mut inspection = crate::runtime::capability_inspection::CapabilityInspection::collect(
             capability.resolved_profile(),
             std::iter::empty(),
             &WorkflowCatalog::empty(),
             &CapabilityAvailability::new(),
             capability.skills(),
         );
+        let managed_python = ManagedPythonCatalog::default();
+        inspection.bind_live_policies(None, &capability, &managed_python);
         Self {
             configuration: None,
             revision,
@@ -531,7 +540,7 @@ impl RuntimeResourceSnapshot {
             subagents: Arc::new(AgentCatalog::empty()),
             resolved_agents: std::collections::BTreeMap::new(),
             workflows: Arc::new(WorkflowCatalog::empty()),
-            managed_python: ManagedPythonCatalog::default(),
+            managed_python,
             capability_availability: CapabilityAvailability::new(),
         }
     }
@@ -554,6 +563,7 @@ impl RuntimeResourceSnapshot {
     #[must_use]
     pub fn with_managed_python_catalog(mut self, catalog: ManagedPythonCatalog) -> Self {
         self.managed_python = catalog;
+        self.index_inspection();
         self
     }
 
@@ -660,7 +670,7 @@ impl RuntimeResourceSnapshot {
             )),
             agent_profile: self.agent_profile().map(str::to_owned),
             workspace_instructions: self.project_instructions().map(str::to_owned),
-            skill_guidance: self.skill_catalog().map(str::to_owned),
+            skill_guidance: self.capability.model_guidance(self.skill_catalog()),
             permission_reminder: None,
         }
     }

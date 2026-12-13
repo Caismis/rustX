@@ -109,7 +109,6 @@ use crate::runtime::continuation::ProviderContinuationState;
 use crate::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, RequestId};
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::tools::deadline::ToolExecutionDeadlinePolicy;
-use crate::tools::executor::ToolRegistry;
 use crate::tools::runtime::ConversationToolRuntime;
 use std::sync::Arc;
 
@@ -369,7 +368,6 @@ pub struct AgentExecution<'a> {
     workspace_changes: Option<Arc<crate::workspace_changes::ChangeRecording>>,
     request: AgentExecutionRequest,
     capability: AttemptCapabilityLease,
-    admitted_tools: std::sync::Arc<ToolRegistry>,
     cancellation: &'a AgentCancellation,
     tool_runtime: &'a ConversationToolRuntime,
     /// The conversation-level durable authority. Tool execution receives
@@ -397,9 +395,9 @@ pub struct AgentExecution<'a> {
     /// at most one Agent Status generation.
     pending_fresh_inbound: Option<FreshInboundTurn>,
     pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
-    /// One consumable authorization owned by the current Human request.
-    /// Foreground Goal Tools borrow it to consume only after create commits.
-    goal_creation_authorization: std::sync::Mutex<Option<crate::goal::GoalCreationAuthorization>>,
+    /// Current direct Human request and the exact round admitted by the coordinator.
+    goal_human_grant: std::sync::Mutex<Option<crate::goal::GoalHumanGrant>>,
+    goal_executor: Option<crate::goal::GoalRef>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,
     /// The attempt-local marker installed after one complete canonical
     /// `ToolResult` batch settles, together with the durable transcript

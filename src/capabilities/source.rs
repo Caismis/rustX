@@ -56,12 +56,12 @@ mod tests {
             if let Ok(source) = source {
                 assert_eq!(source, ToolSourceId::Mcp(McpServerId::new(name)));
                 let document = crate::capabilities::selection::ToolSelectionDocument {
-                    builtin: vec![],
                     sources: [(
                         source.clone(),
                         crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
+                    ..Default::default()
                 };
                 let parsed: crate::capabilities::selection::ToolSelectionDocument =
                     toml::from_str(&toml::to_string(&document).unwrap()).unwrap();

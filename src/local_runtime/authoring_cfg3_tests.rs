@@ -255,6 +255,71 @@ fn mcp_startup_policy_checks_the_absolute_clock_range() {
 }
 
 #[test]
+fn tool_layers_replace_maps_and_whole_policies_but_inherit_each_preference() {
+    use crate::capabilities::selection::{CodeMode, SourceExposure, ToolExposure};
+    let lower = r#"
+[agent.model]
+model = "chosen"
+[agent.tools]
+codemode = "only"
+builtin = {read = "direct", bash = "disabled"}
+derived = {jobs = "direct", mcp_resources = "code_mode"}
+[agent.tools.sources.docs]
+exposure = "code_mode"
+selection = "all"
+tool_exposure = {fetch = "direct"}
+[agent.plugins.scheduler]
+enabled = true
+exposure = "direct"
+"#;
+    let (upper, origins) = effective(
+        lower,
+        r#"
+[agent.tools]
+builtin = {}
+derived = {jobs = "code_mode"}
+[agent.tools.sources.docs]
+exposure = "direct"
+selection = ["list"]
+[agent.plugins.scheduler]
+exposure = "code_mode"
+"#,
+    );
+    let tools = &upper.agent.tools;
+    assert!(tools.builtin.is_empty());
+    assert_eq!(tools.codemode, CodeMode::Only);
+    assert_eq!(tools.derived.jobs, Some(ToolExposure::CodeMode));
+    assert_eq!(tools.derived.mcp_resources, Some(ToolExposure::CodeMode));
+    assert_eq!(tools.derived.agents, None);
+    assert!(matches!(
+        origins["agent.tools.derived.jobs"],
+        Origin::Workspace { .. }
+    ));
+    assert!(matches!(
+        origins["agent.tools.derived.mcp_resources"],
+        Origin::User { .. }
+    ));
+    assert!(
+        tools
+            .sources
+            .values()
+            .next()
+            .unwrap()
+            .tool_exposure
+            .is_empty()
+    );
+    assert!(upper.agent.extensions.resolve().scheduler().is_none());
+    assert_eq!(
+        upper.agent.extensions.scheduler.exposure,
+        Some(ToolExposure::CodeMode)
+    );
+    let (restored, _) = effective(lower, "[agent.tools]\ncodemode = 'off'");
+    assert_eq!(restored.agent.tools.codemode, CodeMode::Off);
+    assert_eq!(restored.agent.tools.builtin["read"], SourceExposure::Direct);
+    assert!(restored.agent.extensions.resolve().scheduler().is_some());
+}
+
+#[test]
 fn plugin_omission_empty_and_explicit_enable_are_distinct_without_splicing() {
     let lower = "[agent.model]\nmodel = 'chosen'\n[agent.plugins.agent_status]\nenabled = true\n[agent.plugins.agent_status.background]\nenabled = false\n[agent.plugins.todo]\nenabled = true\n";
     let (inherited, _) = effective(lower, "");

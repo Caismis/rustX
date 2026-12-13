@@ -33,14 +33,6 @@ pub const MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES: usize = 1024;
 /// Client's logical-text page.
 pub const NATIVE_FILE_TOOL_MAX_BYTES: usize = rustx_execution_protocol::MAX_TEXT_BYTES;
 
-/// The canonical bounded default number of Grep matches, used when the model
-/// omits `limit`.
-pub const DEFAULT_GREP_MATCHES: u64 = 100;
-
-/// The canonical bounded default number of Glob results, used when the model
-/// omits `limit`.
-pub const DEFAULT_GLOB_RESULTS: u64 = 1_000;
-
 /// The maximum length of one progress message text.
 pub const MAX_PROGRESS_MESSAGE_BYTES: usize = 512;
 
@@ -75,20 +67,11 @@ pub const BASH_TERMINATION_CONFIRMATION: Duration = Duration::from_secs(6);
 /// (`timeoutMs` of `120_000`).
 pub const DEFAULT_BASH_FOREGROUND_BUDGET: Duration = Duration::from_secs(120);
 
-/// Upper bound of an explicit native Bash foreground budget. Matches the
-/// reference executor’s `maxTimeoutMs` default (`600_000`).
-pub const MAX_BASH_FOREGROUND_BUDGET: Duration = Duration::from_secs(600);
-
-/// The foreground wait for one native Bash call.
-///
-/// An omitted timeout uses [`DEFAULT_BASH_FOREGROUND_BUDGET`]. An explicit
-/// timeout overrides that budget and is capped at
-/// [`MAX_BASH_FOREGROUND_BUDGET`]. The wait is not a kill: when it expires
-/// the command continues as a conversation-owned background job.
+/// The wait before a running command becomes a background Job.
 #[must_use]
 pub fn bash_foreground_budget(explicit_seconds: Option<u64>) -> Duration {
     match explicit_seconds {
-        Some(seconds) => Duration::from_secs(seconds).min(MAX_BASH_FOREGROUND_BUDGET),
+        Some(seconds) => Duration::from_secs(seconds),
         None => DEFAULT_BASH_FOREGROUND_BUDGET,
     }
 }
@@ -303,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn bash_foreground_budget_defaults_to_120_seconds_and_caps_an_explicit_override() {
+    fn bash_foreground_budget_defaults_to_120_seconds_and_accepts_longer_waits() {
         assert_eq!(
             super::bash_foreground_budget(None),
             super::DEFAULT_BASH_FOREGROUND_BUDGET
@@ -312,9 +295,8 @@ mod tests {
         assert_eq!(super::bash_foreground_budget(Some(30)).as_secs(), 30);
         assert_eq!(
             super::bash_foreground_budget(Some(10_000)),
-            super::MAX_BASH_FOREGROUND_BUDGET
+            std::time::Duration::from_secs(10_000)
         );
-        assert_eq!(super::MAX_BASH_FOREGROUND_BUDGET.as_secs(), 600);
     }
 
     /// Fractional finite progress survives the canonical boundary.

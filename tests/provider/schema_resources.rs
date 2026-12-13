@@ -126,7 +126,7 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
                 id: ToolCallId::new("check-schema"),
                 tool_id: ToolId::new("remote-schema"),
                 name: "remote_schema".into(),
-                arguments: json!({"arguments": {"command": command}}),
+                arguments: json!({"command": command}),
                 arguments_error: None,
             })
             .unwrap();
@@ -190,8 +190,8 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
             ModelProtocol::AnthropicMessages => &body["tools"][0]["input_schema"],
         };
         let validator = jsonschema::Validator::new(schema).expect("closed model schema");
-        assert!(validator.is_valid(&json!({"arguments": {"command": "status"}})));
-        assert!(!validator.is_valid(&json!({"arguments": {"command": "mutate"}})));
+        assert!(validator.is_valid(&json!({"command": "status"})));
+        assert!(!validator.is_valid(&json!({"command": "mutate"})));
     }
     assert_eq!(resource_server.attempt_count(), 0);
     assert_eq!(

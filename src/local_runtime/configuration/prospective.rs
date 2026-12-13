@@ -133,30 +133,38 @@ impl ProspectiveSessionConfig {
         config.hooks.clear();
         config.hook_grants.clear();
         config.phase_budget_ms.clear();
-        // A source only an admitted Named Agent selects stays lazy, but
-        // its binding is still what that Agent runs on.
-        let lazy = self
-            .admitted_agent_dependencies()
-            .iter()
-            .filter_map(|name| self.subagents.get(name))
-            .flat_map(|profile| {
-                profile
-                    .tools()
-                    .iter()
-                    .filter_map(|selector| selector.source().cloned())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<std::collections::BTreeSet<_>>();
+        // Freeze bindings even when a child or a deferred namespace is the
+        // only consumer. Each Workflow node can replace its Profile's grants.
+        let mut selected = std::collections::BTreeSet::new();
+        let mut include = |tools: &crate::capabilities::selection::ToolSelectionDocument| {
+            selected.extend(
+                tools
+                    .sources
+                    .keys()
+                    .filter(|id| {
+                        tools.demand(id) != crate::capabilities::selection::SourceDemand::None
+                    })
+                    .cloned(),
+            );
+        };
+        include(&config.agent.tools);
+        for name in &config.agent.agents {
+            if let Some(agent) = self.subagents.get(name) {
+                include(&agent.profile().tools);
+            }
+        }
+        for id in &config.agent.workflows {
+            if let Some(entry) = self.workflows.entries().get(id) {
+                for node in entry.source.agent_nodes() {
+                    if let Some(agent) = self.subagents.get(&node.profile) {
+                        include(&node.selection.effective_tools(agent));
+                    }
+                }
+            }
+        }
         config.mcp_servers.retain(|id, _| {
             let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
-            demand.sources.contains(&id)
-                || lazy.contains(&id)
-                || config
-                    .agent
-                    .tools
-                    .sources
-                    .get(&id)
-                    .is_some_and(crate::capabilities::selection::SourcePolicyDocument::is_enabled)
+            demand.sources.contains(&id) || selected.contains(&id)
         });
         (config, demand.sources)
     }

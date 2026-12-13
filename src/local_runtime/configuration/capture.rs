@@ -919,9 +919,10 @@ impl UserConfigManager {
                 || config.mcp_servers.contains_key(id)
                 || mcp.definitions.contains_key(id)
         });
-        for (source, policy) in &config.agent.tools.sources {
+        for source in config.agent.tools.sources.keys() {
             if let crate::capabilities::ToolSourceId::Mcp(id) = source
-                && policy.is_enabled()
+                && config.agent.tools.demand(source)
+                    != crate::capabilities::selection::SourceDemand::None
                 && !plugin_mcp_servers.contains_key(id)
                 && !mcp.definitions.contains_key(id)
                 && let Some(error) = mcp.invalid_scopes.last()
@@ -955,11 +956,8 @@ impl UserConfigManager {
                     if config
                         .agent
                         .tools
-                        .sources
-                        .get(&crate::capabilities::ToolSourceId::Mcp(id.clone()))
-                        .is_some_and(
-                            crate::capabilities::selection::SourcePolicyDocument::is_enabled,
-                        )
+                        .demand(&crate::capabilities::ToolSourceId::Mcp(id.clone()))
+                        != crate::capabilities::selection::SourceDemand::None
                     {
                         return Err(LaunchFailure::resource(error));
                     }
@@ -1340,6 +1338,7 @@ impl UserConfigManager {
                 }),
         );
         inspection.definitions.extend(resource_definitions);
+        inspection.bind_policies(&config, &plugin_mcp_servers, &managed_python);
         inspection
             .definitions
             .sort_by(|a, b| (&a.family, &a.name).cmp(&(&b.family, &b.name)));

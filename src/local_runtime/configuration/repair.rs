@@ -43,11 +43,11 @@ use crate::runtime::resources::SourceScope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use toml_edit::{Array, DocumentMut, Item, TableLike, Value as TomlValue};
+use toml_edit::{DocumentMut, Item, TableLike, Value as TomlValue};
 
 /// Receipt entries retained per source; further changes only count.
 pub const MAX_RECEIPT_CHANGES: usize = 64;
@@ -66,8 +66,8 @@ pub(crate) const BACKUP_DIRECTORY: &str = "configuration-backups";
 pub enum NativeToolRemoval {
     /// No native Tool of the root selection plane has this name.
     Unknown,
-    /// A later repeat of an ordinary selection; the first occurrence stays.
-    Duplicate,
+    /// Automatically composed Jobs or MCP Resources.
+    Derived,
     /// An Agent control Tool composed automatically when agents are admitted.
     AgentControl,
     /// A Tool owned by a Plugin and selected through `agent.plugins`.
@@ -300,77 +300,35 @@ const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "builtin"];
 fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
     use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};
     let [agent, tools, builtin] = BUILTIN_SELECTION_PATH;
-    let Some(array) = document
+    let Some(entries) = document
         .as_table_mut()
         .get_mut(agent)
         .and_then(Item::as_table_like_mut)
         .and_then(|table| table.get_mut(tools))
         .and_then(Item::as_table_like_mut)
         .and_then(|table| table.get_mut(builtin))
-        .and_then(Item::as_array_mut)
+        .and_then(Item::as_table_like_mut)
     else {
         return;
     };
-    // Only a list of strings is a selection; another element shape is a
-    // known-field type error and stays for strict validation to reject.
-    let Some(names) = array
-        .iter()
-        .map(|value| value.as_str().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    let mut selected = BTreeSet::new();
     let mut removed = Vec::new();
-    for (index, name) in names.iter().enumerate() {
+    for (index, (name, _)) in entries.iter().enumerate() {
         let reason = match classify_builtin_selection(name) {
-            BuiltinSelectionClass::Ordinary if selected.insert(name.as_str()) => continue,
-            BuiltinSelectionClass::Ordinary => NativeToolRemoval::Duplicate,
+            BuiltinSelectionClass::Ordinary => continue,
             BuiltinSelectionClass::AgentControl => NativeToolRemoval::AgentControl,
+            BuiltinSelectionClass::Derived => NativeToolRemoval::Derived,
             BuiltinSelectionClass::PluginOwned(_) => NativeToolRemoval::PluginOwned,
             BuiltinSelectionClass::Unknown => NativeToolRemoval::Unknown,
         };
-        removed.push(index);
+        removed.push(name.to_owned());
         changes.push(ConfigRepairChange::RemovedNativeTool {
             position: u32::try_from(index).unwrap_or(u32::MAX),
-            // Every class but Unknown is established by equality with a
-            // native Tool definition, so only then is the name native.
-            name: (reason != NativeToolRemoval::Unknown).then(|| name.clone()),
+            name: (reason != NativeToolRemoval::Unknown).then(|| name.to_owned()),
             reason,
         });
     }
-    for index in removed.into_iter().rev() {
-        remove_element(array, index);
-    }
-}
-
-/// Remove one array element without disturbing its neighbours' layout.
-///
-/// A multi-line element's prefix starts with the previous element's trailing
-/// comment, and its successor's prefix starts with the removed element's own
-/// trailing comment. The successor (or the closing trailer) therefore keeps
-/// the previous line's comment and its own following lines, and drops only
-/// the comment of the removed element.
-fn remove_element(array: &mut Array, index: usize) {
-    fn raw(decor: Option<&toml_edit::RawString>) -> String {
-        decor
-            .and_then(toml_edit::RawString::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    }
-    let removed = raw(array.remove(index).decor().prefix());
-    let rejoin = |successor: &str| match (removed.split_once('\n'), successor.split_once('\n')) {
-        (Some((previous, _)), Some((_, following))) => format!("{previous}\n{following}"),
-        _ => removed.clone(),
-    };
-    if let Some(next) = array.get_mut(index) {
-        let prefix = rejoin(&raw(next.decor().prefix()));
-        next.decor_mut().set_prefix(prefix);
-    } else if removed.contains('\n') {
-        let trailing = array.trailing().as_str().unwrap_or_default().to_owned();
-        if trailing.contains('\n') {
-            array.set_trailing(rejoin(&trailing));
-        }
+    for name in removed {
+        entries.remove(&name);
     }
 }
 

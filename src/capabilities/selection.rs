@@ -2,102 +2,23 @@
 use super::{AvailableToolCatalog, CapabilityAvailability, CapabilitySourceState, ToolSourceId};
 use crate::tools::types::{ToolDefinition, ToolOrigin};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub use rustx_types::capabilities::selection::{
-    ExactToolSelector, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    BUILTIN_TOOL_NAMES, CodeMode, DerivedToolPreferences, ExactToolSelector, RouteStatus,
+    SourceDemand, SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection,
+    ToolExposure, ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
 };
-
-/// Agent admission/projection intent, lowered from `ToolSelectionDocument`.
-/// This is never a Workflow Tool leaf or a frozen child executable identity.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "origin", rename_all = "snake_case")]
-#[derive(schemars::JsonSchema)]
-pub enum AgentToolSelection {
-    Builtin {
-        name: String,
-    },
-    Source {
-        source_id: ToolSourceId,
-        name: String,
-    },
-    All {
-        source_id: ToolSourceId,
-    },
-    CodeMode {
-        source_id: ToolSourceId,
-        selection: SourceToolSelection,
-    },
-}
-impl From<&ExactToolSelector> for AgentToolSelection {
-    fn from(selector: &ExactToolSelector) -> Self {
-        match selector {
-            ExactToolSelector::Builtin { name } => Self::Builtin { name: name.clone() },
-            ExactToolSelector::Source { source_id, name } => Self::Source {
-                source_id: source_id.clone(),
-                name: name.clone(),
-            },
-        }
-    }
-}
-impl AgentToolSelection {
-    #[must_use]
-    pub fn canonical(&self) -> String {
-        match self {
-            Self::Builtin { name } => format!("builtin:{name}"),
-            Self::Source { source_id, name } => format!("source:{source_id}/{name}"),
-            Self::All { source_id } => format!("source:{source_id}"),
-            Self::CodeMode { source_id, .. } => format!("code_mode:{source_id}"),
-        }
-    }
-    #[must_use]
-    pub const fn source(&self) -> Option<&ToolSourceId> {
-        match self {
-            Self::Builtin { .. } => None,
-            Self::Source { source_id, .. }
-            | Self::All { source_id }
-            | Self::CodeMode { source_id, .. } => Some(source_id),
-        }
-    }
-
-    pub(crate) const fn preparation_source(&self) -> Option<&ToolSourceId> {
-        match self {
-            Self::CodeMode {
-                source_id: ToolSourceId::Mcp(_),
-                ..
-            } => None,
-            _ => self.source(),
-        }
-    }
-
-    pub(crate) const fn resource_source(&self) -> Option<&ToolSourceId> {
-        match self {
-            Self::All { source_id }
-            | Self::CodeMode {
-                source_id,
-                selection: SourceToolSelection::All,
-            } => Some(source_id),
-            _ => None,
-        }
-    }
-}
-impl std::fmt::Display for AgentToolSelection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.canonical())
-    }
-}
 
 /// How the native Tool domain classifies one root `tools.builtin` entry.
 ///
-/// Derived from the native registration and selection owners themselves —
-/// the Agent control vocabulary, the extension plane and the native
-/// definitions a root profile can select — never from a copied name list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinSelectionClass {
     /// An ordinary native Tool a root profile may select.
     Ordinary,
     /// Composed automatically when the Agent Profile admits agents.
     AgentControl,
+    Derived,
     /// Owned by the named Plugin; selected through `plugins.<name>.enabled`.
     PluginOwned(&'static str),
     /// No native Tool of the root selection plane has this name.
@@ -112,108 +33,16 @@ pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
     if let Some(extension) = super::extension_provided_tool(name) {
         return BuiltinSelectionClass::PluginOwned(extension);
     }
-    let selectable = crate::tools::native::definitions(
-        crate::tools::native::NativeToolPolicies::default(),
-        &crate::runtime::subagent::AgentCatalog::default(),
-    )
-    .into_iter()
-    .any(|(definition, _)| definition.name == name);
-    if selectable {
+    if crate::tools::native::jobs::NAMES.contains(&name)
+        || crate::tools::mcp::is_resource_tool(name)
+        || name == crate::tools::code_mode::NAME
+    {
+        return BuiltinSelectionClass::Derived;
+    }
+    if BUILTIN_TOOL_NAMES.contains(&name) {
         BuiltinSelectionClass::Ordinary
     } else {
         BuiltinSelectionClass::Unknown
-    }
-}
-
-/// Shared Agent and Workflow Agent override selection. Extensions are composed
-/// by their native owner and never enter this ordinary capability vocabulary.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct ToolSelectionDocument {
-    pub builtin: Vec<String>,
-    pub sources: BTreeMap<ToolSourceId, SourcePolicyDocument>,
-}
-impl ToolSelectionDocument {
-    #[must_use]
-    pub fn selectors(&self) -> Vec<AgentToolSelection> {
-        let mut result: Vec<_> = self
-            .builtin
-            .iter()
-            .map(|name| AgentToolSelection::Builtin { name: name.clone() })
-            .collect();
-        for (source_id, policy) in &self.sources {
-            match (policy.exposure, &policy.selection) {
-                (SourceExposure::Disabled, _) => {}
-                (SourceExposure::CodeMode, selection) => {
-                    result.push(AgentToolSelection::CodeMode {
-                        source_id: source_id.clone(),
-                        selection: selection.clone(),
-                    });
-                }
-                (SourceExposure::Direct, SourceToolSelection::All) => {
-                    result.push(AgentToolSelection::All {
-                        source_id: source_id.clone(),
-                    });
-                }
-                (SourceExposure::Direct, SourceToolSelection::Exact(names)) => {
-                    result.extend(
-                        names
-                            .as_slice()
-                            .iter()
-                            .map(|name| AgentToolSelection::Source {
-                                source_id: source_id.clone(),
-                                name: name.clone(),
-                            }),
-                    );
-                }
-            }
-        }
-        result.sort();
-        result
-    }
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.selectors().is_empty()
-    }
-    /// Validate exact names and extension-plane separation.
-    ///
-    /// # Errors
-    /// Returns the first malformed or duplicate entry in deterministic order.
-    pub fn validate_spelling(&self) -> Result<(), String> {
-        fn names(names: &[String]) -> Result<(), String> {
-            let mut seen = BTreeSet::new();
-            for name in names {
-                if name.is_empty() {
-                    return Err(format!("malformed exact Tool name {name:?}"));
-                }
-                if !seen.insert(name) {
-                    return Err(format!("duplicate exact Tool name {name:?}"));
-                }
-            }
-            Ok(())
-        }
-        names(&self.builtin)?;
-        for name in &self.builtin {
-            if crate::tools::mcp::is_resource_tool(name) {
-                return Err(format!(
-                    "{name} is composed automatically for source-wide MCP Resources authority; \
-                     it cannot be selected through tools.builtin"
-                ));
-            }
-            if crate::tools::native::is_agent_control(name) {
-                return Err(format!(
-                    "{name} is composed automatically when the Agent Profile admits agents; \
-                     it cannot be selected through tools.builtin"
-                ));
-            }
-
-            if let Some(extension) = super::extension_provided_tool(name) {
-                return Err(format!(
-                    "{name} is provided by the {extension:?} Plugin; configure plugins.{extension}.enabled"
-                ));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -359,57 +188,6 @@ pub fn resolve_source<'a>(
     }
 }
 
-/// Expands source-wide trust only against this supplied immutable generation.
-pub(crate) fn project<'a>(
-    selector: &AgentToolSelection,
-    definitions: impl IntoIterator<Item = &'a ToolDefinition>,
-    availability: &CapabilityAvailability,
-) -> Result<Vec<&'a ToolDefinition>, ToolSelectionError> {
-    if let Some(source) = selector.source() {
-        let mode = match selector {
-            AgentToolSelection::All { .. } => SourceToolSelection::All,
-            AgentToolSelection::Source { name, .. } => {
-                SourceToolSelection::exact(vec![name.clone()]).map_err(|_| {
-                    ToolSelectionError::ExactToolAbsent {
-                        source: source.clone(),
-                        name: name.clone(),
-                    }
-                })?
-            }
-            AgentToolSelection::CodeMode { .. } => return Ok(Vec::new()),
-            AgentToolSelection::Builtin { .. } => unreachable!("builtin has no source"),
-        };
-        return match resolve_source(source, &mode, definitions, availability) {
-            SourceToolResolution::Unavailable(reason) => {
-                Err(ToolSelectionError::SourceUnavailable {
-                    selector: selector.canonical(),
-                    source: source.clone(),
-                    reason,
-                })
-            }
-            SourceToolResolution::Ready {
-                selected,
-                missing_exact,
-            } if missing_exact.is_empty() => Ok(selected),
-            SourceToolResolution::Ready { missing_exact, .. } => {
-                Err(ToolSelectionError::ExactToolAbsent {
-                    source: source.clone(),
-                    name: missing_exact[0].clone(),
-                })
-            }
-        };
-    }
-    let AgentToolSelection::Builtin { name } = selector else {
-        unreachable!("source handled above")
-    };
-    definitions
-        .into_iter()
-        .find(|definition| definition.origin == ToolOrigin::Builtin && definition.name == *name)
-        .map(|definition| vec![definition])
-        .ok_or_else(|| ToolSelectionError::UnknownCapability {
-            selector: selector.canonical(),
-        })
-}
 pub(crate) fn resolve_selector<'a>(
     selector: &ExactToolSelector,
     available: &'a AvailableToolCatalog,
@@ -426,14 +204,201 @@ pub(crate) fn resolve_metadata<'a>(
     available: impl IntoIterator<Item = &'a ToolDefinition>,
     availability: &CapabilityAvailability,
 ) -> Result<&'a ToolDefinition, ToolSelectionError> {
-    let selected = project(&AgentToolSelection::from(selector), available, availability)?;
-    selected
-        .into_iter()
-        .next()
-        .ok_or_else(|| ToolSelectionError::UnknownCapability {
-            selector: selector.canonical(),
-        })
+    match selector {
+        ExactToolSelector::Builtin { name } => available
+            .into_iter()
+            .find(|definition| definition.origin == ToolOrigin::Builtin && definition.name == *name)
+            .ok_or_else(|| ToolSelectionError::UnknownCapability {
+                selector: selector.canonical(),
+            }),
+        ExactToolSelector::Source { source_id, name } => {
+            source_state(source_id, availability).map_err(|reason| {
+                ToolSelectionError::SourceUnavailable {
+                    selector: selector.canonical(),
+                    source: source_id.clone(),
+                    reason,
+                }
+            })?;
+            available
+                .into_iter()
+                .find(|definition| {
+                    definition.origin.source().as_ref() == Some(source_id)
+                        && definition.source_local_name() == name
+                })
+                .ok_or_else(|| ToolSelectionError::ExactToolAbsent {
+                    source: source_id.clone(),
+                    name: name.clone(),
+                })
+        }
+    }
 }
+/// A lookup never treats a rendered MCP alias as a native capability.
+#[must_use]
+pub fn definition_route<'a>(
+    routes: &'a ToolRouteProjection,
+    definition: &ToolDefinition,
+) -> Option<&'a ToolRoute> {
+    if let Some(source) = definition.origin.source() {
+        return routes
+            .sources
+            .get(&source)?
+            .tools
+            .get(definition.source_local_name());
+    }
+    if matches!(definition.origin, ToolOrigin::Host { .. })
+        || definition
+            .id
+            .as_str()
+            .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+    {
+        return routes.registered.get(&definition.id);
+    }
+    routes.native.get(&definition.name)
+}
+
+pub(crate) fn automatic(mode: CodeMode) -> ToolExposure {
+    if mode == CodeMode::Off {
+        ToolExposure::Direct
+    } else {
+        ToolExposure::CodeMode
+    }
+}
+
+fn project_resources(
+    source: &ToolSourceId,
+    selection: &ToolSelectionDocument,
+    catalog: &AvailableToolCatalog,
+    status: RouteStatus,
+) -> ToolRoute {
+    use RouteStatus::{Allowed, Pending, Unresolved};
+    let policy = &selection.sources[source];
+    let configured = selection.derived.mcp_resources.map(Into::into);
+    let owner = ToolOwner::McpResources;
+    if policy.selection != SourceToolSelection::All {
+        return ToolRoute::blocked(owner, configured, RouteStatus::MissingDependency);
+    }
+    if !matches!(status, Allowed | Pending) {
+        return ToolRoute::blocked(owner, configured, status);
+    }
+    if status == Allowed && !catalog.resource_sources().contains(source) {
+        return ToolRoute::blocked(owner, configured, Unresolved);
+    }
+    let group = selection
+        .derived
+        .mcp_resources
+        .unwrap_or_else(|| automatic(selection.codemode));
+    let exposure = if policy.exposure == SourceExposure::Direct && group == ToolExposure::Direct {
+        SourceExposure::Direct
+    } else {
+        SourceExposure::CodeMode
+    };
+    ToolRoute::project(owner, configured, exposure, selection.codemode)
+}
+
+/// Resolve a single qualified grant without initiating discovery. A pending
+/// namespace is sufficient for script discovery, never for direct dispatch.
+pub(crate) fn project_source(
+    source: &ToolSourceId,
+    selection: &ToolSelectionDocument,
+    catalog: &AvailableToolCatalog,
+    availability: &CapabilityAvailability,
+    errors: &mut Vec<ToolSelectionError>,
+) -> SourceRoutes {
+    use RouteStatus::{Allowed, CodeModeOff, Disabled, Pending, Unresolved};
+    let policy = &selection.sources[source];
+    let demand = selection.demand(source);
+    let mut tools = BTreeMap::new();
+    let status = if !policy.is_enabled() {
+        Disabled
+    } else if demand == SourceDemand::None {
+        if policy.demands(SourceExposure::CodeMode) {
+            CodeModeOff
+        } else {
+            Disabled
+        }
+    } else {
+        match resolve_source(
+            source,
+            &policy.selection,
+            catalog.definition_refs(),
+            availability,
+        ) {
+            SourceToolResolution::Unavailable(SourceResolutionFailure::Unprepared)
+                if demand == SourceDemand::Lazy =>
+            {
+                Pending
+            }
+            SourceToolResolution::Unavailable(reason) => {
+                errors.push(ToolSelectionError::SourceUnavailable {
+                    selector: source.to_string(),
+                    source: source.clone(),
+                    reason,
+                });
+                Unresolved
+            }
+            SourceToolResolution::Ready {
+                selected,
+                missing_exact,
+            } => {
+                for name in missing_exact {
+                    errors.push(ToolSelectionError::ExactToolAbsent {
+                        source: source.clone(),
+                        name,
+                    });
+                }
+                for tool in selected {
+                    let raw = tool.source_local_name();
+                    tools.insert(
+                        raw.to_owned(),
+                        ToolRoute::project(
+                            ToolOwner::Source,
+                            policy.tool_exposure.get(raw).copied(),
+                            policy.exposure_for(raw),
+                            selection.codemode,
+                        ),
+                    );
+                }
+                Allowed
+            }
+        }
+    };
+    let names = match &policy.selection {
+        SourceToolSelection::Exact(names) => names.as_slice().iter().collect::<Vec<_>>(),
+        SourceToolSelection::All => policy.tool_exposure.keys().collect(),
+    };
+    for name in names {
+        tools.entry(name.clone()).or_insert_with(|| {
+            let reason = match status {
+                Allowed if policy.selection == SourceToolSelection::All => {
+                    RouteStatus::UnmatchedOverride
+                }
+                Allowed => Unresolved,
+                _ if policy.exposure_for(name) == SourceExposure::Disabled => Disabled,
+                _ => status,
+            };
+            ToolRoute::blocked(
+                ToolOwner::Source,
+                policy.tool_exposure.get(name).copied(),
+                reason,
+            )
+        });
+    }
+    let resources = project_resources(source, selection, catalog, status);
+    let script = if status == Allowed && selection.codemode == CodeMode::Off {
+        CodeModeOff
+    } else {
+        status
+    };
+    SourceRoutes {
+        exposure: policy.exposure,
+        demand,
+        status,
+        script,
+        tools,
+        resources,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,8 +531,9 @@ mod tests {
         assert_eq!(leaf.foreground(), ForegroundPolicy::Leaf);
         assert_eq!(rebuilt.foreground_policy(&definition.id), composite);
         let changed = rebuilt.registrations().remove(0);
-        let id = ToolInvocationId::Agent {
-            call_id: crate::runtime::identity::ToolCallId::new("fixture"),
+        let id = ToolInvocationId::Workflow {
+            node: Box::new(crate::runtime::workflow::test_instance("review", "check")),
+            retry: 0,
         };
         assert!(
             changed
@@ -602,6 +568,127 @@ mod tests {
         result.id = crate::runtime::identity::ToolId::new(format!("{source}/{name}"));
         result
     }
+    #[test]
+    fn direct_demand_precedes_global_hiding_and_respects_exact_overrides() {
+        let source = ToolSourceId::Mcp(McpServerId::new("docs"));
+        let python = ToolSourceId::ManagedPython("docs".into());
+        let exact = SourceToolSelection::exact(vec!["read".into(), "edit".into()]).unwrap();
+        let policy = SourcePolicyDocument {
+            exposure: SourceExposure::Direct,
+            selection: exact,
+            tool_exposure: [
+                ("read".into(), SourceExposure::CodeMode),
+                ("edit".into(), SourceExposure::Disabled),
+            ]
+            .into(),
+        };
+        let mut selection = ToolSelectionDocument {
+            sources: [
+                (source.clone(), policy.clone()),
+                (python.clone(), policy.clone()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(selection.demand(&source), SourceDemand::Lazy);
+        assert_eq!(selection.demand(&python), SourceDemand::Prepare);
+        let pending = project_source(
+            &source,
+            &selection,
+            &AvailableToolCatalog::default(),
+            &[(source.clone(), CapabilitySourceState::Unprepared)].into(),
+            &mut Vec::new(),
+        );
+        assert_eq!(pending.status, RouteStatus::Pending);
+        assert_eq!(pending.script, RouteStatus::Pending);
+        assert_eq!(pending.tools["edit"].script, RouteStatus::Disabled);
+        assert_eq!(pending.resources.script, RouteStatus::MissingDependency);
+        selection.codemode = CodeMode::Off;
+        assert_eq!(selection.demand(&source), SourceDemand::None);
+        selection.codemode = CodeMode::Only;
+        let mut policy = policy;
+        policy.selection = SourceToolSelection::All;
+        selection.sources.insert(source.clone(), policy.clone());
+        assert_eq!(selection.demand(&source), SourceDemand::Prepare);
+        policy.exposure = SourceExposure::CodeMode;
+        policy
+            .tool_exposure
+            .insert("read".into(), SourceExposure::Direct);
+        selection.sources.insert(source.clone(), policy.clone());
+        assert_eq!(selection.demand(&source), SourceDemand::Prepare);
+        policy.exposure = SourceExposure::Disabled;
+        assert_eq!(policy.exposure_for("read"), SourceExposure::Disabled);
+        selection.sources.insert(source.clone(), policy);
+        assert_eq!(selection.demand(&source), SourceDemand::None);
+    }
+
+    #[test]
+    fn exact_raw_overrides_and_resources_intersect_each_server_independently() {
+        let docs = ToolSourceId::Mcp(McpServerId::new("docs"));
+        let other = ToolSourceId::Mcp(McpServerId::new("other"));
+        let catalog = AvailableToolCatalog::metadata(
+            ["read", "write", "other"].map(|name| source_definition(&docs, name)),
+        )
+        .with_resource_sources([docs.clone(), other.clone()].into());
+        let available = [
+            (docs.clone(), CapabilitySourceState::Ready),
+            (other.clone(), CapabilitySourceState::Ready),
+        ]
+        .into();
+        let mut selection = ToolSelectionDocument::default();
+        selection.derived.mcp_resources = Some(ToolExposure::Direct);
+        selection
+            .sources
+            .insert(other.clone(), SourcePolicyDocument::DIRECT_ALL);
+        selection.sources.insert(
+            docs.clone(),
+            SourcePolicyDocument {
+                exposure: SourceExposure::CodeMode,
+                selection: SourceToolSelection::All,
+                tool_exposure: [
+                    ("read".into(), SourceExposure::Direct),
+                    ("write".into(), SourceExposure::Disabled),
+                    ("*".into(), SourceExposure::Direct),
+                ]
+                .into(),
+            },
+        );
+        let mut errors = Vec::new();
+        for mode in [CodeMode::On, CodeMode::Off, CodeMode::Only] {
+            selection.codemode = mode;
+            let routes = project_source(&docs, &selection, &catalog, &available, &mut errors);
+            let peer = project_source(&other, &selection, &catalog, &available, &mut errors);
+            assert_eq!(routes.demand, SourceDemand::Prepare);
+            assert_eq!(routes.script == RouteStatus::Allowed, mode != CodeMode::Off);
+            assert_eq!(
+                routes.tools["read"].direct == RouteStatus::Allowed,
+                mode != CodeMode::Only
+            );
+            assert_eq!(
+                routes.tools["read"].script == RouteStatus::Allowed,
+                mode != CodeMode::Off
+            );
+            assert!(!routes.tools["write"].reachable());
+            assert_eq!(routes.tools["*"].direct, RouteStatus::UnmatchedOverride);
+            assert_ne!(routes.tools["other"].direct, RouteStatus::Allowed);
+            assert_ne!(routes.resources.direct, RouteStatus::Allowed);
+            assert_eq!(
+                routes.resources.script == RouteStatus::Allowed,
+                mode != CodeMode::Off
+            );
+            assert_eq!(
+                peer.resources.direct == RouteStatus::Allowed,
+                mode != CodeMode::Only
+            );
+        }
+        selection.codemode = CodeMode::On;
+        selection.derived.mcp_resources = Some(ToolExposure::CodeMode);
+        let peer = project_source(&other, &selection, &catalog, &available, &mut errors);
+        assert_eq!(peer.resources.direct, RouteStatus::ScriptOnly);
+        assert_eq!(peer.resources.script, RouteStatus::Allowed);
+        assert_eq!(errors.len(), 0);
+    }
+
     #[test]
     fn all_exact_and_same_names_use_canonical_source_provenance() {
         let mcp = ToolSourceId::Mcp(McpServerId::new("github"));
@@ -704,7 +791,7 @@ mod tests {
             tools: ToolSelectionDocument,
         }
         let valid = r#"[tools]
-builtin = ["read", "grep"]
+builtin = {read = "direct", grep = "code_mode"}
 
 [tools.sources.github]
 exposure = "direct"
@@ -755,7 +842,23 @@ selection = ["run_python", "inspect_dataframe"]
             error.message().contains("use exposure = \"disabled\""),
             "{error}"
         );
-        for bad in ["builtin = ['todo']", "builtin = ['read','read']"] {
+        for bad in [
+            "builtin = ['read']",
+            "builtin = {read = 'both'}",
+            "codemode = 'auto'",
+            "derived = {jobs = 'disabled'}",
+            "sources = { docs = {exposure='direct', selection=['read'], tool_exposure={write='direct'}} }",
+        ] {
+            assert!(
+                toml::from_str::<ToolSelectionDocument>(bad).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            "builtin = {todo_write = 'direct'}",
+            "builtin = {codemode = 'disabled'}",
+            "builtin = {workflow_output = 'code_mode'}",
+        ] {
             let parsed: ToolSelectionDocument = toml::from_str(bad).unwrap();
             assert!(parsed.validate_spelling().is_err(), "{bad}");
         }
@@ -820,8 +923,9 @@ selection = ["run_python", "inspect_dataframe"]
         let a = ToolSourceId::Mcp(McpServerId::new("a"));
         let b = ToolSourceId::ManagedPython("b".into());
         let make = |entries: Vec<_>| ToolSelectionDocument {
-            builtin: vec!["read".into()],
+            builtin: [("read".into(), SourceExposure::Direct)].into(),
             sources: entries.into_iter().collect(),
+            ..Default::default()
         };
         let exact =
             SourcePolicyDocument::direct(SourceToolSelection::exact(vec!["x".into()]).unwrap());
@@ -833,7 +937,7 @@ selection = ["run_python", "inspect_dataframe"]
             (b.clone(), exact),
             (a.clone(), SourcePolicyDocument::DIRECT_ALL),
         ]);
-        assert_eq!(one.selectors(), two.selectors());
+        assert_eq!(one, two);
         let tools = [source_definition(&a, "b"), source_definition(&a, "a")];
         let ready = [(a.clone(), CapabilitySourceState::Ready)].into();
         assert_eq!(
@@ -873,8 +977,9 @@ selection = ["run_python", "inspect_dataframe"]
             ToolSourceId::Mcp(McpServerId::new("github")),
             ToolSourceId::ManagedPython("analysis".into()),
         ] {
-            for name in
-                std::iter::once("todo").chain(crate::tools::native::GOAL_TOOL_NAMES.iter().copied())
+            for name in std::iter::once(crate::tools::native::TODO_TOOL_NAME)
+                .chain(crate::tools::native::GOAL_TOOL_NAMES)
+                .chain(crate::tools::native::SCHEDULE_TOOL_NAMES)
             {
                 let tool = source_definition(&source, name);
                 let registry = ToolRegistry::from_registrations([ToolRegistration::plain(
@@ -892,9 +997,9 @@ selection = ["run_python", "inspect_dataframe"]
                     SourceToolSelection::exact(vec![name.into()]).unwrap(),
                 ] {
                     let document = ToolSelectionDocument {
-                        builtin: vec![],
                         sources: [(source.clone(), SourcePolicyDocument::direct(mode.clone()))]
                             .into(),
+                        ..Default::default()
                     };
                     let authored = toml::to_string(&document).unwrap();
                     let parsed: ToolSelectionDocument = toml::from_str(&authored).unwrap();
@@ -916,15 +1021,16 @@ selection = ["run_python", "inspect_dataframe"]
                 crate::capabilities::CapabilitySourceState::Ready,
             )]
             .into();
-            let registration =
-                ToolRegistration::plain(source_definition(&source, "todo"), Arc::new(Unused));
+            let registration = ToolRegistration::plain(
+                source_definition(&source, crate::tools::native::TODO_TOOL_NAME),
+                Arc::new(Unused),
+            );
             let policy = super::super::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
                     tools: crate::capabilities::selection::ToolSelectionDocument {
-                        builtin: crate::local_runtime::config::builtin_root_profile()
-                            .tools
-                            .builtin,
                         sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
+                        codemode: CodeMode::Off,
+                        ..Default::default()
                     },
                     ..crate::local_runtime::config::builtin_root_profile()
                 },
@@ -960,8 +1066,8 @@ selection = ["run_python", "inspect_dataframe"]
         }
         assert!(
             ToolSelectionDocument {
-                builtin: vec!["todo".into()],
-                sources: BTreeMap::new()
+                builtin: [("todo_write".into(), SourceExposure::Direct)].into(),
+                ..Default::default()
             }
             .validate_spelling()
             .is_err()
@@ -996,8 +1102,8 @@ selection = ["run_python", "inspect_dataframe"]
                 .unwrap();
                 let exact = SourceToolSelection::exact(vec![canonical.name.clone()]).unwrap();
                 let document = ToolSelectionDocument {
-                    builtin: vec![],
                     sources: [(source.clone(), SourcePolicyDocument::direct(exact.clone()))].into(),
+                    ..Default::default()
                 };
                 let parsed: ToolSelectionDocument =
                     toml::from_str(&toml::to_string(&document).unwrap()).unwrap();

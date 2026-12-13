@@ -16,7 +16,7 @@ use crate::tools::executor::{ProgressReporter, ToolExecutor, ToolRegistry};
 use crate::tools::limits::{MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL, MAX_PROGRESS_MESSAGE_BYTES};
 use crate::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolInvocation, ToolReplayPolicy,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,9 +52,9 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
         id: ToolCallId::new("call-bash-before-physical-start"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({
+        arguments: serde_json::json!({
             "command": format!("printf started > bash-physical-start-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3"),
-        })),
+        }),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
@@ -65,6 +65,11 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
     let (pause, mut reached, release) = ToolStartPause::install();
     let mut request = request(&adapter);
     request.conversation_id = fixture.runtime.conversation_id().clone();
+    fixture
+        .runtime
+        .background()
+        .bind_job_owner(request.agent_id.clone(), Vec::new)
+        .expect("bind the attempt’s Job owner");
     let mut execution = AgentExecution::new(
         request,
         lease,
@@ -309,7 +314,7 @@ impl ParkedProgressTool {
             input_schema: serde_json::json!({"type": "object"}).into(),
             execution_policy: ToolExecutionPolicy::ForegroundOnly,
             replay_policy: ToolReplayPolicy::Never,
-            origin: ToolOrigin::Builtin,
+            origin: crate::scripted_suites::common::fixture_origin("progress"),
         }
     }
 }
@@ -336,6 +341,7 @@ impl ToolExecutor for ParkedProgressTool {
                 self.reported.send_replace(true);
                 self.release.notified().await;
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -388,7 +394,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-progress"),
         name: "progress".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
@@ -568,10 +574,10 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         id: ToolCallId::new("call-plan"),
         tool_id: ToolId::new("tool-write"),
         name: "write".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({
+        arguments: serde_json::json!({
             "path": "PLAN.md",
             "content": "authorized plan body\n"
-        })),
+        }),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
@@ -750,7 +756,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
         id: ToolCallId::new(format!("call-{name}")),
         tool_id: ToolId::new(format!("fixture:{name}")),
         name: name.into(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     });
     let adapter = Arc::new(ScriptedAdapter::new(vec![
@@ -853,7 +859,7 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
         id: ToolCallId::new("call-cancel-gate"),
         tool_id: ToolId::new("fixture:gate"),
         name: "gate".into(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(

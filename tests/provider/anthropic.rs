@@ -1176,6 +1176,7 @@ fn failed_argument_call_history(prompt: &str) -> ModelRequest {
                 duration_ms: 0,
                 exit_code: None,
                 artifacts: Vec::new(),
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 truncation: None,
                 workflow: None,
@@ -1513,6 +1514,7 @@ async fn tool_results_merge_into_one_user_message() {
             tool_call_id: ToolCallId::new(id),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
             result: rustx::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: rustx::tools::types::ToolExecutionStatus::Success,
                 content: vec![rustx::tools::types::ToolResultContent::Text(
@@ -1999,6 +2001,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
             result: rustx::tools::types::ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: rustx::tools::types::ToolExecutionStatus::Success,
                 content: vec![rustx::tools::types::ToolResultContent::Text(

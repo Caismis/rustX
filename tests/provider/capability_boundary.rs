@@ -88,6 +88,7 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: ToolId::new("tool-list"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: vec![ToolResultContent::Text(TextBlock {
@@ -803,7 +804,7 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
                 if image_enabled { 5 } else { 0 }
             );
             if !image_enabled {
-                assert!(serialized.contains("Image artifact"));
+                assert!(serialized.contains("image omitted from this request"));
                 continue;
             }
             match protocol {

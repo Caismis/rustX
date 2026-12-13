@@ -221,13 +221,16 @@ partial!(AgentProfileLayer {
     agents_md: super::config::AgentProjectInstructionsDocument
 });
 partial!(ToolsLayer {
-    builtin: Vec<String>,
+    codemode: crate::capabilities::selection::CodeMode,
+    derived: crate::capabilities::selection::DerivedToolPreferences,
+    builtin: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
     sources: BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
 });
 partial!(PluginsLayer {
     agent_status: crate::extensions::AgentStatusExtensionDocument,
     todo: crate::extensions::TodoExtensionDocument,
-    goal: crate::extensions::GoalExtensionDocument
+    goal: crate::extensions::GoalExtensionDocument,
+    scheduler: crate::extensions::SchedulerExtensionDocument
 });
 impl PluginsLayer {
     #[must_use]
@@ -242,6 +245,9 @@ impl PluginsLayer {
         if let Some(value) = self.goal {
             result.goal = value;
         }
+        if let Some(value) = self.scheduler {
+            result.scheduler = value;
+        }
         result
     }
 }
@@ -249,6 +255,8 @@ impl ToolsLayer {
     #[must_use]
     pub fn resolve(self) -> crate::capabilities::selection::ToolSelectionDocument {
         crate::capabilities::selection::ToolSelectionDocument {
+            codemode: self.codemode.unwrap_or_default(),
+            derived: self.derived.unwrap_or_default(),
             builtin: self.builtin.unwrap_or_default(),
             sources: self.sources.unwrap_or_default(),
         }
@@ -495,13 +503,11 @@ impl AgentProfileLayer {
         }
         if let Some(tools) = layer.tools {
             let target = self.tools.get_or_insert_default();
-            replace(
-                &mut target.builtin,
-                tools.builtin,
-                "agent.tools.builtin",
-                origin,
-                origins,
-            );
+            replace_units!(target, tools, "agent.tools.", origin, origins; builtin, codemode);
+            if let Some(derived) = tools.derived {
+                let preferences = target.derived.get_or_insert_default();
+                replace_units!(preferences, derived, "agent.tools.derived.", origin, origins; jobs, agents, mcp_resources);
+            }
             named(
                 &mut target.sources,
                 tools.sources,
@@ -512,27 +518,7 @@ impl AgentProfileLayer {
         }
         if let Some(plugins) = layer.plugins {
             let target = self.plugins.get_or_insert_default();
-            replace(
-                &mut target.agent_status,
-                plugins.agent_status,
-                "agent.plugins.agent_status",
-                origin,
-                origins,
-            );
-            replace(
-                &mut target.todo,
-                plugins.todo,
-                "agent.plugins.todo",
-                origin,
-                origins,
-            );
-            replace(
-                &mut target.goal,
-                plugins.goal,
-                "agent.plugins.goal",
-                origin,
-                origins,
-            );
+            replace_units!(target, plugins, "agent.plugins.", origin, origins; agent_status, todo, goal, scheduler);
         }
     }
 }
@@ -607,6 +593,11 @@ impl RuntimeLayer {
             "agent_id",
             "approval_mode",
             "agent.tools",
+            "agent.tools.builtin",
+            "agent.tools.codemode",
+            "agent.tools.derived.jobs",
+            "agent.tools.derived.agents",
+            "agent.tools.derived.mcp_resources",
             "agent.skills",
             "agent.model.model",
             "agent.model.profile",
@@ -624,6 +615,7 @@ impl RuntimeLayer {
             "agent.plugins.agent_status.background.enabled",
             "agent.plugins.todo",
             "agent.plugins.goal",
+            "agent.plugins.scheduler",
             "subagents.max_concurrent",
             "agent.agents",
             "agent.workflows",

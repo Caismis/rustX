@@ -136,8 +136,8 @@ pub fn valid(
                 },
             ) if content.len() == observed.len() => {
                 for (before, after) in content.iter_mut().zip(observed) {
-                    if let UserContentBlock::Image(image) = before
-                        && matches!(after, UserContentBlock::Text(t) if super::images::is_omission_text(&image.artifact_id, &t.text))
+                    if let UserContentBlock::Image(_) = before
+                        && matches!(after, UserContentBlock::Text(t) if super::images::is_omission_text(&t.text))
                     {
                         *before = after.clone();
                     }
@@ -148,8 +148,8 @@ pub fn valid(
                 ProjectedMessage::Assistant { content: observed },
             ) if content.len() == observed.len() => {
                 for (before, after) in content.iter_mut().zip(observed) {
-                    if let AssistantContentBlock::Image(image) = before
-                        && matches!(after, AssistantContentBlock::Text(t) if super::images::is_omission_text(&image.artifact_id, &t.text))
+                    if let AssistantContentBlock::Image(_) = before
+                        && matches!(after, AssistantContentBlock::Text(t) if super::images::is_omission_text(&t.text))
                     {
                         *before = after.clone();
                     }
@@ -162,8 +162,8 @@ pub fn valid(
                 },
             ) if result.content.len() == observed.content.len() => {
                 for (before, after) in result.content.iter_mut().zip(&observed.content) {
-                    if let ToolResultContent::Image(image) = before
-                        && matches!(after, ToolResultContent::Text(t) if super::images::is_omission_text(&image.artifact_id, &t.text))
+                    if let ToolResultContent::Image(_) = before
+                        && matches!(after, ToolResultContent::Text(t) if super::images::is_omission_text(&t.text))
                     {
                         *before = after.clone();
                     }

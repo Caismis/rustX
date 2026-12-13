@@ -209,17 +209,10 @@ impl<'a> AgentExecution<'a> {
                 .map_err(MailboxError::Durable)?;
         }
         conversation.bind_bodies(store.canonical_bodies());
-        let admitted_tools = std::sync::Arc::new(
-            capability
-                .snapshot()
-                .tool_registry()
-                .for_model(request.model.primary().capabilities()),
-        );
         Ok(Self {
             permission_task: None,
             committed_permission_task_message: runtime_policy.permission_task_message,
             recovered_permission_task_message: runtime_policy.recovered_permission_task_message,
-            admitted_tools,
             conversation,
             generation_policy: frozen_generation_policy(&request),
             request,
@@ -235,7 +228,8 @@ impl<'a> AgentExecution<'a> {
             continuation_source: None,
             pending_fresh_inbound: None,
             staged_inbound: None,
-            goal_creation_authorization: std::sync::Mutex::new(None),
+            goal_human_grant: std::sync::Mutex::new(None),
+            goal_executor: None,
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,
             stop_boundary: None,
@@ -272,6 +266,11 @@ impl<'a> AgentExecution<'a> {
                 runtime_policy.last_permission_reminder_mode,
             ),
         })
+    }
+
+    /// Only the runtime that admitted this round can supply its post-accounting reference.
+    pub(crate) fn bind_goal_executor(&mut self, reference: crate::goal::GoalRef) {
+        self.goal_executor = Some(reference);
     }
 
     /// Attaches the live observation seam.

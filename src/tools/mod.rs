@@ -8,7 +8,7 @@
 //! conversation-owned task list. Native and MCP executor implementations
 //! share exactly this contract; managed Python tool packages compile into
 //! the MCP runtime (`python` module, Issue #174).
-//! Native Read/Write/Edit/Grep/Glob use the workspace root as their cwd and
+//! Native Read/Write/Edit/Grep/Find use the workspace root as their cwd and
 //! accept ordinary absolute host paths. The locator remains the runtime's
 //! read-only resolver for advertised managed-output paths; `ManagedToolOutput`
 //! owns the separate model-mutation guard.
@@ -64,7 +64,7 @@ pub use managed_output::{BackgroundOutput, ResultSpill};
 pub use managed_output::{ManagedOutputError, ManagedToolOutput};
 pub use runtime::ConversationToolRuntime;
 pub use schema::{
-    ARGUMENTS_FIELD, SchemaError, compile_model_definition, resolve_invocation_metadata,
+    ELEVATION_REASON_FIELD, SchemaError, compile_model_definition, resolve_invocation_metadata,
     validate_business_arguments, validate_canonical_schema,
 };
 // The task list is split at the authority boundary rather than exported as
@@ -74,8 +74,8 @@ pub use schema::{
 // carries the list being installed, and nothing outside the loop can make
 // that claim truthfully.
 pub use todo::{
-    TODO_TOOL_ID, TodoRebuildError, TodoSnapshot, TodoSnapshotError, TodoStatus, TodoTask,
-    forbidden_control, metadata_control, published_snapshot,
+    TODO_TOOL_ID, TodoCounts, TodoEffect, TodoRebuildError, TodoSnapshot, TodoSnapshotError,
+    TodoStatus, TodoTask, published_snapshot,
 };
 
 pub use types::{

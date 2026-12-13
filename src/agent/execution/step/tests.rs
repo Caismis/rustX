@@ -22,7 +22,7 @@ use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::{ToolExecutor, ToolRegistry};
 use crate::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, ToolOrigin, ToolReplayPolicy,
+    ToolInvocation, ToolReplayPolicy,
 };
 use std::sync::Arc;
 
@@ -701,6 +701,7 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             tool_call_id: ToolCallId::new("call-1"),
             tool_id: ToolId::new("tool-alpha"),
             result: ToolExecutionResult {
+                todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
                 content: Vec::new(),
@@ -763,7 +764,7 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
@@ -932,7 +933,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
@@ -1034,7 +1035,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
         id: ToolCallId::new("call-1"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
@@ -1143,7 +1144,7 @@ impl ParkingBackgroundTool {
                     input_schema: serde_json::json!({"type": "object"}).into(),
                     execution_policy: ToolExecutionPolicy::BackgroundOnly,
                     replay_policy: ToolReplayPolicy::Never,
-                    origin: ToolOrigin::Builtin,
+                    origin: crate::scripted_suites::common::fixture_origin("bg"),
                 },
                 started,
                 release: release.clone(),
@@ -1170,6 +1171,7 @@ impl ToolExecutor for ParkingBackgroundTool {
                     .await
                     .expect("release channel stays open");
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -1248,7 +1250,7 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         id: ToolCallId::new("call-bg"),
         tool_id: ToolId::new("tool-bg"),
         name: "bg".to_owned(),
-        arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments: serde_json::json!({}),
         arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![

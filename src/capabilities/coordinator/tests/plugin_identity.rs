@@ -2,6 +2,9 @@
 //! must coexist: distinct registration identities, distinct `ToolId`s, and one
 //! raw remote name on every routing and permission seam.
 
+#[path = "mcp_routes.rs"]
+mod mcp_routes;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -521,7 +524,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
-        code_sources: std::collections::BTreeSet::new(),
+        routes: crate::capabilities::selection::ToolRouteProjection::default(),
         source_tools: vec![SelectedSourceTool {
             source_id: ToolSourceId::Mcp(cad_id.clone()),
             raw_name: RAW_TOOL.to_owned(),
@@ -600,7 +603,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
         .await;
     assert!(
         matches!(outcome, Err(super::CapabilityPreparationError::ToolActivation(reason))
-        if reason.contains("source:native-tools") && reason.contains("workflow_output")
+        if reason.contains("native-tools") && reason.contains("workflow_output")
             && reason.contains("reserved for Workflow Agent terminalization"))
     );
     assert_eq!(

@@ -569,8 +569,12 @@ fn assert_timed_out_batch(
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
     assert_eq!(candidate.available_tools().tools(), []);
     assert!(candidate.mcp_runtimes.is_empty());
-    coordinator.commit(candidate).unwrap();
-    assert!(coordinator.current_snapshot().tool_registry().is_empty());
+    let snapshot = coordinator.commit(candidate).unwrap();
+    assert_eq!(
+        snapshot.tool_registry().names(),
+        [crate::tools::code_mode::NAME]
+    );
+    assert!(snapshot.script_registrations().next().is_none());
     assert_eq!(
         *coordinator
             .inner

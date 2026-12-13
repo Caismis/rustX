@@ -200,52 +200,38 @@ impl AgentExecution<'_> {
                 .map(Arc::new);
         }
         // Native inbound sequence order is retained by FreshInboundTurn.
-        // The most recent Human Message replaces the current request's unused
-        // Goal-create authorization. No Human in this batch leaves it intact:
+        // The most recent Human Message replaces the current request's
+        // Goal grant. No Human in this batch leaves it intact:
         // ordinary steps and Runtime input do not end the Human request.
-        if let Some(origin) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
-            fresh.message_ids().iter().rev().find_map(|id| {
-                match self.preparation_message(id).as_deref() {
-                    Some(MessageBlock::User(user))
-                        if user.source == crate::message::UserSource::Human
-                            && user.kind == crate::message::InboundKind::Message =>
-                    {
-                        Some(crate::goal::GoalOrigin::HumanAttempt {
-                            message_id: id.clone(),
-                            attempt_id: self.request.attempt_id.clone(),
-                        })
-                    }
-                    _ => None,
-                }
+        if let Some(message_id) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
+            fresh.message_ids().iter().rev().find(|id| {
+                matches!(self.preparation_message(id).as_deref(), Some(MessageBlock::User(user))
+                    if user.source == crate::message::UserSource::Human
+                        && user.kind == crate::message::InboundKind::Message)
             })
         }) {
-            if let crate::goal::GoalOrigin::HumanAttempt {
-                message_id,
-                attempt_id,
-            } = &origin
-            {
-                if let Some(message) = self.preparation_message(message_id) {
-                    self.permission_task =
-                        crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
-                            .map(Arc::new);
-                }
-                *self
-                    .schedule_authorization
-                    .get_mut()
-                    .expect("Schedule authorization") =
-                    Some(crate::scheduler::control::ScheduleHumanGrant {
-                        message_id: message_id.clone(),
-                        original_attempt_id: attempt_id.clone(),
-                    });
+            if let Some(message) = self.preparation_message(message_id) {
+                self.permission_task =
+                    crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
+                        .map(Arc::new);
             }
+            let attempt_id = &self.request.attempt_id;
             *self
-                .goal_creation_authorization
+                .schedule_authorization
                 .get_mut()
-                .expect("Goal authorization mutex poisoned") =
-                Some(crate::goal::GoalCreationAuthorization {
-                    origin,
-                    budget: crate::goal::DEFAULT_ROUND_BUDGET,
+                .expect("Schedule authorization") =
+                Some(crate::scheduler::control::ScheduleHumanGrant {
+                    message_id: message_id.clone(),
+                    original_attempt_id: attempt_id.clone(),
                 });
+            *self
+                .goal_human_grant
+                .get_mut()
+                .expect("Goal authorization mutex poisoned") = Some(crate::goal::GoalHumanGrant {
+                message_id: message_id.clone(),
+                attempt_id: attempt_id.clone(),
+                created: false,
+            });
         }
         let input = match self.contributor_input_snapshot() {
             Ok(input) => input,

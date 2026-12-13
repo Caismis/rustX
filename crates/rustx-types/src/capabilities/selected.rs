@@ -33,8 +33,8 @@ pub struct SelectedCapabilityPlan {
     pub source_tools: Vec<SelectedSourceTool>,
     /// Source-wide Resources authority, frozen independently of ordinary Tools.
     pub resource_sources: std::collections::BTreeSet<ToolSourceId>,
-    /// Sources granted exclusively to the Code Mode wrapper.
-    pub code_sources: std::collections::BTreeSet<ToolSourceId>,
+    /// Frozen route decisions, including pending namespaces and composed groups.
+    pub routes: super::selection::ToolRouteProjection,
 }
 
 impl SelectedCapabilityPlan {
@@ -47,6 +47,7 @@ impl SelectedCapabilityPlan {
             .iter()
             .map(|tool| tool.source_id.clone())
             .chain(self.resource_sources.iter().cloned())
+            .chain(self.routes.admitted_sources().cloned())
             .collect()
     }
 
@@ -55,7 +56,7 @@ impl SelectedCapabilityPlan {
     pub fn is_empty(&self) -> bool {
         self.source_tools.is_empty()
             && self.resource_sources.is_empty()
-            && self.code_sources.is_empty()
+            && self.routes.admitted_sources().next().is_none()
     }
 }
 

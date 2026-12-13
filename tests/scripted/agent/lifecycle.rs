@@ -198,7 +198,10 @@ impl PreToolPolicy for ScriptedPreToolPolicy {
         self.observed
             .lock()
             .expect("pre-tool facts lock")
-            .push(view.approval_facts("recorded pre-tool facts"));
+            .push(view.approval_facts(
+                crate::runtime::types::ApprovalMode::Plan,
+                "recorded pre-tool facts",
+            ));
         let decision = self
             .decisions
             .lock()
@@ -624,6 +627,7 @@ impl ToolExecutor for InstantTool {
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
@@ -758,6 +762,7 @@ impl ToolExecutor for GatedTool {
                     .push(invocation.tool_name.clone());
                 self.completed.send_replace(true);
                 ToolExecutionResult {
+                    todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
                     content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
@@ -2160,6 +2165,15 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             let tool_runtime = Arc::new(common::tool_runtime_with_execution(
                 "conv_393d0148-e012-70f2-88f3-59c22ab51ae1",
             ));
+            if name == "bash" {
+                tool_runtime
+                    .background()
+                    .bind_job_owner(
+                        rustx::runtime::identity::AgentId::new("bash-owner"),
+                        Vec::new,
+                    )
+                    .unwrap();
+            }
             let bash_marker = tool_runtime.workspace().root().join("bash-approval-marker");
             if name == "edit" {
                 std::fs::write(
@@ -2417,7 +2431,13 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     );
     assert_eq!(facts.tool_id, ToolId::new("tool-alpha"));
     assert_eq!(facts.tool_name, "alpha");
-    assert_eq!(facts.origin, ToolOrigin::Builtin);
+    assert_eq!(
+        facts.origin,
+        ToolOrigin::Host {
+            namespace: None,
+            name: "alpha".into()
+        }
+    );
     assert_eq!(facts.mode, ToolInvocationMode::Foreground);
     assert_eq!(facts.arguments, serde_json::json!({}));
     assert_eq!(facts.reason, "native approval");
@@ -2463,10 +2483,7 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, ToolCallId::new("call-a"));
     assert_eq!(calls[0].tool_id, ToolId::new("tool-alpha"));
-    assert_eq!(
-        calls[0].arguments,
-        common::tool_call_envelope(serde_json::json!({}))
-    );
+    assert_eq!(calls[0].arguments, serde_json::json!({}));
     let messages = tool_messages(&result);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].tool_call_id, calls[0].id);
@@ -2668,7 +2685,10 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
         .into(),
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
-        origin: ToolOrigin::Builtin,
+        origin: ToolOrigin::Host {
+            namespace: None,
+            name: "alpha".into(),
+        },
     };
     InstantTool::register(definition, &mut tools);
     let model = fake_model(tool_turn_then_stop(&[ScriptedCall {
@@ -2725,7 +2745,18 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
             message.result.as_ref(),
             "the observed result is the committed result"
         );
-        assert_eq!(observation.origin, ToolOrigin::Builtin);
+        assert_eq!(
+            observation.origin,
+            ToolOrigin::Host {
+                namespace: None,
+                name: message
+                    .tool_id
+                    .as_str()
+                    .strip_prefix("tool-")
+                    .unwrap()
+                    .to_owned()
+            }
+        );
         assert_eq!(
             observation
                 .invocation
@@ -2749,15 +2780,9 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].id, ToolCallId::new("call-a"));
-    assert_eq!(
-        calls[0].arguments,
-        common::tool_call_envelope(serde_json::json!({}))
-    );
+    assert_eq!(calls[0].arguments, serde_json::json!({}));
     assert_eq!(calls[1].id, ToolCallId::new("call-b"));
-    assert_eq!(
-        calls[1].arguments,
-        common::tool_call_envelope(serde_json::json!({}))
-    );
+    assert_eq!(calls[1].arguments, serde_json::json!({}));
 }
 
 /// A consumer distinguishes the native rustX Read capability from an

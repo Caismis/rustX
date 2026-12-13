@@ -17,12 +17,15 @@ use crate::message::types::{MessageBlock, ToolMessageBlock};
 use crate::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId};
 use crate::runtime::interaction::InteractionFailure;
 use crate::runtime::types::{CancellationReason, RuntimeError};
-use crate::tools::background::{BackgroundDispatchOutcome, ConversationBackgroundRegistry};
+#[cfg(test)]
+use crate::tools::background::BackgroundDispatchOutcome;
+use crate::tools::code_mode::store as code_store;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::{
-    PreflightOutcome, PreparedInvocation, ProgressReporter, ToolExecutionContext,
-    ToolExecutionHandle, ToolExecutor, ToolRegistry,
+    PreflightOutcome, PreparedInvocation, ProgressReporter, ToolExecutionContext, ToolExecutor,
+    ToolRegistry,
 };
+use crate::tools::invocation::{Authorization, BashHandoff, Review, is_native_bash};
 use crate::tools::types::{
     ToolCall, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolOrigin, ToolProgress,
@@ -128,89 +131,10 @@ fn concurrent_group_end(slots: &[CallSlot], index: usize) -> usize {
     end
 }
 
-fn is_native_bash(prepared: &PreparedInvocation) -> bool {
-    prepared.invocation.tool_id.as_str() == "tool-bash"
-        && prepared.invocation.tool_name == crate::tools::native::BASH_TOOL_NAME
-        && matches!(prepared.origin, ToolOrigin::Builtin)
-}
-
-fn explicit_bash_timeout(arguments: &serde_json::Value) -> Option<u64> {
-    arguments.get("timeout").and_then(serde_json::Value::as_u64)
-}
-
-/// One foreground operation that can hand its process to the Job registry.
-/// The normal foreground driver still owns its cancellation and settlement.
-struct BashHandoff<'a> {
-    registry: &'a ConversationBackgroundRegistry,
-    capability: &'a crate::capabilities::AttemptCapabilityLease,
-    handoff: crate::tools::invocation::ForegroundHandoff,
-}
-
-impl ToolExecutor for BashHandoff<'_> {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
-    }
-
-    fn start<'a>(
-        &'a self,
-        invocation: ToolInvocation,
-        context: ToolExecutionContext<'a>,
-    ) -> ToolExecutionHandle<'a> {
-        let cancellation = context.cancellation.clone();
-        let operation = async move {
-            let Some(leases) = self.capability.mcp_leases() else {
-                return failed_result("the admitted MCP generation is already physically retired");
-            };
-            let mut job = invocation.clone();
-            job.mode = ToolInvocationMode::Background;
-            let prepared = match crate::tools::native::PreparedBash::register(
-                &job,
-                context.workspace,
-                context.conversation_id,
-                context.environment,
-                &context.cancellation,
-            )
-            .await
-            {
-                Ok(prepared) => prepared,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                    return cancelled_result(context.cancellation.reason());
-                }
-                Err(error) => return failed_result(&error.to_string()),
-            };
-            match self.registry.stage_private_bash(
-                &job,
-                Arc::new(prepared),
-                context.environment.clone(),
-                leases,
-                context.cancellation.clone(),
-            ) {
-                Ok(stage) => {
-                    crate::tools::native::drive_private_bash(
-                        stage,
-                        &self.handoff,
-                        &context.cancellation,
-                        context.progress,
-                    )
-                    .await
-                }
-                Err(crate::tools::background::BackgroundDispatchError::ConversationInactive {
-                    ..
-                }) => cancelled_result(if context.cancellation.is_cancelled() {
-                    context.cancellation.reason()
-                } else {
-                    CancellationReason::RuntimeShutdown
-                }),
-                Err(error) => failed_result(&error.to_string()),
-            }
-        };
-        ToolExecutionHandle::settled_by_operation(Box::pin(operation), cancellation)
-    }
-}
-
 /// A failed tool result.
 fn failed_result(error: &str) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Failed {
             error: error.to_owned(),
@@ -240,6 +164,7 @@ fn cancelled_result_with_phase(
     phase: ToolCancellationPhase,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled { reason, phase },
         content: Vec::new(),
@@ -468,12 +393,20 @@ impl AgentExecution<'_> {
                     PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
                 };
             }
-            if let PreflightOutcome::Ready(prepared) = &mut outcome
-                && is_native_bash(prepared)
-                && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
-                && arguments.remove("run_in_background") == Some(serde_json::Value::Bool(true))
+            if let PreflightOutcome::Ready(prepared) = &outcome
+                && crate::tools::code_mode::is_wrapper_id(&prepared.invocation.tool_id)
+                && let Err(error) = crate::tools::code_mode::inspect(
+                    prepared,
+                    self.capability.code_directory(),
+                    self.permission_reminder.mode,
+                    self.tool_runtime.workspace().root(),
+                )
             {
-                prepared.invocation.mode = ToolInvocationMode::Background;
+                outcome = PreflightOutcome::Rejected {
+                    tool_id: prepared.invocation.tool_id.clone(),
+                    origin: prepared.origin.clone(),
+                    error,
+                };
             }
             outcomes.push(outcome);
         }
@@ -482,7 +415,7 @@ impl AgentExecution<'_> {
 
     /// The immutable `ToolRegistry` handle of the pinned capability snapshot.
     pub(super) fn tool_registry(&self) -> &ToolRegistry {
-        &self.admitted_tools
+        self.capability.snapshot().tool_registry()
     }
 
     /// Executes the turn's tool calls concurrently and commits the
@@ -690,7 +623,8 @@ impl AgentExecution<'_> {
         Ok(())
     }
 
-    /// The last executor carries its completion into the canonical round handover.
+    /// Successful scripts are provisional until all earlier sibling writes are
+    /// merged. Their only terminal publication is the canonical transaction.
     fn receive_tool_completion(
         &self,
         slots: &mut [CallSlot],
@@ -698,8 +632,10 @@ impl AgentExecution<'_> {
         result: ToolExecutionResult,
         facts: Vec<RuntimeEvent>,
     ) -> Result<(), CanonicalCommitError> {
+        let provisional = crate::tools::code_mode::is_wrapper_id(&slots[index].tool_id)
+            && matches!(result.status, ToolExecutionStatus::Success);
         slots[index].result = Some(result);
-        if slots.iter().any(|slot| slot.result.is_none()) {
+        if !provisional && slots.iter().any(|slot| slot.result.is_none()) {
             let slot = &mut slots[index];
             let result = Arc::new(slot.result.as_ref().expect("settled").clone());
             self.commit_sibling_completion(self.tool_completion(slot, facts, result))?;
@@ -721,7 +657,22 @@ impl AgentExecution<'_> {
         let phase_started = std::time::Instant::now();
         let gates = std::sync::Mutex::new(Vec::new());
         assert_eq!(slots.len(), occurrences.len());
-        let todo_writer = todos.as_ref().map(crate::tools::todo::TodoBatch::writer);
+        // One committed snapshot for the whole Assistant batch. Authorized
+        // siblings never read another executor's uncommitted overlay.
+        let scripts = if slots.iter().any(|slot| {
+            slot.prepared.is_some() && crate::tools::code_mode::is_wrapper_id(&slot.tool_id)
+        }) {
+            let snapshot = self
+                .store
+                .code_mode_store()
+                .map_err(CanonicalCommitError::Durable)?;
+            Some((
+                snapshot.position,
+                code_store::Batch::new(snapshot.values, slots.len()),
+            ))
+        } else {
+            None
+        };
         // Freeze each native Bash slot before any sibling authorization starts.
         // Issue #544: authorize each prepared invocation independently.
         // Allowed work may start without waiting for unrelated Ask/Review
@@ -785,7 +736,7 @@ impl AgentExecution<'_> {
                         let gates = &gates;
                         auth_futures.push(Box::pin(async move {
                             if already_started {
-                                return (facts.slot_index, prepared_opt, Ok(None));
+                                return (facts.slot_index, prepared_opt, Ok(Authorization::Granted(Review::ModeCleared)));
                             }
                             if let Some(prepared) = prepared_opt.as_mut() {
                                 match crate::tools::native::support::bind_invocation_mutation_target(
@@ -812,7 +763,7 @@ impl AgentExecution<'_> {
                                         return (
                                             facts.slot_index,
                                             prepared_opt,
-                                            Ok(Some(failed_result(&error))),
+                                            Ok(Authorization::Stopped(failed_result(&error))),
                                         );
                                     }
                                 }
@@ -839,10 +790,10 @@ impl AgentExecution<'_> {
                                     slots[slot_index].prepared = prepared_back;
                                 }
                                 match outcome {
-                                    Ok(Some(result)) => {
+                                    Ok(Authorization::Stopped(result)) => {
                                         slots[slot_index].result = Some(result);
                                     }
-                                    Ok(None) => {
+                                    Ok(Authorization::Granted(review)) => {
                                         if self.cancellation.is_cancelled() {
                                             let reason = self.cancellation.reason();
                                             slots[slot_index].result = Some(if slots[slot_index].executor_started {
@@ -884,13 +835,13 @@ impl AgentExecution<'_> {
                                             .prepared
                                             .as_ref()
                                             .expect("unsettled slots are preflighted");
-                                        let environment = self.capability.snapshot().effective_environment().clone();
                                         futures.push(Box::pin(self.run_single_call(
                                             slot_index,
                                             prepared.clone(),
-                                            todo_writer.clone(),
+                                            review,
+                                            todos.as_ref().map(|batch| batch.writer(occurrences[slot_index].clone())),
                                             occurrences[slot_index].clone(),
-                                            environment,
+                                            scripts.as_ref().map(|(_, batch)| batch.invocation(slot_index)),
                                         )));
                                     }
                                     Err(error) => {
@@ -930,7 +881,7 @@ impl AgentExecution<'_> {
                             // child_execution abort must stay unset so the
                             // group-error / attempt-cancellation fill owns the
                             // canonical ToolMessage text.
-                            if let Ok(Some(result)) = outcome {
+                            if let Ok(Authorization::Stopped(result)) = outcome {
                                 let aborted_cancel = matches!(
                                     result.status,
                                     crate::tools::types::ToolExecutionStatus::Cancelled { .. }
@@ -1078,7 +1029,32 @@ impl AgentExecution<'_> {
         // always follow the block order of the assistant's tool calls.
         let observe =
             !self.lifecycle.tool_result_observers().is_empty() && !self.cancellation.is_cancelled();
-        let mut completion = None;
+        // Merge before freezing post-tool hooks, completion events or model
+        // results. An overflow fails only that script and leaves earlier writes intact.
+        let code_mode_store = scripts.and_then(|(position, mut batch)| {
+            let mut owner = None;
+            for (index, slot) in slots.iter_mut().enumerate() {
+                if !crate::tools::code_mode::is_wrapper_id(&slot.tool_id) {
+                    continue;
+                }
+                let cancellation = slot.completion_facts.iter().find_map(|event| match event {
+                    RuntimeEvent::ToolExecutionCancellationRequested { cause, .. } => Some(*cause),
+                    _ => None,
+                });
+                let result = slot.result.as_mut().expect("settled script slot");
+                if batch.settle(index, result, cancellation) {
+                    owner = Some(occurrences[index].clone());
+                }
+            }
+            owner.map(|owner| crate::durable::CodeModeStoreCommit {
+                owner,
+                snapshot: crate::durable::CodeModeStore {
+                    position,
+                    values: batch.into_values(),
+                },
+            })
+        });
+        let mut completions = Vec::new();
         let mut blocks = Vec::with_capacity(slots.len());
         let mut settled = Vec::new();
         if let Some(plan) = &mut hooks.post {
@@ -1097,10 +1073,7 @@ impl AgentExecution<'_> {
             let result = Arc::new(slot.result.take().expect("every call slot settles"));
             if slot.executor_started && !slot.completion_committed {
                 let facts = std::mem::take(&mut slot.completion_facts);
-                let event = self.tool_completion(&slot, facts, Arc::clone(&result));
-                if let Some(previous) = completion.replace(event) {
-                    self.commit_sibling_completion(previous)?;
-                }
+                completions.push(self.tool_completion(&slot, facts, Arc::clone(&result)));
             }
             let id = MessageId::new(format!(
                 "{}-tool-{}-{}",
@@ -1149,7 +1122,8 @@ impl AgentExecution<'_> {
         });
         self.next_turn_started = next_turn.is_some();
         let round = crate::durable::ToolRoundHandover {
-            completion,
+            completions,
+            code_mode_store,
             turn_completed: self.event_envelope(RuntimeEvent::TurnCompleted),
             next_turn,
         };
@@ -1379,14 +1353,23 @@ impl AgentExecution<'_> {
         &self,
         call_index: usize,
         prepared: PreparedInvocation,
+        review: Review,
         todos: Option<crate::tools::todo::TodoWriter>,
         occurrence: crate::message::types::ToolCallOccurrenceRef,
-        environment: ToolEnvironment,
+        store: Option<code_store::Invocation<'_>>,
     ) -> (usize, ToolExecutionResult, Vec<RuntimeEvent>) {
-        let (result, facts) = match prepared.invocation.mode {
+        let environment = self.capability.snapshot().effective_environment().clone();
+        let (mut result, facts) = match prepared.invocation.mode {
             ToolInvocationMode::Foreground => {
-                self.run_foreground(&prepared, todos, &occurrence, environment)
-                    .await
+                self.run_foreground(
+                    &prepared,
+                    review,
+                    todos.clone(),
+                    &occurrence,
+                    environment,
+                    store,
+                )
+                .await
             }
             // A detached execution outlives this batch, so it is handed no
             // task-list authority: nothing it does can land in the snapshot
@@ -1397,6 +1380,13 @@ impl AgentExecution<'_> {
                 Vec::new(),
             ),
         };
+        result.add_output_guidance(self.capability.snapshot().native_route("read"));
+        // The batch writer owns these effects even when the outer script failed.
+        if let Some(writer) = todos {
+            writer.finish(&mut result);
+        } else {
+            result.todo_effects.clear();
+        }
         (call_index, result, facts)
     }
 
@@ -1444,9 +1434,11 @@ impl AgentExecution<'_> {
     async fn run_foreground(
         &self,
         prepared: &PreparedInvocation,
+        review: Review,
         todos: Option<crate::tools::todo::TodoWriter>,
         occurrence: &crate::message::types::ToolCallOccurrenceRef,
         environment: ToolEnvironment,
+        store: Option<code_store::Invocation<'_>>,
     ) -> (ToolExecutionResult, Vec<RuntimeEvent>) {
         use crate::tools::invocation::InvocationFact;
         let invocation = &prepared.invocation;
@@ -1473,6 +1465,7 @@ impl AgentExecution<'_> {
             self.tool_runtime.tool_output(),
             &environment,
         );
+        context.bash_route = self.capability.snapshot().native_route("bash");
         context.bound_mutation = prepared.mutation_target.clone();
         context.registered_origin = Some(&prepared.origin);
         let context = match self.lifecycle.native_questionnaire_requester(
@@ -1487,16 +1480,6 @@ impl AgentExecution<'_> {
         context.schedule = Some(Box::new(crate::scheduler::control::ScheduleToolContext {
             control: self.tool_runtime.schedule().clone(),
             grant: &self.schedule_authorization,
-            command_id: {
-                use sha2::{Digest, Sha256};
-                format!(
-                    "{:x}",
-                    Sha256::digest(
-                        serde_json::to_vec(&(&self.request.conversation_id, occurrence))
-                            .expect("native canonical Tool occurrence")
-                    )
-                )
-            },
         }));
         if let Some(changes) = &self.workspace_changes
             && let Some(target) = prepared.mutation_target.as_ref()
@@ -1509,10 +1492,17 @@ impl AgentExecution<'_> {
         }
         context.model_invocation = Some(self.request.model.primary());
         context.attempt_id = Some(&self.request.attempt_id);
-        if let Some(goal) = self.tool_runtime.goal() {
+        if self
+            .capability
+            .snapshot()
+            .resolved_profile()
+            .is_some_and(|profile| profile.extensions.goal().is_some())
+            && let Some(goal) = self.tool_runtime.goal()
+        {
             context.goal = Some(Box::new(crate::goal::GoalToolContext {
                 domain: goal.clone(),
-                creation_authorization: &self.goal_creation_authorization,
+                human: &self.goal_human_grant,
+                executor: self.goal_executor.as_ref(),
                 mailbox: self.tool_runtime.mailbox(),
             }));
         }
@@ -1533,8 +1523,8 @@ impl AgentExecution<'_> {
         };
         let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut context = context;
+        context.canonical_occurrence = Some(occurrence);
         if registration.is_composite() {
-            context.canonical_occurrence = Some(occurrence);
             context.native = Some(Arc::new(
                 crate::tools::invocation::NativeInvocationServices {
                     task: self.permission_task.clone(),
@@ -1567,8 +1557,11 @@ impl AgentExecution<'_> {
         if is_code_mode {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
                 directory: self.capability.code_directory(),
+                capability: &self.capability,
+                review,
                 emit: &emit_native,
                 control_failure: &code_control_failure,
+                store: store.expect("Code Mode batch admission"),
             });
         }
         let retain_code_control_failure = |reason: &str| {
@@ -1592,29 +1585,13 @@ impl AgentExecution<'_> {
         #[cfg(test)]
         let completion_won = || self.park_after_tool_physical_settlement();
         let mut invocation_to_execute = invocation.clone();
-        let handoff = if is_native_bash(prepared) {
-            let explicit_timeout = explicit_bash_timeout(&invocation_to_execute.arguments);
-            let budget = crate::tools::limits::bash_foreground_budget(explicit_timeout);
-            let budget = if explicit_timeout.is_none() {
-                budget.min(
-                    registration
-                        .resolve(self.tool_deadline_policy)
-                        .hard_deadline,
-                )
-            } else {
-                budget
-            };
-            if let Some(object) = invocation_to_execute.arguments.as_object_mut() {
-                object.remove("timeout");
-            }
-            Some(BashHandoff {
-                registry: self.tool_runtime.background(),
-                capability: &self.capability,
-                handoff: crate::tools::invocation::ForegroundHandoff::new(budget),
-            })
-        } else {
-            None
-        };
+        let handoff = is_native_bash(prepared).then(|| {
+            BashHandoff::prepare(
+                &mut invocation_to_execute,
+                self.tool_runtime.background(),
+                &self.capability,
+            )
+        });
         let driver = crate::tools::invocation::ForegroundInvocation {
             clock: &*self.monotonic_clock,
             policy: self.tool_deadline_policy,
@@ -1685,38 +1662,34 @@ impl AgentExecution<'_> {
         invocation: &ToolInvocation,
         environment: ToolEnvironment,
     ) -> ToolExecutionResult {
-        // Bash retains the environment frozen before approval.
-        let Some(mcp_leases) = self.capability.mcp_leases() else {
-            return failed_result("the admitted MCP generation is already physically retired");
-        };
-        let registry = self.tool_runtime.background();
-        let prepared = match invocation.tool_id.as_str() {
-            "tool-bash" => {
-                registry
-                    .prepare_native_bash_with_leases(
-                        invocation,
-                        environment,
-                        mcp_leases,
-                        &self.cancellation.execution_cancellation(),
-                    )
-                    .await
-            }
-            #[cfg(test)]
-            _ => {
-                let executor = self.tool_registry().executor(&invocation.tool_id);
-                registry.prepare_dispatch_with_mcp_leases(
-                    invocation,
-                    &executor,
-                    environment,
-                    mcp_leases,
-                )
-            }
-            #[cfg(not(test))]
-            _ => return failed_result("only native Bash can run as a background job"),
-        };
-        match prepared {
-            Ok(prepared) => {
-                match self
+        if invocation.tool_id.as_str() == "tool-bash" {
+            return crate::tools::invocation::dispatch_bash(
+                invocation,
+                environment,
+                self.tool_runtime.background(),
+                &self.capability,
+                &self.cancellation.execution_cancellation(),
+            )
+            .await;
+        }
+        #[cfg(not(test))]
+        return failed_result("only native Bash can run as a background job");
+        #[cfg(test)]
+        {
+            let Some(mcp_leases) = self.capability.mcp_leases() else {
+                return failed_result("the admitted MCP generation is already physically retired");
+            };
+            let registry = self.tool_runtime.background();
+            let executor = self.tool_registry().executor(&invocation.tool_id);
+            let prepared = registry.prepare_dispatch_with_mcp_leases(
+                invocation,
+                &executor,
+                environment,
+                mcp_leases,
+            );
+            match prepared {
+                Ok(prepared) => {
+                    match self
                     .tool_runtime
                     .background()
                     .commit_dispatch_owned(prepared, &self.cancellation.signal())
@@ -1739,11 +1712,12 @@ impl AgentExecution<'_> {
                     ) => cancelled_result(self.cancellation.reason()),
                     Err(error) => failed_result(&error.to_string()),
                 }
+                }
+                Err(_) if self.cancellation.is_cancelled() => {
+                    cancelled_result(self.cancellation.reason())
+                }
+                Err(error) => failed_result(&error.to_string()),
             }
-            Err(_) if self.cancellation.is_cancelled() => {
-                cancelled_result(self.cancellation.reason())
-            }
-            Err(error) => failed_result(&error.to_string()),
         }
     }
 }
@@ -1762,6 +1736,7 @@ struct ParallelAuthFacts {
     mode: ToolInvocationMode,
     arguments: serde_json::Value,
     audit_arguments: serde_json::Value,
+    script_capabilities: Option<serde_json::Value>,
     elevation_reason: Option<String>,
     workspace_root: std::path::PathBuf,
     /// Bound Write/Edit target held from authorize through execute/commit.
@@ -1785,6 +1760,7 @@ impl ParallelAuthFacts {
             mode: self.mode,
             arguments: &self.arguments,
             audit_arguments: &self.audit_arguments,
+            script_capabilities: self.script_capabilities.as_ref(),
             elevation_reason: self.elevation_reason.as_deref(),
             workspace_root: Some(self.workspace_root.as_path()),
             mutation_target: self.mutation_target.as_deref(),
@@ -1797,29 +1773,11 @@ impl ParallelAuthFacts {
             .prepared
             .as_ref()
             .expect("a policy decision requires a preflight-ready invocation");
-        let mut permission_arguments = prepared.invocation.arguments.clone();
-        // `send_message` authorizes against durable agent_id; bind it to the
-        // named profile used by frozen resource_permission_targets first.
-        if prepared.invocation.tool_name == crate::tools::native::agents::NAMES[1]
-            && let Some(agent_id) = permission_arguments
-                .get("agent_id")
-                .and_then(serde_json::Value::as_str)
-            && let Ok(parsed) = crate::runtime::identity::AgentId::parse(agent_id)
-            && let Some(name) = execution
-                .subagent_context
-                .as_ref()
-                .and_then(|context| context.named_agent_for_id(&parsed))
-            && let Some(object) = permission_arguments.as_object_mut()
-        {
-            object.insert("agent".into(), serde_json::Value::String(name));
-        }
-        let resource_permission =
-            crate::runtime::permission::effective_invocation_resource_permission(
-                prepared.resource_permissions,
-                &prepared.resource_permission_targets,
-                &permission_arguments,
-                execution.permission_reminder.mode,
-            );
+        let resource_permission = crate::tools::invocation::resource_permission(
+            prepared,
+            execution.subagent_context.as_ref(),
+            execution.permission_reminder.mode,
+        );
         Self {
             task: execution.permission_task.clone(),
             slot_index,
@@ -1833,6 +1791,10 @@ impl ParallelAuthFacts {
             mode: prepared.invocation.mode,
             arguments: prepared.invocation.arguments.clone(),
             audit_arguments: slot.call.arguments.clone(),
+            script_capabilities: crate::tools::code_mode::is_wrapper_id(
+                &prepared.invocation.tool_id,
+            )
+            .then(|| execution.capability.code_directory().review_capabilities()),
             elevation_reason: prepared.elevation_reason.clone(),
             workspace_root: execution.tool_runtime.workspace().root().to_path_buf(),
             mutation_target: prepared
@@ -1860,7 +1822,7 @@ async fn authorize_owned(
             rustx_types::hooks::HookDisposition,
         )>,
     >,
-) -> Result<Option<ToolExecutionResult>, CanonicalCommitError> {
+) -> Result<Authorization, CanonicalCommitError> {
     let view = facts.view();
     if let Some((hooks, plan)) = hook {
         let call = facts
@@ -1903,12 +1865,12 @@ async fn authorize_owned(
         // The gate has settled its backend and retained its outcome above. Native
         // cancellation still owns a call that has not crossed the start frontier.
         if cancellation.is_cancelled() {
-            return Ok(Some(crate::tools::invocation::terminal(
+            return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
                 cancellation.native_status(ToolCancellationPhase::BeforeStart),
             )));
         }
         if let Some(reason) = deny {
-            return Ok(Some(crate::tools::invocation::terminal(
+            return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
                 ToolExecutionStatus::Denied { reason },
             )));
         }

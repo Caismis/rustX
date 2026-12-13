@@ -214,10 +214,9 @@ fn logical_step_progress_script() -> Vec<Vec<FakeStep>> {
     let todo = ScriptedCall {
         id: "progress-todo",
         tool_id: TODO_TOOL_ID,
-        name: "todo",
+        name: "todo_write",
         arguments: serde_json::json!({
-            "action": "create",
-            "subject": "Keep the plan visible"
+            "todos": [{"content": "Keep the plan visible", "status": "pending"}]
         }),
     };
     let noops = [
@@ -316,10 +315,9 @@ async fn one_settled_tool_batch_creates_one_post_tool_opportunity() {
     let call = ScriptedCall {
         id: "call-one",
         tool_id: TODO_TOOL_ID,
-        name: "todo",
+        name: "todo_write",
         arguments: serde_json::json!({
-            "action": "create",
-            "subject": "Keep the plan visible"
+            "todos": [{"content": "Keep the plan visible", "status": "pending"}]
         }),
     };
     let model = fake_model(tool_turn_then_stop(std::slice::from_ref(&call)));
@@ -424,10 +422,9 @@ async fn sibling_completion_order_cannot_split_post_tool_opportunity() {
     let todo_call = ScriptedCall {
         id: "call-todo",
         tool_id: TODO_TOOL_ID,
-        name: "todo",
+        name: "todo_write",
         arguments: serde_json::json!({
-            "action": "create",
-            "subject": "Keep the plan visible"
+            "todos": [{"content": "Keep the plan visible", "status": "pending"}]
         }),
     };
     let call_a = scripted("call-a", "tool-a", "a");
@@ -568,10 +565,9 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
     let call = ScriptedCall {
         id: "call-todo",
         tool_id: TODO_TOOL_ID,
-        name: "todo",
+        name: "todo_write",
         arguments: serde_json::json!({
-            "action": "create",
-            "subject": "Write the parser"
+            "todos": [{"content": "Write the parser", "status": "pending"}]
         }),
     };
     let model = fake_model(tool_turn_then_stop(std::slice::from_ref(&call)));
@@ -594,7 +590,7 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
             .runtime
             .todo_snapshot()
             .expect("the fixture composes the Todo extension")
-            .tasks
+            .todos
             .len(),
         1
     );
@@ -612,7 +608,7 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
         .expect("committed Todo status section");
     assert_eq!(todo.active_count, 1);
     assert_eq!(todo.tasks.len(), 1);
-    assert_eq!(todo.tasks[0].subject, "Write the parser");
+    assert_eq!(todo.tasks[0].content, "Write the parser");
 
     let head = fixture
         .store

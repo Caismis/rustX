@@ -27,6 +27,7 @@ fn result(status: ToolExecutionStatus, content: Vec<ToolResultContent>) -> ToolE
         duration_ms: 0,
         exit_code: None,
         artifacts: Vec::new(),
+        todo_effects: Vec::new(),
         deliveries: Vec::new(),
         truncation: None,
         workflow: None,
@@ -41,8 +42,8 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
     let definitions = fixture.registry.model_definitions();
     let ask_user = definitions
         .iter()
-        .find(|tool| tool.name == "ask_user")
-        .expect("registered native ask_user")
+        .find(|tool| tool.name == "ask_user_question")
+        .expect("registered native ask_user_question")
         .clone();
     let read = definitions
         .into_iter()
@@ -52,7 +53,8 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
         id: ToolCallId::new(CALL_IDS[1]),
         tool_id: ask_user.id.clone(),
         name: ask_user.name.clone(),
-        arguments: crate::common::tool_call_envelope(json!({"questions": [{
+        arguments: json!({"questions": [{
+            "id": "approach",
             "question": "Choose the implementation approach.",
             "header": "Approach",
             "options": [
@@ -60,7 +62,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
                 {"label": "Independent", "description": "Second approach."},
                 {"label": "PRIVATE_DUPLICATE_LABEL", "description": "Third approach."}
             ]
-        }]})),
+        }]}),
         arguments_error: None,
     };
     let PreflightOutcome::Rejected { tool_id, error, .. } = fixture
@@ -86,7 +88,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
             id: ToolCallId::new(CALL_IDS[0]),
             tool_id: read.id.clone(),
             name: read.name.clone(),
-            arguments: crate::common::tool_call_envelope(json!({"path": "before.txt"})),
+            arguments: json!({"path": "before.txt"}),
             arguments_error: None,
         },
         rejected_call,
@@ -94,7 +96,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
             id: ToolCallId::new(CALL_IDS[2]),
             tool_id: read.id.clone(),
             name: read.name.clone(),
-            arguments: crate::common::tool_call_envelope(json!({"path": "after.txt"})),
+            arguments: json!({"path": "after.txt"}),
             arguments_error: None,
         },
     ];
@@ -222,7 +224,7 @@ async fn assert_rejection_wire(protocol: ModelProtocol) {
     assert!(
         expected[1]
             .1
-            .starts_with("Tool call failed: invalid ask_user arguments:")
+            .starts_with("Tool call failed: invalid ask_user_question arguments:")
     );
     let schema = request.tools[0].input_schema.clone();
     assert_no_pattern(&schema);
@@ -352,13 +354,13 @@ async fn anthropic_serializes_actionable_ask_user_rejection_and_compiled_schema(
 
 fn unicode_questionnaire() -> Value {
     json!({"questions": [{
+        "id": "style",
         "question": "您希望首页采用哪一种视觉风格？",
         "header": "首页风格",
         "options": [
             {
                 "label": "清晰简洁",
-                "description": "突出核心信息，减少视觉干扰。",
-                "preview": "## 首页预览\n欢迎探索我们的产品。"
+                "description": "突出核心信息，减少视觉干扰。"
             },
             {"label": "生动叙事", "description": "以丰富的图像和故事展示产品特色。"},
             {"label": "专业可信", "description": "通过案例与数据建立专业形象。"}
@@ -376,7 +378,7 @@ fn argument_stream(protocol: ModelProtocol, fragments: &[String]) -> String {
             };
             let mut events = vec![chunk(
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function",
-                    "function":{"name":"ask_user","arguments":""}}]}),
+                    "function":{"name":"ask_user_question","arguments":""}}]}),
                 Value::Null,
             )];
             events.extend(fragments.iter().map(|fragment| {
@@ -390,11 +392,11 @@ fn argument_stream(protocol: ModelProtocol, fragments: &[String]) -> String {
         }
         ModelProtocol::OpenAiResponses => {
             let completed_item = json!({"id":"fc-unicode", "type":"function_call", "status":"completed",
-                "call_id":call_id, "name":"ask_user", "arguments":fragments.concat()});
+                "call_id":call_id, "name":"ask_user_question", "arguments":fragments.concat()});
             let mut events = vec![
                 json!({"type":"response.output_item.added", "output_index":0,
                 "item":{"id":"fc-unicode", "type":"function_call", "status":"in_progress",
-                    "call_id":call_id, "name":"ask_user", "arguments":""}}),
+                    "call_id":call_id, "name":"ask_user_question", "arguments":""}}),
             ];
             events.extend(fragments.iter().map(|fragment| {
                 json!({"type":"response.function_call_arguments.delta", "item_id":"fc-unicode",
@@ -420,7 +422,7 @@ fn argument_stream(protocol: ModelProtocol, fragments: &[String]) -> String {
                     "role":"assistant", "model":"wire-test", "content":[], "stop_reason":null,
                     "stop_sequence":null, "usage":{"input_tokens":20,"output_tokens":1}}}),
                 json!({"type":"content_block_start", "index":0,
-                    "content_block":{"type":"tool_use","id":call_id,"name":"ask_user","input":{}}}),
+                    "content_block":{"type":"tool_use","id":call_id,"name":"ask_user_question","input":{}}}),
             ];
             events.extend(fragments.iter().map(|fragment| {
                 json!({"type":"content_block_delta", "index":0,
@@ -456,8 +458,7 @@ fn argument_stream(protocol: ModelProtocol, fragments: &[String]) -> String {
 
 async fn assert_unicode_stream(protocol: ModelProtocol) {
     let original = unicode_questionnaire();
-    let envelope = json!({"arguments":original});
-    let raw = serde_json::to_string(&envelope).unwrap();
+    let raw = serde_json::to_string(&original).unwrap();
     // Single-character fragments deliberately split every multi-character
     // Chinese field value and JSON escape; adapters must assemble them exactly.
     let fragments: Vec<String> = raw.chars().map(|character| character.to_string()).collect();
@@ -471,7 +472,7 @@ async fn assert_unicode_stream(protocol: ModelProtocol) {
         .registry
         .model_definitions()
         .into_iter()
-        .find(|tool| tool.name == "ask_user")
+        .find(|tool| tool.name == "ask_user_question")
         .unwrap();
     let mut request =
         crate::common::simple_request(protocol, "wire-test", "Ask about the homepage.");
@@ -513,9 +514,9 @@ async fn assert_unicode_stream(protocol: ModelProtocol) {
     let call = completed[0];
     assert_eq!(call.id, ToolCallId::new("call-unicode-ask-user"));
     assert_eq!(call.tool_id, definition.id);
-    assert_eq!(call.name, "ask_user");
+    assert_eq!(call.name, "ask_user_question");
     assert_eq!(
-        call.arguments, envelope,
+        call.arguments, original,
         "deserialized field values remain exact"
     );
     let PreflightOutcome::Ready(prepared) = fixture.registry.preflight(call).unwrap() else {

@@ -80,8 +80,6 @@ uv-normalize = "0.0.40"
 toml_edit = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
-# Parser/search only; the native Scheduler retains timer and admission ownership.
-croner = "=4.0.2"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "process", "signal", "fs"] }
 tokio-util = { version = "0.7", features = ["rt", "codec"] }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
@@ -102,8 +100,10 @@ globset = "0.4.19"
 ignore = "0.4.33"
 # POSIX/bash AST for Issue #544 Bash read-only admission (ZCode semantic port).
 brush-parser = "0.4.0"
+# Parse Code Mode input and check ECMAScript early errors before authorization.
+oxc = { version = "0.162", features = ["semantic"] }
 grep-regex = "0.1.14"
-grep-searcher = "0.1.17"
+rustx-search = { path = "crates/search" }
 nix = { version = "0.31.3", features = ["signal", "process", "fs", "dir", "inotify", "event", "user", "poll", "socket", "resource", "term", "uio"] }
 rustix = { version = "1.1.4", features = ["fs", "termios", "pty"] }
 libc = "0.2"

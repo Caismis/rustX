@@ -254,8 +254,8 @@ pub fn project_with_changes(
         types::{AssistantContentBlock, MessageBlock, UserContentBlock},
     };
     use crate::tools::types::ToolResultContent;
-    let text = |id: &ArtifactId| TextBlock {
-        text: omission_text(id, selection.reason),
+    let text = || TextBlock {
+        text: omission_text(selection.reason),
     };
     let image_input = selection.reason != Omission::Unsupported;
     let mut remaining = selection.keep;
@@ -288,32 +288,32 @@ pub fn project_with_changes(
         match message {
             MessageBlock::Tool(tool) => {
                 for block in Arc::make_mut(&mut tool.result).content.iter_mut().rev() {
-                    if let ToolResultContent::Image(image) = block {
+                    if let ToolResultContent::Image(_) = block {
                         if remaining > 0 {
                             remaining -= 1;
                         } else {
-                            *block = ToolResultContent::Text(text(&image.artifact_id));
+                            *block = ToolResultContent::Text(text());
                         }
                     }
                 }
             }
             MessageBlock::User(user) => {
                 for block in user.content.iter_mut().rev() {
-                    if let UserContentBlock::Image(image) = block {
+                    if let UserContentBlock::Image(_) = block {
                         if remaining > 0 {
                             remaining -= 1;
                         } else {
-                            *block = UserContentBlock::Text(text(&image.artifact_id));
+                            *block = UserContentBlock::Text(text());
                         }
                     }
                 }
             }
             MessageBlock::Assistant(assistant) => {
                 for block in &mut assistant.content {
-                    if let AssistantContentBlock::Image(image) = block
+                    if let AssistantContentBlock::Image(_) = block
                         && !image_input
                     {
-                        *block = AssistantContentBlock::Text(text(&image.artifact_id));
+                        *block = AssistantContentBlock::Text(text());
                     }
                 }
             }
@@ -366,38 +366,38 @@ fn project_derived_images(
     };
     use crate::model::projected::ProjectedMessage;
     use crate::tools::types::ToolResultContent;
-    let text = |id: &ArtifactId| TextBlock {
-        text: omission_text(id, reason),
+    let text = || TextBlock {
+        text: omission_text(reason),
     };
     match message {
         ProjectedMessage::User { content, .. } => {
             for block in content.iter_mut().rev() {
-                if let UserContentBlock::Image(image) = block {
+                if let UserContentBlock::Image(_) = block {
                     if *remaining > 0 {
                         *remaining -= 1;
                     } else {
-                        *block = UserContentBlock::Text(text(&image.artifact_id));
+                        *block = UserContentBlock::Text(text());
                     }
                 }
             }
         }
         ProjectedMessage::Tool { result, .. } => {
             for block in result.content.iter_mut().rev() {
-                if let ToolResultContent::Image(image) = block {
+                if let ToolResultContent::Image(_) = block {
                     if *remaining > 0 {
                         *remaining -= 1;
                     } else {
-                        *block = ToolResultContent::Text(text(&image.artifact_id));
+                        *block = ToolResultContent::Text(text());
                     }
                 }
             }
         }
         ProjectedMessage::Assistant { content } => {
             for block in content {
-                if let AssistantContentBlock::Image(image) = block
+                if let AssistantContentBlock::Image(_) = block
                     && reason == Omission::Unsupported
                 {
-                    *block = AssistantContentBlock::Text(text(&image.artifact_id));
+                    *block = AssistantContentBlock::Text(text());
                 }
             }
         }
@@ -456,18 +456,14 @@ pub fn resolve_and_project(
     Ok(images)
 }
 
-fn omission_text(id: &ArtifactId, reason: Omission) -> String {
-    format!(
-        "[Image artifact {id}; image omitted from this request: {}]",
-        reason.label()
-    )
+fn omission_text(reason: Omission) -> String {
+    format!("[image omitted from this request: {}]", reason.label())
 }
 
-/// Frozen provenance admits only exact runtime-rendered artifact references.
-pub(crate) fn is_omission_text(id: &ArtifactId, text: &str) -> bool {
+pub(crate) fn is_omission_text(text: &str) -> bool {
     Omission::ALL
         .into_iter()
-        .any(|reason| text == omission_text(id, reason))
+        .any(|reason| text == omission_text(reason))
 }
 
 #[cfg(test)]
