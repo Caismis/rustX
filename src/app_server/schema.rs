@@ -1564,6 +1564,7 @@ fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         kind: ScheduleKind::Rrule,
         rrule: "DTSTART:20261024T100000Z\nRRULE:FREQ=DAILY".into(),
         prompt: Some("Read this reminder separately".into()),
+        prompt_ref: None,
         workflow_id: None,
         workflow_arguments: None,
         pinned_workflow_version: None,

@@ -63,6 +63,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
     use sha2::{Digest as _, Sha256};
     use std::io::Write as _;
     for (kind, target) in [
+        (NodeKind::LargeModelGraph, SessionTarget::ThisSession),
         (NodeKind::PureReturn, SessionTarget::ThisSession),
         (NodeKind::PureReturn, SessionTarget::NewOnce),
         (NodeKind::PureReturn, SessionTarget::New),
@@ -128,6 +129,10 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             .unwrap()
             .contract()
             .clone();
+        if matches!(kind, NodeKind::LargeModelGraph) {
+            assert_eq!(pin.dependencies.len(), 240);
+            assert!(serde_json::to_vec(&pin.dependencies).unwrap().len() > 64 * 1024);
+        }
         let command = ScheduleCommand {
             command_id: "value".into(),
             mutation: ScheduleMutation::Create(ScheduleCreate {

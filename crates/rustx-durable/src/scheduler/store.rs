@@ -18,6 +18,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 mod dispatch;
+mod payload;
+use super::content::WorkflowDescriptor;
+use payload::StoredPayload;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SchedulerStoreError {
@@ -27,6 +30,8 @@ pub enum SchedulerStoreError {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("Missing or corrupt scheduler content")]
+    CorruptContent,
     #[error("Schedule mutation cancelled before commit")]
     Cancelled,
 }
@@ -45,7 +50,7 @@ struct Definition {
     timezone: String,
     context: ScheduleContext,
     target: ScheduleTarget,
-    payload: SchedulePayload,
+    payload: StoredPayload,
     active: bool,
     // Pausing retains this watermark. On resume we select only the latest missed instant.
     next: Option<DateTime<Utc>>,
@@ -57,16 +62,20 @@ struct Definition {
 
 impl Definition {
     fn value(&self) -> Result<ScheduleValue> {
-        let (prompt, workflow_id, workflow_arguments, pinned_workflow_version) = match &self.payload
-        {
-            SchedulePayload::Prompt { prompt } => (Some(prompt.clone()), None, None, None),
-            SchedulePayload::Workflow { pinned, arguments } => (
-                None,
-                Some(pinned.definition.workflow_id.clone()),
-                Some(arguments.clone()),
-                Some(pinned.definition.program_digest.clone()),
-            ),
-        };
+        let (prompt, prompt_ref, workflow_id, workflow_arguments, pinned_workflow_version) =
+            match &self.payload {
+                StoredPayload::Prompt { prompt } => (Some(prompt.clone()), None, None, None, None),
+                StoredPayload::FrozenPrompt { reference } => {
+                    (None, Some(reference.clone()), None, None, None)
+                }
+                StoredPayload::Workflow { pinned, arguments } => (
+                    None,
+                    None,
+                    Some(pinned.definition.workflow_id.clone()),
+                    Some(arguments.clone()),
+                    Some(pinned.definition.program_digest.clone()),
+                ),
+            };
         let status = if self.active {
             ScheduleStatus::Active
         } else if self.next.is_none()
@@ -91,6 +100,7 @@ impl Definition {
             kind: ScheduleKind::Rrule,
             rrule: self.rrule.clone(),
             prompt,
+            prompt_ref,
             workflow_id,
             workflow_arguments,
             pinned_workflow_version,
@@ -109,7 +119,7 @@ impl Definition {
         &mut self,
         edit: &super::ScheduleEdit,
         context: &ScheduleContext,
-        workflow: Option<SchedulePayload>,
+        payload: Option<StoredPayload>,
         now: DateTime<Utc>,
         cancellation: Option<&ExecutionCancellation>,
     ) -> Result<()> {
@@ -121,12 +131,8 @@ impl Definition {
             self.context = context.clone();
             self.last_error = None;
         }
-        if let Some(prompt) = &edit.prompt {
-            self.payload = SchedulePayload::Prompt {
-                prompt: prompt.clone(),
-            };
-        } else if let Some(workflow) = workflow {
-            self.payload = workflow;
+        if let Some(payload) = payload {
+            self.payload = payload;
         }
         if let Some(expression) = &edit.rrule {
             let (zone, next) = rule(
@@ -172,8 +178,9 @@ impl Definition {
             .filter(|_| self.active)
             .map(|time| time.timestamp());
         let search = match &self.payload {
-            SchedulePayload::Prompt { prompt } => prompt.clone(),
-            SchedulePayload::Workflow { pinned, arguments } => {
+            StoredPayload::Prompt { prompt } => prompt.clone(),
+            StoredPayload::FrozenPrompt { .. } => String::new(),
+            StoredPayload::Workflow { pinned, arguments } => {
                 format!("{} {arguments}", pinned.definition.workflow_id)
             }
         };
@@ -332,7 +339,11 @@ fn check_revision(
     Ok(Ok(Some(current)))
 }
 
-fn preparation(command: &ScheduleCommand, current: Option<&Definition>) -> SchedulePreparation {
+fn preparation(
+    tx: &Connection,
+    command: &ScheduleCommand,
+    current: Option<&Definition>,
+) -> Result<SchedulePreparation> {
     let (title, prompt, workflow, arguments) = match &command.mutation {
         ScheduleMutation::Create(create) => (
             Some(&create.title),
@@ -353,37 +364,36 @@ fn preparation(command: &ScheduleCommand, current: Option<&Definition>) -> Sched
             .as_ref()
             .is_some_and(|id| id.to_string().trim().is_empty())
     {
-        return SchedulePreparation::Return(invalid(
+        return Ok(SchedulePreparation::Return(invalid(
             "Schedule title, prompt and Workflow ID must be nonempty",
-        ));
+        )));
     }
     if (prompt.is_some() && (workflow.is_some() || arguments.is_some()))
         || (current.is_none() && prompt.is_none() && workflow.is_none())
     {
-        return SchedulePreparation::Return(invalid(
+        return Ok(SchedulePreparation::Return(invalid(
             "Specify exactly one prompt or workflow_id. Only Workflows accept workflow_arguments",
-        ));
+        )));
     }
     if let Some(id) = workflow {
-        return SchedulePreparation::Resolve {
+        return Ok(SchedulePreparation::Resolve {
             id: id.clone(),
             arguments: arguments.clone().unwrap_or_else(|| serde_json::json!({})),
-        };
+        });
     }
     if let Some(arguments) = arguments {
-        let Some(SchedulePayload::Workflow { pinned, .. }) =
-            current.map(|current| &current.payload)
+        let Some(StoredPayload::Workflow { pinned, .. }) = current.map(|current| &current.payload)
         else {
-            return SchedulePreparation::Return(invalid(
+            return Ok(SchedulePreparation::Return(invalid(
                 "workflow_arguments requires an existing Workflow",
-            ));
+            )));
         };
-        return SchedulePreparation::Revalidate {
-            pinned: pinned.clone(),
+        return Ok(SchedulePreparation::Revalidate {
+            pinned: Box::new(pinned.load(tx, "workflow")?),
             arguments: arguments.clone(),
-        };
+        });
     }
-    SchedulePreparation::Ready
+    Ok(SchedulePreparation::Ready)
 }
 
 fn rule(
@@ -413,15 +423,20 @@ fn apply(
         Ok(current) => current,
         Err(result) => return Ok(result),
     };
-    let workflow = match preparation(command, current.as_ref()) {
+    let payload = match preparation(tx, command, current.as_ref())? {
         SchedulePreparation::Return(result) => return Ok(result),
-        SchedulePreparation::Ready => None,
+        SchedulePreparation::Ready => match &command.mutation {
+            ScheduleMutation::Create(create) => create.prompt.as_deref(),
+            ScheduleMutation::Edit(edit) => edit.prompt.as_deref(),
+        }
+        .map(|prompt| StoredPayload::prompt(tx, prompt))
+        .transpose()?,
         SchedulePreparation::Resolve { id, arguments } => {
             let Some(pin) = prepared.filter(|p| p.definition.workflow_id == id) else {
                 return Ok(invalid("Workflow preparation required"));
             };
-            Some(SchedulePayload::Workflow {
-                pinned: Box::new(pin.clone()),
+            Some(StoredPayload::Workflow {
+                pinned: WorkflowDescriptor::publish(tx, "workflow", pin)?,
                 arguments,
             })
         }
@@ -434,8 +449,8 @@ fn apply(
             if pin != &expected {
                 return Ok(invalid("Workflow arguments must use the existing pin"));
             }
-            Some(SchedulePayload::Workflow {
-                pinned: Box::new(pin.clone()),
+            Some(StoredPayload::Workflow {
+                pinned: WorkflowDescriptor::publish(tx, "workflow", pin)?,
                 arguments,
             })
         }
@@ -443,9 +458,7 @@ fn apply(
     let definition = match &command.mutation {
         ScheduleMutation::Create(create) => {
             let (timezone, next) = rule(&create.rrule, now, cancellation)?;
-            let payload = workflow.unwrap_or_else(|| SchedulePayload::Prompt {
-                prompt: create.prompt.clone().expect("validated prompt"),
-            });
+            let payload = payload.expect("validated schedule payload");
             Definition {
                 id: ScheduleId(uuid::Uuid::now_v7().to_string()),
                 revision: 1,
@@ -478,7 +491,7 @@ fn apply(
             {
                 return Ok(invalid("missing_target: set a new target to resume"));
             }
-            current.apply_patch(edit, context, workflow, now, cancellation)?;
+            current.apply_patch(edit, context, payload, now, cancellation)?;
             if let Some(active) = edit.active {
                 if active && current.next.is_none() {
                     return Ok(invalid("no_future_trigger"));
@@ -510,6 +523,14 @@ impl SchedulerStore {
             CREATE TABLE IF NOT EXISTS dispatches(
                 occurrence TEXT PRIMARY KEY, schedule TEXT NOT NULL, target TEXT NOT NULL, claim TEXT NOT NULL, receipt TEXT, error TEXT);
             CREATE INDEX IF NOT EXISTS dispatch_owner ON dispatches(schedule);")?;
+        connection.execute_batch(include_str!("pages.sql"))?;
+        connection.create_scalar_function(
+            "scheduler_lower",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+        )?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -541,7 +562,12 @@ impl SchedulerStore {
         let tx = connection.transaction()?;
         let query = query.unwrap_or_default().trim().to_lowercase();
         let session = session.map(SessionId::as_str);
-        let filter = "FROM definitions WHERE (?1 IS NULL OR active=?1) AND (?2 IS NULL OR session=?2) AND instr(search,?3)>0";
+        // Search frozen text only on demand. Reassemble before case folding so a
+        // UTF-8 character or a match may cross a page boundary.
+        let filter = "FROM definitions WHERE (?1 IS NULL OR active=?1) AND (?2 IS NULL OR session=?2)
+            AND (instr(search,?3)>0 OR (record->>'$.payload.type'='frozen_prompt' AND instr(search || scheduler_lower(
+                (SELECT coalesce(group_concat(body,'' ORDER BY ordinal),'') FROM scheduler_pages
+                 WHERE owner='prompt' AND digest=definitions.record->>'$.payload.reference.blake3')),?3)>0))";
         let total = tx.query_row(
             &format!("SELECT count(*) {filter}"),
             params![active, session, query],
@@ -579,7 +605,7 @@ impl SchedulerStore {
             return Ok(SchedulePreparation::Return(result));
         }
         Ok(match check_revision(&tx, command)? {
-            Ok(current) => preparation(command, current.as_ref()),
+            Ok(current) => preparation(&tx, command, current.as_ref())?,
             Err(result) => SchedulePreparation::Return(result),
         })
     }
