@@ -75,13 +75,25 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
         16,
     )
     .unwrap();
+    assert_eq!(page.records, [before]);
+    let cursor = page
+        .next_activation
+        .expect("escaped detail needs a second page");
+    assert_eq!(cursor, receipt.checkpoint.activation.activation);
+    let next = crate::runtime_client::projection_history::page(
+        &store,
+        later.completed.sequence,
+        cursor,
+        16,
+    )
+    .unwrap();
+    assert_eq!(next.records.len(), 1);
     assert_eq!(
-        page.records
-            .iter()
-            .map(|head| head.transcript_anchor.get())
-            .collect::<Vec<_>>(),
-        [1, later_cursor]
+        next.records[0].activation_id,
+        later.checkpoint.activation.activation
     );
+    assert_eq!(next.records[0].transcript_anchor.get(), later_cursor);
+    assert_eq!(next.next_activation, None);
 }
 #[test]
 fn activation_descriptor_read_keeps_the_append_validation_certificate() {

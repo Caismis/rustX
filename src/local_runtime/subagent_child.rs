@@ -2523,7 +2523,26 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let model = Arc::new(FakeModel::new(vec![answer("accepted")]));
         let id = ConversationId::generate();
-        let runtime = child_test_runtime(&dir, None, None, id.clone(), model.clone()).await;
+        let mut tools = ToolRegistry::new();
+        let read = crate::tools::native::subagent_child_definition(
+            "read",
+            crate::tools::types::ToolInvocationPolicy::default(),
+        )
+        .unwrap();
+        crate::tools::native::register_subagent_child_tools(&mut tools, &[read]).unwrap();
+        let runtime = child_test_runtime_full(
+            &dir,
+            None,
+            None,
+            None,
+            None,
+            None,
+            id.clone(),
+            model.clone(),
+            None,
+            Some(tools),
+        )
+        .await;
         let mut fixture = serve_child(&runtime);
         let store =
             crate::tools::ArtifactStore::new(id, fixture.input_root.path().join("delegation"))
