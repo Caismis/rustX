@@ -142,16 +142,6 @@ fn source_state(
         .map(|entry| entry.state.clone())
 }
 
-/// The deterministic tool names of the committed capability set.
-fn tool_names(snapshot: &rustx::runtime_client::RuntimeClientSnapshot) -> Vec<&str> {
-    snapshot
-        .capabilities
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect()
-}
-
 /// Executes the native `bash` tool of the committed capability set: the
 /// concrete proof that the core tool plane still works while an optional
 /// capability is unavailable.
@@ -307,7 +297,11 @@ async fn unselected_python_never_opens_its_unusable_store() {
         std::fs::read(environments.join("python-tools/packages")).unwrap(),
         b"not a directory"
     );
-    let names = tool_names(&snapshot);
+    // The bounded header can defer declarations, including Bash. Check
+    // membership against the full registry at the same revision.
+    let committed = runtime.capability().current_snapshot();
+    assert_eq!(snapshot.capabilities.revision, committed.revision());
+    let names = committed.tool_registry().names();
     assert!(names.contains(&"bash"), "native tools survive: {names:?}");
     assert!(
         !names.contains(&"fixture-tool"),
