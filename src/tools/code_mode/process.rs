@@ -140,7 +140,7 @@ impl Worker {
             program: executable,
             args: Vec::new(),
             cwd: std::env::temp_dir(),
-            environment: Vec::new(),
+            environment: vec![("TZ".into(), "UTC0".into())],
         };
         if cancelled() {
             reservation.release();
