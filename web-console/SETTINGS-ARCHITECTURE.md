@@ -233,17 +233,13 @@ base       following ⇄ pinned
 mutation   idle → submitting → acknowledged.{awaitingObservation → diverged} → settled
                             ↘ unconfirmed
 lifetime   live → retired (terminal)
-autosave   off ⇄ debouncing / held → ready → off
 ```
 
-Provider autosave is another orthogonal region on this same unit actor. It owns
-the debounce timer and the pending draft generation across editor unmount; it
-never copies the authored value. The UI sends field-edit, blur, hold, flush and
-cancel gestures. Once ready, the actor asks its target to submit only when the
-existing admission barrier and exact reviewed revision permit it. Observations
-and explicit review wake that wait. Submission consumes the pending generation;
-a rejection or uncertain outcome cannot replay it. Stopping the actor cancels
-its timer. No external WeakMap, subscription or queued mutation owns this work.
+
+The page footer submits structured edits through the existing unit actors.
+Typing, blur, review and remount do not submit a draft. Independent activation
+switches dispatch their own mutation on the user's gesture. Each write keeps
+its own revision, outcome and authoritative reread.
 
 Native mutation settlement and editor completion are separate facts. The unit
 records the settled submission token and its draft generation; shared

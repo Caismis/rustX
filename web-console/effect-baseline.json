@@ -681,10 +681,6 @@
       },
       {
         "owner": "ResourcePage",
-        "hash": "1fa269585ce9"
-      },
-      {
-        "owner": "ResourcePage",
         "hash": "4fd74e66949d"
       },
       {
@@ -882,10 +878,6 @@
       {
         "owner": "useUnitEditing",
         "hash": "e326dc66ed0d"
-      },
-      {
-        "owner": "useImmediateCommit",
-        "hash": "ffa13675114b"
       },
       {
         "owner": "TypedUnitForm",

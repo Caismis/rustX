@@ -12,6 +12,7 @@ import type { PageFocus } from '../machines/navigation';
 import { FilterTabs, Search } from '../primitives/aria';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
 import { sourceView } from '../projection';
+import { PageTransactionFooter } from '../forms/bridge';
 import { WorkspaceFollowGlobal } from '../WorkspaceFollowGlobal';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
@@ -78,6 +79,7 @@ export function ExtensionsPage({
       className={`${settingsContentCss.settings} ${settingsContentCss.page}`}
       title={tx('settings:extensions-page.extensions')}
       bodyDisabled={bodyDisabled}
+      footer={filter !== 'managed_python' && <PageTransactionFooter />}
       toolbar={
         <>
           {scopeControl}

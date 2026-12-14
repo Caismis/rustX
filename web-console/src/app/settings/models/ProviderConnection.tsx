@@ -203,7 +203,7 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
     <SettingsNotice occurrence={attempted} text={attempted ? endpointError ? tx('settings:models.invalid-endpoint') : credentialError ? tx('settings:models.invalid-key') : undefined : undefined}/>
     <UnitOutcomeNotice title={title} outcome={unit.outcome}/>
     {unit.reviewNeeded && <div className={modelsCss.connectionActions}>
-      <Button size="sm" variant="outline" disabled={locked || !unit.admitted || endpointError || credentialError} onClick={() => unit.review()}>{tx('settings:models.apply-provider-changes')}</Button>
+      <Button size="sm" variant="outline" disabled={locked || !unit.admitted || endpointError || credentialError} onClick={() => unit.review()}>{tx('settings:models.review-provider')}</Button>
     </div>}
   </form>;
 }

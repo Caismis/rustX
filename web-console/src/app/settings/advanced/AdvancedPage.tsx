@@ -6,7 +6,7 @@ import type {
 } from '../../../../../protocol/app-server/v91';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { UnitForm } from '../forms/bridge';
+import { PageTransactionFooter, UnitForm } from '../forms/bridge';
 import { TextField } from '../forms/controls';
 import { Choice } from '../primitives/aria';
 import { reachableEnvironment } from '../projection';
@@ -60,12 +60,12 @@ export function AdvancedPage({
       description={tx('settings:advanced-page.runtime-limits-environment-process-policy-and-the-native-diagnos')}
       bodyDisabled={bodyDisabled}
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
+      footer={config && <PageTransactionFooter />}
     >
       {openConnection && (
-        <SettingsGroup title={tx('settings:connection-settings.connection')}>
+        <SettingsGroup>
           <SettingsRow
             label={tx('settings:connection-settings.connection')}
-            description={tx('settings:connection-settings.connection-settings')}
             control={
               <Button variant="outline" size="sm" onClick={openConnection}>
                 {tx('settings:connection-settings.connection')}
@@ -79,7 +79,7 @@ export function AdvancedPage({
         ? <AdvancedEditors source={source} scope={scope} document={config.document} revision={config.revision} />
         : closed}
 
-      <SettingsGroup title={tx('settings:advanced-page.advanced')}>
+      <SettingsGroup>
         <div className="flex flex-col gap-3 py-2">
           <AutoRepairSection
             receipt={scope === 'user' ? source.user_repair : source.workspace_repair}
@@ -102,7 +102,7 @@ export function AdvancedPage({
 
 /** Explicit token cap editing keeps the empty intermediate string local:
  * an incomplete edit authors nothing, while a valid positive integer commits
- * through the surrounding immediate unit. */
+ * through the surrounding page transaction. */
 
 /** The semantic-unit editors of this scope's parsed `rustx.toml`. */
 function AdvancedEditors({ source, scope, document, revision }: {
@@ -130,7 +130,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
     <WorkspaceFollowGlobal scope={scope} hasOverrides={hasWorkspaceOverrides} authoredRemovals={workspaceRemovals} units={['model_timeout', 'tool_deadline', 'capacity', 'environment']}>
 
       <SettingsGroup title={tx('settings:advanced-page.context-and-runtime-limits')}>
-        <UnitForm<TimeoutLayer> immediate
+        <UnitForm<TimeoutLayer>
           title={tx('settings:advanced-page.model-timeout')}
           authored={document.model_timeout_policy ?? undefined}
           blank={{}}
@@ -151,7 +151,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
           )}
         </UnitForm>
 
-        <UnitForm<ToolDeadlineLayer> immediate
+        <UnitForm<ToolDeadlineLayer>
           title={tx('settings:advanced-page.tool-deadline')}
           authored={document.tool_deadline_policy ?? undefined}
           blank={{}}
@@ -182,7 +182,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
           )}
         </UnitForm>
 
-        <UnitForm<SubagentsLayer> immediate
+        <UnitForm<SubagentsLayer>
           title={tx('settings:advanced-page.child-capacity')}
           authored={document.subagents ?? undefined}
           blank={{}}
@@ -224,7 +224,7 @@ function AdvancedEditors({ source, scope, document, revision }: {
           )}
         </div>
         {selectedEnvironment && (
-          <UnitForm<string> immediate
+          <UnitForm<string>
             key={selectedEnvironment}
             title={tx('settings:advanced-page.environment-value', { p0: selectedEnvironment })}
             authored={document.environment?.includes(selectedEnvironment) ? '' : undefined}

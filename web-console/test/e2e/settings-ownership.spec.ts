@@ -1,5 +1,5 @@
 import { readSource } from './source-reading';
-import { openEmptySession, settledSetting } from './shell-actions';
+import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -29,9 +29,8 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    };
    await openSettingsPage(page, 'Advanced');
    await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
-   const form = settings.getByRole('form', { name: 'Model timeout', exact: true });
    await settings.getByLabel('Response start timeout (ms)', { exact: true }).fill('19');
-   await settledSetting(form);
+   await savePage(settings);
    const source = await readSource(remote,{kind:'user'});
    expect(source.user.authored?.model_timeout_policy?.response_start_timeout_ms).toBe('19');
    expect(source.workspace).toBeNull();
@@ -46,10 +45,10 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    const builtinTools = () => settings.getByRole('form', { name: 'Built-in tools', exact: true });
    await expect(builtinTools()).toHaveAttribute('data-authored', 'absent');
    await expect(builtinTools()).not.toHaveAttribute('data-draft', /./);
-   // An explicit edit against that displayed value commits itself as Workspace
-   // A's own write — no staged draft to discard.
+   // An explicit edit against that displayed value saves as Workspace A's own
+   // write — no staged draft to discard.
    await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
-   await settledSetting(builtinTools());
+   await savePage(settings);
    await openWorkspaceSettings(page, b.displayName);
    await openSettingsPage(page, 'Tools & Permissions');
    // Workspace B is a different target: Follow global settings starts checked
@@ -74,6 +73,7 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await f.workspaceHost.host.removeWorkspace(await f.workspaceHost.host.listWorkspaces(), a.id);
    // A revoked target fences the next authored change and retains the draft.
    await settings.getByRole('switch', { name: 'read', exact: true }).check();
+   await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect(page.locator('[data-toast][data-foreground]').filter({ hasText: 'Unknown Workspace registration' })).toBeVisible();
    await expect(settings.getByRole('switch', { name: 'read', exact: true })).toBeChecked();
    await discardLeave();
@@ -85,9 +85,10 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await expect(userTools).not.toHaveAttribute('data-draft', /./);
    const before = wire.requests.filter(row => row.method === 'configuration/sourceWrite').length;
    wire.loseNext('configuration/sourceWrite');
-   // The auto-commit write is lost on the wire; the unit keeps its draft so
-   // the change stays recoverable.
+   // The saved write is lost on the wire; the unit keeps its draft so the
+   // change stays recoverable.
    await settings.getByRole('switch', { name: 'read', exact: true }).uncheck();
+   await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect.poll(wire.lost).toBe(1);
    await connectionAction(page, 'Reconnect');
    expect(wire.lost()).toBe(1);

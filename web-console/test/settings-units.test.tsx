@@ -272,6 +272,8 @@ it.each([
   source.user.authored = document;
   const { writes } = await renderEditor(toolsPage(source, document, 'user', 'user-1'), { source, context: source });
   await chooseOption(label, option);
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation }, 'user-1'));
 });
 
@@ -280,6 +282,8 @@ it('disables Scheduler without erasing its explicit exposure', async () => {
   source.user.authored = { agent: { plugins: { scheduler: { enabled: true, exposure: 'direct' } } } };
   const { writes } = await renderEditor(<NativeExtensions source={source} scope="user" revision="user-1" />, { source, context: source });
   fireEvent.click(screen.getByRole('switch', { name: 'Enable Scheduler' }));
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: {
     unit: 'scheduler', authored: { enabled: false, exposure: 'direct' },
   } }, 'user-1'));

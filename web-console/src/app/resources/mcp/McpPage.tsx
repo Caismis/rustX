@@ -4,7 +4,7 @@ import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { catalogCss } from '../../../presentation/catalog/catalogCss';
+import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import { transferActions } from '../shared/ResourceTransfer';
 import { Menu } from '../../../presentation/primitives/Menu';
@@ -130,7 +130,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   if (group && needle && !matches.length) return null;
   return <div data-mcp-page="">
     {loadPlugins && <Button type="button" size="sm" variant="outline" onClick={loadPlugins}>{tx('resources:plugins.mcp-more')}</Button>}
-    {document.state !== 'structured' && <p className={catalogCss.banner} role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>}
+    {document.state !== 'structured' && <CatalogAlert>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</CatalogAlert>}
     <ResourceGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
       empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>
       {matches.map(renderCard)}

@@ -2406,7 +2406,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1a0706fc2da11108037c36d169e2ac93ff16d9f7d0c1ec28b0d0aa6a0c10b58a"
+      "local_sha256": "deccd5bab8148375f681477149c7164c4e98b4d44a2b10f76762fe76abb9c415"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2578,7 +2578,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "cce0a82b9e9bdbe9db8d3cc933141588dcc7b8db7c97eb5914fbf02f65248ed8"
+      "local_sha256": "545ac50f301589b4dbd0506be448c46ad0b426b646ee36f87e3aa61e72391dbb"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -3316,7 +3316,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "bf622b56cb8a8c543a37b86d9b5489d95e10f07ed60ff4fa5b6d1d1f2445ccf0"
+      "local_sha256": "13fc8aa9064740901ea238d0a11d21cecf5fdc7f76a79f2d17f77660a742fa2d"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

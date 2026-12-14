@@ -4,6 +4,8 @@ import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { SettingsGroup, SettingsRow } from '../../presentation/settings/SettingsPageShell';
+import { settingsContentCss } from '../../presentation/settings/settingsContentCss';
+import { FollowingGlobalContext } from './primitives/following-global';
 import { usePageTransaction } from './forms/bridge';
 import { useSettingsActor } from './machines/react';
 import type { RevisionSelector } from './projection';
@@ -26,7 +28,12 @@ function hasDraftForUnits(unitsMap: UnitDraftMap, units?: readonly string[]): bo
 
 /** Top-of-module switch on Workspace Settings pages controlling whether this
  * section inherits User (global) settings cleanly (`rustx.toml` overrides
- * omitted) or reveals section fields for workspace-specific customization. */
+ * omitted) or opens section fields for workspace-specific customization.
+ *
+ * While following, the section's editors stay visible but read-only: each one
+ * already displays the native effective value and its native origin, with
+ * write-only secrets never projected. A staged removal hides them instead,
+ * because the current projection still shows the overrides it will remove. */
 export function WorkspaceFollowGlobal({
   scope,
   hasOverrides,
@@ -189,7 +196,7 @@ export function WorkspaceFollowGlobal({
             control={
               <>
                 <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-                <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+                <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.retry-save')}</Button>
               </>
             }
           />
@@ -207,7 +214,12 @@ export function WorkspaceFollowGlobal({
         )}
       </SettingsGroup>
       </div>
-      {customized ? children : null}
+      {customized ? children
+        : hasOverrides ? null
+          : <fieldset disabled data-following-global className="m-0 min-w-0 border-0 p-0">
+            <legend className={settingsContentCss.visuallyHidden}>{tx('settings:workspace.follow-global.effective')}</legend>
+            <FollowingGlobalContext.Provider value>{children}</FollowingGlobalContext.Provider>
+          </fieldset>}
     </>
   );
 }

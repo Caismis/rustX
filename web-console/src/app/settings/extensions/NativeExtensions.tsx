@@ -40,14 +40,14 @@ export function NativeExtensions({ source, scope, revision }: { source: SourceSe
   return <section aria-label={tx('settings:native-extensions.native-extensions')}>
 
     {(['todo', 'goal', 'scheduler'] as const).map(id => (
-      <UnitForm<ToolExtensionDocument> key={id} immediate title={tx(`settings:native-extensions.${id}-extension`)}
+      <UnitForm<ToolExtensionDocument> key={id} title={tx(`settings:native-extensions.${id}-extension`)}
         authored={plugins?.[id] ?? undefined} blank={{}} revision={revision}
         mutation={authored => ({ kind: 'config', mutation: { unit: id, authored } })}>
         {(value, change) => <ExtensionFields id={id} label={tx(`settings:native-extensions.enable-${id}`)} value={value} change={change} />}
       </UnitForm>
     ))}
 
-    <UnitForm<AgentStatusExtensionDocument> immediate title={tx('settings:native-extensions.agent-status-extension')} authored={plugins?.agent_status ?? undefined} blank={{}} revision={revision}
+    <UnitForm<AgentStatusExtensionDocument> title={tx('settings:native-extensions.agent-status-extension')} authored={plugins?.agent_status ?? undefined} blank={{}} revision={revision}
       mutation={authored => ({ kind: 'config', mutation: { unit: 'agent_status', authored } })}>
       {(value, change) => <StatusFields value={value} change={change} />}
     </UnitForm>

@@ -124,6 +124,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
   // Scope switching is page-level navigation: a dirty page asks first.
   const scopeNav = {
     target: activeTarget,
+    lastWorkspaceId: useSelector(navigation, snapshot => snapshot.context.lastWorkspaceId),
     host,
     open: (next: SettingsTarget) => guard.guard(() => {
       navigation.send({ type: 'OPEN', target: next });
@@ -198,8 +199,8 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
     {/* A malformed configuration closes extension grants, while the native
         managed-Python inventory remains available for inspection. */}
     {current === 'extensions' && <ExtensionsPage source={source} scope={scope}
-      revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={onFocus}
-      filter={extensionFilter} onFilter={setExtensionFilter} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
+      revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={next => guard.guard(() => onFocus(next))}
+      filter={extensionFilter} onFilter={next => guard.guard(() => setExtensionFilter(next))} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
       scopeControl={<PageScopeToolbar />} bodyDisabled={bodyDisabled} />}
     {current === 'advanced' && (structured
       ? <AdvancedPage source={source} scope={scope}

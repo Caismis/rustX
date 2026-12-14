@@ -1,4 +1,4 @@
-import { settledSetting } from './shell-actions';
+import { savePage } from './shell-actions';
 import { selectedSessionId, selectedTarget, selectedCheckpoint } from './shell-actions';
 import { openQuestionnaire } from './source-reading';
 import { expandModelAuthoring } from './shell-actions';
@@ -73,7 +73,7 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expandModelAuthoring(page);
     const defaultModel = settings.getByRole('form', { name: 'Default model', exact: true });
     await choose(defaultModel, 'Model', 'fixture/second-model');
-    await settledSetting(defaultModel);
+    await savePage(settings);
     await openSettingsPage(page, 'Advanced');
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     await expect(settings.getByRole('button', { name: /Adopt/ })).toHaveCount(0);

@@ -33,6 +33,21 @@ async function revisionOnAdvanced(pattern: RegExp, _back?: string) {
   await waitForSettingsRevision(pattern.source.replace(/^Revision: /, ''));
 }
 
+/** The page footer's Save, the one gesture that commits the drafts a
+ * structured settings page presents. */
+function pageSave() {
+  return within(document.querySelector<HTMLElement>('[data-settings-footer]')!).getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+}
+function savePage() { fireEvent.click(pageSave()); }
+const sourceWrites = (subject: ReturnType<typeof cfg3Client>) =>
+  subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').map(([op]) => op);
+/** A staged edit writes nothing on its own: the page is
+ * still dirty, Save is offered, and no write has left. */
+async function expectNoWriteBeforeSave(subject: ReturnType<typeof cfg3Client>, priorWrites = 0) {
+  expect(sourceWrites(subject)).toHaveLength(priorWrites);
+  expect(pageSave().disabled).toBe(false);
+}
+
 it('C09 Workspace A/B drafts survive navigation and Session focus without retargeting', async () => {
  const s = cfg3Client(); const host = cfg3Host(s);
  // Query the semantic unit being edited: scanning every label on this large
@@ -58,7 +73,12 @@ it('C09 Workspace A/B drafts survive navigation and Session focus without retarg
  expect(nativeTools().getByRole('switch', { name: 'write' }).getAttribute('aria-checked')).toBe('false');
  s.state.views = {}; ui.rerender(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
  await openSettingsPage('Tools & Permissions');
- await waitFor(() => expect(s.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { mutation: { authored: { read: 'direct' } } } } }));
+ await expectNoWriteBeforeSave(s);
+ savePage();
+ await waitFor(() => expect(sourceWrites(s)).toHaveLength(1));
+ expect(sourceWrites(s)[0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { mutation: { unit: 'native_tools' } } } });
+ // Save commits A's own draft only; B's draft never crosses targets.
+ expect((sourceWrites(s)[0].params as { mutation: { mutation: { authored: unknown } } }).mutation.mutation.authored).toEqual({ read: 'direct' });
 });
 
 it('C09 external source revision notification preserves dirty draft and original CAS', async () => {
@@ -70,10 +90,13 @@ it('C09 external source revision notification preserves dirty draft and original
  act(() => s.publish({ configuration: { 'source:user': { ...cfg3Application(), scope: 'source:user', version: '9' } } }));
  await revisionOnAdvanced(/Revision: external/, 'Tools & Permissions');
  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
- // Auto-save never commits a draft whose base diverged from the observed
- // source: the explicit review gesture resubmits it on the newer revision.
+ // The draft keeps its original base until the explicit review gesture
+ // rebases it; the review writes nothing, and Save commits on the newer revision.
  fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
- await waitFor(() => expect(s.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'external' } }));
+ await expectNoWriteBeforeSave(s);
+ savePage();
+ await waitFor(() => expect(sourceWrites(s)).toHaveLength(1));
+ expect(sourceWrites(s)[0]).toMatchObject({ params: { expected_revision: 'external', mutation: { mutation: { unit: 'native_tools', authored: { read: 'direct' } } } } });
 });
 
 it('C10 Workspace revocation disables mutation and preserves local draft', async () => {
@@ -86,8 +109,11 @@ it('C10 Workspace revocation disables mutation and preserves local draft', async
  act(() => settingsActor().send({ type: 'REFRESH' }));
  await screen.findByRole('alert');
  expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
- // The revoked Workspace refuses the staged commit; nothing is written.
- expect(s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(0);
+ // The revoked Workspace refuses the staged commit, even on Save.
+ savePage();
+ await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+ expect(sourceWrites(s)).toHaveLength(0);
+ expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
 });
 
 it.each(['target', 'connection'] as const)('C10 late response after %s replacement cannot overwrite new authority', async invalidation => {
@@ -222,20 +248,27 @@ it('preserves stale drafts and exact revision until a separate explicit review g
   await open(subject, 'Tools & Permissions');
   enableWorkspaceCustomization();
   fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-  // The staged draft commits itself and conflicts; it stays staged with its
-  // frozen base until the explicit review gesture — auto-save never retries.
-  await screen.findByRole('alert'); await screen.findAllByRole('button', { name: 'Use latest setting' });
+  await expectNoWriteBeforeSave(subject);
+  // Save conflicts; the draft stays staged with its frozen base until the
+  // explicit review gesture, and nothing retries it.
+  savePage();
+  await screen.findAllByRole('alert'); await screen.findAllByRole('button', { name: 'Use latest setting' });
   expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
-  expect(subject.request.mock.calls.filter(([operation]) => operation.method === 'configuration/sourceWrite')).toHaveLength(1);
+  expect(sourceWrites(subject)).toHaveLength(1);
+  expect(sourceWrites(subject)[0]).toMatchObject({ params: { expected_revision: 'workspace-1' } });
   fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
-  await waitFor(() => expect(subject.request.mock.calls.filter(([operation]) => operation.method === 'configuration/sourceWrite')).toHaveLength(2));
-  const writes = subject.request.mock.calls.filter(([operation]) => operation.method === 'configuration/sourceWrite');
-  expect(writes[1][0]).toMatchObject({ params: { expected_revision: 'external-edit' } });
+  // Reviewing rebases the draft; only a further Save writes it.
+  expect(sourceWrites(subject)).toHaveLength(1);
+  savePage();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(2));
+  expect(sourceWrites(subject)[1]).toMatchObject({ params: { expected_revision: 'external-edit', mutation: { mutation: { authored: { read: 'direct' } } } } });
 });
 
 it('repairs uncertain writes by rereading and never replays the mutation', async () => {
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') throw new OutcomeUncertain(); });
   await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await expectNoWriteBeforeSave(subject);
+  savePage();
   // The target reports the unknown outcome and the unit reports its own; both
   // say the write is never replayed, and neither claims it was saved.
   await waitFor(() => expect(screen.getAllByRole('alert').map(node => node.textContent).join(' ')).toMatch(/result is unknown/));
@@ -301,7 +334,10 @@ it('retains a Workspace draft and its original CAS revision across page navigati
   await waitForSettingsRevision('external');
   expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
   fireEvent.click(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('button', { name: 'Use latest setting' }));
-  await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'external' } }));
+  await expectNoWriteBeforeSave(subject);
+  savePage();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(1));
+  expect(sourceWrites(subject)[0]).toMatchObject({ params: { target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'external', mutation: { mutation: { authored: { read: 'direct' } } } } });
 });
 
 it('replaces against the newer revision only after an explicit review gesture', async () => {
@@ -310,11 +346,16 @@ it('replaces against the newer revision only after an explicit review gesture', 
     if (op.method === 'configuration/sourceWrite' && first) { first = false; source.workspace!.revision = 'reviewed'; throw new RpcFailure({ code: -32000, message: 'Conflict', data: { kind: 'source_conflict', scope: 'workspace', expected: 'workspace-1', actual: 'reviewed' } }); }
   });
   await open(subject, 'Tools & Permissions'); enableWorkspaceCustomization(); fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-  // The staged draft conflicts on its own commit; the review gesture is the
-  // explicit step that re-submits it against the newer revision.
+  await expectNoWriteBeforeSave(subject);
+  // Save conflicts; the review gesture rebases the kept draft and a second
+  // Save submits it against the newer revision.
+  savePage();
   fireEvent.click(await within(screen.getByRole('form', { name: 'Built-in tools' })).findByRole('button', { name: 'Use latest setting' }));
+  expect(sourceWrites(subject)).toHaveLength(1);
+  savePage();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(2));
   await waitForSettingsSave();
-  expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')[1][0]).toMatchObject({ params: { expected_revision: 'reviewed', mutation: { mutation: { authored: { read: 'direct' } } } } });
+  expect(sourceWrites(subject)[1]).toMatchObject({ params: { expected_revision: 'reviewed', mutation: { mutation: { authored: { read: 'direct' } } } } });
 });
 
 it.each(['empty', 'omit'] as const)('preserves native %s Tool selection as a distinct semantic-unit operation', async mode => {
@@ -330,6 +371,8 @@ it.each(['empty', 'omit'] as const)('preserves native %s Tool selection as a dis
     enableWorkspaceCustomization();
     fireEvent.click(screen.getByRole('switch', { name: 'read' }));
     fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+    await expectNoWriteBeforeSave(subject);
+    savePage();
   } else {
     followGlobalSettings();
     fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
@@ -374,6 +417,8 @@ it('keeps contributor default intent unspecified when enabling the closed Agent 
   fireEvent.click(screen.getByRole('tab', { name: 'Built-in' }));
   enableWorkspaceCustomization();
   fireEvent.click(await screen.findByRole('switch', { name: 'Enable Agent Status' }));
+  await expectNoWriteBeforeSave(subject);
+  savePage();
   await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'agent_status', authored: { enabled: true } } } } }));
   const write = subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')![0];
   expect(JSON.stringify(write)).not.toMatch(/"time"|"background"|npm|cordis/);
@@ -518,6 +563,8 @@ it.each([
   } else {
     enableWorkspaceCustomization();
     fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+    expect(sourceWrites(subject)).toHaveLength(0);
+    savePage();
     await waitForSettingsSave();
     await openSettingsPage('Advanced');
   }
@@ -623,7 +670,9 @@ it('a late acknowledgement advances the CAS base without erasing a newer draft s
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
   fireEvent.click(screen.getByRole('switch', { name: 'read' }));
-  await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(1));
+  await expectNoWriteBeforeSave(subject);
+  savePage();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(1));
   // A newer editing intent exists before the first mutation is acknowledged.
   fireEvent.click(screen.getByRole('switch', { name: 'write' }));
   subject.source.workspace!.revision = 'saved-2';
@@ -634,6 +683,11 @@ it('a late acknowledgement advances the CAS base without erasing a newer draft s
   expect(screen.getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
   expect(screen.getByRole('switch', { name: 'write' }).getAttribute('aria-checked')).toBe('true');
   expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull();
+  // The newer draft waits for its own Save, which commits it on the advanced base.
+  await expectNoWriteBeforeSave(subject, 1);
+  savePage();
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(2));
+  expect(sourceWrites(subject)[1]).toMatchObject({ params: { expected_revision: 'saved-2', mutation: { mutation: { authored: { read: 'direct', write: 'direct' } } } } });
 });
 
 it('keeps a confirmed Workspace save when the post-write authoritative reread fails', async () => {
@@ -644,7 +698,9 @@ it('keeps a confirmed Workspace save when the post-write authoritative reread fa
   await settingsReady(); await openSettingsPage('Tools & Permissions');
   enableWorkspaceCustomization();
   fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  await expectNoWriteBeforeSave(subject);
   failReads = true;
+  savePage();
   // The commit is reported as saved, and the failed reread is a separate fact.
   await waitForSettingsSave();
   await screen.findByText(/Saved, but the authoritative reread failed/);
@@ -669,33 +725,44 @@ it('authors present through the native selection, rereads it, and excludes fixed
   expect(selected()).toBe('false');
   expect(screen.queryByRole('form', { name: 'present policy' })).toBeNull();
   fireEvent.click(screen.getByRole('switch', { name: 'present' }));
+  await expectNoWriteBeforeSave(subject);
+  savePage();
   await waitFor(() => expect(subject.request.mock.calls.find(([op]) => op.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: { present: 'direct' } } } } }));
   await waitFor(() => expect(subject.source.workspace!.revision).toBe('saved-2'));
   act(() => settingsActor().send({ type: 'REFRESH' }));
   await waitFor(() => expect(selected()).toBe('true'));
   fireEvent.click(screen.getByRole('switch', { name: 'present' }));
+  expect(sourceWrites(subject)).toHaveLength(1);
+  savePage();
   await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').at(-1)?.[0]).toMatchObject({ params: { mutation: { mutation: { unit: 'native_tools', authored: {} } } } }));
   act(() => settingsActor().send({ type: 'REFRESH' }));
   await waitFor(() => expect(selected()).toBe('false'));
 });
 
-it('WorkspaceFollowGlobal hides clean module controls, reveals without writes on toggle OFF, and hides without writes on toggle ON', async () => {
+it('WorkspaceFollowGlobal shows inherited values read-only with their native source, and customizing or following again writes nothing', async () => {
   const subject = cfg3Client();
+  subject.source.resolved = { agent: { tools: { builtin: { read: 'direct' } } } } as never;
+  subject.source.provenance = { 'agent.tools.builtin': { kind: 'user', document: '/bound/rustx.toml', base: '/bound' } };
   await open(subject, 'Tools & Permissions');
   const toggle = () => screen.getByRole('switch', { name: 'Follow global settings' });
+  const tools = () => within(screen.getByRole('form', { name: 'Built-in tools' }));
   expect(toggle().getAttribute('aria-checked')).toBe('true');
-  expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
-  expect(screen.queryByRole('form', { name: 'Approval mode' })).toBeNull();
+  // The native effective value and its source are visible while following.
+  expect(tools().getByRole('switch', { name: 'read' }).getAttribute('aria-checked')).toBe('true');
+  expect(tools().getByText('Inherited from User')).toBeTruthy();
+  expect(screen.getByRole('form', { name: 'Approval mode' })).toBeTruthy();
+  // Following is read-only: a gesture on an inherited value stages nothing.
+  fireEvent.click(tools().getByRole('switch', { name: 'bash' }));
+  expect(tools().getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('false');
+  expect(pageSave().disabled).toBe(true);
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
 
   enableWorkspaceCustomization();
   expect(toggle().getAttribute('aria-checked')).toBe('false');
-  expect(screen.getByRole('form', { name: 'Built-in tools' })).toBeTruthy();
-  expect(screen.getByRole('form', { name: 'Approval mode' })).toBeTruthy();
-
-  followGlobalSettings();
-  expect(toggle().getAttribute('aria-checked')).toBe('true');
-  expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
-  expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(0);
+  fireEvent.click(tools().getByRole('switch', { name: 'bash' }));
+  expect(tools().getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('form', { name: 'Built-in tools' }).dataset.draft).toBe('true');
+  await expectNoWriteBeforeSave(subject);
 });
 
 it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after confirmation', async () => {
@@ -728,5 +795,5 @@ it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after
   expect(writes[1]).toMatchObject({ params: { expected_revision: 'workspace-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } });
   await waitForSettingsSave();
   expect(toggle().getAttribute('aria-checked')).toBe('true');
-  expect(screen.queryByRole('form', { name: 'Built-in tools' })).toBeNull();
+  expect(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('switch', { name: 'bash' }).getAttribute('aria-checked')).toBe('false');
 });
