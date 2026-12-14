@@ -1725,10 +1725,18 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
         f.gates[0].wait_entered().await;
         f.gates[0].release();
         let id = f.id(0).await;
-        let runtime = f.manager.load(&session_id, None).await.unwrap().inspect_runtime().unwrap();
+        let runtime = f
+            .manager
+            .load(&session_id, None)
+            .await
+            .unwrap()
+            .inspect_runtime()
+            .unwrap();
         let mut wait_turns = 0;
         loop {
-            let MethodResult::Trace { page: live_trace, .. } = call(
+            let MethodResult::Trace {
+                page: live_trace, ..
+            } = call(
                 &connection,
                 6101 + wait_turns,
                 Method::Trace {
@@ -1941,7 +1949,9 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
                 );
             }
 
-            let MethodResult::CheckpointValueChunk { chunk: prompt_chunk } = call(
+            let MethodResult::CheckpointValueChunk {
+                chunk: prompt_chunk,
+            } = call(
                 &connection,
                 6302,
                 Method::SessionTraceValueRead {
@@ -2109,103 +2119,100 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         let connection = std::sync::Arc::new(AppServerConnection::new(f.host.clone()));
         initialize(&connection).await;
         let probe = f.manager.probe(&id);
-        let compositions_before_cold = probe
-            .compositions
-            .load(std::sync::atomic::Ordering::SeqCst);
+        let compositions_before_cold = probe.compositions.load(std::sync::atomic::Ordering::SeqCst);
 
-        let verify_all_reads = |state_label: &'static str,
-                                conn: std::sync::Arc<AppServerConnection>,
-                                cut: crate::observation::cut::CheckpointReadCut| {
-            let session_id = session_id.clone();
-            let request_id = request_id.clone();
-            let detail_domain = initial_detail.domain.clone();
-            let messages_domain = messages_domain.clone();
-            let content_ref = content_ref.clone();
-            let original_text = original_text.clone();
-            async move {
-                let MethodResult::SessionTraceHistoryDetail { page, .. } = call(
-                    &conn,
-                    6500,
-                    Method::SessionTraceHistoryDetail {
-                        session_id: session_id.clone(),
-                        node_id: None,
-                        record_id: request_id,
-                    },
-                )
-                .await
-                else {
-                    panic!("{state_label}: SessionTraceHistoryDetail");
-                };
-                assert_eq!(page.total, 1);
+        let verify_all_reads =
+            |state_label: &'static str,
+             conn: std::sync::Arc<AppServerConnection>,
+             cut: crate::observation::cut::CheckpointReadCut| {
+                let session_id = session_id.clone();
+                let request_id = request_id.clone();
+                let detail_domain = initial_detail.domain.clone();
+                let messages_domain = messages_domain.clone();
+                let content_ref = content_ref.clone();
+                let original_text = original_text.clone();
+                async move {
+                    let MethodResult::SessionTraceHistoryDetail { page, .. } = call(
+                        &conn,
+                        6500,
+                        Method::SessionTraceHistoryDetail {
+                            session_id: session_id.clone(),
+                            node_id: None,
+                            record_id: request_id,
+                        },
+                    )
+                    .await
+                    else {
+                        panic!("{state_label}: SessionTraceHistoryDetail");
+                    };
+                    assert_eq!(page.total, 1);
 
-                let MethodResult::CheckpointPage { page: msgs } = call(
-                    &conn,
-                    6501,
-                    Method::SessionTracePage {
-                        session_id: session_id.clone(),
-                        node_id: None,
-                        cut: cut.clone(),
-                        domain: messages_domain,
-                        offset: 0,
-                        limit: 32,
-                    },
-                )
-                .await
-                else {
-                    panic!("{state_label}: SessionTracePage");
-                };
-                assert_eq!(msgs.read_cut, cut);
+                    let MethodResult::CheckpointPage { page: msgs } = call(
+                        &conn,
+                        6501,
+                        Method::SessionTracePage {
+                            session_id: session_id.clone(),
+                            node_id: None,
+                            cut: cut.clone(),
+                            domain: messages_domain,
+                            offset: 0,
+                            limit: 32,
+                        },
+                    )
+                    .await
+                    else {
+                        panic!("{state_label}: SessionTracePage");
+                    };
+                    assert_eq!(msgs.read_cut, cut);
 
-                let MethodResult::CheckpointValueChunk { chunk } = call(
-                    &conn,
-                    6502,
-                    Method::SessionTraceValueRead {
-                        session_id: session_id.clone(),
-                        node_id: None,
-                        cut: cut.clone(),
-                        domain: detail_domain,
-                        item_offset: 0,
-                        path: Vec::new(),
-                        offset: 0,
-                        max_bytes: 1024,
-                    },
-                )
-                .await
-                else {
-                    panic!("{state_label}: SessionTraceValueRead");
-                };
-                assert_eq!(chunk.cut, cut);
-                assert!(chunk.readable_end > 0);
+                    let MethodResult::CheckpointValueChunk { chunk } = call(
+                        &conn,
+                        6502,
+                        Method::SessionTraceValueRead {
+                            session_id: session_id.clone(),
+                            node_id: None,
+                            cut: cut.clone(),
+                            domain: detail_domain,
+                            item_offset: 0,
+                            path: Vec::new(),
+                            offset: 0,
+                            max_bytes: 1024,
+                        },
+                    )
+                    .await
+                    else {
+                        panic!("{state_label}: SessionTraceValueRead");
+                    };
+                    assert_eq!(chunk.cut, cut);
+                    assert!(chunk.readable_end > 0);
 
-                let MethodResult::ContentChunk { chunk: content } = call(
-                    &conn,
-                    6503,
-                    Method::SessionTraceContentRead {
-                        session_id,
-                        node_id: None,
-                        cut,
-                        content_ref,
-                        offset: 0,
-                        max_bytes: 64,
-                    },
-                )
-                .await
-                else {
-                    panic!("{state_label}: SessionTraceContentRead");
-                };
-                let prefix = base64::engine::general_purpose::STANDARD
-                    .decode(content.data_base64)
-                    .unwrap();
-                assert_eq!(prefix, &original_text.as_bytes()[..64]);
-            }
-        };
+                    let MethodResult::ContentChunk { chunk: content } = call(
+                        &conn,
+                        6503,
+                        Method::SessionTraceContentRead {
+                            session_id,
+                            node_id: None,
+                            cut,
+                            content_ref,
+                            offset: 0,
+                            max_bytes: 64,
+                        },
+                    )
+                    .await
+                    else {
+                        panic!("{state_label}: SessionTraceContentRead");
+                    };
+                    let prefix = base64::engine::general_purpose::STANDARD
+                        .decode(content.data_base64)
+                        .unwrap();
+                    assert_eq!(prefix, &original_text.as_bytes()[..64]);
+                }
+            };
 
         verify_all_reads("unloaded/cold", connection.clone(), cold_cut.clone()).await;
         verify_all_reads("unloaded/live", connection.clone(), live_cut.clone()).await;
         assert_eq!(
-            probe
-                .compositions
-                .load(std::sync::atomic::Ordering::SeqCst),
+            probe.compositions.load(std::sync::atomic::Ordering::SeqCst),
             compositions_before_cold,
             "durable Trace reads must never activate a closed session"
         );
@@ -2214,7 +2221,8 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         probe.before_compose.arm();
         let worker = connection.clone();
         let loading_session = session.clone();
-        let attaching = tokio::spawn(async move { attach_session(&worker, &loading_session).await });
+        let attaching =
+            tokio::spawn(async move { attach_session(&worker, &loading_session).await });
         probe.before_compose.entered().await;
         verify_all_reads("loading/cold", connection.clone(), cold_cut.clone()).await;
         verify_all_reads("loading/live", connection.clone(), live_cut.clone()).await;
@@ -2297,14 +2305,15 @@ async fn durable_trace_security_and_integrity_bounds() {
         let valid_cut = detail.read_cut.clone();
         let detail_domain = detail.domain.clone();
 
-        let page_with = |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
-            session_id: session_id.clone(),
-            node_id: None,
-            cut,
-            domain: detail_domain.clone(),
-            offset: 0,
-            limit: 32,
-        };
+        let page_with =
+            |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
+                session_id: session_id.clone(),
+                node_id: None,
+                cut,
+                domain: detail_domain.clone(),
+                offset: 0,
+                limit: 32,
+            };
 
         let mut foreign = valid_cut.clone();
         foreign.conversation_id = f.sessions[1].active_conversation_id.clone();
@@ -2438,11 +2447,12 @@ async fn durable_trace_security_and_integrity_bounds() {
             ErrorData::ContentSourceUnavailable
         );
 
-        let future_config_content = crate::observation::content::ContentRef::configuration_instructions(
-            valid_cut.conversation_id.clone(),
-            valid_cut.through + 50,
-            10,
-        );
+        let future_config_content =
+            crate::observation::content::ContentRef::configuration_instructions(
+                valid_cut.conversation_id.clone(),
+                valid_cut.through + 50,
+                10,
+            );
         assert_eq!(
             rejected(
                 &connection,
@@ -2477,8 +2487,8 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
             AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
             UserContentBlock, UserSource,
         };
-        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
         use crate::model::finish::ModelFinishReason;
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
 
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
@@ -2568,7 +2578,9 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
 
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
-        let MethodResult::SessionTransition { session: forked, .. } = call(
+        let MethodResult::SessionTransition {
+            session: forked, ..
+        } = call(
             &connection,
             6700,
             Method::SessionFork {

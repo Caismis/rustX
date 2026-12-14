@@ -2340,10 +2340,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
     else {
         panic!("live child trace");
     };
-    let live_cut = live_trace
-        .read_cut
-        .clone()
-        .expect("live child trace cut");
+    let live_cut = live_trace.read_cut.clone().expect("live child trace cut");
     assert!(
         live_cut.revision > 0,
         "live child trace must issue revision > 0 cut"
@@ -2363,7 +2360,8 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
         .strip_prefix("trace:")
         .expect("trace sequence")
         .to_owned();
-    let prompt_domain = format!("trace.records.{request_seq}.detail.request.effective_system_prompt");
+    let prompt_domain =
+        format!("trace.records.{request_seq}.detail.request.effective_system_prompt");
     let tools_domain = format!("trace.records.{request_seq}.detail.request.tools");
     let messages_domain = format!("trace.records.{request_seq}.detail.request.messages");
 
@@ -2386,9 +2384,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
         visit: 1,
     };
 
-    let Ok(MethodResult::DomainPage {
-        page: live_detail,
-    }) = parent
+    let Ok(MethodResult::DomainPage { page: live_detail }) = parent
         .call(Method::AgentTraceDetail {
             target: parent.target(),
             agent_id: live_agent.agent_id.clone(),
@@ -2523,7 +2519,9 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
             })
     };
 
-    let Ok(MethodResult::ContentChunk { chunk: live_content }) = parent
+    let Ok(MethodResult::ContentChunk {
+        chunk: live_content,
+    }) = parent
         .call(Method::ConversationContentRead {
             target: parent.target(),
             agent_id: Some(live_agent.agent_id.clone()),
@@ -2573,8 +2571,12 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
     );
     assert_eq!(post_exit_detail.total, 1);
 
-    for domain in ["trace.records".to_owned(), prompt_domain.clone(), tools_domain, messages_domain]
-    {
+    for domain in [
+        "trace.records".to_owned(),
+        prompt_domain.clone(),
+        tools_domain,
+        messages_domain,
+    ] {
         let Ok(MethodResult::CheckpointPage { page }) = parent
             .call(Method::ConversationCheckpointPage {
                 target: parent.target(),

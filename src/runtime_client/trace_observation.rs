@@ -924,8 +924,11 @@ mod tests {
         );
 
         let mut tampered_inherited = live_cut.clone();
-        tampered_inherited.source_cut.as_mut().unwrap().inherited_through =
-            crate::durable::TranscriptCursor::new(1);
+        tampered_inherited
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .inherited_through = crate::durable::TranscriptCursor::new(1);
         assert_eq!(
             history_detail(&store, &tampered_inherited, &record_id).unwrap_err(),
             RuntimeClientError::ReadCutExpired
