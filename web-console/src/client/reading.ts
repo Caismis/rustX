@@ -315,7 +315,7 @@ export class ReadingNavigation {
         const window = result.window;
         if (window.cut.conversation_id !== target.conversation_id || ('cut' in pageAt && pageAt.cut && !sameReadCut(window.cut, pageAt.cut))) throw new Error('Invalid native history cut.');
         if (pageAt.type === 'older' && window.page.next_cursor != null && BigInt(window.page.next_cursor) >= BigInt(pageAt.before)) throw new Error('Invalid native history page.');
-        added.push(...window.page.entries ?? []);
+        const previous = next;
         if (pageAt.type === 'older' && !history.window) {
           validateTranscriptPage(window.page);
           const fetched = { before: pageAt.before, page: window.page, window };
@@ -324,6 +324,13 @@ export class ReadingNavigation {
         } else {
           next = extendTranscriptWindow(window, next, at.type === 'older');
         }
+        // Publish the pages already read before sliding past them on the next click.
+        if (next.epoch !== history.epoch && added.length) {
+          if (fetchedPages.length) fetchedPages.pop();
+          next = previous;
+          break;
+        }
+        added.push(...window.page.entries ?? []);
         if (pageAt.type !== 'older' || next.epoch !== history.epoch || fetchedPages.length >= 16) break;
         if (transcriptWindowReady(initial ? next.page.entries ?? [] : added) && (!initial || transcriptCoverageComplete(next))) break;
         const walkTarget = initial ? transcriptCoverageTarget(next) : next.page.next_cursor;

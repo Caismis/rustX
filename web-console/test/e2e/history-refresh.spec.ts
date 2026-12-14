@@ -48,25 +48,38 @@ for (const width of [1440, 390]) test(`native history completion keeps existing 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });
-test('Chat retains earlier and latest messages when loading beyond 500 retained records', async ({ page }) => {
+test('Chat reaches the first and latest messages across bounded history windows', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await open(page, 'reading-window&long-reading-window', 1440);
   const chat = page.getByLabel('Canonical conversation');
   await expect(chat.getByText('History message 560', { exact: true })).toBeAttached();
   await expect.poll(() => page.evaluate(() => (window as any).startupFixture.history()?.initialLoading)).not.toBe(true);
-  // The first fetch contains 500 conversational messages plus their Context rows.
-  await expect.poll(() => page.evaluate(() => (window as any).startupFixture.history()?.page.entries.length)).toBe(1000);
-  const reader = page.locator('[data-conversation-scroll]').first();
-  await reader.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
-  await expect(chat.getByText('History message 1', { exact: true })).toBeAttached();
-  await expect(chat.getByText('History message 560', { exact: true })).toBeAttached();
-  await expect(chat.getByRole('button', { name: 'Load earlier', exact: true })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).startupFixture.history().page.entries.length)).toBe(1120);
+  const windowState = () => page.evaluate(() => {
+    const { page } = (window as any).startupFixture.history();
+    return { first: Number(page.entries[0].cursor), count: page.entries.length };
+  });
+  const earlier = chat.getByRole('button', { name: 'Load earlier', exact: true });
+  let state = await windowState();
+  expect(state.count).toBeLessThanOrEqual(512);
+  expect(state.first + state.count).toBe(1121);
+  let evicted = false;
+  while (state.first > 1) {
+    await earlier.dispatchEvent('click');
+    await expect.poll(async () => (await windowState()).first).toBeLessThan(state.first);
+    const next = await windowState();
+    expect(next.first + next.count).toBeGreaterThanOrEqual(state.first);
+    expect(next.count).toBeLessThanOrEqual(512);
+    if (next.count < state.count) evicted = true;
+    state = next;
+  }
+  expect(evicted).toBe(true);
+  const first = chat.getByText('History message 1', { exact: true });
+  await expect(first).toBeAttached();
+  await expect(earlier).toHaveCount(0);
+  await first.scrollIntoViewIfNeeded();
   await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
   await expect(chat.getByText('History message 560', { exact: true })).toBeVisible();
-  await expect(chat.getByText('History message 1', { exact: true })).toBeAttached();
-  await expect(chat.getByRole('button', { name: 'Load earlier', exact: true })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).startupFixture.history().page.entries.length)).toBe(1120);
+  expect((await windowState()).count).toBeLessThanOrEqual(512);
   await page.screenshot({ path: '/tmp/rustx-history-long-reading.png' });
   expect(errors).toEqual([]);
 });

@@ -27,7 +27,9 @@ Accepted counter vector:
 
 | fixture | snapshots | commits | automaticWrites | bottomWrites | anchorWrites | rowReplacements |
 |---|---:|---:|---:|---:|---:|---:|
-| `200-long-reasoning-tool-v3` | 1 | 366 | 100 | 101 | 0 | 0 |
+| `200-long-reasoning-tool-v3` | 1 | 363 | 100 | 101 | 0 | 0 |
+
+Three independent runs of `pnpm test:issue-420-performance` at `d30291d75` recorded 363 commits each, matching CI. The fixture, snapshot count, scroll writes and row identities stayed unchanged. This measures React commits only.
 
 The fixture serves `conversation/contentRead` from the emitted live prefix. An earlier version rejected six of these reads and recorded 412 commits. Those failed reads invalidate that historical result.
 
