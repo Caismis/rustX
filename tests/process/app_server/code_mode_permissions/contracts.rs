@@ -413,8 +413,9 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
         let turn=run.begin("Record once", [script("park",code,None)]).await;
         let mut original=None;
         for generation in 1..=3 {
-            let callback = tokio::time::timeout(std::time::Duration::from_secs(15),run.peer.callback()).await;
-            let Ok(ServerMessage::Request(request)) = callback else { panic!("missing question in generation {generation}: {:?}",run.checkpoint().await) };
+            let ServerMessage::Request(request) = run.peer.callback().await else {
+                panic!("missing questionnaire in generation {generation}")
+            };
             let ServerRequestMethod::Interaction{interaction,..}=request.call else {panic!("questionnaire")};
             assert_eq!(original.get_or_insert_with(||interaction.interaction.clone()),&interaction.interaction);
             let db = database(&run);
@@ -467,6 +468,14 @@ fn database(run: &Run) -> rusqlite::Connection {
 
 async fn restart(run: &mut Run) {
     run.server.kill().await.unwrap();
+    // The local Execution Client can outlive its Server until the supervisor
+    // publishes physical settlement. Never race that receipt with startup.
+    let machine = rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    let runtime = run.fixture.root.path().join("runtime");
+    while let Err(error) = rustx_execution_server::RecoveryFence::require_session_settled(&runtime, &machine) {
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+        tokio::task::yield_now().await;
+    }
     let mut server = run
         .fixture
         .command_with_program(run.bin.path().join("rustx"), "ws://127.0.0.1:0")
