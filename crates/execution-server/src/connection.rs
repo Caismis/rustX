@@ -1676,28 +1676,26 @@ impl LocalConnection {
                 }
                 ExchangeFailure::Unknown(error) => error,
             })?;
+        let valid_stderr = |stderr: &StartupStderr| match stderr {
+            StartupStderr::Complete { text } => text.len() <= MAX_STARTUP_STDERR_BYTES,
+            StartupStderr::Incomplete => true,
+        };
         if let ClientReply::Mcp(response) = reply
             && response.key == key
             && match &response.reply {
-                Reply::Failed(_) | Reply::Closed => true,
+                Reply::Failed(_) => true,
+                Reply::Closed { stderr } => stderr
+                    .as_ref()
+                    .is_none_or(|stderr| close && valid_stderr(stderr)),
                 Reply::StartupFailed { failure, stderr } => {
-                    state
+                    (state || close)
                         && matches!(
                             failure,
-                            Failure::Spawn
-                                | Failure::Handshake
-                                | Failure::UnsupportedRevision
-                                | Failure::InvalidRecord
-                                | Failure::Transport
+                            Failure::Spawn | Failure::InvalidRecord | Failure::Transport
                         )
-                        && match stderr {
-                            StartupStderr::Complete { text } => {
-                                text.len() <= MAX_STARTUP_STDERR_BYTES
-                            }
-                            StartupStderr::Incomplete => true,
-                        }
+                        && valid_stderr(stderr)
                 }
-                Reply::Opening | Reply::Ready { .. } => state,
+                Reply::Opening | Reply::Ready => state,
                 Reply::Closing => close || state,
                 Reply::Queued => send,
                 Reply::Pending => page.is_some(),

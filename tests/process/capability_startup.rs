@@ -576,7 +576,7 @@ mod mcp {
             self.server.handle_notification(notification, context).await
         }
 
-        fn get_info(&self) -> rmcp::model::ServerInfo {
+        fn get_info(&self) -> rmcp::model::ServerConfig {
             self.server.get_info()
         }
 

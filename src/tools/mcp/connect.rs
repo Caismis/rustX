@@ -312,7 +312,14 @@ impl McpServerRuntime {
                     .expect("checked execution scope");
                 let launch = super::stdio::launch_spec(binding, server_id, workspace.root())?
                     .expect("matched stdio transport");
-                let (owner, transport, admission) = super::stdio::Session::open(
+                let command = binding
+                    .credentials
+                    .redact(&launch.program.to_string_lossy());
+                let plugin = matches!(
+                    launch.root,
+                    rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(_)
+                );
+                let (owner, transport) = super::stdio::Session::open(
                     scope,
                     workspace.root(),
                     server_id.as_str(),
@@ -329,9 +336,56 @@ impl McpServerRuntime {
                         None,
                     )),
                 );
-                let service =
-                    rmcp::service::serve_admitted_client(handler.clone(), transport, admission);
-                disable_sdk_response_cache(service.peer()).await;
+                let started = tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => Err(McpError::Discovery(
+                        "MCP connection cancelled during the handshake".to_owned(),
+                    )),
+                    started = tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        start_client_service(
+                            handler.clone(),
+                            transport,
+                            handshake_lifecycle(server_id),
+                            &binding.credentials,
+                        ),
+                    ) => match started {
+                        Ok(result) => result,
+                        Err(_) => Err(McpError::Discovery(
+                            "MCP stdio handshake timed out".to_owned(),
+                        )),
+                    },
+                };
+                let service = match started {
+                    Ok(service) => {
+                        if let Some(violation) = protocol_violation.violation() {
+                            drop(service);
+                            return Err(owner
+                                .close_for_startup_failure(
+                                    &command,
+                                    plugin,
+                                    &binding.credentials,
+                                    protocol_violation_error(server_id, &violation),
+                                )
+                                .await);
+                        }
+                        service
+                    }
+                    Err(error) => {
+                        let error = match protocol_violation.violation() {
+                            Some(violation) => protocol_violation_error(server_id, &violation),
+                            None => error,
+                        };
+                        return Err(owner
+                            .close_for_startup_failure(
+                                &command,
+                                plugin,
+                                &binding.credentials,
+                                error,
+                            )
+                            .await);
+                    }
+                };
                 remote_stdio = Some(owner);
                 (service, None)
             }
@@ -760,8 +814,7 @@ where
     T: rmcp::transport::IntoTransport<RoleClient, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    let service = handler
-        .serve_with_lifecycle(transport, lifecycle)
+    let service = Box::pin(handler.serve_with_lifecycle(transport, lifecycle))
         .await
         .map_err(|error| {
             let detail = super::diagnostics::initialize_error(&error, credentials);

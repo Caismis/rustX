@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rmcp::model::{
     DiscoverResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
-    ServerInfo,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -69,8 +69,8 @@ struct Peer {
 }
 
 impl ServerHandler for Peer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
             if self
                 .resources_supported
                 .load(std::sync::atomic::Ordering::SeqCst)

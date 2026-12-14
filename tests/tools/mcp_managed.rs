@@ -833,7 +833,7 @@ async fn bound_stdio_startup_stderr_is_redacted_or_omitted() {
         .expect("startup failure settles") else {
             panic!("a physically settled startup failure must retain its discovery classification");
         };
-        assert!(diagnostic.contains("(Handshake)"), "{diagnostic}");
+        assert!(diagnostic.contains("connection closed"), "{diagnostic}");
         assert!(diagnostic.contains(expected), "{diagnostic}");
         assert!(!diagnostic.contains(ECHOED));
         assert!(!diagnostic.contains("oversized-marker"));

@@ -1,6 +1,6 @@
 //! A real peer echoes received credentials into every management catalog.
 use rmcp::model::{
-    DiscoverResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo,
+    DiscoverResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -57,8 +57,8 @@ impl CredentialEcho {
 }
 
 impl ServerHandler for CredentialEcho {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources()

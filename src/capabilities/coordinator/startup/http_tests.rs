@@ -5,7 +5,7 @@ use crate::runtime::identity::McpServerId;
 use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
 use rmcp::model::{
-    DiscoverResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerInfo,
+    DiscoverResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -51,8 +51,8 @@ impl Peer {
 }
 
 impl ServerHandler for Peer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
 
     async fn discover(

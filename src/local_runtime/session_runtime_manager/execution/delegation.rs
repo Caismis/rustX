@@ -501,7 +501,9 @@ impl Authority {
             ClientRequest::ListResourcesRequest(_)
             | ClientRequest::ListResourceTemplatesRequest(_)
             | ClientRequest::ReadResourceRequest(_) => self.mcp_sources[source].resources,
-            ClientRequest::ListToolsRequest(_)
+            ClientRequest::DiscoverRequest(_)
+            | ClientRequest::InitializeRequest(_)
+            | ClientRequest::ListToolsRequest(_)
             | ClientRequest::SubscriptionsListenRequest(_)
             | ClientRequest::PingRequest(_) => true,
             ClientRequest::GetTaskRequest(_)
@@ -597,7 +599,7 @@ impl Authority {
 
     fn retain_mcp_reply(&self, request: &McpRequest, reply: &McpReply) -> io::Result<()> {
         let retained = match (request, reply) {
-            (McpRequest::Open { .. }, McpReply::Opening | McpReply::Ready { .. }) => true,
+            (McpRequest::Open { .. }, McpReply::Opening | McpReply::Ready) => true,
             (McpRequest::Close { .. }, reply) if reply.proves_close() => false,
             _ => return Ok(()),
         };
@@ -663,7 +665,14 @@ impl Authority {
     ) -> io::Result<()> {
         loop {
             let reply = owner.with_bounded_data_connection(deadline, |connection| {
-                connection.mcp_by(McpRequest::Close { key: key.clone() }, deadline, || Ok(()))
+                connection.mcp_by(
+                    McpRequest::Close {
+                        key: key.clone(),
+                        capture_stderr: false,
+                    },
+                    deadline,
+                    || Ok(()),
+                )
             })?;
             match reply {
                 reply if reply.proves_close() => return Ok(()),
@@ -1004,8 +1013,6 @@ mod tests {
             args: Vec::new(),
             cwd: std::path::PathBuf::new(),
             environment: BTreeMap::new(),
-            versions: vec!["2025-11-25".into()],
-            legacy_version: None,
             root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let authority = Authority {
@@ -1057,7 +1064,10 @@ mod tests {
             io::ErrorKind::PermissionDenied
         );
 
-        let close = McpRequest::Close { key: key.clone() };
+        let close = McpRequest::Close {
+            key: key.clone(),
+            capture_stderr: false,
+        };
         assert_eq!(
             authority.mcp_physical_request(&close).unwrap().0.key(),
             physical.key()
@@ -1083,7 +1093,7 @@ mod tests {
             .unwrap();
         assert!(retained());
         authority
-            .retain_mcp_reply(&close, &McpReply::Closed)
+            .retain_mcp_reply(&close, &McpReply::Closed { stderr: None })
             .unwrap();
         assert!(!retained());
         for _ in 0..4097 {
@@ -1288,7 +1298,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                 .unwrap();
             match state {
                 McpReply::Opening => tokio::task::yield_now().await,
-                McpReply::Ready { .. } => break,
+                McpReply::Ready => break,
                 other => panic!("the real stdio process did not become Ready: {other:?}"),
             }
         }

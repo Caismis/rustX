@@ -3526,8 +3526,6 @@ while IFS= read -r request; do :; done
         args: vec!["--input=opaque/missing".into(), "${PLUGIN_ROOT}".into()],
         cwd: "${PLUGIN_DATA}".into(),
         environment: [("PATH".into(), "/usr/bin:/bin".into())].into(),
-        versions: vec!["2025-06-18".into()],
-        legacy_version: None,
         root: McpLaunchRoot::Plugin(Box::new(reference.clone())),
     };
     let mut mcp = |request| connection.mcp_by(request, deadline, || Ok(())).unwrap();
@@ -3541,11 +3539,33 @@ while IFS= read -r request; do :; done
     );
     loop {
         match mcp(Request::State { key: key.clone() }) {
-            Reply::Ready { .. } => break,
+            Reply::Ready => break,
             Reply::Opening if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             reply => panic!("plugin failed to admit: {reply:?}"),
+        }
+    }
+    let discover = base64::engine::general_purpose::STANDARD
+        .encode(br#"{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}}"#);
+    assert_eq!(
+        mcp(Request::Send {
+            key: key.clone(),
+            data_base64: discover,
+        }),
+        Reply::Queued
+    );
+    loop {
+        match mcp(Request::Receive {
+            key: key.clone(),
+            sequence: rustx_execution_protocol::DecimalU64::new(1),
+            offset: rustx_execution_protocol::DecimalU64::new(0),
+        }) {
+            Reply::Page { last: true, .. } => break,
+            Reply::Pending if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            reply => panic!("plugin did not reply to discover: {reply:?}"),
         }
     }
     let receipt = home_path
@@ -3611,8 +3631,6 @@ fn detaching_client_connection_stops_the_stdio_process_group() {
         ],
         cwd: PathBuf::new(),
         environment: std::collections::BTreeMap::new(),
-        versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
-        legacy_version: None,
         root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3677,7 +3695,7 @@ fn detaching_client_connection_stops_the_stdio_process_group() {
             .mcp_by(Request::State { key: key.clone() }, deadline, || Ok(()))
             .unwrap()
         {
-            Reply::Closed | Reply::Failed(_) | Reply::StartupFailed { .. } => break,
+            Reply::Closed { .. } | Reply::Failed(_) | Reply::StartupFailed { .. } => break,
             Reply::Opening | Reply::Closing => {
                 assert!(
                     Instant::now() < deadline,
@@ -3725,8 +3743,6 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             ],
             cwd: PathBuf::new(),
             environment: std::collections::BTreeMap::new(),
-            versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
-            legacy_version: None,
             root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3759,8 +3775,6 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
             ],
             cwd: PathBuf::new(),
             environment: std::collections::BTreeMap::new(),
-            versions: vec![rmcp::model::ProtocolVersion::V_2025_06_18.as_str().into()],
-            legacy_version: None,
             root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let missing_key = ProcessOperationKey {
@@ -3874,8 +3888,6 @@ fn node_path_option_spellings_start_and_require_the_script() {
             args,
             cwd: PathBuf::new(),
             environment: std::collections::BTreeMap::new(),
-            versions: vec!["2025-06-18".into()],
-            legacy_version: None,
             root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3898,13 +3910,53 @@ fn node_path_option_spellings_start_and_require_the_script() {
                 .mcp_by(Request::State { key: key.clone() }, deadline, || Ok(()))
                 .unwrap()
             {
-                Reply::Ready { .. } => break,
+                Reply::Ready => break,
                 Reply::Opening => {
                     assert!(Instant::now() < deadline);
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 reply => panic!(
                     "Node MCP did not become ready for {option}, split={split}, path={path}: {reply:?}"
+                ),
+            }
+        }
+        let discover = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            br#"{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}}"#,
+        );
+        assert_eq!(
+            connection
+                .mcp_by(
+                    Request::Send {
+                        key: key.clone(),
+                        data_base64: discover,
+                    },
+                    deadline,
+                    || Ok(()),
+                )
+                .unwrap(),
+            Reply::Queued
+        );
+        loop {
+            match connection
+                .mcp_by(
+                    Request::Receive {
+                        key: key.clone(),
+                        sequence: rustx_execution_protocol::DecimalU64::new(1),
+                        offset: rustx_execution_protocol::DecimalU64::new(0),
+                    },
+                    deadline,
+                    || Ok(()),
+                )
+                .unwrap()
+            {
+                Reply::Page { last: true, .. } => break,
+                Reply::Pending => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                reply => panic!(
+                    "Node MCP did not answer discover for {option}, split={split}, path={path}: {reply:?}"
                 ),
             }
         }
