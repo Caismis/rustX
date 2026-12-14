@@ -1283,6 +1283,7 @@ mod scheduled_workflow;
 pub mod schema;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schema;
+mod script;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod start_probe;
 #[cfg(any(test, feature = "test-hooks"))]

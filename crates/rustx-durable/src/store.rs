@@ -174,6 +174,7 @@ impl std::error::Error for ConversationStoreError {}
 pub trait ConversationStore:
     InboxStore
     + CanonicalStore
+    + crate::script::ScriptJournal
     + RequestStore
     + crate::hooks::HookStore
     + JournalStore

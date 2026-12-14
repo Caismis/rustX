@@ -99,6 +99,7 @@ pub mod records;
 pub mod recovery;
 pub mod recovery_frontier;
 pub mod scheduler;
+pub mod script;
 pub mod sqlite;
 pub mod store;
 pub mod subagent_facts;

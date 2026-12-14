@@ -962,6 +962,13 @@ impl CanonicalStore for SqliteConversationStore {
                             },
                         )
                     })?;
+                if let MessageBlock::Tool(tool) = message {
+                    super::script::retire(
+                        transaction,
+                        store.conversation_id.as_str(),
+                        &tool.occurrence,
+                    )?;
+                }
                 receipts.push(cursor);
                 persisted.push(fact.event);
             }
