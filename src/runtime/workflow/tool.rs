@@ -248,7 +248,7 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
             && eligible(definition)
     })
     .map(|(mut definition, _)| {
-        if definition.name == crate::tools::native::BASH_TOOL_NAME {
+        let result = if definition.name == crate::tools::native::BASH_TOOL_NAME {
             let properties = std::sync::Arc::make_mut(&mut definition.input_schema)["properties"]
                 .as_object_mut()
                 .expect("native Bash has a property schema");
@@ -256,11 +256,12 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
             properties.get_mut("timeout").expect("Bash timeout schema")["description"] =
                 serde_json::json!("Optional command timeout in seconds. The configured tool hard deadline also applies.");
             definition.description = "Run one non-interactive Bash command in the workspace and wait for it to finish.".into();
-        }
+            tool_result_declared(Some(&crate::tools::native::bash_workflow_output_schema()))
+        } else {
+            WorkflowToolResult::Text {}
+        };
         WorkflowToolChoice {
-            result: tool_result_declared(
-                crate::tools::native::output_schema(&definition.name).as_ref(),
-            ),
+            result,
             name: definition.name,
             description: definition.description,
             title: None,
@@ -441,8 +442,8 @@ pub(super) fn typed_result(
     if let super::WorkflowToolSelector::Builtin { name } = selector
         && name == crate::tools::native::BASH_TOOL_NAME
         && let WorkflowToolResult::Json { schema } = &mut result
-        && let Some(native) = crate::tools::native::output_schema(name)
-        && schema["properties"]["stdout"] == native["properties"]["stdout"]
+        && schema["properties"]["stdout"]
+            == crate::tools::native::bash_workflow_output_schema()["properties"]["stdout"]
     {
         schema["properties"]["stdout"] = super::content::schema();
     }

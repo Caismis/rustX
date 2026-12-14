@@ -10759,6 +10759,7 @@ export interface HostToolDefinition {
   name: string;
   description: string;
   inputSchema: unknown;
+  outputSchema?: unknown;
   /**
    * Source-default three-mode permission object (Issue #544).
    */
@@ -21573,6 +21574,13 @@ export interface ToolDefinition {
    * tool-call arguments. Tool-owned and never mutated by the runtime.
    */
   input_schema: {
+    [k: string]: unknown;
+  };
+  /**
+   * JSON Schema of the value returned to programs. Omitted when unknown.
+   * This declaration never changes the result projection or provider request.
+   */
+  output_schema?: {
     [k: string]: unknown;
   };
   /**

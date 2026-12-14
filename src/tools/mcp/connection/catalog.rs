@@ -271,6 +271,7 @@ impl McpConnection {
             (None, None) => transport.runtime().list_tools().await,
         }?;
         Ok(McpDiscoveryOutcome {
+            instructions: transport.runtime().instructions.clone(),
             capabilities: transport.runtime().negotiated_capabilities(),
             server: transport.runtime().server_display.clone(),
             tools,

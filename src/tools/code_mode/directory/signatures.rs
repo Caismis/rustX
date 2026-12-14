@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use super::{Target, Tool, ToolOrigin, identifier};
+use super::{Tool, identifier};
 
 const MAX_REFS: usize = 32;
 const INPUT_CHARS: usize = 16_000;
@@ -52,6 +52,13 @@ impl Style {
 #[derive(Clone, Default)]
 pub(super) struct Types(Vec<(String, String)>);
 
+pub(super) fn output_hint(schema: Option<&Value>) -> String {
+    schema.map_or_else(
+        || "unknown".into(),
+        |schema| Types::default().render(schema, Style::Outline),
+    )
+}
+
 impl Types {
     pub(super) fn declarations(self) -> impl Iterator<Item = String> {
         self.0
@@ -71,28 +78,11 @@ impl Types {
     }
 
     fn output(&mut self, tool: &Tool, style: Style) -> String {
-        let structured = match &tool.target {
-            Target::Lazy {
-                snapshot, index, ..
-            } => snapshot.discovery.tools[*index].output_schema.as_ref(),
-            Target::Prepared(registration) => match &registration.definition.origin {
-                ToolOrigin::Mcp { .. } => None,
-                ToolOrigin::Builtin => {
-                    if let Some(schema) = crate::tools::native::output_schema(&tool.name) {
-                        return self.render(&schema, style);
-                    }
-                    return match tool.name.as_str() {
-                        "read" => r#"string | { type: "image"; data: string; mimeType: string; note: string }"#,
-                        "write" | "edit" | "grep" | "ls" | "find" => "string",
-                        _ => "unknown",
-                    }.into();
-                }
-                _ => return "unknown".into(),
-            },
-        };
-        let content =
-            structured.map_or_else(|| "unknown".into(), |schema| self.render(schema, style));
-        format!("{{ content: unknown[]; isError?: boolean; structuredContent?: {content} }}")
+        tool.registration()
+            .definition
+            .output_schema
+            .as_deref()
+            .map_or_else(|| "unknown".into(), |schema| self.render(schema, style))
     }
 
     pub(super) fn signature(&mut self, tool: &Tool, detail: Detail) -> String {
@@ -218,6 +208,16 @@ struct Writer<'a, 'b> {
 
 impl<'a> Writer<'a, '_> {
     fn ty(&mut self, schema: &'a Value, depth: usize) -> String {
+        let parent = self.root;
+        if schema["$id"].is_string() || schema["id"].is_string() {
+            self.root = schema;
+        }
+        let rendered = self.render_schema(schema, depth);
+        self.root = parent;
+        rendered
+    }
+
+    fn render_schema(&mut self, schema: &'a Value, depth: usize) -> String {
         if schema == false {
             return "never".into();
         }
@@ -307,7 +307,7 @@ impl<'a> Writer<'a, '_> {
                 let item = self.ty(&schema["items"], depth + 1);
                 if self.style.is_declaration() && schema.get("items").is_some() {
                     format!("Array<{item}>")
-                } else if !item.starts_with('{') && (item.contains(" | ") || item.contains(" & ")) {
+                } else if item.contains(" | ") || item.contains(" & ") {
                     format!("({item})[]")
                 } else {
                     format!("{item}[]")

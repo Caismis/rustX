@@ -813,6 +813,7 @@ async fn create_host_session(
     let (server, url, diagnostics) = start(root).await;
     let mut peer = Peer::connect(&url).await;
     let dynamic_tools = ["business", "inventory"].map(|namespace| HostToolDefinition {
+        output_schema: None,
         namespace: Some(namespace.into()),
         name: "lookup".into(),
         description: "Read application record".into(),

@@ -83,6 +83,7 @@ pub(crate) fn tool_id(
 
 pub(crate) fn definition(program: &WorkflowProgram) -> ToolDefinition {
     ToolDefinition {
+        output_schema: Some(program.output_schema().clone().into()),
         id: tool_id(program.id()),
         name: program.id().to_string(),
         description: program.description().to_owned(),

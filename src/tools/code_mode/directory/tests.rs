@@ -25,6 +25,7 @@ impl ToolExecutor for NeverExecute {
 fn registration(name: &str, description: &str, schema: Value) -> ToolRegistration {
     ToolRegistration::plain(
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new(format!("tool-{name}")),
             name: name.into(),
             description: description.into(),
@@ -516,3 +517,68 @@ async fn bm25_prioritizes_coverage_and_exact_names_and_follows_local_schema_refs
 
 #[cfg(feature = "mcp-fixture")]
 mod lazy;
+
+#[tokio::test]
+async fn direct_and_qualified_declarations_share_output_metadata() {
+    let mut prepared = remote("docs", "fetch");
+    prepared.definition.output_schema = Some(crate::tools::mcp::CanonicalMcpTool {
+        name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
+        input_schema:json!({"type":"object"}),
+        output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
+    }.programmatic_schema().into());
+    let id = prepared.definition.id.clone();
+    let mut dir = directory([prepared, remote("docs", "update")]);
+    dir.instructions.insert(
+        "mcp__docs".into(),
+        "Use a ledger for reconciliation.".into(),
+    );
+    let prompt = dir.guidance(&[&id].into_iter().collect());
+    assert!(
+        prompt.contains("tools.mcp__docs__fetch") && prompt.contains("count: number"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("tools.mcp__docs__update"));
+    let api = ask(
+        &dir,
+        Discovery::Api,
+        vec![json!("docs.fetch"), json!("docs.update")],
+    )
+    .await;
+    let answer = api.as_str().unwrap();
+    assert_eq!(answer.matches("Use a ledger").count(), 1);
+    assert!(
+        answer.contains("count: number")
+            && answer.contains("resource_link")
+            && answer.contains("mimeType")
+    );
+    let sample = ask(&dir, Discovery::DescribeTool, vec![json!("docs.fetch")]).await;
+    assert!(sample.as_str().unwrap().contains("count: number"));
+    let search = ask(&dir, Discovery::SearchTools, vec![json!("ledger update")]).await;
+    assert_eq!(search[0]["name"], "mcp__docs__update");
+    let scoped = ask(
+        &dir,
+        Discovery::SearchTools,
+        vec![json!("ledger"), json!({"namespace":"docs"})],
+    )
+    .await;
+    assert_eq!(scoped, json!([]));
+    let long = "Apply lexical ordering. ".repeat(100);
+    dir.instructions
+        .insert("mcp__docs".into(), long.clone().into());
+    let api = ask(&dir, Discovery::Api, vec![json!("docs")]).await;
+    assert!(api.as_str().unwrap().contains("describeNamespace("));
+    assert!(!api.as_str().unwrap().contains(&long));
+    let ns = ask(&dir, Discovery::DescribeNamespace, vec![json!("docs")]).await;
+    assert_eq!(ns["instructions"], long);
+}
+
+#[test]
+fn prompt_is_stable_and_points_to_complete_discovery_on_overflow() {
+    let entries =
+        (0..600).map(|i| registration(&format!("query_{i}"), "Look up a record.", json!({})));
+    let first = directory(entries.clone()).guidance(&Default::default());
+    let second = directory(entries.rev()).guidance(&Default::default());
+    assert_eq!(first, second);
+    assert!(first.len() <= 8192);
+    assert!(first.contains("omitted") && first.contains("return await api()"));
+}

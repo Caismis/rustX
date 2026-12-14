@@ -12986,6 +12986,7 @@
           "type": "string"
         },
         "inputSchema": true,
+        "outputSchema": true,
         "permissions": {
           "description": "Source-default three-mode permission object (Issue #544).",
           "anyOf": [
@@ -32719,6 +32720,9 @@
         },
         "input_schema": {
           "description": "The original canonical JSON Schema document describing the accepted\ntool-call arguments. Tool-owned and never mutated by the runtime."
+        },
+        "output_schema": {
+          "description": "JSON Schema of the value returned to programs. Omitted when unknown.\nThis declaration never changes the result projection or provider request."
         },
         "execution_policy": {
           "description": "Who owns an invocation of this tool: the attempt (foreground) or the\nconversation (background). Required: a missing policy is never\nsilently interpreted.",

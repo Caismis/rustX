@@ -227,6 +227,7 @@ impl McpRuntimeRetirementRegistry {
 /// generation; the physical runtime closes only after every explicit
 /// execution lease has settled.
 pub(crate) struct McpRuntimeGeneration {
+    pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
@@ -267,6 +268,7 @@ struct McpRuntimeGenerationState {
 /// generation alive by itself; each execution acquires an explicit lease.
 #[derive(Clone)]
 pub(crate) struct McpRuntimeBinding {
+    pub(crate) instructions: Option<Arc<str>>,
     inner: Arc<McpRuntimeGenerationInner>,
 }
 
@@ -345,7 +347,7 @@ impl std::fmt::Debug for McpRuntimeGeneration {
             .field("server_id", &self.inner.server_id)
             .field("retired", &self.is_retired())
             .field("execution_leases", &self.execution_lease_count())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -363,6 +365,7 @@ impl McpRuntimeGeneration {
         retirement: &Arc<McpRuntimeRetirementRegistry>,
     ) -> Self {
         let generation = Self {
+            instructions: None,
             inner: Arc::new(McpRuntimeGenerationInner {
                 server_id,
                 connection,
@@ -398,6 +401,7 @@ impl McpRuntimeGeneration {
 
     pub(crate) fn binding(&self) -> McpRuntimeBinding {
         McpRuntimeBinding {
+            instructions: self.instructions.clone(),
             inner: self.inner.clone(),
         }
     }

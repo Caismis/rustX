@@ -85,7 +85,8 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         })).unwrap()).unwrap();
         let (mut process,endpoint,diagnostics)=start(root.path()).await;
         let mut client=Peer::connect(&endpoint).await;
-        let definition=HostToolDefinition {namespace:Some("business".into()),name:"lookup".into(),description:"Read application record".into(),permissions: None,
+        let definition=HostToolDefinition {
+            output_schema: None,namespace:Some("business".into()),name:"lookup".into(),description:"Read application record".into(),permissions: None,
             input_schema:serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false})};
         let MethodResult::SessionTransition {thread,session,..}=client.rpc(Method::SessionCreate {input_references: None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace,model:None},submission:false,dynamic_tools:vec![definition.clone()]}).await else {panic!("Thread")};
         client.rpc(Method::SessionName {session_id:session.id.clone(),name:"Host crash recovery".into()}).await;
@@ -177,6 +178,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         let (mut child, endpoint, diagnostics) = launch(command).await;
         let mut host = Peer::connect(&endpoint).await;
         let definitions = ["business", "inventory"].map(|namespace| HostToolDefinition {
+            output_schema: None,
             namespace: Some(namespace.into()), name: "lookup".into(), description: "Look up a record".into(),
             permissions: None, input_schema: json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}),
         });

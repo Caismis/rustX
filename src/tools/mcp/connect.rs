@@ -703,6 +703,11 @@ impl McpServerRuntime {
                 tools: info.capabilities.tools.is_some(),
                 resources: info.capabilities.resources.is_some(),
             },
+            instructions: info
+                .instructions
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| Arc::from(binding.credentials.redact(text))),
             server_display: info
                 .server_info
                 .as_ref()

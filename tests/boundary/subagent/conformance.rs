@@ -505,6 +505,7 @@ fn child_approval_tools() -> (
     tokio::sync::watch::Receiver<bool>,
 ) {
     let definition = rustx::tools::types::ToolDefinition {
+        output_schema: None,
         id: rustx::runtime::identity::ToolId::new("tool-approved"),
         name: "approved_tool".to_owned(),
         description: "a child tool that requires approval".to_owned(),

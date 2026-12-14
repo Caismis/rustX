@@ -39,6 +39,8 @@ pub struct McpNegotiatedCapabilities {
 /// A validated discovery observation from one actual transport generation.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct McpDiscoveryOutcome {
+    /// Descriptive namespace guidance from this catalog's handshake.
+    pub instructions: Option<Arc<str>>,
     /// Negotiated server capabilities, never inferred from catalog contents.
     pub capabilities: McpNegotiatedCapabilities,
     /// Display metadata from the negotiated handshake.
@@ -53,6 +55,7 @@ pub struct McpServerRuntime {
     pub(super) server_id: McpServerId,
     pub(super) protocol_version: ProtocolVersion,
     pub(super) capabilities: McpNegotiatedCapabilities,
+    pub(super) instructions: Option<Arc<str>>,
     pub(super) server_display: super::catalog::McpServerDisplay,
     /// Whether this peer advertised the SEP-2663 Tasks extension in its
     /// negotiated server capabilities (Issue #243).
@@ -149,6 +152,7 @@ impl McpServerRuntime {
     /// Returns a discovery error if a supported catalog cannot be validated.
     pub async fn discover(&self) -> Result<McpDiscoveryOutcome, McpError> {
         Ok(McpDiscoveryOutcome {
+            instructions: self.instructions.clone(),
             capabilities: self.capabilities,
             server: self.server_display.clone(),
             tools: self.list_tools().await?,

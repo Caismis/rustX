@@ -34,6 +34,7 @@ pub(super) fn definition() -> ToolDefinition {
         "present",
         "Present final files to the user. Relative paths use the Execution Client's working directory. Each file must be a regular file without symlink components. The first normalized occurrence of each path wins. Present saves a snapshot for download, even if the source later changes. Some large files have no inline preview.",
         ToolInvocationPolicy::new(ToolExecutionPolicy::ForegroundOnly),
+        super::registration::output_schema::<Input>(),
     )
 }
 pub(super) fn registration() -> NativeToolRegistration {

@@ -75,6 +75,10 @@ pub(super) fn registration(
 pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
     debug_assert!(!catalog.is_empty(), "an empty catalog composes no controls");
     ToolDefinition {
+        output_schema: Some(serde_json::json!({"type":"object","properties":{
+            "agent_id":{"type":"string"},"activation_id":{"type":"string"},"agent":{"type":"string"},"status":{"const":"running"},
+            "background_job_ids":{"type":"array","items":{"type":"string"}},"description":{"type":"string"}
+        },"required":["agent_id","activation_id","agent","status","background_job_ids"]}).into()),
         id: tool_id(),
         name: SUBAGENT_TOOL_NAME.to_owned(),
         description: format!(
@@ -461,6 +465,7 @@ chat_reasoning_replay = "omit"
         }
 
         let capability_definition = |name: &str| ToolDefinition {
+            output_schema: None,
             id: ToolId::new(format!("tool-{name}")),
             name: name.to_owned(),
             description: format!("{name} capability"),

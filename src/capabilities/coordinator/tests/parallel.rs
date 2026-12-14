@@ -305,6 +305,11 @@ fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
                         &fixture.peer.tool_name,
                         tool.description.as_deref().unwrap_or_default(),
                         &serde_json::Value::Object((*tool.input_schema).clone()),
+                        Some(
+                            &crate::tools::mcp::CanonicalMcpTool::try_from(tool.clone())
+                                .unwrap()
+                                .programmatic_schema(),
+                        ),
                         policy.execution,
                     ),
                 }

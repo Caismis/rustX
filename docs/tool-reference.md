@@ -228,6 +228,24 @@ Scripts receive native JSON. Binary results use readable paths in model output.
 `code` is an async JavaScript function body. See the [script API and examples](tool-source-selection.md#code-mode-script-api)
 for discovery, tool calls, state, output, and cancellation.
 
+Start with `return await api()`. Request several signatures in one script with
+`return await api("read", "jobs")`. The overview lists pending namespaces
+without connecting their servers. A named lookup can resolve one server.
+Use `return await describeNamespace("mcp__docs")` for its full instructions.
+Server instructions describe usage and grant no permissions.
+
+`ToolDefinition.output_schema` describes the value a script receives. Hosted
+tools can declare it as `outputSchema`. The provider receives only the input
+contract. If the result type is unknown, discovery reports `unknown`.
+A result declaration never changes conversion or adds a validation step.
+
+MCP tools return the full result envelope. Check `isError` before using
+`structuredContent`. Check whether the property exists to distinguish an
+absent value from explicit `null`. The server's output schema applies only to
+that property. The `content` array preserves block order, including text,
+images, audio, resource links, and embedded resources. JSON-looking text
+remains text. The usual redaction rules apply to `_meta`.
+
 ## Pinned references and rustX differences
 
 The [tool contracts](https://github.com/Caismis/rustX/issues/659#issuecomment-7666286751)

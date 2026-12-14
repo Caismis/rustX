@@ -1348,6 +1348,7 @@ async fn scheduled_fixture_with(
     .unwrap();
     let tool_registry = tool.map(|executor| {
         let definition = crate::tools::types::ToolDefinition {
+            output_schema: None,
             id: crate::runtime::identity::ToolId::new("tool-check"),
             name: "check".into(),
             description: "Controlled response-loss tool".into(),

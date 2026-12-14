@@ -556,6 +556,7 @@ pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
     use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new(id),
         name: name.to_owned(),
         description: format!("Tool {name}"),
@@ -1062,6 +1063,7 @@ pub fn tool_policies(
     use rustx::runtime::identity::ToolId;
     use rustx::tools::types::{ToolDefinition, ToolReplayPolicy};
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new(id),
         name: name.to_owned(),
         description: format!("Tool {name}"),

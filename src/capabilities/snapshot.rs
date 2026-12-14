@@ -326,28 +326,16 @@ impl CapabilitySnapshot {
     }
 
     pub(crate) fn model_guidance(&self, skills: Option<&str>) -> Option<String> {
-        use crate::tools::code_mode::{group, group_description};
-        use std::fmt::Write as _;
         let mut guidance = skills.unwrap_or_default().to_owned();
-        let groups = self
-            .script_registry()
+        if self
+            .tool_registry()
             .definition_refs()
-            .filter(|tool| {
-                tool.origin == crate::tools::types::ToolOrigin::Builtin
-                    && self.native_route(&tool.name) == super::selection::SourceExposure::CodeMode
-            })
-            .map(group)
-            .collect::<std::collections::BTreeSet<_>>();
-        for name in groups {
-            if let Some(description) = group_description(name) {
-                if !guidance.is_empty() {
-                    guidance.push('\n');
-                }
-                let _ = write!(
-                    guidance,
-                    "{description} Inspect this group in codemode with api('{name}')."
-                );
+            .any(crate::tools::code_mode::is_wrapper)
+        {
+            if !guidance.is_empty() {
+                guidance.push('\n');
             }
+            guidance.push_str(&crate::tools::code_mode::Directory::model_guidance(self));
         }
         (!guidance.is_empty()).then_some(guidance)
     }

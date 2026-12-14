@@ -184,6 +184,9 @@ impl<'a> Catalog<'a> {
                 if let Some(description) = self.namespaces[key].description {
                     result["description"] = description.into();
                 }
+                if let Some(instructions) = self.namespaces[key].instructions {
+                    result["instructions"] = instructions.into();
+                }
                 Ok(result)
             }
             Query::Search(search) => {
@@ -271,9 +274,29 @@ impl<'a> Answer<'a, '_> {
         }
     }
 
+    fn header_text(&self, key: &str) -> String {
+        let name = identifier(key);
+        let mut header = format!("// {name}");
+        if let Some(text) = self.catalog.namespaces[key].instructions {
+            if text.len() <= 512 {
+                for line in text.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
+                    header.push_str("\n// ");
+                    header.push_str(line);
+                }
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    header,
+                    "\n// Full server instructions: return await describeNamespace({name:?})"
+                );
+            }
+        }
+        header
+    }
+
     fn header(&mut self, key: &'a str, lines: &mut Vec<String>) {
         if !key.is_empty() && self.headers.insert(key) {
-            lines.push(format!("// {}", identifier(key)));
+            lines.push(self.header_text(key));
         }
     }
 
@@ -333,7 +356,7 @@ impl<'a> Answer<'a, '_> {
         let mut types = self.types.clone();
         let mut lines = Vec::new();
         if !self.headers.contains(key) {
-            lines.push(format!("// {}", identifier(key)));
+            lines.push(self.header_text(key));
         }
         let mut length = lines.first().map_or(0, |line| line.encode_utf16().count());
         for tool in tools {

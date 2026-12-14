@@ -31,6 +31,7 @@ use peer::Peer;
 
 fn definition(namespace: &str) -> HostToolDefinition {
     HostToolDefinition {
+        output_schema: None,
         namespace: Some(namespace.into()),
         name: "lookup".into(),
         description: "Look up one application record".into(),

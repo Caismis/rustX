@@ -97,16 +97,16 @@ fn schema_text(root: &Value, text: &mut String) {
     }
 }
 
-struct Document<'a> {
+struct Document<'a, 'n> {
     tool: &'a Tool,
     name: BTreeSet<String>,
-    namespace: BTreeSet<String>,
+    namespace: &'n BTreeSet<String>,
     counts: BTreeMap<String, f64>,
     length: f64,
 }
 
-impl<'a> Document<'a> {
-    fn new(tool: &'a Tool, namespace: &str) -> Self {
+impl<'a, 'n> Document<'a, 'n> {
+    fn new(tool: &'a Tool, namespace: &'n BTreeSet<String>) -> Self {
         let (description, schema) = tool.metadata();
         let mut text = description.into_owned();
         schema_text(schema, &mut text);
@@ -117,7 +117,7 @@ impl<'a> Document<'a> {
         Self {
             tool,
             name: tokenize(&tool.id).into_iter().collect(),
-            namespace: tokenize(namespace).into_iter().collect(),
+            namespace,
             length: counts.values().sum(),
             counts,
         }
@@ -137,23 +137,29 @@ impl<'a> Catalog<'a> {
         if terms.is_empty() || limit == 0 {
             return Vec::new();
         }
+        let empty = BTreeSet::new();
+        let mut namespaces = BTreeMap::new();
+        if within.is_none() {
+            for (&name, metadata) in &self.namespaces {
+                let tokens = [Some(name), metadata.description, metadata.instructions]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(tokenize)
+                    .filter(|term| terms.contains(term))
+                    .collect();
+                namespaces.insert(name, tokens);
+            }
+        }
         let documents: Vec<_> = self
             .tools
             .iter()
             .copied()
             .filter(|tool| within.is_none_or(|key| key == tool.namespace))
             .map(|tool| {
-                let namespace = if within.is_none() {
-                    let description = self
-                        .namespaces
-                        .get(tool.namespace.as_str())
-                        .and_then(|ns| ns.description)
-                        .unwrap_or_default();
-                    format!("{} {description}", tool.namespace)
-                } else {
-                    String::new()
-                };
-                Document::new(tool, &namespace)
+                Document::new(
+                    tool,
+                    namespaces.get(tool.namespace.as_str()).unwrap_or(&empty),
+                )
             })
             .collect();
         if documents.is_empty() {
@@ -212,6 +218,7 @@ impl<'a> Catalog<'a> {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.cmp(&a.1))
                 .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| a.3.id.cmp(&b.3.id))
         });
         matches
             .into_iter()

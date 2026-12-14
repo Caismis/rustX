@@ -82,6 +82,7 @@ impl ToolExecutor for FileReadTool {
 
 fn file_read_definition() -> ToolDefinition {
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-commit-read"),
         name: "commit_read".to_owned(),
         description: "Read one workspace-relative UTF-8 file".to_owned(),

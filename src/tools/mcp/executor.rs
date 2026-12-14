@@ -41,6 +41,12 @@ pub struct CanonicalMcpTool {
     pub output_schema: Option<serde_json::Value>,
 }
 
+impl CanonicalMcpTool {
+    pub(crate) fn programmatic_schema(&self) -> serde_json::Value {
+        super::result_schema::envelope(self.output_schema.as_ref())
+    }
+}
+
 impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
     type Error = McpError;
 
@@ -287,6 +293,7 @@ pub fn definitions(
         .map(|tool| {
             let id = ToolId::new(mcp_tool_id(server_id, &tool.name));
             let definition = ToolDefinition {
+                output_schema: Some(tool.programmatic_schema().into()),
                 id,
                 name: tool.name.clone(),
                 description: tool.description,
@@ -338,6 +345,7 @@ pub(crate) fn definitions_owned(
                 .cloned()
                 .unwrap_or_else(|| tool.name.clone());
             let definition = ToolDefinition {
+                output_schema: Some(tool.programmatic_schema().into()),
                 id,
                 name: exposed,
                 description: tool.description,
@@ -438,6 +446,7 @@ pub fn source_tool_identity(
         definition.source_local_name(),
         &definition.description,
         &definition.input_schema,
+        definition.output_schema.as_deref(),
         definition.execution_policy,
     )
 }

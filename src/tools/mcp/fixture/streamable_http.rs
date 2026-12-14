@@ -347,6 +347,7 @@ impl ServerHandler for HttpFixtureServer {
                 .enable_tasks()
                 .build(),
         )
+        .with_instructions("Use the fixture vocabulary for indexing.")
     }
 
     fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {

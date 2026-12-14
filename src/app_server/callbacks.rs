@@ -1557,6 +1557,7 @@ mod tests {
             callbacks.subscribe_test(&client.id, &thread);
             let attempt = crate::runtime::identity::AttemptId::new("attempt");
             let definition = HostToolDefinition {
+                output_schema: None,
                 namespace: Some("business".into()),
                 name: "lookup".into(),
                 description: String::new(),

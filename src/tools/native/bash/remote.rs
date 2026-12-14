@@ -891,14 +891,25 @@ enum Projection {
     },
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum CommandStatus {
     Completed,
     Failed,
 }
 
-#[derive(serde::Serialize)]
+pub(super) fn command_schema() -> serde_json::Value {
+    let schema = crate::tools::native::registration::output_schema::<CommandResult<'static>>();
+    serde_json::json!({"anyOf":[schema, {
+        "type":"object", "properties":{
+            "job_id":{"type":"string"}, "status":{"type":"string"}, "background_reason":{"type":"string"},
+            "output":{"type":"string"}, "truncated":{"type":"boolean"}, "full_output_path":{"type":"string"},
+            "wall_time_seconds":{"type":"number"}, "note":{"type":"string"}
+        }, "required":["job_id","status","background_reason","output","truncated","full_output_path","wall_time_seconds","note"]
+    }]})
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
 struct CommandResult<'a> {
     status: CommandStatus,
     output: String,

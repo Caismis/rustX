@@ -22,6 +22,12 @@ pub(super) fn registration() -> NativeToolRegistration {
 
 pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
+        output_schema: Some(
+            crate::tools::native::registration::output_schema::<
+                rustx_types::tools::todo::TodoSnapshot,
+            >()
+            .into(),
+        ),
         id: crate::runtime::identity::ToolId::new(TODO_TOOL_ID),
         name: NAME.to_owned(),
         description: concat!(

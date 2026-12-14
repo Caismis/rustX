@@ -2674,6 +2674,7 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
     let observed = policy.observed();
     let mut tools = ToolRegistry::new();
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         description: "requires a path".to_owned(),

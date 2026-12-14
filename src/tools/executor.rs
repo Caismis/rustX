@@ -1550,6 +1550,7 @@ mod tests {
         schema: serde_json::Value,
     ) -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new(id),
             name: name.to_owned(),
             description: String::new(),

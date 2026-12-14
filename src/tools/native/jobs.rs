@@ -60,10 +60,11 @@ struct KillInput {
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>()),
-        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_ms (default 30000). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>()),
-        (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>()),
-    ].into_iter().map(|(name, description, input_schema)| ToolDefinition {
+        (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>(), super::registration::output_schema::<rustx_types::tools::background::JobList>()),
+        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_ms (default 30000). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
+        (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>(), super::registration::output_schema::<rustx_types::tools::background::JobKill>()),
+    ].into_iter().map(|(name, description, input_schema, output_schema)| ToolDefinition {
+        output_schema: Some(output_schema.into()),
         id: ToolId::new(format!("tool-{name}")),
         name: name.to_owned(),
         description: description.to_owned(),

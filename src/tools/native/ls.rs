@@ -31,6 +31,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> ToolDefinition {
         NAME,
         "List one directory, including hidden and ignored entries. Sorts alphabetically without regard to case and adds / to directories. Returns up to 500 entries by default, with a 50 KiB preview.",
         policy,
+        serde_json::json!({"type":"string"}),
     )
 }
 

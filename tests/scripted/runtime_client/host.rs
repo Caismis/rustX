@@ -1070,6 +1070,7 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
     tools
         .register(
             rustx::tools::types::ToolDefinition {
+                output_schema: None,
                 id: ToolId::new("tool-ls"),
                 name: "ls".to_owned(),
                 description: "list files".to_owned(),
@@ -1080,6 +1081,7 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
             },
             Arc::new(support::fake::FakeTool::new(
                 rustx::tools::types::ToolDefinition {
+                    output_schema: None,
                     id: ToolId::new("tool-ls"),
                     name: "ls".to_owned(),
                     description: "list files".to_owned(),

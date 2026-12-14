@@ -262,6 +262,7 @@ fn select_verified_mcp_tools(
             &candidate.name,
             &candidate.description,
             &candidate.input_schema,
+            Some(&candidate.programmatic_schema()),
             binding.policy.execution,
         );
         if observed != wanted.identity {
@@ -1770,30 +1771,8 @@ impl CapabilityCoordinator {
         &self,
         snapshot: &CapabilitySnapshot,
     ) -> crate::tools::code_mode::Directory {
-        use super::selection::{RouteStatus, SourceDemand};
-        let grants = snapshot.resolved_profile().into_iter().flat_map(|profile| {
-            profile
-                .routes
-                .sources
-                .iter()
-                .filter_map(move |(source, route)| {
-                    // A Workflow or hook may already have prepared an otherwise
-                    // lazy source. Such a catalog belongs in the frozen entries.
-                    if route.script != RouteStatus::Pending || route.demand != SourceDemand::Lazy {
-                        return None;
-                    }
-                    let server = crate::tools::mcp::source_server_id(source);
-                    Some((
-                        source.clone(),
-                        profile.tool_selection.sources.get(source)?.clone(),
-                        snapshot.mcp_servers().get(&server)?.clone(),
-                        snapshot.hook_mcp_binding(&server)?,
-                    ))
-                })
-        });
-        crate::tools::code_mode::Directory::new(
-            snapshot.script_registrations(),
-            grants,
+        crate::tools::code_mode::Directory::from_snapshot(
+            snapshot,
             self.inner.source_preparation_slots.clone(),
         )
     }
@@ -3962,6 +3941,7 @@ body
                     .map(|name| {
                         ToolRegistration::plain(
                             ToolDefinition {
+                                output_schema: None,
                                 id: crate::runtime::identity::ToolId::new(format!(
                                     "{source}/{name}"
                                 )),

@@ -83,6 +83,14 @@ pub(crate) fn registrations() -> Vec<ToolRegistration> {
         (NAMES[1], "Create a persistent cross-turn Goal ONLY when the current Human request explicitly authorizes persistent autonomous pursuit (for example, keep working until the outcome is achieved). The user need not type /goal. Do not create a Goal merely because a task is hard, long, multi-step, uses many Tools, Workflows, or Subagents. Preserve the authorized objective without narrowing or expanding it. Edit an unfinished Goal in place, or complete it before starting another. Only user controls can adjust the budget.", super::registration::input_schema::<CreateInput>()),
         (NAMES[2], "Use the exact goal_id and revision from get_goal. Never automatically retry a conflict. Only edit the objective, pause, or resume automatic pursuit at the current human's request. Resume can re-arm an active Goal and never resets its budget. Mark complete only when achieved, or report a concrete blocked_reason with blocked, on this Goal's own round or at the user's request. Completion is terminal.", super::registration::input_schema::<UpdateInput>()),
     ].into_iter().map(|(name, description, input_schema)| ToolRegistration::plain(ToolDefinition {
+        output_schema: Some(serde_json::json!({"type":"object","properties":{
+            "goal":{"type":["object","null"],"properties":{
+                "id":{"type":"string"},"revision":{"type":"integer"},"objective":{"type":"string"},
+                "phase":super::registration::output_schema::<crate::goal::GoalPhase>(),"roundsStarted":{"type":"integer"},
+                "maxGoalRounds":{"type":"integer"},"blockedReason":{"type":"string"}
+            },"required":["id","revision","objective","phase","roundsStarted","maxGoalRounds"]},
+            "activation":super::registration::output_schema::<crate::goal::GoalActivation>()
+        },"required":["goal"]}).into()),
         id: crate::runtime::identity::ToolId::new(format!("native.{name}")),
         name: name.to_owned(), description: description.to_owned(), input_schema,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,

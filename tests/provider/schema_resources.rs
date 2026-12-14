@@ -40,6 +40,7 @@ fn declaration(schema: &Value) -> ToolDefinition {
     .expect("MCP declaration");
     let canonical = rustx::tools::mcp::CanonicalMcpTool::try_from(remote).unwrap();
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new("remote-schema"),
         name: canonical.name,
         description: canonical.description,

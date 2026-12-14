@@ -19,6 +19,8 @@ pub struct HostToolDefinition {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
     /// Source-default three-mode permission object (Issue #544).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
@@ -82,6 +84,12 @@ impl HostToolDefinition {
             return Err("invalid Host Tool declaration bounds or identity".into());
         }
         super::schema::validate_canonical_schema(&self.input_schema).map_err(|e| e.to_string())?;
+        if let Some(schema) = &self.output_schema {
+            if serde_json::to_vec(schema).map_err(|e| e.to_string())?.len() > 64 * 1024 {
+                return Err("Host Tool output schema exceeds 64 KiB".into());
+            }
+            super::schema::build_validator(schema).map_err(|e| e.to_string())?;
+        }
         super::executor::validate_model_facing_name(&self.name).map_err(|e| format!("{e:?}"))?;
         if super::mcp::is_resource_tool(&self.name) {
             return Err("reserved Host Tool name".into());
@@ -131,6 +139,7 @@ pub(crate) fn register(
         }
         let name = definition.canonical_name();
         let tool_definition = ToolDefinition {
+            output_schema: definition.output_schema.clone().map(Arc::new),
             id: crate::runtime::identity::ToolId::new(format!("tool-{name}")),
             name,
             description: format!(
@@ -239,6 +248,7 @@ mod tests {
     use super::*;
     fn definition(namespace: Option<&str>) -> HostToolDefinition {
         HostToolDefinition {
+            output_schema: None,
             namespace: namespace.map(str::to_owned),
             name: "lookup".into(),
             description: "lookup".into(),
@@ -261,6 +271,24 @@ mod tests {
         assert_eq!(registry.registrations()[0].resource_permissions, Some(set));
     }
     #[test]
+    fn programmatic_contract_is_frozen_without_extending_provider_inputs() {
+        let mut tool = definition(Some("erp"));
+        tool.output_schema = Some(serde_json::json!({"type":"array","items":{"type":"integer"}}));
+        let wire = serde_json::to_value(&tool).unwrap();
+        assert_eq!(wire["outputSchema"]["type"], "array");
+        let mut registry = ToolRegistry::new();
+        register(&mut registry, std::slice::from_ref(&tool), &Arc::default()).unwrap();
+        assert_eq!(
+            registry.definitions()[0].output_schema.as_deref(),
+            tool.output_schema.as_ref()
+        );
+        let provider = serde_json::to_value(&registry.model_definitions()[0]).unwrap();
+        assert!(provider.get("output_schema").is_none() && provider.get("outputSchema").is_none());
+        tool.output_schema = Some(serde_json::json!({"$ref":"https://example.test/absent.json"}));
+        assert!(tool.validate().is_err());
+    }
+
+    #[test]
     fn distinct_namespaces_are_distinct_and_duplicates_are_rejected() {
         let a = definition(Some("erp"));
         let b = definition(Some("cad"));
@@ -277,6 +305,7 @@ mod tests {
 
     fn named_definition(namespace: Option<&str>, name: &str) -> HostToolDefinition {
         HostToolDefinition {
+            output_schema: None,
             namespace: namespace.map(str::to_owned),
             name: name.into(),
             description: "Application lookup".into(),

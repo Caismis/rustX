@@ -140,6 +140,7 @@ mod tests {
     fn supports_elevation_tracks_the_kind_matrix() {
         use crate::tools::types::{ToolExecutionPolicy, ToolReplayPolicy};
         let tool = |name: &str| ToolDefinition {
+            output_schema: None,
             id: ToolId::new("example"),
             name: name.into(),
             description: "Business operation".into(),

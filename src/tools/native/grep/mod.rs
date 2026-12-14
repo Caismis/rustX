@@ -48,6 +48,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> ToolDefinition {
         NAME,
         "Search file contents for matching lines with paths and line numbers. Includes hidden files and respects ignore files. Defaults to 100 case-sensitive regex matches. The preview shows up to 50 KiB and 500 characters per line.",
         policy,
+        serde_json::json!({"type":"string"}),
     )
 }
 

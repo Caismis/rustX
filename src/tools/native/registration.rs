@@ -163,8 +163,10 @@ pub(crate) fn native_definition<I: JsonSchema + 'static>(
     name: &str,
     description: &str,
     policy: ToolInvocationPolicy,
+    output_schema: serde_json::Value,
 ) -> ToolDefinition {
     ToolDefinition {
+        output_schema: Some(output_schema.into()),
         id: ToolId::new(id),
         name: name.to_owned(),
         description: description.to_owned(),
@@ -205,6 +207,17 @@ pub(crate) fn input_schema<I: JsonSchema + 'static>() -> Arc<serde_json::Value> 
             .entry(std::any::TypeId::of::<I>())
             .or_insert_with(|| Arc::new(generate_input_schema::<I>())),
     )
+}
+
+/// Output schemas describe serialized values. Inline their fields so a tool
+/// can also embed the declaration as a variant of a larger result.
+pub(super) fn output_schema<T: JsonSchema>() -> serde_json::Value {
+    let mut settings = SchemaSettings::draft2020_12().for_serialize();
+    settings.inline_subschemas = true;
+    settings.meta_schema = None;
+    SchemaGenerator::new(settings)
+        .into_root_schema_for::<T>()
+        .to_value()
 }
 
 fn generate_input_schema<I: JsonSchema>() -> serde_json::Value {

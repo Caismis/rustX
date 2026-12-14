@@ -13,6 +13,7 @@ pub(super) async fn host_session(
         tools::host::HostToolDefinition,
     };
     let dynamic_tools = ["lookup", "blocked"].map(|name| HostToolDefinition {
+        output_schema: None,
         namespace: Some("business".into()), name: name.into(), description: "Look up a record".into(),
         input_schema: json!({"type":"object", "properties":{"key":{"type":"string"}}, "required":["key"], "additionalProperties":false}),
         permissions: (name == "blocked").then_some(ResourcePermissionSet {

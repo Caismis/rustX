@@ -157,6 +157,7 @@ impl McpServerRuntime {
             .list_tools_admitted(true)
             .await?
             .map(|tools| McpDiscoveryOutcome {
+                instructions: self.instructions.clone(),
                 capabilities: self.capabilities,
                 server: self.server_display.clone(),
                 tools,

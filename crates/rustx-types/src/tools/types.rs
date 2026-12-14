@@ -41,6 +41,10 @@ pub struct ToolDefinition {
     /// The original canonical JSON Schema document describing the accepted
     /// tool-call arguments. Tool-owned and never mutated by the runtime.
     pub input_schema: Arc<serde_json::Value>,
+    /// JSON Schema of the value returned to programs. Omitted when unknown.
+    /// This declaration never changes the result projection or provider request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Arc<serde_json::Value>>,
     /// Who owns an invocation of this tool: the attempt (foreground) or the
     /// conversation (background). Required: a missing policy is never
     /// silently interpreted.
@@ -1325,6 +1329,7 @@ mod tests {
     fn tool_definition_with_explicit_policies_round_trips() {
         use super::ToolInvocationMode;
         let definition = ToolDefinition {
+            output_schema: None,
             id: ToolId::new("tool-bash"),
             name: "bash".to_owned(),
             description: "Run a shell command".to_owned(),

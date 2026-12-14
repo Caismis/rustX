@@ -50,7 +50,7 @@ pub const NAME: &str = "bash";
 /// The Workflow node contract. The native model projection keeps its own
 /// diagnostic previews, independent of this complete business value.
 #[must_use]
-pub(super) fn output_schema() -> serde_json::Value {
+pub(crate) fn workflow_output_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -99,6 +99,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
          timeout and have no execution deadline. Completion arrives in the conversation automatically. \
          Do not restart the command or poll rapidly. For example, {\"command\":\"cargo build\",\"run_in_background\":true}",
         policy,
+        remote::command_schema(),
     )
 }
 

@@ -632,6 +632,7 @@ mod tests {
 
     fn large_catalog() -> Arc<McpCatalogSnapshot> {
         let discovery = McpDiscoveryOutcome {
+            instructions: None,
             capabilities: McpNegotiatedCapabilities {
                 tools: true,
                 resources: false,
