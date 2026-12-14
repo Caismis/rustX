@@ -9,12 +9,12 @@ pub(super) fn unknown_context() -> io::Error {
 
 fn directory_error(error: DirectoryError) -> io::Error {
     let kind = match error {
+        DirectoryError::Changed | DirectoryError::Unavailable => io::ErrorKind::Other,
         DirectoryError::Invalid => io::ErrorKind::InvalidInput,
         DirectoryError::NotFound => io::ErrorKind::NotFound,
         DirectoryError::NotADirectory => io::ErrorKind::NotADirectory,
         DirectoryError::AlreadyExists => io::ErrorKind::AlreadyExists,
         DirectoryError::PermissionDenied => io::ErrorKind::PermissionDenied,
-        DirectoryError::Unavailable => io::ErrorKind::Other,
     };
     io::Error::new(kind, error)
 }
@@ -336,10 +336,12 @@ impl LocalConnection {
         &mut self,
         path: &Path,
         filter: Option<&str>,
+        cursor: Option<&str>,
     ) -> io::Result<BrowseDirectory> {
         match self.exchange_machine(&MachineRequest::ListDirectory {
             path: path.to_owned(),
             filter: filter.map(str::to_owned),
+            cursor: cursor.map(str::to_owned),
         })? {
             ClientReply::DirectoryListed(listing)
                 if listing.path.as_os_str() == path.as_os_str()

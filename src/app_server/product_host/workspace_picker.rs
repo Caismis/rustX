@@ -5,6 +5,7 @@ use crate::local_runtime::{
     configuration::settings::SourceMutation, environment::workspaces::WorkspaceRegistration,
 };
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
+use rustx_execution_protocol::machine::DirectoryError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, io, path::PathBuf};
@@ -38,6 +39,7 @@ enum Request {
     ListDirectory {
         path: PathBuf,
         filter: Option<String>,
+        cursor: Option<String>,
     },
     CreateDirectory {
         parent: PathBuf,
@@ -126,6 +128,13 @@ impl From<io::Error> for Failure {
             io::ErrorKind::PermissionDenied => "permission-denied",
             io::ErrorKind::WouldBlock => "busy",
             io::ErrorKind::Interrupted => "cancelled",
+            _ if error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<DirectoryError>())
+                == Some(&DirectoryError::Changed) =>
+            {
+                "changed"
+            }
             _ => "unavailable",
         };
         Self {
@@ -164,9 +173,13 @@ async fn manage(
         Request::BrowseInfo => {
             serde_json::to_value(manager.workspace_browse_info(cancelled).await?)?
         }
-        Request::ListDirectory { path, filter } => serde_json::to_value(
+        Request::ListDirectory {
+            path,
+            filter,
+            cursor,
+        } => serde_json::to_value(
             manager
-                .browse_workspace_directory(path, filter, cancelled)
+                .browse_workspace_directory(path, filter, cursor, cancelled)
                 .await?,
         )?,
         Request::CreateDirectory { parent, name } => serde_json::to_value(

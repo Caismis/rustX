@@ -92,7 +92,7 @@ export interface ClientDirectory {
   breadcrumbs: string[];
   entries: { name: string; hidden: boolean; symlink: boolean }[];
   hidden_count: number;
-  truncated: boolean;
+  next_cursor?: string;
 }
 export interface WorkspaceLaunchFailure { path: string; kind?: string; registeredPath?: string }
 export interface WorkspaceCatalog extends WorkspaceAuthorityScope {
@@ -192,7 +192,7 @@ export interface ProductHostWorkspaces {
   workflowWorkspace?(scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal): Promise<WorkflowHostResult>;
   listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog>;
   workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<ClientBrowseInfo>;
-  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal): Promise<ClientDirectory>;
+  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal, cursor?: string): Promise<ClientDirectory>;
   createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
   registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal): Promise<string>;
   /** Each metadata write must validate this expected scope at execution, before changing registrations. */

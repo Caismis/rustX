@@ -7,6 +7,7 @@ import { IconFolderClose16 } from '../presentation/primitives/icons';
 import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 
 const errors = {
+  changed: 'workspace:folder-browser.changed',
   invalid: 'workspace:folder-browser.invalid',
   'not-found': 'workspace:folder-browser.not-found',
   'not-a-directory': 'workspace:folder-browser.not-a-directory',
@@ -33,7 +34,8 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
 }) {
   const tx = useTranslation();
   const request = useRef<AbortController | undefined>(undefined);
-  const [listing, setListing] = useState<ClientDirectory>();
+  const [page, setPage] = useState<{ directory: ClientDirectory; query: string; cursor?: string }>();
+  const listing = page?.directory;
   const [path, setPath] = useState('');
   const [filter, setFilter] = useState('');
   const [hidden, setHidden] = useState(false);
@@ -57,8 +59,8 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
     });
   }
 
-  function show(directory: ClientDirectory, query = '') {
-    setListing(directory);
+  function show(directory: ClientDirectory, query = '', cursor?: string) {
+    setPage({ directory, query, cursor });
     setPath(directory.path);
     setFilter(query);
     setName(undefined);
@@ -76,14 +78,15 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   }
 
   useEffect(() => {
+    setPage(undefined);
     loadHome();
     return () => request.current?.abort();
   }, [host, scope]);
 
-  function navigate(target: string, query = '') {
+  function navigate(target: string, query = '', cursor?: string) {
     run('list', async signal => {
-      const directory = await host.listClientDirectory!(scope, target, query || undefined, signal);
-      if (!signal.aborted) show(directory, query);
+      const directory = await host.listClientDirectory!(scope, target, query || undefined, signal, cursor);
+      if (!signal.aborted) show(directory, query, cursor);
     });
   }
 
@@ -143,6 +146,8 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   const entries = listing?.entries.filter(entry => hidden || !entry.hidden) ?? [];
   const hiddenCount = listing?.hidden_count ?? 0;
   const onlyHidden = !hidden && hiddenCount > 0;
+  const changed = failure instanceof WorkspaceHostError && failure.kind === 'changed';
+  const pagingDisabled = locked || !!pending || path !== listing?.path || filter !== page?.query;
   const up = listing?.breadcrumbs.at(-2);
 
   return <Modal open title={tx('workspace:workspace-navigation.add-workspace')}
@@ -183,14 +188,19 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
             {tx('workspace:folder-browser.show-hidden', { p0: hiddenCount })}
           </label>
         </div>
-        <ul className="max-h-[280px] min-h-14 overflow-auto list-none m-0 p-0 border rounded-[10px] [border-color:var(--input)]" aria-label={listing.path} aria-busy={pending === 'list' || undefined}>
+        <ul key={page?.cursor} className="max-h-[280px] min-h-14 overflow-auto list-none m-0 p-0 border rounded-[10px] [border-color:var(--input)]" aria-label={listing.path} aria-busy={pending === 'list' || undefined}>
           {entries.map(entry => <li key={entry.name}><Button className="w-full justify-start whitespace-normal text-left wrap-anywhere" variant="ghost" disabled={locked} onClick={() => navigate(childPath(listing.path, entry.name))}>
             <IconFolderClose16 aria-hidden="true" />{entry.name}
             {entry.symlink && <span className="text-xs text-muted-foreground">{tx('workspace:folder-browser.symlink')}</span>}
           </Button></li>)}
-          {entries.length === 0 && (onlyHidden || !listing.truncated) && <li className="p-3 text-sm">{tx(onlyHidden ? 'workspace:folder-browser.only-hidden' : 'workspace:folder-browser.empty')}</li>}
+          {entries.length === 0 && <li className="p-3 text-sm">{tx(onlyHidden ? 'workspace:folder-browser.only-hidden' : 'workspace:folder-browser.empty')}</li>}
         </ul>
-        {listing.truncated && <p role="status" className="text-sm">{tx('workspace:folder-browser.truncated')}</p>}
+        {(listing.next_cursor || page?.cursor || changed) && <div className="flex items-center gap-2">
+          {(page?.cursor || changed) && <Button size="sm" variant="outline" disabled={pagingDisabled} onClick={() => navigate(listing.path, filter)}>{tx('workspace:folder-browser.first')}</Button>}
+          {!changed && (listing.next_cursor
+            ? <Button size="sm" variant="outline" disabled={pagingDisabled} onClick={() => navigate(listing.path, filter, listing.next_cursor)}>{tx('workspace:folder-browser.next')}</Button>
+            : <span role="status" className="text-sm">{tx('workspace:folder-browser.last')}</span>)}
+        </div>}
         {name === undefined ? <Button className="justify-self-start" variant="outline" size="sm" disabled={locked || !!pending} onClick={() => setName('')}>{tx('workspace:folder-browser.new-folder')}</Button>
           : <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); mkdir(); }}>
             <Input aria-label={tx('workspace:folder-browser.folder-name')} placeholder={tx('workspace:folder-browser.folder-name')}

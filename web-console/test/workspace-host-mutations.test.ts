@@ -63,6 +63,28 @@ it('selection commits before Send and a delayed older choice cannot overwrite it
   await f.host.close();
 });
 
+it('round trips a machine directory cursor and revision failure through the HTTP host', async () => {
+  const { host } = fixture(), server = createServer(workspaceHandler(host));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Host address');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubGlobal('location', { href: origin, origin });
+    const browser = new HttpWorkspaceHost(), scope = await host.listWorkspaces();
+    const path = '/unregistered', filter = 'proj';
+    vi.mocked(workspaceRequest).mockResolvedValueOnce({ path, home: '/', breadcrumbs: ['/', path], entries: [], hidden_count: 0, next_cursor: 'rev:project:1' });
+    const page = await browser.listClientDirectory(scope, path, filter);
+    expect(page.next_cursor).toBe('rev:project:1');
+    vi.mocked(workspaceRequest).mockRejectedValueOnce(new WorkspaceHostError('Directory changed', 'changed'));
+    await expect(browser.listClientDirectory(scope, path, filter, undefined, page.next_cursor)).rejects.toMatchObject({ kind: 'changed' });
+    expect(vi.mocked(workspaceRequest).mock.lastCall?.[2]).toEqual({ operation: 'list-directory', path, filter, cursor: 'rev:project:1' });
+  } finally {
+    server.close();
+    await host.close();
+  }
+});
+
 it('streams escaped workspace mutations to the picker and keeps ordinary HTTP controls at 64 KiB', async () => {
   const f = fixture(), server = createServer(workspaceHandler(f.host));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

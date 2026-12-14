@@ -615,9 +615,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.mutationScope(scope);
     return this.requestWorkspace<ClientBrowseInfo>({ operation: 'browse-info' }, signal);
   }
-  async listClientDirectory(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal) {
+  async listClientDirectory(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal, cursor?: string) {
     this.mutationScope(scope);
-    return this.requestWorkspace<ClientDirectory>({ operation: 'list-directory', path, filter }, signal);
+    return this.requestWorkspace<ClientDirectory>({ operation: 'list-directory', path, filter, cursor }, signal);
   }
   async createClientDirectory(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal) {
     this.mutationScope(scope);

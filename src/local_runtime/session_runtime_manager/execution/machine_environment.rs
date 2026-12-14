@@ -424,11 +424,12 @@ impl SessionRuntimeManager {
         &self,
         path: PathBuf,
         filter: Option<String>,
+        cursor: Option<String>,
         cancelled: CancellationToken,
     ) -> io::Result<BrowseDirectory> {
         self.machine_file(move |connection| {
             check_cancelled(&cancelled)?;
-            connection.list_directory(&path, filter.as_deref())
+            connection.list_directory(&path, filter.as_deref(), cursor.as_deref())
         })
         .await
     }

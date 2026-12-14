@@ -577,7 +577,11 @@ fn unread_process_output_stays_bounded_while_the_other_context_browses_and_cance
         "waiting\n"
     );
     assert_eq!(
-        connection.list_directory(&other, None).unwrap().entries[0].name,
+        connection
+            .list_directory(&other, None, None)
+            .unwrap()
+            .entries[0]
+            .name,
         "visible"
     );
     assert_eq!(
@@ -714,7 +718,7 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
     assert_eq!(paths.user_root, tree.join("rustx"));
     assert!(paths.roots.contains(&PathBuf::from("/")));
     assert!(connection.supports(Capability::BrowseDirectories));
-    let listing = connection.list_directory(&home, None).unwrap();
+    let listing = connection.list_directory(&home, None, None).unwrap();
     assert_eq!(listing.home, home);
     assert_eq!(listing.breadcrumbs.first().unwrap(), Path::new("/"));
     assert_eq!(listing.breadcrumbs.last().unwrap(), &home);
@@ -730,10 +734,10 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
             (".hidden", true, false)
         ]
     );
-    assert!(!listing.truncated);
+    assert!(listing.next_cursor.is_none());
     assert_eq!(
         connection
-            .list_directory(&tree.join("target"), None)
+            .list_directory(&tree.join("target"), None, None)
             .unwrap()
             .entries,
         [] as [BrowseEntry; 0]
@@ -743,7 +747,7 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
         (tree.join("absent"), DirectoryError::NotFound),
         (tree.join("file"), DirectoryError::NotADirectory),
     ] {
-        let error = connection.list_directory(&path, None).unwrap_err();
+        let error = connection.list_directory(&path, None, None).unwrap_err();
         assert_eq!(
             error.get_ref().unwrap().downcast_ref::<DirectoryError>(),
             Some(&expected)
@@ -784,22 +788,27 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
     for index in (0..MAX_BROWSE_ENTRIES).rev() {
         fs::create_dir(many.join(format!("n{index:04}"))).unwrap();
     }
-    let full = connection.list_directory(&many, None).unwrap();
+    let full = connection.list_directory(&many, None, None).unwrap();
     assert_eq!(full.entries.len(), MAX_BROWSE_ENTRIES);
-    assert!(!full.truncated);
+    assert!(full.next_cursor.is_none());
     fs::create_dir(many.join("zLaTe")).unwrap();
-    let truncated = connection.list_directory(&many, None).unwrap();
+    let truncated = connection.list_directory(&many, None, None).unwrap();
     assert_eq!(truncated.entries, full.entries);
-    assert!(truncated.truncated);
+    assert!(truncated.next_cursor.is_some());
     for index in MAX_BROWSE_ENTRIES..2 * MAX_BROWSE_ENTRIES {
         fs::create_dir(many.join(format!("n{index:04}"))).unwrap();
     }
     assert_eq!(
-        connection.list_directory(&many, None).unwrap().entries,
+        connection
+            .list_directory(&many, None, None)
+            .unwrap()
+            .entries,
         full.entries
     );
-    let filtered = connection.list_directory(&many, Some("lAtE")).unwrap();
-    assert!(!filtered.truncated);
+    let filtered = connection
+        .list_directory(&many, Some("lAtE"), None)
+        .unwrap();
+    assert!(filtered.next_cursor.is_none());
     assert_eq!(filtered.entries[0].name, "zLaTe");
     assert_eq!(filtered.entries.len(), 1);
     assert!(connection.admission().is_none());
@@ -870,9 +879,9 @@ fn hidden_names_cannot_displace_visible_directories() {
         fs::create_dir(rig.workspace_path.join(format!("visible-{index:04}"))).unwrap();
     }
     let listing = connection
-        .list_directory(&rig.workspace_path, None)
+        .list_directory(&rig.workspace_path, None, None)
         .unwrap();
-    assert!(listing.truncated);
+    assert!(listing.next_cursor.is_some());
     assert_eq!(listing.entries[0].name, "visible-0000");
     assert_eq!(listing.entries.len(), MAX_BROWSE_ENTRIES);
     assert!(listing.entries.iter().all(|entry| !entry.hidden));
@@ -881,22 +890,22 @@ fn hidden_names_cannot_displace_visible_directories() {
         fs::remove_dir(rig.workspace_path.join(format!("visible-{index:04}"))).unwrap();
     }
     let mixed = connection
-        .list_directory(&rig.workspace_path, None)
+        .list_directory(&rig.workspace_path, None, None)
         .unwrap();
-    assert!(mixed.truncated);
+    assert!(mixed.next_cursor.is_some());
     assert_eq!(mixed.hidden_count, MAX_BROWSE_ENTRIES + 1);
     assert_eq!(mixed.entries.len(), MAX_BROWSE_ENTRIES);
     assert_eq!(mixed.entries[MAX_BROWSE_ENTRIES - 2].name, ".hidden-0000");
     assert_eq!(mixed.entries[MAX_BROWSE_ENTRIES - 1].name, ".hidden-0001");
     let hidden = connection
-        .list_directory(&rig.workspace_path, Some("hidden"))
+        .list_directory(&rig.workspace_path, Some("hidden"), None)
         .unwrap();
-    assert!(hidden.truncated);
+    assert!(hidden.next_cursor.is_some());
     assert!(hidden.entries.iter().all(|entry| entry.hidden));
     assert_eq!(hidden.hidden_count, MAX_BROWSE_ENTRIES + 1);
     assert_eq!(
         connection
-            .list_directory(&rig.workspace_path, Some("visible"))
+            .list_directory(&rig.workspace_path, Some("visible"), None)
             .unwrap()
             .hidden_count,
         0
@@ -905,9 +914,64 @@ fn hidden_names_cannot_displace_visible_directories() {
     expect_success(&mut child);
 }
 
+#[test]
+fn filtered_browse_resumes_after_reconnect_and_rejects_stale_pages() {
+    let rig = rig();
+    let root = &rig.workspace_path;
+    for index in 0..=MAX_BROWSE_ENTRIES {
+        fs::create_dir(root.join(format!("project-{index:04}"))).unwrap();
+    }
+    fs::create_dir(root.join("other")).unwrap();
+    fs::create_dir(root.join(".project:last")).unwrap();
+    let (mut old, _wire, mut child) = pair(&rig);
+    let filter = Some("PROJECT");
+    let first = old.list_directory(root, filter, None).unwrap();
+    assert_eq!(first.entries.len(), MAX_BROWSE_ENTRIES);
+    assert_eq!(first.entries.last().unwrap().name, "project-0999");
+    let cursor = Some(first.next_cursor.as_deref().unwrap());
+    rig.binding.disconnect(old.connection_id());
+    let data = accept(&rig, &mut child);
+    assert!(matches!(
+        rig.binding.accept_local(data).unwrap(),
+        rustx_execution_server::ChannelAccept::Pending
+    ));
+    let control = accept(&rig, &mut child);
+    let mut connection = admit_machine_control(&rig, control);
+    drop(old);
+    let last = connection.list_directory(root, filter, cursor).unwrap();
+    assert_eq!(
+        last.entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["project-1000", ".project:last"]
+    );
+    assert!(last.next_cursor.is_none());
+    for query in [None, filter] {
+        if query.is_some() {
+            fs::create_dir(root.join("project-0000a")).unwrap();
+        }
+        let error = connection.list_directory(root, query, cursor).unwrap_err();
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<DirectoryError>(),
+            Some(&DirectoryError::Changed)
+        );
+    }
+    assert_eq!(
+        connection
+            .list_directory(root, filter, None)
+            .unwrap()
+            .entries[1]
+            .name,
+        "project-0000a"
+    );
+    drop(connection);
+    expect_success(&mut child);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
-fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
+fn a_listing_over_the_frame_bound_resumes_after_the_last_encoded_entry() {
     let rig = rig();
     let (mut connection, _wire, mut child) = pair(&rig);
     let names = (0..MAX_BROWSE_ENTRIES)
@@ -917,18 +981,23 @@ fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
         fs::create_dir(rig.workspace_path.join(name)).unwrap();
     }
     let listing = connection
-        .list_directory(&rig.workspace_path, None)
+        .list_directory(&rig.workspace_path, None, None)
         .unwrap();
-    assert!(listing.truncated);
+    assert!(listing.next_cursor.is_some());
     assert_ne!(listing.entries, [] as [BrowseEntry; 0]);
     assert!(listing.entries.len() < names.len());
-    assert!(
-        listing
-            .entries
-            .iter()
-            .map(|entry| &entry.name)
-            .eq(names.iter().take(listing.entries.len()))
-    );
+    let mut received = listing.entries;
+    let mut cursor = listing.next_cursor;
+    while let Some(token) = cursor {
+        let page = connection
+            .list_directory(&rig.workspace_path, None, Some(&token))
+            .unwrap();
+        assert!(!page.entries.is_empty());
+        received.extend(page.entries);
+        assert!(received.len() <= names.len());
+        cursor = page.next_cursor;
+    }
+    assert!(received.iter().map(|entry| &entry.name).eq(&names));
     connection.ping().unwrap();
     drop(connection);
     expect_success(&mut child);
@@ -940,7 +1009,7 @@ fn listing_leaves_room_for_the_workspace_picker_envelope() {
     let rig = rig();
     let (mut connection, _wire, mut child) = pair(&rig);
     let empty = connection
-        .list_directory(&rig.workspace_path, None)
+        .list_directory(&rig.workspace_path, None, None)
         .unwrap();
     let overhead = serde_json::to_vec(&ClientReply::DirectoryListed(empty))
         .unwrap()
@@ -967,14 +1036,14 @@ fn listing_leaves_room_for_the_workspace_picker_envelope() {
         fs::create_dir(rig.workspace_path.join(name)).unwrap();
     }
     let listing = connection
-        .list_directory(&rig.workspace_path, None)
+        .list_directory(&rig.workspace_path, None, None)
         .unwrap();
     let picker = serde_json::json!({"id": u64::MAX, "result": {"Ok": listing}});
     assert!(
         serde_json::to_vec(&picker).unwrap().len()
             <= rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES
     );
-    assert!(listing.truncated);
+    assert!(listing.next_cursor.is_some());
     assert_ne!(listing.entries, [] as [BrowseEntry; 0]);
     drop(connection);
     expect_success(&mut child);
@@ -991,14 +1060,18 @@ fn measure_machine_directory_rpc() {
         .unwrap();
     let rig = rig();
     let (mut connection, _wire, mut child) = pair(&rig);
-    connection.list_directory(&path, filter.as_deref()).unwrap();
+    connection
+        .list_directory(&path, filter.as_deref(), None)
+        .unwrap();
     let mut durations_ns = Vec::with_capacity(samples);
     let mut result = None;
     for _ in 0..samples {
         let started = Instant::now();
-        let listing = connection.list_directory(&path, filter.as_deref()).unwrap();
+        let listing = connection
+            .list_directory(&path, filter.as_deref(), None)
+            .unwrap();
         durations_ns.push(started.elapsed().as_nanos());
-        result = Some((listing.entries.len(), listing.truncated));
+        result = Some((listing.entries.len(), listing.next_cursor.is_some()));
     }
     let (entries, truncated) = result.unwrap();
     println!(

@@ -3820,6 +3820,22 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(browse["Ok"]["home"].as_str().is_some_and(|path| std::path::Path::new(path).is_absolute()), "{browse}");
         let listing = request(json!({"operation": "list-directory", "path": fixture.root.path()})).await;
         assert!(listing["Ok"]["entries"].as_array().unwrap().iter().any(|entry| entry["name"] == "alias" && entry["symlink"] == true));
+        let projects = fixture.root.path().join("projects");
+        std::fs::create_dir(&projects).unwrap();
+        for index in 0..=1000 {
+            std::fs::create_dir(projects.join(format!("project-{index:04}"))).unwrap();
+        }
+        let browse = json!({"operation": "list-directory", "path": projects, "filter": "PROJECT"});
+        let first = request(browse.clone()).await;
+        assert_eq!(first["Ok"]["entries"].as_array().unwrap().len(), 1000);
+        let mut next = browse;
+        next["cursor"] = first["Ok"]["next_cursor"].clone();
+        let last = request(next.clone()).await;
+        assert_eq!(last["Ok"]["entries"][0]["name"], "project-1000");
+        assert!(last["Ok"].get("next_cursor").is_none());
+        std::fs::create_dir(projects.join("project-0000a")).unwrap();
+        assert_eq!(request(next).await["Err"]["code"], "changed");
+        assert!(!registry.exists());
         let a_row = request(json!({"operation": "register", "path": a})).await;
         let a_id = a_row["Ok"]["id"].as_str().expect("registered A");
         let same = request(json!({"operation": "register", "path": alias})).await;
