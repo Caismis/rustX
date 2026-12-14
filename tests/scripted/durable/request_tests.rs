@@ -285,7 +285,7 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
                     64
                 )
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [crate::durable::projection::ProjectionRecord; 0]
         );
         assert!(
             store

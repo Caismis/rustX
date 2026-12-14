@@ -1805,8 +1805,8 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     assert!(page.next_activation.is_none());
     assert_eq!(
         take_candidate_decodes(),
-        2,
-        "only eligible bodies are decoded once"
+        0,
+        "indexed projection views need no candidate bodies"
     );
     let first =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
@@ -1923,7 +1923,7 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
         .unwrap();
     assert_eq!(second.records[0].activation.checkpoint_id.as_str(), "P2");
     assert_eq!(second.next_activation, None);
-    assert_eq!(take_candidate_decodes(), 2);
+    assert_eq!(take_candidate_decodes(), 0);
     assert_eq!(take_header_work().1, 2);
     assert_eq!(
         store
@@ -2014,7 +2014,7 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         assert_eq!(page.next_activation, Some(ProjectionActivationId(1)));
         let work = take_header_work();
         assert_eq!(work.1, 1, "only the requested activation JSON is decoded");
-        assert_eq!(take_candidate_decodes(), 1);
+        assert_eq!(take_candidate_decodes(), 0);
         work.0
     };
     let short = measured();

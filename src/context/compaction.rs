@@ -161,9 +161,14 @@ impl SummaryProvenance {
         previous: Option<(&crate::runtime::identity::CheckpointId, &str)>,
     ) -> Result<Self, CompactionExecutionError> {
         let mut result = Self::default();
+        // Borrow the unique references until the final Summary takes ownership.
+        let mut canonical = std::collections::BTreeMap::new();
+        let mut parents = std::collections::BTreeMap::new();
         for message in messages.iter().take(retired_count) {
             match message {
-                FrozenModelInput::Original(source) => result.sources.push(source.clone()),
+                FrozenModelInput::Original(source) => {
+                    canonical.insert(&source.message_id, source);
+                }
                 FrozenModelInput::Derived(derived) => {
                     if derived
                         .transformations
@@ -171,10 +176,12 @@ impl SummaryProvenance {
                     {
                         result.includes_previous_summary = true;
                     } else {
-                        result.sources.extend_from_slice(&derived.sources);
-                        result
-                            .checkpoint_sources
-                            .extend_from_slice(&derived.checkpoint_sources);
+                        for source in &derived.sources {
+                            canonical.insert(&source.message_id, source);
+                        }
+                        for source in &derived.checkpoint_sources {
+                            parents.insert(&source.checkpoint_id, source);
+                        }
                     }
                 }
                 FrozenModelInput::RequestOnly(_) => {
@@ -184,24 +191,18 @@ impl SummaryProvenance {
                 }
             }
         }
-        if let Some(previous) = previous
-            && result.includes_previous_summary
-        {
-            let source = CheckpointSourceRef {
+        let owner = previous
+            .filter(|_| result.includes_previous_summary)
+            .map(|(id, digest)| CheckpointSourceRef {
                 conversation_id: conversation_id.clone(),
-                checkpoint_id: previous.0.clone(),
-                content_digest: previous.1.to_owned(),
-            };
-            result.checkpoint_sources.push(source);
+                checkpoint_id: id.clone(),
+                content_digest: digest.to_owned(),
+            });
+        if let Some(source) = &owner {
+            parents.insert(&source.checkpoint_id, source);
         }
-        result
-            .sources
-            .sort_unstable_by(|a, b| a.message_id.cmp(&b.message_id));
-        result.sources.dedup();
-        result
-            .checkpoint_sources
-            .sort_unstable_by(|a, b| a.checkpoint_id.cmp(&b.checkpoint_id));
-        result.checkpoint_sources.dedup();
+        result.sources = canonical.into_values().cloned().collect();
+        result.checkpoint_sources = parents.into_values().cloned().collect();
         Ok(result)
     }
 }

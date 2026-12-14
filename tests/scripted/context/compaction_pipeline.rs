@@ -1294,7 +1294,7 @@ fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock])
         store
             .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
             .unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
 }
 

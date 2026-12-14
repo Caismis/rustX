@@ -1525,8 +1525,38 @@ fn compile_history(
     read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<&ProjectionCheckpoint>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let stored = checkpoint.map(|p| pages::open(connection, &p.activation.checkpoint_id).map(|s| (p.activation.clone(), s))).transpose()?;
-    compile_history_with_bodies(connection, scope, read_cut, stored.as_ref(), None)
+    // Coverage checks can compare a proposed head before its publication.
+    let selected = checkpoint
+        .map(|p| -> Result<_, ConversationStoreError> {
+            validate_current_dependencies(connection, scope, &p.candidate)?;
+            let compiled = compile_checkpoint(&p.candidate, |source, required| {
+                super::compaction_resources::dependency(
+                    connection,
+                    scope,
+                    &p.candidate.read_cut,
+                    source,
+                    required,
+                    ResourceLimits::default(),
+                )
+            })?;
+            Ok(CompiledHead {
+                activation: &p.activation,
+                base: p.candidate.base_frontier,
+                fingerprint: &p.fingerprint,
+                compiled,
+                evidence: None,
+            })
+        })
+        .transpose()?;
+    assemble_history(connection, scope, read_cut, selected, None)
+}
+
+struct CompiledHead<'a> {
+    activation: &'a ProjectionActivation,
+    base: LedgerFrontier,
+    fingerprint: &'a str,
+    compiled: rustx_types::context::checkpoint::CompiledCheckpoint,
+    evidence: Option<crate::projection::CheckpointEvidence>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1537,6 +1567,30 @@ fn compile_history_with_bodies(
     checkpoint: Option<&(ProjectionActivation, pages::Stored)>,
     bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
+    let selected = checkpoint
+        .map(
+            |(activation, stored)| -> Result<_, ConversationStoreError> {
+                let (compiled, proof) = stored.compile(connection, scope)?;
+                Ok(CompiledHead {
+                    activation,
+                    base: stored.header.base_frontier,
+                    fingerprint: &stored.fingerprint,
+                    compiled,
+                    evidence: Some(proof),
+                })
+            },
+        )
+        .transpose()?;
+    assemble_history(connection, scope, read_cut, selected, bodies)
+}
+
+fn assemble_history(
+    connection: &Connection,
+    scope: &ConversationId,
+    read_cut: &rustx_types::context::resources::ResourceReadCut,
+    checkpoint: Option<CompiledHead<'_>>,
+    bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
+) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     use crate::projection::{HistoricalModelInput, RequestHistoryCut};
     let mut input_manifest =
         rustx_types::model::selected_input::SelectedInputManifest::from_messages(
@@ -1544,13 +1598,13 @@ fn compile_history_with_bodies(
             std::iter::empty(),
         );
     let mut tool_associations = crate::model::occurrence::ToolAssociationHistory::default();
-    let base = checkpoint
-        .as_ref()
-        .map_or(LedgerFrontier(0), |p| p.1.header.base_frontier);
+    let base = checkpoint.as_ref().map_or(LedgerFrontier(0), |p| p.base);
     let mut evidence = None;
-    if let Some(checkpoint) = &checkpoint {
-        let (compiled, proof) = checkpoint.1.compile(connection, scope)?;
-        evidence = Some(Arc::new(proof));
+    let activation = checkpoint.as_ref().map(|p| p.activation);
+    let checkpoint_fingerprint = checkpoint.as_ref().map(|p| Arc::from(p.fingerprint));
+    if let Some(selected) = checkpoint {
+        let compiled = selected.compiled;
+        evidence = selected.evidence.map(Arc::new);
         let frozen = compiled.messages.freeze(scope);
         let mut origins = std::collections::HashMap::new();
         for tool in &compiled.tools {
@@ -1594,15 +1648,13 @@ fn compile_history_with_bodies(
         tool_associations,
         cut: RequestHistoryCut {
             ledger: base,
-            checkpoint_id: checkpoint.as_ref().map(|p| p.0.checkpoint_id.clone()),
-            activation: checkpoint
-                .as_ref()
-                .map_or(ProjectionActivationId(0), |p| p.0.activation),
+            checkpoint_id: activation.map(|p| p.checkpoint_id.clone()),
+            activation: activation.map_or(ProjectionActivationId(0), |p| p.activation),
             base_frontier: base,
         },
         messages: input_manifest.messages(),
         input_manifest,
-        checkpoint_fingerprint: checkpoint.map(|p| Arc::from(p.1.fingerprint.as_str())),
+        checkpoint_fingerprint,
     };
     let local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
     append_history_delta(

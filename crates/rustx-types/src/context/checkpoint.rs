@@ -224,7 +224,7 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     candidate: &CheckpointCandidate,
     mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
 ) -> Result<CompiledCheckpoint, E> {
-    let mut compiler = CheckpointCompiler::new(candidate)?;
+    let mut compiler = CheckpointCompiler::new(candidate, None)?;
     for item in &candidate.items {
         compiler.push(item, &mut resolve)?;
     }
@@ -245,11 +245,15 @@ pub struct CheckpointCompiler<'a> {
 impl<'a> CheckpointCompiler<'a> {
     /// # Errors
     /// Rejects a malformed checkpoint cut or coverage proof.
-    pub fn new(candidate: &'a CheckpointCandidate) -> Result<Self, CheckpointError> {
+    pub fn new(
+        candidate: &'a CheckpointCandidate,
+        fingerprint: Option<String>,
+    ) -> Result<Self, CheckpointError> {
         candidate.validate_budget()?;
         Ok(Self {
             candidate,
-            fingerprint: Default::default(),
+            fingerprint: fingerprint
+                .map_or_else(std::cell::OnceCell::new, std::cell::OnceCell::from),
             messages: SelectedInputManifest::from_messages(
                 &candidate.read_cut.conversation_id,
                 std::iter::empty(),
@@ -313,7 +317,8 @@ impl<'a> CheckpointCompiler<'a> {
                         checkpoint_sources: vec![crate::model::projected::CheckpointSourceRef {
                             conversation_id: scope.clone(),
                             checkpoint_id: candidate.checkpoint_id.clone(),
-                            content_digest: self.fingerprint
+                            content_digest: self
+                                .fingerprint
                                 .get_or_init(|| candidate.fingerprint())
                                 .clone(),
                         }],

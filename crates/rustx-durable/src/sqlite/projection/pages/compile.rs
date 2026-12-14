@@ -99,7 +99,9 @@ impl<'de> Visitor<'de> for Candidate<'_> {
             return Err(A::Error::custom("foreign checkpoint"));
         }
         field(&mut map, "items")?;
-        let mut compiler = CheckpointCompiler::new(&candidate).map_err(A::Error::custom)?;
+        let mut compiler =
+            CheckpointCompiler::new(&candidate, Some(self.stored.fingerprint.clone()))
+                .map_err(A::Error::custom)?;
         let mut evidence = CheckpointEvidence {
             checkpoint_id: candidate.checkpoint_id.clone(),
             fingerprint: self.stored.fingerprint.clone(),

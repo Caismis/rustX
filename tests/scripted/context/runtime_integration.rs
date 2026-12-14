@@ -4793,7 +4793,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
             store
                 .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [crate::durable::projection::ProjectionRecord; 0]
         );
         if case == "cancel" {
             assert!(matches!(
