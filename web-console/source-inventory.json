@@ -540,7 +540,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "699ac765b45ad6d58ac205b3e14fe8e364fdcf965e0944f72a522e512e82848f",
+      "local_sha256": "ef31d9d473ab0332742cfb3c29d49e42a4ff20ad04deddf67ffc94d7e5af272f",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-user-questions/src/client/QuestionComposer.tsx",
@@ -1129,7 +1129,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "22ca0ed919dbe33cf1e3db83143a6e596997ca7a11b7426dd27ff7c84984cc60"
+      "local_sha256": "f978f37263139eceffeeb06e0b9c91b28ba08d5e4c2e19513ecd0efca08fe749"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -3215,7 +3215,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "9500d79dcf59c6c996988ec892f1eb2b40e3f1db4344ae6775a262e5d055b76d"
+      "local_sha256": "1d9c9801def6dea5e91c5935b16b23be7fed3110a42e63f953cc55f6f96e574c"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3262,7 +3262,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "4273070d2548efb2bd8e984187b66048462fb8d1d778bc91d4fcddd40dfd132a"
+      "local_sha256": "cba27eafe419e154597d82a508c67d2074e6a1e128c76134c11f7d7d98ec4fe5"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -4609,7 +4609,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "2e4efba03e48e70b4c88ac5f3fd2a941653cfb46a8731dea401aa7ceb00d5e37"
+      "local_sha256": "85ba5c3dbdbe2d21cd006a464069392f47d0f1cc073bce75c30900a29abe8de0"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeToolbar.tsx",
@@ -5756,7 +5756,7 @@
       "excluded_dependencies": [
         "Cordis, Remote, plugin slots/store and resource-address authority"
       ],
-      "local_sha256": "5cdc521384ad9f5929049aefaa414ffd0e09b66189847045c86d0328fed98948"
+      "local_sha256": "85bb3ca767aaa02a31987c0e380bc3ab5d49a3d1c88d8ba929ec58c104f4029e"
     },
     {
       "upstream": "packages/client/ui-theme/src/client/AppearanceRow.tsx",
