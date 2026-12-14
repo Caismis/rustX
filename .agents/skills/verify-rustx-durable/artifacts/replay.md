@@ -26,3 +26,20 @@ Paths below refer to `src/tools/code_mode`, `crates/rustx-code-mode-worker/src` 
 Weak fairness applies only to the disjunction of controller steps. Native completion, cancellation and deadline expiry are environment events and need never occur. A parked script without a receipt can remain parked forever. TLC checks progress after a wake condition, both receipts or an observed stop. Deadlock checking is disabled because parked and terminal states may legitimately stutter.
 
 The model assumes serialized SQLite transactions, one process owner at admission and loss of the old owner on process death. It abstracts replay matching, successful worker acquisition, I/O, native cancellation settling and reaping. It does not prove distributed exclusion, scheduling fairness, parallel Promise ordering, payload identity, resource availability, machine-level crash durability or unbounded liveness. The linearization points are durable commits. Worker release alone changes no logical outcome.
+
+## Physical boundaries outside the model
+
+The model treats one receipt as a value. The writer commits its ordered
+chunks and Ready reference together. The SQLite rollback test rejects a
+malformed later row without publishing the earlier row.
+`chunked_reply_rejects_missing_reordered_and_modified_content` checks
+resolution and digest verification. TLC does not model byte corruption.
+
+`script_receipts_survive_process_death` kills a real controller at admission,
+issuance, Ready, delivery, candidate and canonical commit. The Ready case
+kills it again at delivery. The canonical case tests the next-turn handover
+receipt after the model's absorbing commit. The test checks one Attempt,
+one tool result, one Store increment, no repeated Write and two requests
+including the continuation. `script_dispatch_requires_admission_and_a_known_outcome`
+checks the two excluded prefixes before admission and after dispatch evidence
+without a recoverable result. Neither prefix authorizes a fresh Write.

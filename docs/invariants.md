@@ -1365,8 +1365,8 @@ Each Ready revision contains the exact worker-visible result inline or
 references the preceding UTF-8 chunks in the same occurrence. The writer
 commits the chunks and Ready together. Replay reads one chunk at a time,
 checks the byte count and SHA-256 digest before delivery, and materializes
-the worker reply. A delivery
-names that call and commits the sequence and clock before IPC. Reconstruction
+the worker reply. A delivery names that call and commits the sequence and
+clock before IPC. Reconstruction
 matches the historical frontier and reads the receipt by revision. An
 unresolved dispatch without native wait evidence blocks new execution.
 
@@ -1380,7 +1380,10 @@ A candidate is provisional. Cancellation observed before sibling Store
 settlement discards its delta. The canonical batch publishes sealed Todo
 effects in Assistant order and retires replay evidence in the transaction
 that commits results and Store. A completed sibling is never dispatched
-again to restore a Todo replacement.
+again to restore a Todo replacement. The transaction leaves a handover
+receipt for the admitted Attempt. It can resume the next turn only while
+the receipt still matches the latest event sequence and the original
+execution binding. Later activity invalidates that proof.
 
 ### Identity, provider availability, and recovery
 
