@@ -1441,6 +1441,8 @@ impl LocalExecutionEndpoint {
             let workspace = self.workspace();
             match &mut mutation {
                 TreeMutation::CreateDirectory { path, .. }
+                | TreeMutation::DiscardSkillStage { path, .. }
+                | TreeMutation::SetSkillMode { path, .. }
                 | TreeMutation::WriteUploadChunk { path, .. }
                 | TreeMutation::Remove { path, .. }
                 | TreeMutation::RemoveFile { path, .. }

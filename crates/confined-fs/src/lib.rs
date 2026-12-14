@@ -26,6 +26,46 @@
 //! There is no Agent, cancellation, store, or process dependency here — only
 //! files and directories.
 
+/// Bounded directory cursor shared by tree copies and removals. A removal
+/// restarts after each batch because unlinking can shift directory offsets.
+#[derive(Default)]
+pub struct TreeNames {
+    cursor: Option<rustix::fs::Dir>,
+    batch: Vec<OsString>,
+}
+
+impl TreeNames {
+    /// # Errors
+    /// Propagates directory read errors and caller cancellation.
+    pub fn next(
+        &mut self,
+        fd: &OwnedFd,
+        removing: bool,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<OsString>> {
+        check()?;
+        if self.batch.is_empty() {
+            if removing || self.cursor.is_none() {
+                self.cursor = Some(rustix::fs::Dir::read_from(fd)?);
+            }
+            for entry in self.cursor.as_mut().expect("open directory stream") {
+                check()?;
+                let entry = entry?;
+                let name = entry.file_name().to_bytes();
+                if name == b"." || name == b".." {
+                    continue;
+                }
+                self.batch.push(OsStr::from_bytes(name).to_owned());
+                if self.batch.len() == 64 {
+                    break;
+                }
+            }
+            self.batch.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        Ok(self.batch.pop())
+    }
+}
+
 mod links;
 mod mounts;
 mod mutation;

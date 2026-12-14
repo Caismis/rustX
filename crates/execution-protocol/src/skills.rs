@@ -84,6 +84,13 @@ pub fn valid_package_path(path: &Path) -> bool {
     (1..=MAX_PACKAGE_DEPTH).contains(&count)
 }
 
+/// A private Workspace Skill staging directory name.
+#[must_use]
+pub fn valid_skill_stage_name(name: &str) -> bool {
+    name.strip_prefix(".rustx-skill-")
+        .is_some_and(|id| matches!(id.len(), 32 | 36) && uuid::Uuid::try_parse(id).is_ok())
+}
+
 /// A name used only to prove that both sides can see a fresh Host-created
 /// file at their respective `~/rustx/` roots.
 #[must_use]

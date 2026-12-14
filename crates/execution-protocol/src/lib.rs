@@ -1055,7 +1055,7 @@ pub struct TreeControl {
 pub enum TreeMutation {
     /// Create a directory and optionally its missing ancestors.
     CreateDirectory { path: PathBuf, recursive: bool },
-    /// Append a bounded chunk to a private upload allocation. Offset zero creates the file.
+    /// Write a bounded chunk in an upload allocation or Skill stage. Offset zero requires an absent file.
     WriteUploadChunk {
         path: PathBuf,
         offset: DecimalU64,
@@ -1078,13 +1078,16 @@ pub enum TreeMutation {
         directory_revision: String,
         instruction_revision: String,
     },
+    /// Set permissions on one staged Skill descendant before publication.
+    SetSkillMode { path: PathBuf, mode: u32 },
+    /// Remove only the unpublished stage identified at creation.
+    DiscardSkillStage { path: PathBuf, identity: String },
     /// Publish a staged directory without replacing an existing entry.
     PublishDirectory {
         source: PathBuf,
+        identity: String,
         destination: PathBuf,
         root_mode: u32,
-        /// Descendant paths relative to the stage, children before parents.
-        modes: Vec<(PathBuf, u32)>,
     },
     /// Rename a file or directory on the same filesystem without replacing an entry.
     Move {
