@@ -142,6 +142,9 @@ impl AgentExecution<'_> {
             let publication_wait: BoxFuture<'static, ()> = self
                 .publication
                 .as_ref()
+                // A failed generation is already settled or rejected. Never
+                // flush a rejected proposal while awaiting stream closure.
+                .filter(|_| !matches!(stream_terminal, Some(StreamTerminal::Failed { .. })))
                 .and_then(|publication| {
                     publication
                         .coalescer
