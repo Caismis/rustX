@@ -974,26 +974,45 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
     let history = vec![
         user_message("large", &text),
         MessageBlock::Assistant(AssistantMessageBlock {
-            id: MessageId::new("answer"), aborted: false,
+            id: MessageId::new("answer"),
+            aborted: false,
             content: vec![
                 AssistantContentBlock::Reasoning(ReasoningBlock {
-                    origin: None, text: Some("hidden".repeat(200_000)), provider_state: None,
+                    origin: None,
+                    text: Some("hidden".repeat(200_000)),
+                    provider_state: None,
                 }),
-                AssistantContentBlock::Text(TextBlock { text: "visible".into() }),
+                AssistantContentBlock::Text(TextBlock {
+                    text: "visible".into(),
+                }),
             ],
         }),
     ];
-    let summarizer = Arc::new(FakeContextSummarizer::new((0..8).map(|_| FakeSummaryStep::Return("retained".into())).collect()));
+    let summarizer = Arc::new(FakeContextSummarizer::new(
+        (0..8)
+            .map(|_| FakeSummaryStep::Return("retained".into()))
+            .collect(),
+    ));
     let context = ContextRuntime::with_scripted_summarizer(
-        ContextEngine::new(ContextConfig {
-            context_window_tokens: 1_000_000, reserve_tokens: 0, keep_recent_tokens: 0,
-        }, Arc::new(rustx::context::DefaultTokenEstimator)).unwrap(),
-        summarizer.clone(), None, CompactionBudgets::new(1, 1, 180_000),
+        ContextEngine::new(
+            ContextConfig {
+                context_window_tokens: 1_000_000,
+                reserve_tokens: 0,
+                keep_recent_tokens: 0,
+            },
+            Arc::new(rustx::context::DefaultTokenEstimator),
+        )
+        .unwrap(),
+        summarizer.clone(),
+        None,
+        CompactionBudgets::new(1, 1, 180_000),
     );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.sqlite");
     let store = SqliteConversationStore::open(conversation(), &path).unwrap();
-    run_pipeline(&history, &store, &context, &CancellationSignal::new()).await.unwrap();
+    run_pipeline(&history, &store, &context, &CancellationSignal::new())
+        .await
+        .unwrap();
     let requests = summarizer.requests();
     assert!(requests.len() > 1);
     let mut rendered = [String::new(), String::new()];

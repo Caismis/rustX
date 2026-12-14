@@ -1115,7 +1115,6 @@ mod tests {
             plan.accept(&first).unwrap();
             assert!(plan.is_complete());
         }
-
     }
 
     #[test]
@@ -1129,7 +1128,9 @@ mod tests {
             let request = plan.next(None, None, None, 131_071, true, cost).unwrap();
             let fragment = request.fragment.as_ref().unwrap();
             assert!(fragment.text.len() <= 131_071);
-            let [range] = fragment.ranges.as_slice() else { panic!() };
+            let [range] = fragment.ranges.as_slice() else {
+                panic!()
+            };
             assert_eq!(range.projection_index, 0);
             assert_eq!(range.byte_start as usize, offset);
             assert_eq!(fragment.text, expected[offset..range.byte_end as usize]);
@@ -1137,7 +1138,10 @@ mod tests {
             plan.accept(&request).unwrap();
         }
         assert_eq!(offset, expected.len());
-        assert_eq!(plan.completed_coverage().unwrap().rendered_bytes(), offset as u64);
+        assert_eq!(
+            plan.completed_coverage().unwrap().rendered_bytes(),
+            offset as u64
+        );
     }
 
     #[test]

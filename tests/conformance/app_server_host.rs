@@ -183,8 +183,7 @@ async fn stream_large_result(
     let parts = ["start-of-host-output", "", body, ""];
     let items = json!(parts.map(|part| json!({"typeTag": 1, "length": part.len().to_string()})));
     let total = parts.iter().map(|part| part.len()).sum::<usize>();
-    let begin =
-        |candidate: &Value| json!({"candidate": candidate, "success": true, "count":parts.len(), "total":total.to_string()});
+    let begin = |candidate: &Value| json!({"candidate": candidate, "success": true, "count":parts.len(), "total":total.to_string()});
     assert_accepted(upload_request(first, "begin", begin(&a)).await, false);
     assert_refused(
         upload_request(second, "begin", begin(&a)).await,

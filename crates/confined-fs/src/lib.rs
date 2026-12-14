@@ -45,10 +45,11 @@ impl TreeNames {
     ) -> io::Result<Option<OsString>> {
         check()?;
         if self.batch.is_empty() {
-            if removing || self.cursor.is_none() {
-                self.cursor = Some(rustix::fs::Dir::read_from(fd)?);
-            }
-            for entry in self.cursor.as_mut().expect("open directory stream") {
+            let cursor = match &mut self.cursor {
+                Some(cursor) if !removing => cursor,
+                slot => slot.insert(rustix::fs::Dir::read_from(fd)?),
+            };
+            for entry in cursor {
                 check()?;
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();

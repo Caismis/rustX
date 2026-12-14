@@ -266,17 +266,40 @@ mod tests {
         use crate::context::summarizer::SummaryGeneration;
         let mut value = example();
         value["goal"] = json!("&".repeat(STRUCTURED_OUTPUT_BYTES_MAX - 512));
-        let checked = response_schema().validate_output(&value.to_string()).unwrap();
+        let checked = response_schema()
+            .validate_output(&value.to_string())
+            .unwrap();
         let text = render(checked).unwrap();
         assert!(text.len() > STRUCTURED_OUTPUT_BYTES_MAX);
         assert!(text.len() <= super::RENDERED_SUMMARY_BYTES_MAX);
-        let previous = SummaryGeneration { text, generation: None };
-        let messages = crate::model::SelectedModelInput::from(vec![crate::context::planning::minimum_summary()]);
+        let previous = SummaryGeneration {
+            text,
+            generation: None,
+        };
+        let messages = crate::model::SelectedModelInput::from(vec![
+            crate::context::planning::minimum_summary(),
+        ]);
         let plan = ChunkPlan::new(&messages, 1).unwrap();
-        let price = |request: &crate::context::summarizer::SummaryRequest| Ok(serde_json::to_vec(&request.model_input().messages).unwrap().len() as u64);
-        let request = plan.next(Some(&previous), None, None, u64::MAX, true, price).unwrap();
+        let price = |request: &crate::context::summarizer::SummaryRequest| {
+            Ok(serde_json::to_vec(&request.model_input().messages)
+                .unwrap()
+                .len() as u64)
+        };
+        let request = plan
+            .next(Some(&previous), None, None, u64::MAX, true, price)
+            .unwrap();
         assert_eq!(request.previous.as_ref().unwrap().text, previous.text);
-        assert!(plan.next(Some(&previous), None, None, STRUCTURED_OUTPUT_BYTES_MAX as u64, true, price).is_err());
+        assert!(
+            plan.next(
+                Some(&previous),
+                None,
+                None,
+                STRUCTURED_OUTPUT_BYTES_MAX as u64,
+                true,
+                price
+            )
+            .is_err()
+        );
     }
 
     #[test]
