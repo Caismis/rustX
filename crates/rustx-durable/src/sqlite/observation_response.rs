@@ -528,21 +528,18 @@ impl Reader<'_> {
         }
     }
 
-    fn identity_fields(
-        &mut self,
-        source: &ResponseIdentitySource,
-    ) -> Result<Vec<ResponseIdentityField>, ConversationStoreError> {
+    fn identity_fields(&mut self, source: &ResponseIdentitySource) -> Vec<ResponseIdentityField> {
         let key = source_key(source);
         if let Some(fields) = self.fields.get(&key) {
-            return Ok(fields.clone());
+            return fields.clone();
         }
         // Identity field lookup also reads the original selected execution row,
         // whose identity references can differ from the latest owner summary.
         self.journal(self.cut.read.journal);
         let fields =
-            super::observation::response_identity_fields(self.connection, self.cut, source)?;
+            super::observation::response_identity_fields(self.connection, self.cut, source);
         self.fields.insert(key, fields.clone());
-        Ok(fields)
+        fields
     }
 
     fn item(
@@ -671,9 +668,7 @@ impl Reader<'_> {
         let identity_fields = if needs_fields {
             source
                 .as_ref()
-                .map(|source| self.identity_fields(source))
-                .transpose()?
-                .unwrap_or_default()
+                .map_or_else(Vec::new, |source| self.identity_fields(source))
         } else {
             Vec::new()
         };

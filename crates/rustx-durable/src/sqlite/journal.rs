@@ -762,8 +762,8 @@ pub struct ValidatedRequestStart<'a, 'connection> {
     pub(super) tail: Option<&'a JournalTail>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl<'a, 'connection> ValidatedRequestStart<'a, 'connection> {
-    #[cfg(feature = "test-hooks")]
     pub fn new(transaction: &'a Transaction<'connection>, snapshot: &'a RequestSnapshot) -> Self {
         Self {
             transaction,
