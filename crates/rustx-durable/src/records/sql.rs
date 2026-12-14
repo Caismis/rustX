@@ -97,6 +97,8 @@ CREATE VIEW IF NOT EXISTS checkpoint_heads AS
            record->'$.activation' AS activation_json,
            record->>'$.activation_digest' AS activation_digest,
            record->>'$.header_digest' AS header_digest,
+           record->>'$.summary_detail' AS summary_detail,
+           record->>'$.summary_detail_witness' AS summary_detail_witness,
            record->'$.observation_header' AS observation_header,
            record->>'$.observation_header_witness' AS observation_header_witness
     FROM conversation_entries WHERE context=3;

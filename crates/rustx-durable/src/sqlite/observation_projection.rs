@@ -22,6 +22,29 @@ fn witness(fingerprint: &str, activation: &str, bytes: &[u8]) -> String {
     digest.update(bytes);
     format!("{:x}", digest.finalize())
 }
+fn summary(candidate: &CheckpointCandidate) -> Option<&str> {
+    use rustx_types::context::checkpoint::CheckpointMessage;
+    candidate.items.iter().find_map(|item| match &item.message {
+        CheckpointMessage::Derived(derived)
+            if derived
+                .transformations
+                .contains(&rustx_types::model::projected::SemanticTransformation::Summary) =>
+        {
+            match &derived.message {
+                rustx_types::model::projected::ProjectedMessage::User { content, .. } => {
+                    content.iter().find_map(|block| match block {
+                        rustx_types::message::types::UserContentBlock::Text(text) => {
+                            Some(text.text.as_str())
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
 fn view(
     connection: &Connection,
     candidate: &CheckpointCandidate,
@@ -38,26 +61,8 @@ fn view(
     .map_err(|_| storage("projection display count overflow"))?;
     let total = u32::try_from(candidate.items.len())
         .map_err(|_| storage("projection display count overflow"))?;
-    let summary_preview = candidate.items.iter().find_map(|item| match &item.message {
-        CheckpointMessage::Derived(derived)
-            if derived
-                .transformations
-                .contains(&rustx_types::model::projected::SemanticTransformation::Summary) =>
-        {
-            match &derived.message {
-                rustx_types::model::projected::ProjectedMessage::User { content, .. } => {
-                    content.iter().find_map(|block| match block {
-                        rustx_types::message::types::UserContentBlock::Text(text) => Some(
-                            crate::observation::trace::TraceText::bounded(&text.text, 512),
-                        ),
-                        _ => None,
-                    })
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    });
+    let summary_preview =
+        summary(candidate).map(|text| crate::observation::trace::TraceText::bounded(text, 512));
     // Local activation observes pending inputs and terminal controls as well as
     // canonical messages. An inherited activation instead
     // uses the destination's translated canonical prefix, never the source's T.
@@ -119,7 +124,12 @@ pub fn index_activation(
             native.ok_or_else(|| storage("projection activation integrity unavailable"))?;
         let integrity = witness(fingerprint, &native, &bytes);
         let json = std::str::from_utf8(&bytes).expect("serialized JSON is UTF-8");
-        transaction.execute("UPDATE entries SET record=json_set(record,'$.observation_header',json(?1),'$.observation_header_witness',?2) WHERE conversation_id=rustx_conversation_row() AND position=(SELECT position FROM checkpoint_heads WHERE activation=?3)",params![json,integrity,activation.activation.0]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let detail = summary(candidate)
+            .filter(|text| text.len() > 512)
+            .map(crate::observation::trace::TraceText::detail);
+        let encoded = serde_json::to_string(&detail).map_err(|e| storage(e.to_string()))?;
+        let seal = witness(fingerprint, &native, encoded.as_bytes());
+        transaction.execute("UPDATE entries SET record=json_set(record,'$.summary_detail',?4,'$.summary_detail_witness',?5,'$.observation_header',json(?1),'$.observation_header_witness',?2) WHERE conversation_id=rustx_conversation_row() AND position=(SELECT position FROM checkpoint_heads WHERE activation=?3)",params![json,integrity,activation.activation.0,encoded,seal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
     })?;
     Ok(())
@@ -131,11 +141,12 @@ pub fn read(
     let Some(id) = crate::sqlite::projection::observation_head_id(connection, through)? else {
         return Ok(None);
     };
-    read_id(connection, id).map(Some)
+    read_id(connection, id, false).map(Some)
 }
 pub fn read_id(
     connection: &Connection,
     id: u64,
+    detail: bool,
 ) -> Result<RuntimeClientProjectionHeadView, ConversationStoreError> {
     type Row = (
         Option<String>,
@@ -169,7 +180,7 @@ pub fn read_id(
     if integrity != witness(&fingerprint, &native, bytes.as_bytes()) {
         return Err(storage("projection display integrity differs"));
     }
-    let value: RuntimeClientProjectionHeadView =
+    let mut value: RuntimeClientProjectionHeadView =
         serde_json::from_str(&bytes).map_err(|_| storage("projection display header corrupt"))?;
     if value.activation_id.0 != id
         || value.checkpoint_id.as_str() != checkpoint
@@ -183,6 +194,25 @@ pub fn read_id(
             && (value.origin.completed_journal.0 != journal || value.origin.activation.0 != id))
     {
         return Err(storage("projection display original coordinates differ"));
+    }
+    if detail
+        && value
+            .summary_preview
+            .as_ref()
+            .is_some_and(|text| text.truncated)
+    {
+        let (body, seal): (String, String) = connection.query_row(
+            "SELECT summary_detail, summary_detail_witness FROM checkpoint_heads WHERE activation=?1 AND octet_length(summary_detail)<=?2 AND octet_length(summary_detail_witness)=64",
+            params![id, 6 * crate::observation::trace::bounds::TRACE_DETAIL_TEXT_BYTES + 64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        if witness(&fingerprint, &native, body.as_bytes()) != seal {
+            return Err(storage("projection summary detail integrity differs"));
+        }
+        value.summary_preview = Some(
+            serde_json::from_str(&body)
+                .map_err(|_| storage("projection summary detail corrupt"))?,
+        );
     }
     Ok(value)
 }

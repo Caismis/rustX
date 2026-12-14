@@ -1274,10 +1274,8 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 timestamp: None,
             }))
             .unwrap();
-        for (id, body) in [
-            ("P1", "first projected summary"),
-            ("P2", "second projected summary"),
-        ] {
+        let first = format!("{} first projected summary", "界".repeat(300));
+        for (id, body) in [("P1", first.as_str()), ("P2", "second projected summary")] {
             store
                 .commit_projection(
                     crate::scripted_suites::support::context::checkpoint_commit_fixture(
@@ -1322,10 +1320,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 .iter()
                 .all(|p| p.destination_installation.is_none())
         );
-        for (index, expected) in [
-            (0, "first projected summary"),
-            (1, "second projected summary"),
-        ] {
+        for (index, expected) in [(0, first.as_str()), (1, "second projected summary")] {
             assert!(
                 page.records[index]
                     .summary_preview

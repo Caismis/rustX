@@ -1507,10 +1507,9 @@ impl ObservationStore for SqliteConversationStore {
         activation: rustx_types::context::checkpoint::ProjectionActivationId,
     ) -> Result<crate::observation::head::RuntimeClientProjectionHeadView, ConversationStoreError>
     {
-        // One bounded SELECT validated in memory: no transaction whose
-        // rollback would retire the committed append certificate.
+        // Both reads are sealed to the immutable activation. Avoid retiring the append certificate.
         let connection = self.lock()?;
-        observation_projection::read_id(&connection, activation.0)
+        observation_projection::read_id(&connection, activation.0, true)
     }
     fn live_block_header_page(
         &self,
