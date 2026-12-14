@@ -1020,7 +1020,7 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
     for request in requests {
         let fragment = request.fragment.unwrap();
         let mut remaining = fragment.text.as_str();
-        for range in fragment.ranges {
+        for range in fragment.ranges.iter() {
             let body = &mut rendered[range.projection_index as usize];
             assert_eq!(body.len(), range.byte_start as usize);
             let (part, rest) = remaining.split_at((range.byte_end - range.byte_start) as usize);

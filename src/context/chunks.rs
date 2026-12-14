@@ -1130,7 +1130,7 @@ mod tests {
             let request = plan.next(None, None, None, 131_071, true, cost).unwrap();
             let fragment = request.fragment.as_ref().unwrap();
             assert!(fragment.text.len() <= 131_071);
-            let [range] = fragment.ranges.as_slice() else {
+            let [range] = fragment.ranges.as_ref() else {
                 panic!()
             };
             assert_eq!(range.projection_index, 0);

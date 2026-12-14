@@ -278,7 +278,7 @@ fn fixture_in_process(
             timeout: ModelTimeoutPolicy::default(),
             resource_revision: 7,
             dispatch_check: None,
-            summary_ranges: Default::default(),
+            summary_ranges: std::sync::Arc::default(),
             title_source: None,
         },
         adapter,
