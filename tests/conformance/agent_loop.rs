@@ -31,6 +31,8 @@ mod asynchronous_compaction;
 #[cfg(target_os = "linux")]
 #[path = "agent_loop/asynchronous_process_death.rs"]
 mod asynchronous_process_death;
+#[path = "agent_loop/multi_source_summary.rs"]
+mod multi_source_summary;
 
 use crate::launch_fixture::LaunchFixture;
 use rustx::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
@@ -174,6 +176,7 @@ struct Setup {
     summary_scenario: SummaryScenario,
     native_summary_model: Option<&'static str>,
     responses_summary_verbosity: bool,
+    initial_history: Vec<MessageBlock>,
     summary_window: Option<u64>,
     /// Explicit Skill resources for this isolated provider fixture.
     skill_paths: Vec<PathBuf>,
@@ -195,6 +198,7 @@ impl Setup {
             summary_scenario: SummaryScenario::Standard,
             native_summary_model: None,
             responses_summary_verbosity: false,
+            initial_history: Vec::new(),
             summary_window: None,
             skill_paths: Vec::new(),
             responses_stateless: false,
@@ -293,6 +297,16 @@ impl Driver {
             .await
             .expect("durable Session")
             .session;
+        if !setup.initial_history.is_empty() {
+            let access = sessions.acquire_session(&session.id, None).await.unwrap();
+            SqliteConversationStore::open(
+                access.node.conversation_id.clone(),
+                &access.database_path,
+            )
+            .unwrap()
+            .append_canonical_batch(&setup.initial_history)
+            .unwrap();
+        }
         // These strict scripts exercise primary/Summary execution. Their saved
         // fixture label suppresses independent automatic Title inference.
         sessions
