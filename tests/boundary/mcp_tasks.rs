@@ -1854,8 +1854,8 @@ async fn long_task_status_preserves_polling_and_the_complete_result() {
         assert_eq!(text(&settled), "task simple done after 3 polls");
         assert_eq!(harness.observed_method("tools/call").len(), 1);
         assert_eq!(harness.observed_method(GET_TASK).len(), 3);
-        assert!(harness.observed_method(CANCEL_TASK).is_empty());
-        assert!(harness.observed_method(UPDATE_TASK).is_empty());
+        assert_eq!(harness.observed_method(CANCEL_TASK).len(), 0);
+        assert_eq!(harness.observed_method(UPDATE_TASK).len(), 0);
         assert!(harness.runtime.unusable_reason().is_none());
         harness.shutdown().await;
     }

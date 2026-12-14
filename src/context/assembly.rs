@@ -1459,7 +1459,7 @@ mod tests {
             .assemble(&input(), &NativeContextInput::default(), &[])
             .await
             .unwrap();
-        assert!(accepted.user_messages.is_empty());
+        assert_eq!(accepted.user_messages.len(), 0);
         assert_eq!(accepted.omissions.len(), MAX_CONTRIBUTION_OMISSIONS);
         assert_eq!(accepted.omission_overflow, 1);
         for (index, omission) in accepted.omissions.iter().enumerate() {

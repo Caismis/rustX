@@ -853,7 +853,7 @@ mod tests {
         frozen
             .materialize_selected_with_changes(&mut suffix, None)
             .unwrap();
-        for message in suffix.iter() {
+        for message in &suffix {
             assert!(
                 matches!(message.view(), ModelMessageView::User([UserContentBlock::Text(text)]) if text.text.contains(&"&amp;".repeat(4095)))
             );

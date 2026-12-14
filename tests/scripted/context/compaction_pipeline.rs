@@ -1027,7 +1027,7 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
             body.push_str(part);
             remaining = rest.strip_prefix("\n\n").unwrap_or(rest);
         }
-        assert!(remaining.is_empty());
+        assert_eq!(remaining, "");
     }
     assert_eq!(rendered[0], format!("[User]: {text}"));
     assert_eq!(rendered[1], "[Assistant]: visible");
