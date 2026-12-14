@@ -208,6 +208,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     return association?.cwd === selectedCwd ? association?.confirmed?.workspaceId : undefined;
   });
   const workspace = selected ? associatedWorkspace : center.kind === 'new-conversation' ? center.workspaceId : undefined;
+  function openWorkflows() {
+    const catalog = workspaceAuthority.getCatalog();
+    if (workspace && sameEndpoint(catalog?.endpoint, client.getSnapshot().endpoint) && catalog?.workspaces.some(row => row.id === workspace)) {
+      workflows.getSnapshot().context.library.send({ type: 'PREFER', workspaceId: workspace });
+    }
+    shell.send({ type: 'WORKFLOWS' });
+  }
   const retirePendingSidebarNavigation = useCallback(() => shell.send({ type: 'SIDEBAR.DISMISS' }), [shell]);
   const openSettings = (target: SettingsTarget) => shell.send({ type: 'SETTINGS', destination: { type: 'OPEN', target } });
   const openConnectionSettings = () => shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.CONNECTION' } });
@@ -415,7 +422,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     primary={geometry => <GuardedRail label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
         { id: 'home', label: tx('sidebar:navigation.home'), icon: <SidebarIcon name="house"/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
-        { id: 'workflows', label: tx('workflows:nav.label'), icon: <SidebarIcon name="workflow"/>, select: () => shell.send({ type: 'WORKFLOWS' }) },
+        { id: 'workflows', label: tx('workflows:nav.label'), icon: <SidebarIcon name="workflow"/>, select: openWorkflows },
         { id: 'subagents', label: tx('resources:subagents.nav'), icon: <SidebarIcon name="bot"/>, select: () => shell.send({type:'RESOURCES',module:'subagents'}) },
         { id: 'mcp', label: tx('resources:mcp.title'), icon: <McpIcon size={18}/>, select: () => shell.send({type:'RESOURCES',module:'mcp'}) },
         { id: 'hooks', label: tx('resources:hooks.title'), icon: <SidebarIcon name="webhook"/>, select: () => shell.send({type:'RESOURCES',module:'hooks'}) },

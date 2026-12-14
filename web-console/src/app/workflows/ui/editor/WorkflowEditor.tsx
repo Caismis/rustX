@@ -214,7 +214,7 @@ export default function WorkflowEditor({ surface, editor, scopeLabel }: {
       <div className={editorCss.headMain}>
         <div className={editorCss.crumbLine}>
           <button type="button" className={editorCss.iconButton} aria-label={tx('workflows:editor.back')} title={tx('workflows:editor.back')} onClick={() => surface.send({ type: 'BACK' })}><IconArrowLeft /></button>
-          <span className={editorCss.muted}>{tx('workflows:library.title')}</span><span aria-hidden className={editorCss.sep}>/</span>
+          <span className={clsx(editorCss.muted, editorCss.wideOnly)}>{tx('workflows:library.title')}</span><span aria-hidden className={clsx(editorCss.sep, editorCss.wideOnly)}>/</span>
           <span className={editorCss.muted}>{target.scope.kind === 'user' ? tx('workflows:scope.global') : tx('workflows:scope.workspace-value', { p0: scopeLabel })}</span><span aria-hidden className={editorCss.sep}>/</span>
           {document?.editor?.display && <WorkflowIcon icon={document.editor.display.icon} size={16} />}
           <h1 id="workflow-editor-title" className={editorCss.titleCls}>{document?.editor?.display?.title.trim() || target.id}</h1>

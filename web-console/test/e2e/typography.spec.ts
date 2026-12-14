@@ -72,11 +72,20 @@ test('the browser terminal refits its cell grid to JetBrains Mono without restar
   await page.goto(`${fixtureOrigin}/test/fixtures/typography.html`);
   await expect(page.locator('.xterm-rows')).toContainText('中文路径 ok');
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  // JetBrains Mono advances 600/1000 em, 7.8px at 13px. The 40 drawn Latin
-  // cells and the grid reported to the PTY both use that advance.
+  // Chromium can snap the advance to device pixels. Compare the drawn run
+  // with the same text measured independently outside xterm.
   const row = page.locator('.xterm-rows > div').first();
   const cell = () => row.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return range.getBoundingClientRect().width / 40; });
-  await expect.poll(cell).toBeCloseTo(7.8, 1);
+  const advance = await page.evaluate(() => {
+    const sample = document.createElement('span');
+    sample.style.font = '13px "JetBrains Mono"';
+    sample.textContent = 'M'.repeat(40);
+    document.body.append(sample);
+    const width = sample.getBoundingClientRect().width;
+    sample.remove();
+    return width / 40;
+  });
+  await expect.poll(cell).toBeCloseTo(advance, 1);
   const screenWidth = await page.locator('.xterm-screen').evaluate(element => element.getBoundingClientRect().width);
   const resizes = await page.evaluate(() => (window as unknown as { terminalResizes: { cols: number }[] }).terminalResizes);
   expect(screenWidth / resizes.at(-1)!.cols).toBeCloseTo(await cell(), 1);

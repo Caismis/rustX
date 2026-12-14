@@ -53,7 +53,7 @@ export const trajectoryCss: Record<string, string> = {
   "inlineResult": "flex items-center min-w-0 text-muted-foreground [&.error]:text-destructive-foreground",
   "noOutputText": "text-muted-foreground",
   "arrow": "flex-none mr-[8px] text-muted-foreground",
-  "details": "relative flex flex-none flex-col w-[clamp(320px,38%,440px)] max-w-[calc(100%-280px)] min-w-0 min-h-0 [border-left:1px_solid_var(--border)] bg-card max-[760px]:absolute max-[760px]:z-5 max-[760px]:top-0 max-[760px]:right-0 max-[760px]:bottom-0 max-[760px]:w-[min(92%,420px)] max-[760px]:max-w-[92%] max-[760px]:border-l-[var(--input)] max-[760px]:shadow-[-12px_0_32px_rgba(0,0,0,0.14)]",
+  "details": "relative flex flex-none flex-col w-[clamp(320px,38%,440px)] max-w-[calc(100%-280px)] min-w-0 min-h-0 [border-left:1px_solid_var(--border)] bg-card @max-[760px]:absolute @max-[760px]:z-5 @max-[760px]:top-0 @max-[760px]:right-0 @max-[760px]:bottom-0 @max-[760px]:w-[min(92%,420px)] @max-[760px]:max-w-[92%] @max-[760px]:border-l-[var(--input)] @max-[760px]:shadow-[-12px_0_32px_rgba(0,0,0,0.14)]",
   "detailsResizeHandle": "absolute z-6 top-0 bottom-0 left-[-4px] w-[8px] p-0 border-0 bg-transparent cursor-col-resize touch-none select-none focus-visible:outline-none",
   "detailsHeader": "flex flex-none items-center justify-between box-border h-[42px] pr-[8px] pl-[12px] [border-bottom:1px_solid_var(--border)]",
   "detailsTitle": "flex items-center min-w-0 gap-[8px] text-foreground [&_.tj-kindtag]:flex-none",

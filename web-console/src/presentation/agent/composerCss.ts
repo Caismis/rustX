@@ -17,7 +17,7 @@ export const composerCss = {
   modes: 'flex items-center min-w-0 gap-[12px] [@container(max-width:560px)]:gap-[8px]',
   trailing: 'flex items-center min-w-0 flex-none ml-auto gap-[12px] [@container(max-width:560px)]:gap-[8px]',
   add: 'grid place-items-center flex-none w-[28px] h-[28px] border-none rounded-full bg-muted text-foreground cursor-pointer [transform:translateZ(0)] will-change-transform hover:not-disabled:bg-[var(--hover-surface)] disabled:opacity-50 disabled:cursor-default [&>span]:flex',
-  primary: 'grid place-items-center flex-none w-[34px] h-[34px] border-none rounded-full bg-primary text-white cursor-pointer transition-colors duration-100 [transform:translateY(-2px)] will-change-transform hover:not-disabled:bg-[var(--primary-hover)] disabled:opacity-40 disabled:cursor-default data-[sending]:disabled:opacity-100 data-[sending]:disabled:cursor-progress data-[preparing]:disabled:opacity-100 data-[preparing]:disabled:cursor-progress [&>span]:flex',
+  primary: 'grid place-items-center flex-none w-[34px] h-[34px] border-none rounded-full bg-primary text-primary-foreground cursor-pointer transition-colors duration-100 [transform:translateY(-2px)] will-change-transform hover:not-disabled:bg-[var(--primary-hover)] disabled:opacity-40 disabled:cursor-default data-[sending]:disabled:opacity-100 data-[sending]:disabled:cursor-progress data-[preparing]:disabled:opacity-100 data-[preparing]:disabled:cursor-progress [&>span]:flex',
   sendingSpinner: 'animate-[upload-spin_800ms_linear_infinite] motion-reduce:[animation-duration:2400ms]',
   retry: 'ml-[8px] px-[8px] py-[1px] border border-current rounded-[4px] bg-transparent [color:inherit] text-[12px] cursor-pointer',
 };

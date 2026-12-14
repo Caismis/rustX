@@ -29,7 +29,7 @@ export const taskManagerCss = {
   detailActions: 'tm-detailactions flex flex-none items-center gap-0.5',
   detailScroll: 'flex-1 min-h-0 overflow-auto pt-5 px-(--detail-gutter) pb-6 [scrollbar-gutter:stable]',
   confirmActions: 'flex justify-end flex-wrap gap-2',
-  saveFooter: 'flex flex-shrink-0 flex-wrap items-center justify-end gap-2 mt-5 pt-4 border-t border-border bg-background',
+  saveFooter: 'sticky bottom-0 z-1 flex flex-shrink-0 flex-wrap items-center justify-end gap-2 mt-5 pt-4 pb-4 border-t border-border bg-background',
   saveNotice: 'mr-auto text-muted-foreground text-xs',
   saveFailure: 'flex-shrink-0 m-0 pt-2 text-destructive-foreground text-xs leading-5 basis-full',
   detailNotice: 'flex-shrink-0 m-0 mb-2 text-muted-foreground text-xs leading-5 wrap-anywhere',

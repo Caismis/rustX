@@ -261,8 +261,8 @@ test('Session product states stay concise without developer diagnostics', async 
     // Session; those captures must retain an observed label, not a loading one.
     await expectReadyShellControls(page);
     await page.evaluate(mode => window.sessionFixture.state(mode), mode);
-    // Queue acceptance and cancellation intent do not change Native execution status.
-    const expected = { idle: undefined, queued: undefined, stopping: undefined, reconnect: undefined, uncertain: 'Needs verification' }[mode];
+    // Stopping reports a pending request without claiming settlement.
+    const expected = { idle: undefined, queued: undefined, stopping: 'Stopping…', reconnect: undefined, uncertain: 'Needs verification' }[mode];
     if (expected) await expect(page.getByLabel('Session status')).toContainText(expected);
     else await expect(page.getByLabel('Session status')).toHaveCount(0);
     const ordinary = await page.locator('main').innerText();

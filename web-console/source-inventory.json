@@ -1235,7 +1235,7 @@
         "Harness resource controller and plugin hooks"
       ],
       "additional_sources": [],
-      "local_sha256": "123ad6485575d702a2431c1ac2a7117fe38aba34ea0fe29efd0a7b388ca71589"
+      "local_sha256": "b0e8d8ecade229ea4197dacbfc1d32cf21f9849693719241e17f715d54360445"
     },
     {
       "upstream": "packages/client/ui-sidebar-terminal/src/client/terminal-theme.ts",
@@ -3095,7 +3095,7 @@
           "treatment": "Role tag geometry/colors, turn label, active-turn rail, request dot and detail header/tab/overview geometry adapted; native seats keep their measured heights."
         }
       ],
-      "local_sha256": "10a930e1727de0819fb5d9a4882866a58223e2938884b6fec18cb4dd7e22434e"
+      "local_sha256": "ef0996bbd05e830f7109f7a5500fc8706ed2a20dfc17b34e73751a48720be4fc"
     },
     {
       "destination": "web-console/src/client/history-policy.ts",
