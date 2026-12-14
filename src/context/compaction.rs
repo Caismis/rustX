@@ -531,6 +531,8 @@ pub(crate) async fn capture_compaction(
     attribution: CompactionAttribution,
     operation: &dyn super::summarizer::SummaryOperation,
 ) -> Result<CapturedCompaction, CompactionExecutionError> {
+    #[cfg(test)]
+    let capture_started = std::time::Instant::now();
     let budget = operation.budget();
     if budget.operation_id() != &attribution.operation_id {
         return Err(ContextError::new(
@@ -635,6 +637,12 @@ pub(crate) async fn capture_compaction(
         cancellation,
     )?;
     budget.admit_work(chunks.planned_bound())?;
+    #[cfg(test)]
+    eprintln!(
+        "compaction {:?} capture and planning {:?}",
+        attribution.operation_id,
+        capture_started.elapsed()
+    );
     Ok(CapturedCompaction {
         source: CapturedSource {
             history,
@@ -1121,6 +1129,8 @@ pub(crate) fn commit_compaction(
     input: crate::durable::projection::ProjectionCommitInput,
     carryover_level: Option<crate::model::CarryoverDetailLevel>,
 ) -> Result<ExecutedCompaction, CompactionExecutionError> {
+    #[cfg(test)]
+    let install_started = std::time::Instant::now();
     let fingerprint = input.candidate.fingerprint();
     let owner_for_install = input.owner.clone();
     let operation_id = input.operation_id.clone();
@@ -1177,6 +1187,11 @@ pub(crate) fn commit_compaction(
     match installed {
         Ok(current) => {
             *conversation = current;
+            #[cfg(test)]
+            eprintln!(
+                "compaction {operation_id:?} durable commit and hot installation {:?}",
+                install_started.elapsed()
+            );
             Ok(completed)
         }
         Err(error) => Err(CompactionExecutionError::Committed {

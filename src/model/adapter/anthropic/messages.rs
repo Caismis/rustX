@@ -18,6 +18,7 @@ use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
+use crate::model::adapter::response_budget::ResponseBudgetExceeded;
 use crate::model::adapter::sse::{self, SseError, SseFrame};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
@@ -292,10 +293,10 @@ async fn open_stream(
         Ok(response) if !response.status().is_success() => {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = response
-                .bytes()
-                .await
-                .map_or_default(|bytes| bytes.to_vec());
+            let body = match crate::model::adapter::error_body(response).await {
+                Ok(body) => body,
+                Err(limit) => return OpeningOutcome::Failed(provider_error(limit.to_string())),
+            };
             OpeningOutcome::Failed(normalize_http_error_for_format(
                 status,
                 &headers,
@@ -382,6 +383,11 @@ fn extend_events(
 }
 
 fn sse_failure(error: &SseError<reqwest::Error>) -> ModelError {
+    if let SseError::Transport(error) = error
+        && let Some(limit) = ResponseBudgetExceeded::from_body_error(error)
+    {
+        return provider_error(limit.to_string());
+    }
     ModelError {
         kind: ModelErrorKind::Transport,
         message: format!("Anthropic SSE stream failed: {error}"),

@@ -62,6 +62,19 @@ fn cancelled_error() -> ModelError {
     }
 }
 
+// Preserve status-based normalization for ordinary unreadable error bodies.
+async fn error_body(
+    response: reqwest::Response,
+) -> Result<bytes::Bytes, response_budget::ResponseBudgetExceeded> {
+    match response.bytes().await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => match response_budget::ResponseBudgetExceeded::from_body_error(&error) {
+            Some(limit) => Err(limit),
+            None => Ok(bytes::Bytes::new()),
+        },
+    }
+}
+
 fn provider_error(message: String) -> ModelError {
     ModelError {
         kind: ModelErrorKind::ProviderError,

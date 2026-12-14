@@ -16,6 +16,25 @@ pub fn auxiliary_limit(generated_bytes: u64, output_tokens: u32) -> usize {
         .clamp(AUXILIARY_RESPONSE_BYTES, 64 * 1024 * 1024)
 }
 
+/// A local wire limit, distinct from a provider token limit or disconnect.
+#[derive(Debug, thiserror::Error)]
+#[error("provider response byte budget exceeded")]
+pub struct ResponseBudgetExceeded;
+
+impl ResponseBudgetExceeded {
+    /// Recover the marker through reqwest's body and decoding wrappers.
+    #[must_use]
+    pub fn from_body_error(error: &reqwest::Error) -> Option<Self> {
+        let mut cause: &(dyn std::error::Error + 'static) = error;
+        loop {
+            if cause.is::<Self>() {
+                return Some(Self);
+            }
+            cause = cause.source()?;
+        }
+    }
+}
+
 #[must_use]
 pub fn bounded(response: reqwest::Response, limit: usize) -> reqwest::Response {
     let status = response.status();
@@ -34,14 +53,12 @@ pub fn bounded(response: reqwest::Response, limit: usize) -> reqwest::Response {
                     }
                     Ok(_) => {
                         *failed = true;
-                        Some(Err(std::io::Error::new(
-                            std::io::ErrorKind::FileTooLarge,
-                            "provider response byte budget exceeded",
-                        )))
+                        Some(Err(Box::new(ResponseBudgetExceeded)
+                            as Box<dyn std::error::Error + Send + Sync>))
                     }
                     Err(error) => {
                         *failed = true;
-                        Some(Err(std::io::Error::other(error)))
+                        Some(Err(error.into()))
                     }
                 }
             };
@@ -84,6 +101,18 @@ mod tests {
             futures_util::stream::iter((0..17).map(|_| Ok::<_, std::io::Error>(vec![b'x'; 128])));
         let response: reqwest::Response =
             http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
-        assert!(bounded(response, 2048).bytes().await.is_err());
+        let error = bounded(response, 2048).bytes().await.unwrap_err();
+        assert!(ResponseBudgetExceeded::from_body_error(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn transport_failure_with_identical_message_is_not_a_budget_failure() {
+        let chunks = futures_util::stream::once(async {
+            Err::<Vec<u8>, _>(std::io::Error::other(ResponseBudgetExceeded.to_string()))
+        });
+        let response: reqwest::Response =
+            http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
+        let error = bounded(response, 2048).bytes().await.unwrap_err();
+        assert!(ResponseBudgetExceeded::from_body_error(&error).is_none());
     }
 }
