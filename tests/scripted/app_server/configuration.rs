@@ -20,6 +20,7 @@ pub(crate) use mcp_readiness::reconcile_waiting_for_client_does_not_retain_the_u
 mod plugins;
 mod preparation;
 mod session_creation;
+mod session_resources;
 mod skill_transfer;
 mod source_documents;
 mod sources;
