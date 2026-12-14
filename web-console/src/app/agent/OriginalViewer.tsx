@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { streamOriginal } from '../../../../protocol/app-server/stream-original';
@@ -12,34 +13,30 @@ export function OriginalViewer({ source, owned }: { source: PagedOriginal; owned
   const latest = useRef(owned); latest.current = owned;
   const [page, setPage] = useState({ source, offset: 0 });
   const offset = page.source === source ? page.offset : 0;
-  const [result, setResult] = useState<{ source: PagedOriginal; offset: number; text?: string; error?: string }>();
-  const [saving, setSaving] = useState(false);
   const active = owned();
-  const life = useRef<object>(undefined);
-  useEffect(() => {
-    if (!active) return;
-    const token = life.current = {};
-    const current = () => life.current === token && latest.current();
-    setSaving(false);
+  const result = useReadSnapshot<{ current: () => boolean; text?: string; error?: string }>((signal, publish) => {
+    const current = () => !signal.aborted && latest.current();
     void textPage(source, offset, current).then(text => {
-      if (current()) setResult({ source, offset, text });
-    }, error => { if (current()) setResult({ source, offset, error: String(error).slice(0, 512) }); });
-    return () => { life.current = undefined; };
-  }, [source, offset, active]);
+      if (current()) publish({ current, text });
+    }, error => { if (current()) publish({ current, error: String(error).slice(0, 512) }); });
+  }, [source, offset, active], active);
+  const [savingPage, setSavingPage] = useState<typeof result>();
+  const [failure, setFailure] = useState<{ page: typeof result; message: string }>();
+  if (!result) return null;
+  const { current } = result;
+  const saving = savingPage === result;
+  const error = failure?.page === result ? failure.message : result.error;
   async function save() {
-    const token = life.current;
-    const current = () => !!token && token === life.current && latest.current();
-    setSaving(true);
+    setSavingPage(result);
     try {
       const file = await picker!.call(window);
       if (current()) await streamOriginal(source.read, await file.createWritable(), current);
     } catch (error) {
-      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setResult(previous => ({ ...previous, source, offset, error: String(error).slice(0, 512) }));
-    } finally { if (current()) setSaving(false); }
+      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setFailure({ page: result, message: String(error).slice(0, 512) });
+    } finally { if (current()) setSavingPage(undefined); }
   }
-  if (!active || result?.source !== source || result.offset !== offset) return null;
   return <>
-    {result.error && <p role="alert">{result.error}</p>}
+    {error && <p role="alert">{error}</p>}
     <pre>{result.text}</pre>
     <Button variant="ghost" disabled={!offset || saving} onClick={() => setPage({ source, offset: offset - TEXT_PAGE })}>←</Button>
     {offset}–{Math.min(offset + TEXT_PAGE, source.end)} / {source.end}

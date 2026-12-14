@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useReadSnapshot } from '../useReadSnapshot';
 import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v91';
 import { PagedOriginal } from '../../client/content-text';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
@@ -27,16 +28,13 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
   const [cursor, move] = useState<{ selection: string; positions: CollectionPosition[] }>();
   const positions = cursor?.selection === selection ? cursor.positions : [];
   const identity = selection + JSON.stringify(positions);
-  const latest = useRef({ identity, reader }); latest.current = { identity, reader };
-  const [state, setState] = useState<{ identity: string; owner: string; reader: typeof reader; view?: CollectionView; content?: Content; original?: PagedOriginal; error?: string }>();
-  const loaded = state?.identity === identity && state.reader === reader ? state : undefined;
-  // A new cut for the same selected content is read behind the resident view.
-  // Facet/record/source changes and missing native headers never borrow a body.
-  const displayed = loaded ?? (page && state?.owner === owner ? state : undefined);
-  useEffect(() => {
+  const latest = useRef({ identity, reader, generation: 0 });
+  const generation = latest.current.generation + Number(latest.current.reader !== reader);
+  latest.current = { identity, reader, generation };
+  // A new cut or reader for the same selection refreshes behind the resident view.
+  const displayed = useReadSnapshot<{ identity: string; reader: typeof reader; view?: CollectionView; content?: Content; original?: PagedOriginal; error?: string }>((signal, publish, previous) => {
     if (!page || !reader) return;
-    let mounted = true;
-    const current = () => mounted && latest.current.identity === identity && latest.current.reader === reader;
+    const current = () => !signal.aborted && latest.current.identity === identity && latest.current.reader === reader;
     const view = new CollectionView(positions);
     const fieldValue = (domain: string) => readRequestField(reader, page.read_cut, domain, current, view);
     void (async (): Promise<Content> => {
@@ -113,12 +111,14 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         }
       }
       return { request };
-    })().then(content => { if (current()) setState({ identity, owner, reader, content, view }); })
-      .catch(error => { if (current() && error instanceof PagedOriginal) setState({ identity, owner, reader, original: error, view });
-        else if (current()) setState(previous => ({ identity, owner, reader,
-        content: previous?.owner === owner ? previous.content : undefined, error: String(error).slice(0, 512) })); });
-    return () => { mounted = false; };
-  }, [identity, reader]);
+    })().then(content => { if (current()) publish({ identity, reader, content, view }); })
+      .catch(error => {
+        if (!current()) return;
+        if (error instanceof PagedOriginal) publish({ identity, reader, original: error, view });
+        else publish({ identity, reader, content: previous?.content, error: String(error).slice(0, 512) });
+      });
+  }, [owner, !!page], !!page && !!reader, `${generation}:${identity}`);
+  const loaded = displayed?.identity === identity && displayed.reader === reader ? displayed : undefined;
   return displayed && { ...displayed, pages: loaded?.view?.pages ?? [], navigate(position: CollectionPosition) {
     const pages = loaded?.view?.pages ?? [];
     move({ selection, positions: [...pages.slice(0, pages.findIndex(row => row.domain === position.domain)), position] });
