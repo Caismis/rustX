@@ -621,6 +621,13 @@ pub(crate) async fn serve_child_delegation(
         .materialize(
             input_root,
             runtime.tool_runtime().artifacts(),
+            runtime
+                .runtime_resources()
+                .capability()
+                .tool_registry()
+                .model_definition_refs()
+                .iter()
+                .any(|tool| tool.id.as_str() == crate::tools::native::READ_TOOL_ID),
             handle.input_cancellation(),
         )
         .await;

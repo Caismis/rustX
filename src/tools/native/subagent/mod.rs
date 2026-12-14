@@ -754,7 +754,12 @@ chat_reasoning_replay = "omit"
             .child_conversation_id;
         let store = crate::tools::ArtifactStore::new(owner, root.join("artifacts")).unwrap();
         let blocks = frame
-            .materialize(&root, &store, &crate::runtime::CancellationSignal::new())
+            .materialize(
+                &root,
+                &store,
+                true,
+                &crate::runtime::CancellationSignal::new(),
+            )
             .await
             .unwrap();
         assert_eq!(blocks.len(), 2);

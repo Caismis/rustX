@@ -253,7 +253,7 @@ async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
         .child_conversation_id;
     let artifacts = crate::tools::ArtifactStore::new(owner, child.root.join("artifacts")).unwrap();
     let blocks = delegate
-        .materialize(&child.root, &artifacts, &CancellationSignal::new())
+        .materialize(&child.root, &artifacts, true, &CancellationSignal::new())
         .await
         .unwrap();
     let [crate::message::types::UserContentBlock::Text(text)] = blocks.as_slice() else {

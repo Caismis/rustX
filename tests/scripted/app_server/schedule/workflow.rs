@@ -666,9 +666,7 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
                     let content = &message["content"];
                     content.as_str().or_else(|| content.as_array()?.iter().find_map(|item| item["text"].as_str()))
                 }).expect("scheduled child received task text");
-            let digest = sha2::Sha256::digest(expected.as_bytes());
-            assert!(actual.starts_with(&format!("Delegated text ({} bytes, SHA-256 {digest:x}). Read from /.rustx-output/delegation/", expected.len())));
-            assert_eq!(actual.split_once('\n').unwrap().1, &expected[..4096]);
+            assert_eq!(actual, expected, "the reviewer has no Read tool");
         }
         f.close().await;
         if let Some(execution)=execution.as_mut() {assert!(execution.wait().await.unwrap().success());}

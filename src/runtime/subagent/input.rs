@@ -120,6 +120,7 @@ impl WireText {
         root: &Path,
         child: &ArtifactStore,
         inline: usize,
+        can_read: bool,
         allow_blank: bool,
         cancel: &CancellationSignal,
     ) -> Result<String, String> {
@@ -130,12 +131,20 @@ impl WireText {
         };
         let staged = ArtifactStore::new(child.conversation_id().clone(), root.join("delegation"))
             .map_err(|e| e.to_string())?;
-        if source.bytes <= inline as u64 {
+        let direct = if can_read {
+            inline
+        } else {
+            CONTEXT_INLINE_BYTES
+        };
+        if source.bytes <= direct as u64 {
             let mut body = Vec::new();
             source
                 .copy_verified(&staged, &mut body, || cancel.is_cancelled())
                 .map_err(|e| e.to_string())?;
             return String::from_utf8(body).map_err(|e| e.to_string());
+        }
+        if !can_read {
+            return Err("delegated text above 64 KiB requires the child Read capability".into());
         }
         let id = child.create_artifact().map_err(|e| e.to_string())?;
         let mut writer = child.open_writer(&id).map_err(|e| e.to_string())?;
@@ -202,17 +211,18 @@ impl DelegationFrame {
         self,
         root: &Path,
         child: &ArtifactStore,
+        can_read: bool,
         cancel: &CancellationSignal,
     ) -> Result<Vec<UserContentBlock>, String> {
         if matches!(self.task, WireText::Inline(_))
             && !matches!(self.context, Some(WireText::Reference(_)))
         {
-            return self.into_content(root, child, cancel);
+            return self.into_content(root, child, can_read, cancel);
         }
         let root = root.to_owned();
         let child = child.clone();
         let cancel = cancel.clone();
-        tokio::task::spawn_blocking(move || self.into_content(&root, &child, &cancel))
+        tokio::task::spawn_blocking(move || self.into_content(&root, &child, can_read, &cancel))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -221,6 +231,7 @@ impl DelegationFrame {
         self,
         root: &Path,
         child: &ArtifactStore,
+        can_read: bool,
         cancel: &CancellationSignal,
     ) -> Result<Vec<UserContentBlock>, String> {
         let mut content = Vec::new();
@@ -228,7 +239,7 @@ impl DelegationFrame {
             content.push(UserContentBlock::Text(TextBlock {
                 text: format!(
                     "Context supplied by the delegating agent:\n{}",
-                    context.resolve(root, child, CONTEXT_INLINE_BYTES, true, cancel)?
+                    context.resolve(root, child, CONTEXT_INLINE_BYTES, can_read, true, cancel)?
                 ),
             }));
         }
@@ -236,6 +247,7 @@ impl DelegationFrame {
             root,
             child,
             TASK_INLINE_BYTES,
+            can_read,
             !self.attachments.is_empty(),
             cancel,
         )?;
@@ -321,7 +333,7 @@ mod tests {
         assert!(
             decoded
                 .clone()
-                .materialize(dir.path(), &other, &cancel)
+                .materialize(dir.path(), &other, true, &cancel)
                 .await
                 .is_err()
         );
@@ -331,7 +343,7 @@ mod tests {
         };
         source.sha256.clear();
         assert!(
-            bad.materialize(dir.path(), &child, &cancel)
+            bad.materialize(dir.path(), &child, true, &cancel)
                 .await
                 .unwrap_err()
                 .contains("integrity")
@@ -342,16 +354,20 @@ mod tests {
         };
         source.bytes += 1;
         assert!(
-            bad.materialize(dir.path(), &child, &cancel)
+            bad.materialize(dir.path(), &child, true, &cancel)
                 .await
                 .unwrap_err()
                 .contains("length")
         );
         let mut bad = decoded.clone();
         bad.task = WireText::Inline(task.clone());
-        assert!(bad.materialize(dir.path(), &child, &cancel).await.is_err());
+        assert!(
+            bad.materialize(dir.path(), &child, true, &cancel)
+                .await
+                .is_err()
+        );
         let blocks = decoded
-            .materialize(dir.path(), &child, &cancel)
+            .materialize(dir.path(), &child, true, &cancel)
             .await
             .unwrap();
         let [UserContentBlock::Text(first), UserContentBlock::Text(last)] = blocks.as_slice()
@@ -426,13 +442,13 @@ mod tests {
         assert!(
             frame
                 .clone()
-                .materialize(dir.path(), &store, &stopped)
+                .materialize(dir.path(), &store, true, &stopped)
                 .await
                 .unwrap_err()
                 .contains("cancelled")
         );
         let blocks = frame
-            .materialize(dir.path(), &store, &cancel)
+            .materialize(dir.path(), &store, true, &cancel)
             .await
             .unwrap();
         drop(store);
