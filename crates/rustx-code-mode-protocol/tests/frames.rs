@@ -9,13 +9,15 @@ use serde_json::json;
 
 #[test]
 fn complete_replies_span_records_without_rounding_or_splitting_scalars() {
-    let reply = HostMessage::Reply {
+    let reply = HostMessage::Reply(rustx_code_mode_protocol::Delivery {
+        sequence: 1,
+        time_ms: 2,
         id: 5,
         reply: Reply::Fulfilled {
             value: json!({"signed": i64::MIN, "unsigned": u64::MAX, "null": null,
                 "body": "🦀\n\"".repeat(MAX_FRAME_BYTES / 4)}),
         },
-    };
+    });
     let mut wire = Vec::new();
     let mut frames = 0;
     for frame in encode_host(&reply).unwrap() {

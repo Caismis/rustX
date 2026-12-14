@@ -3,9 +3,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rustx_code_mode_protocol::{
-    Decoder, Discovery, FailureKind, HostError, HostMessage, MAX_DIAGNOSTIC_BYTES, MAX_FRAME_BYTES,
-    MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply, Request, RequestId, RunResult,
-    StoreChanges, WorkerMessage, encode_host,
+    Decoder, Delivery, Discovery, Environment, FailureKind, Frontier, HostError, HostMessage,
+    MAX_DIAGNOSTIC_BYTES, MAX_FRAME_BYTES, MAX_PENDING_REQUESTS, MAX_RECORD_BYTES, Output, Reply,
+    Request, RequestId, RunResult, StoreChanges, WorkerMessage, encode_host,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,7 +18,8 @@ struct Host {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
-    next_id: RequestId,
+    next_id: u32,
+    delivered: u32,
     wire_bytes: usize,
     largest_frame: usize,
     frames: usize,
@@ -28,6 +29,7 @@ impl Host {
     fn spawn() -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rustx-code-mode-worker"))
             .env_clear()
+            .env("TZ", "UTC0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -40,6 +42,7 @@ impl Host {
             stdin,
             stdout,
             next_id: 1,
+            delivered: 0,
             wire_bytes: 0,
             largest_frame: 0,
             frames: 0,
@@ -54,6 +57,11 @@ impl Host {
         let mut host = Self::spawn();
         host.send(HostMessage::Start {
             code: code.into(),
+            fingerprint: rustx_code_mode_protocol::fingerprint().into(),
+            environment: Environment {
+                start_ms: 1000,
+                seed: 123,
+            },
             timeout_ms: None,
             store,
         })
@@ -78,6 +86,15 @@ impl Host {
     }
 
     async fn read(&mut self) -> WorkerMessage {
+        loop {
+            let message = self.frame().await;
+            if !matches!(message, WorkerMessage::Idle { .. }) {
+                return message;
+            }
+        }
+    }
+
+    async fn frame(&mut self) -> WorkerMessage {
         let message = timeout(FIXTURE_TIMEOUT, async {
             let mut decoder = Decoder::default();
             loop {
@@ -98,6 +115,8 @@ impl Host {
         .expect("worker must send a message");
         let id = match &message {
             WorkerMessage::Request { id, .. }
+            | WorkerMessage::Idle { id, .. }
+            | WorkerMessage::Released { id, .. }
             | WorkerMessage::Output { id, .. }
             | WorkerMessage::Finished { id, .. } => *id,
         };
@@ -107,22 +126,31 @@ impl Host {
     }
 
     async fn request(&mut self) -> (RequestId, Request) {
-        let WorkerMessage::Request { id, request } = self.read().await else {
+        let WorkerMessage::Request {
+            call: id, request, ..
+        } = self.read().await
+        else {
             panic!("expected a bridge request");
         };
         (id, request)
     }
 
     async fn resolve(&mut self, id: RequestId, value: Value) {
-        self.send(HostMessage::Reply {
+        self.delivered += 1;
+        self.send(HostMessage::Reply(Delivery {
+            sequence: self.delivered,
+            time_ms: 1000 + u64::from(self.delivered),
             id,
             reply: Reply::Fulfilled { value },
-        })
+        }))
         .await;
     }
 
     async fn reject(&mut self, id: RequestId, code: &str, message: &str) {
-        self.send(HostMessage::Reply {
+        self.delivered += 1;
+        self.send(HostMessage::Reply(Delivery {
+            sequence: self.delivered,
+            time_ms: 1000 + u64::from(self.delivered),
             id,
             reply: Reply::Rejected {
                 error: HostError {
@@ -130,7 +158,7 @@ impl Host {
                     message: message.into(),
                 },
             },
-        })
+        }))
         .await;
     }
 
@@ -204,7 +232,6 @@ async fn discovery_is_demand_driven_and_synchronous_listing_correlates_interleav
             arguments: vec![]
         }
     );
-    host.resolve(query, json!("declarations")).await;
     let entries = json!([{"name":"read","description":"read a file"}]);
     host.resolve(listing, entries.clone()).await;
     for (method, arguments, value) in [
@@ -222,6 +249,9 @@ async fn discovery_is_demand_driven_and_synchronous_listing_correlates_interleav
     ] {
         let (id, request) = host.request().await;
         assert_eq!(request, Request::Discover { method, arguments });
+        if method == Discovery::SearchTools {
+            host.resolve(query, json!("declarations")).await;
+        }
         host.resolve(id, value).await;
     }
     host.output(Output::Return {
@@ -708,4 +738,175 @@ async fn invalid_frames_or_reply_ids_fail_without_waiting_for_more() {
     let (id, _) = host.request().await;
     host.resolve(id + 1, json!({})).await;
     host.failed(FailureKind::Protocol).await;
+}
+
+#[tokio::test]
+async fn virtual_clock_and_random_are_reproducible_across_real_workers() {
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let mut host = Host::start(
+            r"
+            const d = new Date();
+            class Sub extends Date {}
+            const before = [Date.now(), +d, +new Sub(), +new d.constructor(),
+                Date() === d.toString(), new Date(2000, 0).getTimezoneOffset(),
+                Date.parse('1970-01-01T00:00:00'), Date.UTC(1970,0), performance.timeOrigin,
+                typeof WeakRef, typeof FinalizationRegistry, performance.now()];
+            text(before);
+            const first = Math.random();
+            const list = ALL_TOOLS;
+            const sync = Date.now();
+            await tools.read({});
+            return [first, Math.random(), sync, Date.now(), performance.now(), list];
+        ",
+        )
+        .await;
+        host.output(Output::Text {
+            value: json!([
+                1000,
+                1000,
+                1000,
+                1000,
+                true,
+                0,
+                0,
+                0,
+                1000,
+                "undefined",
+                "undefined",
+                0
+            ]),
+        })
+        .await;
+        assert_eq!(host.request().await.0, 1);
+        host.resolve(1, json!(42)).await;
+        assert_eq!(host.request().await.0, 2);
+        assert_eq!(
+            host.frame().await,
+            WorkerMessage::Idle {
+                id: 4,
+                frontier: Frontier {
+                    issued: 2,
+                    delivered: 1,
+                    outputs: 1
+                }
+            }
+        );
+        host.resolve(2, Value::Null).await;
+        let WorkerMessage::Output {
+            output: Output::Return { value },
+            ..
+        } = host.frame().await
+        else {
+            panic!("return")
+        };
+        assert_ne!(value[0], value[1]);
+        assert_eq!(
+            &value.as_array().unwrap()[2..],
+            &[json!(1001), json!(1002), json!(2), json!(42)]
+        );
+        runs.push(value);
+        host.success().await;
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+#[tokio::test]
+async fn release_acknowledges_idle_frontier_without_a_terminal_result() {
+    let mut host = Host::start("text(1); await tools.ask({});").await;
+    host.output(Output::Text { value: json!(1) }).await;
+    assert_eq!(host.request().await.0, 1);
+    let frontier = Frontier {
+        issued: 1,
+        delivered: 0,
+        outputs: 1,
+    };
+    assert_eq!(host.frame().await, WorkerMessage::Idle { id: 3, frontier });
+    host.send(HostMessage::Release {}).await;
+    assert_eq!(
+        host.frame().await,
+        WorkerMessage::Released { id: 4, frontier }
+    );
+    assert!(
+        timeout(FIXTURE_TIMEOUT, host.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(host.stdout.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn incompatible_fingerprint_stops_before_the_script_can_issue_a_call() {
+    let mut host = Host::spawn();
+    host.send(HostMessage::Start {
+        fingerprint: "incompatible".into(),
+        environment: Environment {
+            start_ms: 1000,
+            seed: 1,
+        },
+        code: "await tools.write({});".into(),
+        timeout_ms: None,
+        store: BTreeMap::new(),
+    })
+    .await;
+    assert!(
+        host.failed(FailureKind::Protocol)
+            .await
+            .contains("fingerprint")
+    );
+}
+
+#[tokio::test]
+async fn invalid_delivery_order_or_clock_never_releases_a_callback() {
+    for (sequence, time_ms) in [(2, 1001), (1, 999)] {
+        let mut host = Host::start("await tools.read({}); await tools.write({});").await;
+        let (id, _) = host.request().await;
+        host.send(HostMessage::Reply(Delivery {
+            id,
+            sequence,
+            time_ms,
+            reply: Reply::Fulfilled { value: Value::Null },
+        }))
+        .await;
+        host.failed(FailureKind::Protocol).await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_checkpoint_includes_calls_beyond_the_transport_window() {
+    let mut host = Host::start(&format!(
+        "text(1); for(let i=0;i<={MAX_PENDING_REQUESTS};++i) tools.read({{i}}); void ALL_TOOLS; exit();"
+    )).await;
+    host.output(Output::Text { value: json!(1) }).await;
+    let count = u32::try_from(MAX_PENDING_REQUESTS).unwrap() + 2;
+    for expected in 1..=count {
+        let (id, request) = host.request().await;
+        assert_eq!(id, expected);
+        assert_eq!(request.synchronous(), id == count);
+    }
+    host.resolve(count, json!([])).await;
+    let WorkerMessage::Finished {
+        frontier, result, ..
+    } = host.frame().await
+    else {
+        panic!("expected terminal checkpoint")
+    };
+    assert_eq!(
+        frontier,
+        Frontier {
+            issued: count,
+            delivered: 1,
+            outputs: 1
+        }
+    );
+    assert!(matches!(result, RunResult::Succeeded { .. }));
+    assert!(
+        timeout(FIXTURE_TIMEOUT, host.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
 }

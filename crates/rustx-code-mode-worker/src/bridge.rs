@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use std::time::Instant;
 use rquickjs::function::{Opt, Rest};
 use rquickjs::{Ctx, Function, Promise, Value as JsValue};
 use rustx_code_mode_protocol::{
-    Diagnostic, Discovery, FailureKind, HostMessage, MAX_BRIDGE_BYTES, MAX_PENDING_REQUESTS,
-    Output, Reply, Request, RequestId, StoreChanges, VM_HEAP_BYTES, WorkerMessage, encode_worker,
+    Diagnostic, Discovery, Environment, FailureKind, Frontier, HostMessage, MAX_BRIDGE_BYTES,
+    Output, Reply, Request, RequestId, VM_HEAP_BYTES, WorkerMessage, encode_worker,
 };
 use serde_json::Value;
 
@@ -23,11 +23,12 @@ pub(crate) struct Bridge<'js>(Rc<RefCell<Option<State<'js>>>>);
 
 pub(crate) struct State<'js> {
     pub(crate) codec: JsCodec<'js>,
-    next_id: RequestId,
+    next_id: u32,
+    frontier: Frontier,
+    clock: Rc<std::cell::Cell<u64>>,
+    released: bool,
     pending: HashMap<RequestId, Pending<'js>>,
     pending_bytes: usize,
-    // Keep snapshots waiting for transport credit on the metered QuickJS heap.
-    queued: VecDeque<(rquickjs::String<'js>, Pending<'js>)>,
     budget: output::Budget,
     store: Store,
     fatal: Option<Diagnostic>,
@@ -53,13 +54,21 @@ impl<'js> Bridge<'js> {
         deadline: Option<Instant>,
         interrupt: Arc<AtomicBool>,
         store: Store,
+        environment: Environment,
     ) -> rquickjs::Result<Self> {
+        let clock = Rc::new(std::cell::Cell::new(environment.start_ms));
+        let time = clock.clone();
+        let now = Function::new(ctx.clone(), move || time.get())?;
+        let prelude: Function = ctx.eval(include_str!("prelude.js"))?;
+        prelude.call::<_, ()>((now, environment.seed))?;
         Ok(Self(Rc::new(RefCell::new(Some(State {
             codec: JsCodec::new(ctx)?,
             next_id: 1,
             pending: HashMap::new(),
             pending_bytes: 0,
-            queued: VecDeque::new(),
+            frontier: Frontier::default(),
+            clock,
+            released: false,
             budget: output::Budget::default(),
             store,
             fatal: None,
@@ -75,10 +84,7 @@ impl<'js> Bridge<'js> {
         f(self.0.borrow_mut().as_mut().expect("installed bridge"))
     }
 
-    pub(crate) fn close(
-        &self,
-        result: Result<(), Diagnostic>,
-    ) -> (RequestId, Result<StoreChanges, Diagnostic>) {
+    pub(crate) fn close(&self, result: Result<(), Diagnostic>) -> WorkerMessage {
         // Release all JS handles, including discarded promises, before VM teardown.
         let state = self.0.borrow_mut().take().expect("installed bridge");
         let result = match state.stop_reason() {
@@ -86,7 +92,12 @@ impl<'js> Bridge<'js> {
             None if state.exited => Ok(()),
             None => result,
         };
-        (state.next_id, result.map(|()| state.store.changes()))
+        let id = state.next_id;
+        let frontier = state.frontier;
+        if state.released {
+            return WorkerMessage::Released { id, frontier };
+        }
+        crate::finished(id, frontier, result.map(|()| state.store.changes()))
     }
 
     pub(crate) fn install(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
@@ -252,10 +263,10 @@ impl<'js> Bridge<'js> {
         parse: impl FnOnce(&JsCodec<'js>) -> Result<Request, ApiError>,
     ) -> rquickjs::Result<Promise<'js>> {
         let (promise, resolve, reject) = ctx.promise()?;
-        let result = self.with(|state| {
+        let result: Result<(), ApiError> = self.with(|state| {
             state.active()?;
             let request = parse(&state.codec)?;
-            let pending = Pending {
+            let mut pending = Pending {
                 resolve,
                 reject: reject.clone(),
                 bytes: 0,
@@ -267,16 +278,11 @@ impl<'js> Bridge<'js> {
                     }
                 ),
             };
-            if state.queued.is_empty() && state.has_credit() {
-                state.dispatch(request, pending)
-            } else {
-                let json = serde_json::to_string(&request)
-                    .map_err(|_| ApiError::Invalid("cannot encode request"))?;
-                let snapshot =
-                    rquickjs::String::from_str(ctx.clone(), &json).map_err(ApiError::Vm)?;
-                state.queued.push_back((snapshot, pending));
-                Ok(())
-            }
+            let (call, bytes) = state.issue(request)?;
+            pending.bytes = bytes;
+            state.pending_bytes += bytes;
+            state.pending.insert(call, pending);
+            Ok(())
         });
         if let Err(error) = result {
             let exception = self.with(|state| error.into_js(ctx, &state.codec))?;
@@ -285,54 +291,38 @@ impl<'js> Bridge<'js> {
         Ok(promise)
     }
 
-    // ALL_TOOLS is synchronous. Its metadata query must not wait for a free
-    // business-call slot. Consume any earlier replies without running JS jobs.
+    // A synchronous observation is the only delivery allowed outside idle.
     fn all_tools(&self, ctx: &Ctx<'js>) -> rquickjs::Result<JsValue<'js>> {
-        let id = self.synchronous(ctx, |state| {
-            let id = state.next_id;
-            state.send(&WorkerMessage::Request {
-                id,
-                request: Request::Discover {
-                    method: Discovery::AllTools,
-                    arguments: Vec::new(),
-                },
-            })?;
-            Ok(id)
+        let (call, _) = self.synchronous(ctx, |state| {
+            state.issue(Request::Discover {
+                method: Discovery::AllTools,
+                arguments: Vec::new(),
+            })
         })?;
-        loop {
-            match self.receive(ctx, Some(id)) {
-                Ok(None) => {}
-                Ok(Some(Reply::Fulfilled { value })) => return to_js(ctx, value, 0),
-                Ok(Some(Reply::Rejected { error })) => {
-                    let exception =
-                        self.with(|state| state.codec.error(&error.code, &error.message))?;
-                    return Err(ctx.throw(exception));
-                }
-                Err(error) => return self.synchronous(ctx, |state| Err(state.stop(error))),
+        match self.with(|state| state.read_reply(Some(call))) {
+            Ok(Some((_, Reply::Fulfilled { value }))) => to_js(ctx, value, 0),
+            Ok(Some((_, Reply::Rejected { error }))) => {
+                let exception =
+                    self.with(|state| state.codec.error(&error.code, &error.message))?;
+                Err(ctx.throw(exception))
             }
+            Ok(None) => unreachable!("only an idle worker may be released"),
+            Err(error) => self.synchronous(ctx, |state| Err(state.stop(error))),
         }
     }
 
     pub(crate) fn progress(&self, ctx: &Ctx<'js>) -> Result<(), Diagnostic> {
-        self.with(|state| {
-            state.flush().map_err(|error| error.into_diagnostic(ctx, &state.codec))?;
+        let response = self.with(|state| {
             if state.pending.is_empty() {
                 return Err(diagnostic(FailureKind::StalledPromise, "script cannot progress: the JS queue is empty and no host requests are pending"));
             }
-            Ok(())
+            state.send(&WorkerMessage::Idle { id: state.next_id, frontier: state.frontier })
+                .map_err(|error| error.into_diagnostic(ctx, &state.codec))?;
+            state.read_reply(None)
         })?;
-        self.receive(ctx, None).map(|_| ())
-    }
-
-    fn receive(
-        &self,
-        ctx: &Ctx<'js>,
-        synchronous: Option<RequestId>,
-    ) -> Result<Option<Reply>, Diagnostic> {
-        let (id, reply) = self.with(|state| state.read_reply())?;
-        if Some(id) == synchronous {
-            return Ok(Some(reply));
-        }
+        let Some((id, reply)) = response else {
+            return Ok(());
+        };
         let pending = self
             .with(|state| {
                 let pending = state.pending.remove(&id)?;
@@ -396,7 +386,7 @@ impl<'js> Bridge<'js> {
         result.map_err(|error| {
             self.with(|state| state.codec.diagnose(ctx, FailureKind::Worker, &error))
         })?;
-        Ok(None)
+        Ok(())
     }
 }
 
@@ -409,7 +399,7 @@ fn store_key(key: &JsValue<'_>) -> Result<String, ApiError> {
 
 impl<'js> State<'js> {
     pub(crate) fn stopped(&self) -> bool {
-        self.exited || self.stop_reason().is_some()
+        self.released || self.exited || self.stop_reason().is_some()
     }
 
     fn stop_reason(&self) -> Option<Diagnostic> {
@@ -439,7 +429,10 @@ impl<'js> State<'js> {
         ApiError::Stopped(reason)
     }
 
-    fn read_reply(&self) -> Result<(RequestId, Reply), Diagnostic> {
+    fn read_reply(
+        &mut self,
+        synchronous: Option<RequestId>,
+    ) -> Result<Option<(RequestId, Reply)>, Diagnostic> {
         let message = self
             .input
             .next(self.deadline)
@@ -457,7 +450,29 @@ impl<'js> State<'js> {
             return Err(reason);
         }
         match message {
-            Some(HostMessage::Reply { id, reply }) => Ok((id, reply)),
+            Some(HostMessage::Reply(delivery)) => {
+                if self.frontier.delivered.checked_add(1) != Some(delivery.sequence)
+                    || delivery.time_ms < self.clock.get()
+                    || synchronous.is_some_and(|call| call != delivery.id)
+                    || (synchronous.is_none() && !self.pending.contains_key(&delivery.id))
+                {
+                    return Err(diagnostic(
+                        FailureKind::Protocol,
+                        "unexpected Code Mode delivery or clock regression",
+                    ));
+                }
+                self.frontier.delivered = delivery.sequence;
+                self.clock.set(delivery.time_ms);
+                Ok(Some((delivery.id, delivery.reply)))
+            }
+            Some(HostMessage::Release {}) if synchronous.is_none() => {
+                self.released = true;
+                Ok(None)
+            }
+            Some(HostMessage::Release {}) => Err(diagnostic(
+                FailureKind::Protocol,
+                "release requires idle worker",
+            )),
             Some(HostMessage::Cancel {}) => Err(diagnostic(
                 FailureKind::Cancelled,
                 "script cancelled by host",
@@ -473,28 +488,19 @@ impl<'js> State<'js> {
         }
     }
 
-    fn has_credit(&self) -> bool {
-        self.pending.len() < MAX_PENDING_REQUESTS && self.pending_bytes < MAX_BRIDGE_BYTES
-    }
-
-    fn dispatch(&mut self, request: Request, mut pending: Pending<'js>) -> Result<(), ApiError> {
-        let id = self.next_id;
-        pending.bytes = self.send(&WorkerMessage::Request { id, request })?;
-        self.pending_bytes += pending.bytes;
-        self.pending.insert(id, pending);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), ApiError> {
-        while self.has_credit() {
-            let Some((snapshot, pending)) = self.queued.pop_front() else {
-                break;
-            };
-            let request = serde_json::from_str(&snapshot.to_string().map_err(ApiError::Vm)?)
-                .map_err(|_| ApiError::Invalid("cannot restore queued request"))?;
-            self.dispatch(request, pending)?;
-        }
-        Ok(())
+    fn issue(&mut self, request: Request) -> Result<(RequestId, usize), ApiError> {
+        let call = self
+            .frontier
+            .issued
+            .checked_add(1)
+            .ok_or(ApiError::Invalid("logical call sequence exhausted"))?;
+        let bytes = self.send(&WorkerMessage::Request {
+            id: self.next_id,
+            call,
+            request,
+        })?;
+        self.frontier.issued = call;
+        Ok((call, bytes))
     }
 
     fn output_limit(&mut self) -> ApiError {
@@ -525,6 +531,7 @@ impl<'js> State<'js> {
             id: self.next_id,
             output,
         })?;
+        self.frontier.outputs += 1;
         Ok(())
     }
 
@@ -537,6 +544,15 @@ impl<'js> State<'js> {
         let frame = encode_worker(message)
             .map_err(|_| ApiError::Invalid("message exceeds worker memory budget"))?;
         let bytes = frame.byte_len();
+        // The host queues snapshots until idle. Charge their encoded size here
+        // so repeated calls sharing a JS object cannot expand without bound.
+        if matches!(message, WorkerMessage::Request {request, ..} if !request.synchronous())
+            && self.pending_bytes + bytes > VM_HEAP_BYTES + MAX_BRIDGE_BYTES
+        {
+            return Err(ApiError::Invalid(
+                "pending requests exceed worker memory budget",
+            ));
+        }
         if let Err(error) = self.output.write(frame, self.deadline) {
             let reason = if error.kind() == io::ErrorKind::TimedOut {
                 diagnostic(
