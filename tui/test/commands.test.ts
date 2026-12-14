@@ -96,6 +96,40 @@ function deferred<T>(): {
   return { promise, resolve };
 }
 
+it('streams selected binary content to a new file and removes partial exports on revision changes', async () => {
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(`${tmpdir()}/original-`);
+  const h = await harness();
+  const ref: import('../../protocol/app-server/v91.ts').ContentRef = {
+    conversation_id: h.session.state.conversationId,
+    source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
+    representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
+  };
+  Object.defineProperty(h.session, 'deferredContent', { get: () => [{ path: ['binary'], content_ref: ref, deferred: true }] });
+  let changed = false;
+  h.session.readContent = async (_, offset) => ({ content_ref: changed && offset ? {...ref, content_revision: 2} : ref, offset,
+    data_base64: Buffer.alloc(offset ? 1 : 65536, offset ? 255 : 42).toString('base64'), end_offset: offset ? 65537 : 65536,
+    readable_end: 65537, next_offset: offset ? null : 65536, complete: !!offset });
+  try {
+    await h.dispatcher.submit(`/content 1 save ${dir}/complete`);
+    assert.deepEqual(await readFile(`${dir}/complete`), Buffer.concat([Buffer.alloc(65536,42), Buffer.from([255])]));
+    changed = true;
+    await h.dispatcher.submit(`/content 1 save ${dir}/changed`);
+    await assert.rejects(readFile(`${dir}/changed`), {code: 'ENOENT'});
+    const original = h.session.readContent;
+    h.session.readContent = async (reference, offset) => {
+      if (offset) throw new Error('Native block digest mismatch');
+      return original(reference, offset);
+    };
+    const failed = await h.dispatcher.submit(`/content 1 save ${dir}/corrupt`);
+    assert.match(JSON.stringify(failed), /digest mismatch/);
+    await assert.rejects(readFile(`${dir}/corrupt`), {code: 'ENOENT'});
+    await h.dispatcher.submit(`/content 1 save ${dir}/complete`);
+    assert.equal((await readFile(`${dir}/complete`)).length, 65537);
+  } finally { h.client.close(); await rm(dir, {recursive: true}); }
+});
+
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
   const ref: import("../../protocol/app-server/v91.ts").ContentRef = {

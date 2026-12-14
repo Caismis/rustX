@@ -37,6 +37,20 @@ it('compaction preserves its native operation lifecycle without exposing raw ide
  render(<TrajectoryInspector {...props(native)} facet="overview" detailPage={page}/>);
  expect(screen.getByText('settled')).toBeTruthy();expect(screen.queryByRole('button',{name:/Read original/})).toBeNull();expect(reader.value).not.toHaveBeenCalled();
 });
+it('replaces a large Trace message page only on demand and can reopen the head', async()=>{
+ const original=cut(),detail=head(original,'user',192);
+ const page=vi.fn(async (_cut:CheckpointReadCut,_domain:string,offset:number)=>({...messagePage(original,offset),total:'192',next_offset:'16'}));
+ const reader=bindTraceDetailReader({value:vi.fn(),content:vi.fn(),page},detail,()=>true);
+ render(<TrajectoryInspector {...props(record())} detailPage={detail} detailReader={reader}/>);
+ fireEvent.click(await screen.findByText('Load more'));
+ await screen.findByText('ORIGINAL_PREVIEW_15');
+ expect(screen.queryByText('ORIGINAL_PREVIEW_0')).toBeNull();
+ expect(page.mock.calls.map(call=>call[2])).toEqual([8]);
+ fireEvent.click(screen.getByText('↤'));
+ await screen.findByText('ORIGINAL_PREVIEW_0');
+ expect(screen.queryByText('ORIGINAL_PREVIEW_15')).toBeNull();
+ expect(page).toHaveBeenCalledOnce();
+});
 it('message continuation keeps native ordinals and displays the complete batch without ID selection',async()=>{
  const original=cut(),reader=direct(original);render(<TrajectoryInspector {...props(record())} detailPage={head(original)} detailReader={reader.reader}/>);
  await screen.findByText('ORIGINAL_PREVIEW_18');expect(screen.getByText('ORIGINAL_PREVIEW_0')).toBeTruthy();expect(screen.queryByRole('combobox')).toBeNull();

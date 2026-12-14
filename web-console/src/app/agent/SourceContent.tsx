@@ -5,7 +5,8 @@ import { contentRefKey, contentSourceKey } from '../../../../protocol/app-server
 import type { AppServerClient } from '../../client/app-server';
 
 export { readContentText } from '../../client/content-text';
-import { readContentText } from '../../client/content-text';
+import { PagedOriginal, readContentText, TEXT_PAGE } from '../../client/content-text';
+import { OriginalViewer } from './OriginalViewer';
 
 /** Only a monotonic frontier of the same released live text can retain bytes. */
 function advancingPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
@@ -43,7 +44,7 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
   const scope = JSON.stringify([target, agentId]), references = selected.map(binding => binding.content_ref);
   const identity = JSON.stringify([scope, references.map(contentRefKey)]);
   const latest = useRef({ identity, client, read, presentationOwner }); latest.current = { identity, client, read, presentationOwner };
-  const [state, setState] = useState<{ identity: string; scope: string; client: typeof client; read: typeof read; presentationOwner?: symbol; references: ContentRef[]; text: string[] }>();
+  const [state, setState] = useState<{ identity: string; scope: string; client: typeof client; read: typeof read; presentationOwner?: symbol; references: ContentRef[]; text: (string | PagedOriginal)[] }>();
   const [failure, setFailure] = useState<{ identity: string; client: typeof client; read: typeof read; presentationOwner?: symbol; message: string }>();
   const sameOwner = state?.scope === scope && state.client === client && state.read === read && state.presentationOwner === presentationOwner;
   const active = owned();
@@ -56,7 +57,7 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
   const retainsReleased = previous && (exact || advancingPublication(previous.references, displayReferences)
     || aborted && settledPublication(previous.references, displayReferences));
   if (!presentationOwner || previous && (previous.owner !== presentationOwner || !retainsReleased)) released.current = undefined;
-  if (loaded && presentationOwner) released.current = { owner: presentationOwner, references: loaded.references, text: loaded.text };
+  if (loaded && presentationOwner && loaded.text.every(value => typeof value === 'string')) released.current = { owner: presentationOwner, references: loaded.references, text: loaded.text };
   if (!selected.length && presentationOwner && inlineText !== undefined && displayReferences.length === 1 && displayReferences[0].representation === 'utf8_text' && new TextEncoder().encode(inlineText).length === displayReferences[0].readable_end) released.current = { owner: presentationOwner, references: displayReferences, text: [inlineText] };
   useEffect(() => {
     if (!active || !selected.length) { setState(undefined); setFailure(undefined); return; }
@@ -66,9 +67,11 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
     const current = () => mounted && latest.current.identity === identity && latest.current.client === client && latest.current.read === read && latest.current.presentationOwner === presentationOwner && latestOwned.current();
     const cache = new ContentCache((ref, offset, _max, current) => read ? read(ref, offset, current) : client!.reads.readContent(target!, agentId, ref, offset, current));
     void (async () => {
-      const text: string[] = [];
-      for (const binding of selected) {
-        text.push(await readContentText(cache, binding.content_ref, current));
+      const text: (string | PagedOriginal)[] = [];
+      for (const { content_ref: ref } of selected) {
+        text.push(ref.readable_end > TEXT_PAGE
+          ? new PagedOriginal((at, owns) => cache.read(ref, at, () => current() && owns()), ref.readable_end, ref.representation === 'binary_bytes')
+          : await readContentText(cache, ref, current));
       }
       if (current()) setState({ identity, scope, client, read, presentationOwner, references, text });
     })().catch(error => { if (current()) setFailure({ identity, client, read, presentationOwner, message: String(error).slice(0, 512) }); });
@@ -77,7 +80,7 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
   if (!selected.length && inlineText === undefined) return null;
   const text = selected.length ? (loaded ?? released.current)?.text : [inlineText!];
   return <>{error && <p role="alert">{error}</p>}
-    {text ? text.map((text, index) => <Fragment key={index}>{children ? children(text) : <pre>{text}</pre>}</Fragment>)
+    {text ? text.map((text, index) => <Fragment key={index}>{text instanceof PagedOriginal ? <OriginalViewer source={text} owned={owned}/> : children ? children(text) : <pre>{text}</pre>}</Fragment>)
       : !error && <Fragment key={0}>{fallback}</Fragment>}
   </>;
 }

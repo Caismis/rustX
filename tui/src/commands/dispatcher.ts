@@ -2,6 +2,8 @@ import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { liveContinuations, liveDomains, liveItemLabel, validateLivePage } from '../../../protocol/app-server/live-continuation.ts';
+import { open, unlink } from 'node:fs/promises';
+import { streamOriginal, type ByteReader } from '../../../protocol/app-server/stream-original.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
@@ -269,7 +271,36 @@ export class CommandDispatcher {
           const readCurrent=()=>this.#context.session===session&&this.#inspectionView===view&&this.#observationReads.get(session)===operation;
           const ranges = session.deferredContent;
           const nativeFields=session.deferredJournalFields,attemptFields=session.deferredAttemptIdentities,traceFields=session.deferredTraceFields,observationFields=session.observationContent;
-          if (!argument) return inspect('Deferred content', [...ranges.map((binding, index) => `${index + 1}. ${binding.path.join('/')} · ${binding.content_ref.readable_end} bytes`),...nativeFields.map((field,index)=>`${ranges.length+index+1}. ${field.label} ${field.reference.sequence} · ${field.reference.encoded_bytes} bytes`),...attemptFields.map((field,index)=>`${ranges.length+nativeFields.length+index+1}. Turn owner identity · ${attemptIdentityField(field.source).encodedBytes} bytes`),...traceFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+index+1}. ${field.record} · ${field.source.field} · ${field.source.type==='value'?field.source.encoded_bytes:field.source.binding.content_ref.readable_end} bytes`),...observationFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+traceFields.length+index+1}. ${field.page.domain} · ${field.item}/${field.binding.path.join('/')} · ${field.binding.content_ref.readable_end} bytes`)].join('\n') + '\n/content <range-number> [byte-offset] reads one bounded range.');
+          if (!argument) return inspect('Deferred content', [...ranges.map((binding, index) => `${index + 1}. ${binding.path.join('/')} · ${binding.content_ref.readable_end} bytes`),...nativeFields.map((field,index)=>`${ranges.length+index+1}. ${field.label} ${field.reference.sequence} · ${field.reference.encoded_bytes} bytes`),...attemptFields.map((field,index)=>`${ranges.length+nativeFields.length+index+1}. Turn owner identity · ${attemptIdentityField(field.source).encodedBytes} bytes`),...traceFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+index+1}. ${field.record} · ${field.source.field} · ${field.source.type==='value'?field.source.encoded_bytes:field.source.binding.content_ref.readable_end} bytes`),...observationFields.map((field,index)=>`${ranges.length+nativeFields.length+attemptFields.length+traceFields.length+index+1}. ${field.page.domain} · ${field.item}/${field.binding.path.join('/')} · ${field.binding.content_ref.readable_end} bytes`)].join('\n') + '\n/content <range-number> [byte-offset] reads one bounded range.\n/content <range-number> save <new-file> streams the original bytes.');
+          const save = /^(\d+)\s+save\s+(.+)$/.exec(argument.trim());
+          if (save) {
+            const index = Number(save[1]) - 1, path = save[2]!;
+            const ref = ranges[index]?.content_ref, journal = nativeFields[index - ranges.length];
+            const attempt = attemptFields[index - ranges.length - nativeFields.length];
+            const trace = traceFields[index - ranges.length - nativeFields.length - attemptFields.length];
+            const observation = observationFields[index - ranges.length - nativeFields.length - attemptFields.length - traceFields.length];
+            let read: ByteReader;
+            if (ref) {
+              const cache = new ContentCache((reference, at) => session.readContent(reference, at), 0);
+              read = (at, current) => cache.read(ref, at, current);
+            } else if (journal) read = at => session.readJournalField(journal.reference, at);
+            else if (attempt) {
+              let cut: Parameters<typeof session.readAttemptIdentity>[2];
+              read = async at => {
+                const range = await session.readAttemptIdentity(attempt.source, at, cut);
+                cut = range.cut;
+                return range;
+              };
+            } else if (trace) read = at => session.readTraceField(trace, at);
+            else if (observation) read = at => session.readObservationContent(observation, at);
+            else return usage('/content <range-number> save <new-file>');
+            const file = await open(path, 'wx', 0o600);
+            await streamOriginal(read, {
+              write: bytes => file.writeFile(bytes), close: () => file.close(),
+              abort: async () => { try { await file.close(); } finally { await unlink(path); } },
+            }, () => readCurrent() && (!ref || session.deferredContent[index] != null && contentRefKey(session.deferredContent[index]!.content_ref) === contentRefKey(ref)));
+            return { kind: 'transient', level: 'info', text: `Original content saved to ${path}` };
+          }
           const [selected, start = '0'] = argument.trim().split(/\s+/), index = Number(selected) - 1, offset = Number(start);
           if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0 || !ranges[index]&&!nativeFields[index-ranges.length]&&!attemptFields[index-ranges.length-nativeFields.length]&&!traceFields[index-ranges.length-nativeFields.length-attemptFields.length]&&!observationFields[index-ranges.length-nativeFields.length-attemptFields.length-traceFields.length]) return usage('/content <range-number> [byte-offset]');
           const nativeField=nativeFields[index-ranges.length];

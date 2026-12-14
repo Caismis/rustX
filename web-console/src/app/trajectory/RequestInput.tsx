@@ -2,6 +2,8 @@ import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage, retainedAfterSummary } from '../../../../protocol/app-server/request-input';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v91';
+import { PagedOriginal } from '../../client/content-text';
+import { OriginalViewer } from '../agent/OriginalViewer';
 import { readRequestField, readTracePage, readTraceValue } from '../../client/trace-content';
 import { originalTraceId, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { useTranslation } from '../../locale/react';
@@ -15,6 +17,7 @@ function inputSource(cut: CheckpointReadCut, root: string, reader: TraceFieldRea
     const existing = cache.get(key);
     if (existing) return existing;
     const pending = read().catch(error => { cache.delete(key); throw error; });
+    if (cache.size >= 32) cache.delete(cache.keys().next().value!);
     cache.set(key, pending);
     return pending;
   }
@@ -55,7 +58,7 @@ function Read<T>({ load, children, partial = false }: { load: () => Promise<T>; 
   const latest = useRef(load);
   latest.current = load;
   const [range] = useState(() => {
-    let state: { value: T } | { error: string } | undefined;
+    let state: { value: T } | { error: string | PagedOriginal } | undefined;
     let pending = false;
     const listeners = new Set<() => void>();
     const read = () => {
@@ -63,7 +66,7 @@ function Read<T>({ load, children, partial = false }: { load: () => Promise<T>; 
       pending = true;
       state = undefined;
       for (const notify of listeners) notify();
-      void latest.current().then(value => { state = { value }; }, error => { state = { error: String(error) }; }).finally(() => {
+      void latest.current().then(value => { state = { value }; }, error => { state = { error: error instanceof PagedOriginal ? error : String(error) }; }).finally(() => {
         pending = false;
         for (const notify of listeners) notify();
       });
@@ -76,7 +79,8 @@ function Read<T>({ load, children, partial = false }: { load: () => Promise<T>; 
   });
   const state = useSyncExternalStore(range.subscribe, range.snapshot);
   if (!state) return <p role="status">{tx('common:activity.loading')}</p>;
-  if ('error' in state) return <ReadError error={state.error} partial={partial} retry={range.retry} />;
+  if ('error' in state && state.error instanceof PagedOriginal) return <OriginalViewer source={state.error} owned={() => true}/>;
+  if ('error' in state) return <ReadError error={String(state.error)} partial={partial} retry={range.retry} />;
   return children(state.value);
 }
 
@@ -110,10 +114,10 @@ function Pages<T>({ load, children, start = 0, lazy = false }: { start?: number;
   const tx = useTranslation();
   const [offsets, setOffsets] = useState(lazy ? [] : [start]);
   if (!offsets.length) return <button type="button" className={css.action} onClick={() => setOffsets([start])}>{tx('trajectory:input.more')}</button>;
-  return offsets.map((offset, index) => <Read key={offset} load={() => load(offset)} partial={offset > 0}>{page => <>
+  return <>{offsets[0] !== start && <button type="button" className={css.action} onClick={() => setOffsets([start])}>↤</button>}{offsets.map((offset, index) => <Read key={offset} load={() => load(offset)} partial={offset > 0}>{page => <>
     {children(page.items)}
-    {index === offsets.length - 1 && page.next !== undefined && <button type="button" className={css.action} onClick={() => setOffsets([...offsets, page.next!])}>{tx('trajectory:input.more')}</button>}
-  </>}</Read>);
+    {index === offsets.length - 1 && page.next !== undefined && <button type="button" className={css.action} onClick={() => setOffsets([offset, page.next!])}>{tx('trajectory:input.more')}</button>}
+  </>}</Read>)}</>;
 }
 
 function Message({ message, ordinal, source }: { message: TraceRequestMessage; ordinal: number; source?: Source }) {

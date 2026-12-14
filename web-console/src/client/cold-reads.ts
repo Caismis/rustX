@@ -71,7 +71,7 @@ export class ColdReads {
         cache = { ...cache, loading: true, initialLoading: true, error: undefined };
         publish(cache);
       }
-      while (allowed() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? [])) {
+      for (let remaining = 15; remaining && allowed() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? []); remaining--) {
         const before: string = cache.page.next_cursor;
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission);
         if (!allowed()) return;
@@ -110,7 +110,7 @@ export class ColdReads {
       // cold. Publishing each page keeps the newest rows visible immediately;
       // completing the same DeepSeek Harness window here prevents a second,
       // larger history shape from appearing when Attach finishes.
-      while (current() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? [])) {
+      for (let remaining = 15; remaining && current() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? []); remaining--) {
         const before: string = cache.page.next_cursor;
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
         if (!current()) return;
