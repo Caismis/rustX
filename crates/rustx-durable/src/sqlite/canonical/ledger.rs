@@ -567,6 +567,8 @@ struct MessageRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_result: Option<&'a super::tools::ExecutionResultReference>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    child_report: Option<&'a rustx_types::runtime::subagent::ChildReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     code_mode_store: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     producing_request_id: Option<&'a str>,
@@ -609,6 +611,7 @@ impl PendingMessage<'_> {
                 inherited_adoption,
                 message: self.message,
                 tool_result: self.tool_result.as_ref(),
+                child_report: None,
                 code_mode_store: code_mode_store.map(|snapshot| &snapshot.values),
                 producing_request_id,
                 raw_tool_arguments: raw_tool_arguments.filter(|arguments| !arguments.is_empty()),

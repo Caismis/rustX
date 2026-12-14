@@ -158,6 +158,7 @@ fn read_at_cut(
         source_journal_through,
         projections,
         raw_tool_arguments,
+        child_reports: child_reports(connection, ledger.0)?,
         code_mode_history: code_mode_history(connection, ledger.0)?,
         read_cut,
         conversation_id: conversation.clone(),
@@ -168,6 +169,32 @@ fn read_at_cut(
         completed_responses,
         turns,
     })
+}
+
+// Native publications own a Journal fact. Independent forks carry just the
+// typed report on the copied Ledger entry, never a replayed child lifecycle.
+pub(super) fn child_reports(
+    connection: &Connection,
+    through: u64,
+) -> Result<crate::reading::ChildReports, ConversationStoreError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT m.message_ordinal, coalesce(m.record->'$.child_report', e.event_json->'$.event.report')
+         FROM ledger_entries m LEFT JOIN entries e
+           ON e.conversation_id=m.conversation_id AND e.event_kind='subagent_terminal_published'
+           AND e.event_message_id=m.message_id AND e.wire_sequence IS NOT NULL
+         WHERE m.message_ordinal<=?1 AND (m.record->'$.child_report' IS NOT NULL
+           OR json_type(e.event_json,'$.event.report.archive')='object')"
+    ).map_err(|error| storage(error.to_string()))?;
+    let rows = statement
+        .query_map([through], |row| {
+            Ok((row.get::<_, usize>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| storage(error.to_string()))?;
+    rows.map(|row| {
+        let (ordinal, json) = row.map_err(|error| storage(error.to_string()))?;
+        Ok((ordinal, decode(&json, "archived child report")?))
+    })
+    .collect()
 }
 
 fn code_mode_history(

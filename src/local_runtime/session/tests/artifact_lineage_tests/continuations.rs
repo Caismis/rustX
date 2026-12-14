@@ -1,5 +1,4 @@
 use super::*;
-use crate::durable::ConversationInboundCapability;
 use crate::local_runtime::session::{LineageSide, deletion::SessionDeleteResult};
 use crate::runtime::identity::{AgentId, SubagentId};
 use crate::tools::{capture, types::ManagedOutputContinuation};
@@ -116,53 +115,108 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
                 .unwrap();
             vec![user("boundary", "continue")]
         });
-        assert_output(&store, path, answer.as_bytes()).await;
+        assert_output(&store, path, answer.as_bytes(), true).await;
     }
 }
 
-#[tokio::test]
-async fn nested_fork_owns_bash_capture_after_deletion() {
-    let output = vec![b'b'; 1024 * 1024];
+fn bash_history(source: &ArtifactStore, output: &[u8], complete: bool) -> Vec<MessageBlock> {
     let locator = std::path::PathBuf::from(format!(
         "/absent/rustx-bash-{}-test/{}.output",
         "a".repeat(64),
         "b".repeat(32)
     ));
-    let (_root, store, messages) = nested_copy(|source, _| {
-        let mut publication = capture::Publication::start(source.clone()).unwrap();
-        publication.append(&output).unwrap();
-        publication.finish(&locator, None, true).unwrap();
-        let mut history = source_history();
-        let MessageBlock::Assistant(assistant) = &mut history[1] else {
-            panic!()
-        };
-        let AssistantContentBlock::ToolCall(call) = &mut assistant.content[1] else {
-            panic!()
-        };
-        call.name = "bash".into();
-        call.tool_id = ToolId::new("tool-bash");
-        let MessageBlock::Tool(tool) = &mut history[2] else {
-            panic!()
-        };
-        tool.tool_id = ToolId::new("tool-bash");
-        std::sync::Arc::make_mut(&mut tool.result).managed_output =
-            Some(Box::new(ManagedOutputContinuation::Complete {
-                locator: locator.clone(),
-            }));
-        history
-    });
-    let MessageBlock::Tool(tool) = &messages[2] else {
+    let mut publication = capture::Publication::start(source.clone()).unwrap();
+    publication.append(output).unwrap();
+    publication.finish(&locator, None, complete).unwrap();
+    let mut history = source_history();
+    let MessageBlock::Assistant(assistant) = &mut history[1] else {
         panic!()
     };
-    let Some(ManagedOutputContinuation::Complete { locator }) =
-        tool.result.managed_output.as_deref()
-    else {
+    let AssistantContentBlock::ToolCall(call) = &mut assistant.content[1] else {
         panic!()
     };
-    assert_output(&store, locator, &output).await;
+    call.name = "bash".into();
+    call.tool_id = ToolId::new("tool-bash");
+    let MessageBlock::Tool(tool) = &mut history[2] else {
+        panic!()
+    };
+    tool.tool_id = ToolId::new("tool-bash");
+    std::sync::Arc::make_mut(&mut tool.result).managed_output = Some(Box::new(if complete {
+        ManagedOutputContinuation::Complete { locator }
+    } else {
+        ManagedOutputContinuation::Partial {
+            locator,
+            diagnostic: "interrupted".into(),
+        }
+    }));
+    history
 }
 
-async fn assert_output(store: &ArtifactStore, locator: &std::path::Path, output: &[u8]) {
+#[test]
+fn interrupted_bash_copy_never_publishes_a_partial_fork() {
+    let (_root, catalog, _) = open_catalog();
+    let (owner, session, _) = append_history(&catalog, &[]);
+    let source = ArtifactStore::new(
+        owner.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
+    let output = vec![b'b'; 1024 * 1024];
+    append_history(&catalog, &bash_history(&source, &output, true));
+    let store = store_for(&catalog, &session, &owner);
+    let cut = lineage_at(&store, &owner, store.load_head().unwrap().revision);
+    let file = fs::read_dir(source.root())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "bin"))
+        .unwrap();
+    let mut damaged = output.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&file, damaged).unwrap();
+    let before = super::integrity_tests::allocation_paths(&catalog.root);
+    let prepare = || {
+        catalog.prepare_fork_session(
+            &state(),
+            &cut,
+            &MessageId::new("source-user-c"),
+            LineageSide::Before,
+        )
+    };
+    assert!(!prepare().unwrap_err().committed());
+    assert_eq!(
+        super::integrity_tests::allocation_paths(&catalog.root),
+        before
+    );
+    assert_eq!(catalog.list_page(None, 0, 32).unwrap().sessions.len(), 1);
+    fs::write(file, output).unwrap();
+    prepare().unwrap();
+}
+
+#[tokio::test]
+async fn nested_fork_owns_bash_capture_after_deletion() {
+    let output = vec![b'b'; 1024 * 1024];
+    for complete in [true, false] {
+        let (_root, store, messages) =
+            nested_copy(|source, _| bash_history(source, &output, complete));
+        let MessageBlock::Tool(tool) = &messages[2] else {
+            panic!()
+        };
+        let locator = match tool.result.managed_output.as_deref() {
+            Some(ManagedOutputContinuation::Complete { locator }) if complete => locator,
+            Some(ManagedOutputContinuation::Partial { locator, .. }) if !complete => locator,
+            _ => panic!("lost capture extent"),
+        };
+        assert_output(&store, locator, &output, complete).await;
+    }
+}
+
+async fn assert_output(
+    store: &ArtifactStore,
+    locator: &std::path::Path,
+    output: &[u8],
+    complete: bool,
+) {
     let cancellation = crate::runtime::ExecutionCancellation::detached(
         crate::runtime::CancellationSignal::new(),
         crate::runtime::CancellationReason::UserRequested,
@@ -171,7 +225,7 @@ async fn assert_output(store: &ArtifactStore, locator: &std::path::Path, output:
         .await
         .unwrap()
         .unwrap();
-    assert!(reader.complete);
+    assert_eq!(reader.complete, complete);
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, output);

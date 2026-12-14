@@ -99,7 +99,7 @@ fn assert_original(store: &SqliteConversationStore) {
     assert!(chunk.complete);
 }
 
-fn allocation_paths(root: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
+pub(super) fn allocation_paths(root: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
     fn visit(
         root: &std::path::Path,
         directory: &std::path::Path,

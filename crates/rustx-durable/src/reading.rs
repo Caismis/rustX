@@ -242,6 +242,8 @@ pub struct LineageReadCut {
     /// Source-owned Journal bound captured with the selected structural prefix.
     pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
+    /// Archived child publications keyed by their one-based canonical report ordinal.
+    pub child_reports: ChildReports,
     pub code_mode_history: crate::CodeModeStoreHistory,
     pub projections: Vec<crate::projection::ProjectionCheckpoint>,
     pub read_cut: ConversationReadCut,
@@ -253,6 +255,10 @@ pub struct LineageReadCut {
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
 }
+
+/// Full child reports attached to their canonical publication ordinals.
+pub type ChildReports =
+    std::collections::BTreeMap<usize, rustx_types::runtime::subagent::ChildReport>;
 
 impl LineageReadCut {
     /// Round an interior prefix down to the last complete adoption boundary.

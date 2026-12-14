@@ -8,6 +8,22 @@ use crate::runtime::ArtifactId;
 use crate::tools::ArtifactStore;
 use crate::tools::ToolResultContent;
 
+use crate::tools::{capture, types::ManagedOutputContinuation};
+
+fn bash_capture(message: &MessageBlock) -> Option<(&Path, bool)> {
+    let MessageBlock::Tool(tool) = message else {
+        return None;
+    };
+    if tool.tool_id.as_str() != "tool-bash" {
+        return None;
+    }
+    match tool.result.managed_output.as_deref()? {
+        ManagedOutputContinuation::Complete { locator } => Some((locator, true)),
+        ManagedOutputContinuation::Partial { locator, .. } => Some((locator, false)),
+        ManagedOutputContinuation::Unavailable { .. } => None,
+    }
+}
+
 type CopyResult = Result<(), Box<dyn std::error::Error>>;
 
 fn references(
@@ -114,10 +130,15 @@ impl SessionCatalog {
     ) -> Result<Option<ArtifactStore>, SessionError> {
         // Check one frozen record at a time, without duplicating the entire seed.
         let found = |_: &mut ArtifactId| -> CopyResult { Err("artifact reference".into()) };
-        if !seed
-            .canonical()
-            .iter()
-            .any(|message| references(&mut [message.clone()], found).is_err())
+        if seed.child_reports().is_empty()
+            && !seed
+                .canonical()
+                .iter()
+                .any(|message| bash_capture(message).is_some())
+            && !seed
+                .canonical()
+                .iter()
+                .any(|message| references(&mut [message.clone()], found).is_err())
             && !seed
                 .projections()
                 .iter()
@@ -181,6 +202,11 @@ pub(super) fn materialize(
             Ok(())
         };
         references(&mut canonical, &mut remember)?;
+        let mut reports = seed.child_reports().clone();
+        for report in reports.values_mut() {
+            let archive = report.archive.as_mut().ok_or("missing child archive")?;
+            remember(&mut archive.artifact_id)?;
+        }
         projected_references(&mut projections, remember)?;
         let mut ordered = index.prepare("SELECT id FROM refs ORDER BY id")?;
         let mut record = index.prepare("INSERT INTO copies VALUES (?1, ?2)")?;
@@ -196,6 +222,21 @@ pub(super) fn materialize(
             Ok(())
         };
         references(&mut canonical, &mut remap)?;
+        for report in reports.values_mut() {
+            let archive = report.archive.as_mut().ok_or("missing child archive")?;
+            remap(&mut archive.artifact_id)?;
+            capture::bind(
+                &destination,
+                archive.artifact_id.clone(),
+                archive.client_path.as_deref(),
+                report.source.bytes,
+                &report.source.sha256,
+                true,
+            )?;
+        }
+        for (locator, complete) in canonical.iter().filter_map(bash_capture) {
+            capture::copy_bash(source, &destination, locator, complete)?;
+        }
         projected_references(&mut projections, remap)?;
         let messages: BTreeMap<_, _> = canonical.iter().map(|m| (m.id().clone(), m)).collect();
         let mut fingerprints = BTreeMap::new();
@@ -243,6 +284,7 @@ pub(super) fn materialize(
                 .with_turns(seed.turns().to_vec())?
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(projections)?
+                .with_child_reports(&reports)?
                 .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?,
         )
