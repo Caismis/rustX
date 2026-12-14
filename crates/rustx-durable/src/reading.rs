@@ -245,7 +245,7 @@ pub struct LineageReadCut {
     /// Archived child publications keyed by their one-based canonical report ordinal.
     pub child_reports: ChildReports,
     pub code_mode_history: crate::CodeModeStoreHistory,
-    pub projections: Vec<crate::projection::ProjectionCheckpoint>,
+    pub projections: crate::projection::LineageProjections,
     pub read_cut: ConversationReadCut,
     pub conversation_id: ConversationId,
     pub surface_revision: rustx_conversation::SurfaceRevision,

@@ -603,8 +603,15 @@ fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
     assert_eq!(
         store
             .projection_timeline(ProjectionActivationId(0), 64)
-            .unwrap(),
-        [first.checkpoint, second.checkpoint, third.checkpoint],
+            .unwrap()
+            .into_iter()
+            .map(|record| record.activation)
+            .collect::<Vec<_>>(),
+        [
+            first.checkpoint.activation,
+            second.checkpoint.activation,
+            third.checkpoint.activation
+        ],
     );
     let history = store.projected_history().unwrap();
     assert_eq!(history.messages.len(), 2);
@@ -737,11 +744,25 @@ fn same_ledger_frontier_retains_both_activation_boundaries() {
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap();
     assert_eq!(
-        first.projections.last().unwrap().candidate.checkpoint_id,
+        first
+            .projections
+            .iter()
+            .last()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id,
         CheckpointId::new("P1")
     );
     assert_eq!(
-        second.projections.last().unwrap().candidate.checkpoint_id,
+        second
+            .projections
+            .iter()
+            .last()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id,
         CheckpointId::new("P2")
     );
 }
@@ -1090,7 +1111,18 @@ fn early_lineage_selection_never_hydrates_later_large_checkpoints() {
         .unwrap();
     assert_eq!(take_candidate_decodes(), 1, "later bodies were not decoded");
     assert_eq!(early.projections.len(), 1);
-    assert_eq!(early.projections[0].candidate.checkpoint_id.as_str(), "P1");
+    assert_eq!(
+        early
+            .projections
+            .iter()
+            .next()
+            .unwrap()
+            .unwrap()
+            .candidate
+            .checkpoint_id
+            .as_str(),
+        "P1"
+    );
     let selected = store
         .read_projection_lineage_cut(LedgerFrontier(10), ProjectionActivationId(1))
         .unwrap();
@@ -1195,7 +1227,7 @@ fn inherited_activation_coordinates_are_validated_before_atomic_installation() {
             _ => inherited.activation.activation = ProjectionActivationId(2),
         }
         let seed = crate::durable::LineageSeed::history(canonical.clone())
-            .with_projections(vec![inherited])
+            .with_projections(vec![inherited].try_into().unwrap())
             .unwrap();
         assert!(
             destination.initialize_lineage(&seed).is_err(),
@@ -1711,7 +1743,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
             ))
             .unwrap();
     }
-    let inherited = ["P1", "P2"]
+    let inherited: Vec<_> = ["P1", "P2"]
         .into_iter()
         .map(|id| {
             let mut checkpoint = store.projection_checkpoint(&CheckpointId::new(id)).unwrap();
@@ -1734,7 +1766,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     destination
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -1884,12 +1916,12 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     let first = store
         .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 1)
         .unwrap();
-    assert_eq!(first.records[0].candidate.checkpoint_id.as_str(), "P1");
+    assert_eq!(first.records[0].activation.checkpoint_id.as_str(), "P1");
     assert_eq!(first.next_activation, Some(ProjectionActivationId(1)));
     let second = store
         .projection_timeline_at_journal_cut(cut, ProjectionActivationId(1), 1)
         .unwrap();
-    assert_eq!(second.records[0].candidate.checkpoint_id.as_str(), "P2");
+    assert_eq!(second.records[0].activation.checkpoint_id.as_str(), "P2");
     assert_eq!(second.next_activation, None);
     assert_eq!(take_candidate_decodes(), 2);
     assert_eq!(take_header_work().1, 2);
@@ -2140,7 +2172,7 @@ fn n1_pagination_is_contiguous_exhausted_and_frozen_across_append() {
         .unwrap();
     assert_eq!(
         empty.records,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
     assert_eq!(empty.next_activation, None);
     let current = store
@@ -2173,7 +2205,11 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     let selected = source
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap();
-    let mut inherited = selected.projections;
+    let mut inherited = selected
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for checkpoint in &mut inherited {
         checkpoint.activation.destination_installation = Some(
             rustx_types::runtime::identity::LineageInstallationId::new("installed"),
@@ -2191,7 +2227,7 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     destination
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -2257,20 +2293,16 @@ fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_
 }
 
 #[test]
-fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_next_record() {
+fn timeline_header_budget_returns_a_partial_page_without_decoding_bodies() {
     let (_root, store, _) = n1_file_history(2);
-    let first = store
-        .projection_checkpoint(&CheckpointId::new("P1"))
+    let records = store
+        .projection_timeline(ProjectionActivationId(0), 2)
         .unwrap();
-    let second = store
-        .projection_checkpoint(&CheckpointId::new("P2"))
-        .unwrap();
+    let first = records[0].clone();
+    let second = records[1].clone();
     let first_bytes = serde_json::to_vec(&first).unwrap().len();
     let second_bytes = serde_json::to_vec(&second).unwrap().len();
     let connection = store.lock().unwrap();
-    let raw_second: usize = connection.query_row(
-        "SELECT candidate_bytes+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
-    assert!(raw_second < second_bytes);
     take_candidate_decodes();
     let page = timeline_page(
         &connection,
@@ -2283,8 +2315,8 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     assert_eq!(page, vec![first.clone()]);
     assert_eq!(
         take_candidate_decodes(),
-        1,
-        "the deferred record is not decoded"
+        0,
+        "timeline records do not decode candidate bodies"
     );
     assert_eq!(
         timeline_page(
@@ -2325,7 +2357,7 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     );
     assert_eq!(
         timeline_page(&connection, ProjectionActivationId(2), 2, None, 1).unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
 }
 
@@ -2374,7 +2406,10 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     let mut inherited = source
         .read_projection_lineage_cut(LedgerFrontier(1), ProjectionActivationId(2))
         .unwrap()
-        .projections;
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for checkpoint in &mut inherited {
         checkpoint.activation.destination_installation = Some(
             rustx_types::runtime::identity::LineageInstallationId::new("installed"),
@@ -2392,7 +2427,7 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     store
         .initialize_lineage(
             &crate::durable::LineageSeed::history(vec![message(1)])
-                .with_projections(inherited)
+                .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
@@ -2520,7 +2555,7 @@ fn bounded_record_pages_preserve_same_ledger_order_and_frozen_cut_across_append(
             budget
         )
         .unwrap(),
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [crate::durable::projection::ProjectionRecord; 0]
     );
     assert_eq!(
         first
@@ -3042,7 +3077,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
     let destination_id = ConversationId::generate();
-    let mut projections = lineage.projections;
+    let mut projections = lineage
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for projection in &mut projections {
         projection.activation.destination_installation = Some(
             crate::runtime::identity::LineageInstallationId::new("copied"),
@@ -3060,7 +3099,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
-        .with_projections(projections)
+        .with_projections(projections.try_into().unwrap())
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
@@ -3070,7 +3109,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(inherited.projections.as_slice(), seed.projections());
+    assert_eq!(inherited.projections, *seed.projections());
 }
 
 #[test]
@@ -3288,7 +3327,11 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
     let destination_id = ConversationId::generate();
-    let mut projections = lineage.projections;
+    let mut projections = lineage
+        .projections
+        .iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     for projection in &mut projections {
         projection.activation.destination_installation = Some(
             crate::runtime::identity::LineageInstallationId::new("fallback-copy"),
@@ -3306,7 +3349,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         projection.fingerprint = projection.candidate.fingerprint();
     }
     let seed = crate::durable::LineageSeed::history(canonical)
-        .with_projections(projections)
+        .with_projections(projections.try_into().unwrap())
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fallback-fork.sqlite"))
@@ -3317,7 +3360,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let retained = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(retained.projections.as_slice(), seed.projections());
+    assert_eq!(retained.projections, *seed.projections());
 }
 
 #[test]

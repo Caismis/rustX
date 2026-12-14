@@ -122,7 +122,7 @@ impl PlannedCoverage {
                 retired_through: count,
             }),
             Some(previous) if cut.projection_activation.0 > 0 => {
-                if let Some(prior) = &previous.candidate.prefix_coverage {
+                if let Some(prior) = &previous.prefix_coverage {
                     prior.validate_shape().ok()?;
                     Some(Self {
                         root: prior.root.clone(),
@@ -133,7 +133,7 @@ impl PlannedCoverage {
                         root: CoverageRoot::OpaqueCheckpoint {
                             source: crate::model::projected::CheckpointSourceRef {
                                 conversation_id: cut.conversation_id.clone(),
-                                checkpoint_id: previous.candidate.checkpoint_id.clone(),
+                                checkpoint_id: previous.checkpoint_id.clone(),
                                 content_digest: previous.fingerprint.clone(),
                             },
                         },

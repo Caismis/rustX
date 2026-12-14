@@ -2,6 +2,80 @@
 use super::*;
 use rustx_types::model::projected::CheckpointSourceRef;
 
+#[test]
+fn timeline_and_lineage_cross_the_old_materialization_limit() {
+    for (count, size) in [(1, 17 * 1024 * 1024), (17, 1024 * 1024)] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("timeline.sqlite");
+        let scope = ConversationId::generate();
+        let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+        store.initialize(&[message(1)]).unwrap();
+        let mut cut = 0;
+        for index in 1..=count {
+            let id = format!("checkpoint-{index}");
+            let value = candidate(&store, &id, vec![summary(&"x".repeat(size))]);
+            cut = store
+                .commit_projection(commit_input(&store, &id, value, &CancellationSignal::new()))
+                .unwrap()
+                .completed
+                .sequence;
+        }
+        drop(store);
+        let store = SqliteConversationStore::open(scope, &path).unwrap();
+        take_candidate_decodes();
+        let mut after = ProjectionActivationId(0);
+        loop {
+            let page = store
+                .projection_timeline_at_journal_cut(cut, after, 3)
+                .unwrap();
+            assert!(page.records.len() <= 3);
+            for record in page.records {
+                after.0 += 1;
+                assert_eq!(record.activation.activation, after);
+                assert_eq!(
+                    record.activation.checkpoint_id.as_str(),
+                    format!("checkpoint-{}", after.0)
+                );
+            }
+            if page.next_activation.is_none() {
+                break;
+            }
+            assert_eq!(page.next_activation, Some(after));
+        }
+        assert_eq!(after.0, count);
+        assert_eq!(store.projected_history().unwrap().cut.activation, after);
+        assert_eq!(store.projected_history().unwrap().cut.activation, after);
+        assert_eq!(take_candidate_decodes(), 0);
+        let lineage = store
+            .read_projection_lineage_cut(LedgerFrontier(1), after)
+            .unwrap();
+        assert_eq!(lineage.projections.len() as u64, count);
+        use crate::local_runtime::session::{LineageSide, lineage_cut};
+        let destination = ConversationId::generate();
+        let seed = lineage_cut(&destination, &lineage, None, LineageSide::After).unwrap();
+        let fork_path = root.path().join("fork.sqlite");
+        let fork = SqliteConversationStore::open(destination.clone(), &fork_path).unwrap();
+        fork.initialize_lineage(&seed).unwrap();
+        drop(fork);
+        let fork = SqliteConversationStore::open(destination, &fork_path).unwrap();
+        let history = fork.projected_history().unwrap();
+        assert_eq!(history.cut.activation, after);
+        assert_eq!(history.messages.len(), 1);
+        assert_eq!(
+            history.checkpoint_fingerprint.as_deref(),
+            Some(
+                seed.projections()
+                    .iter()
+                    .last()
+                    .unwrap()
+                    .unwrap()
+                    .fingerprint
+                    .as_str()
+            )
+        );
+    }
+}
+
 fn parent_item(
     store: &SqliteConversationStore,
     parent: &ProjectionCommitReceipt,

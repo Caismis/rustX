@@ -306,6 +306,7 @@ mod tests {
                             cut: snapshot.history_cut.clone(),
                             messages: request.messages.clone(),
                             input_manifest: snapshot.input.clone(),
+                            evidence: None,
                             checkpoint_fingerprint: None,
                         };
                         for insertion in [None, Some(0), Some(request.messages.len())] {

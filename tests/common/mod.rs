@@ -739,7 +739,13 @@ pub fn durable_agent_result_with_publication(
             break;
         }
         after = page.last().unwrap().activation.activation;
-        projections.extend(page);
+        for record in page {
+            let mut checkpoint = store
+                .projection_checkpoint(&record.activation.checkpoint_id)
+                .expect("projection audit body");
+            checkpoint.activation = record.activation;
+            projections.push(checkpoint);
+        }
     }
     DurableExecutionAudit {
         canonical_history,

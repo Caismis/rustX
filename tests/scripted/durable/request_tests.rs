@@ -242,8 +242,8 @@ fn immutable_projection_activations_survive_compactions_growth_and_restart() {
         )
         .unwrap();
     assert_eq!(timeline.len(), 2);
-    assert_eq!(timeline[0], receipt1.checkpoint);
-    assert_eq!(timeline[1], receipt2.checkpoint);
+    assert_eq!(timeline[0].activation, receipt1.checkpoint.activation);
+    assert_eq!(timeline[1].activation, receipt2.checkpoint.activation);
     let active = reopened.projected_history().unwrap();
     assert_eq!(
         active

@@ -139,10 +139,11 @@ impl SessionCatalog {
                 .canonical()
                 .iter()
                 .any(|message| references(&mut [message.clone()], found).is_err())
-            && !seed
-                .projections()
-                .iter()
-                .any(|checkpoint| projected_references(&mut [checkpoint.clone()], found).is_err())
+            && !seed.projections().iter().any(|checkpoint| {
+                checkpoint.map_or(true, |checkpoint| {
+                    projected_references(&mut [checkpoint], found).is_err()
+                })
+            })
         {
             return Ok(None);
         }
@@ -187,7 +188,7 @@ pub(super) fn materialize(
         let destination =
             ArtifactStore::new(conversation.clone(), root)?.with_lifecycle(Some(access));
         let mut canonical = seed.canonical().to_vec();
-        let mut projections = seed.projections().to_vec();
+        let mut projections = crate::durable::projection::LineageProjections::default();
         // Index the frozen seed on disk. Preserve lexical allocation order across
         // canonical and projected references without retaining the ID set in RAM.
         let index = copy_index()?;
@@ -202,7 +203,9 @@ pub(super) fn materialize(
             let archive = report.archive.as_mut().ok_or("missing child archive")?;
             remember(&mut archive.artifact_id)?;
         }
-        projected_references(&mut projections, remember)?;
+        for checkpoint in seed.projections().iter() {
+            projected_references(&mut [checkpoint?], &mut remember)?;
+        }
         let mut ordered = index.prepare("SELECT id FROM refs ORDER BY id")?;
         let mut record = index.prepare("INSERT INTO copies VALUES (?1, ?2)")?;
         for row in ordered.query_map([], |row| row.get::<_, String>(0))? {
@@ -232,10 +235,11 @@ pub(super) fn materialize(
         for (locator, complete) in canonical.iter().filter_map(bash_capture) {
             capture::copy_bash(source, &destination, locator, complete)?;
         }
-        projected_references(&mut projections, remap)?;
         let messages: BTreeMap<_, _> = canonical.iter().map(|m| (m.id().clone(), m)).collect();
         let mut fingerprints = BTreeMap::new();
-        for checkpoint in &mut projections {
+        for checkpoint in seed.projections().iter() {
+            let mut checkpoint = checkpoint?;
+            projected_references(std::slice::from_mut(&mut checkpoint), &mut remap)?;
             // Artifact remapping changes the immutable source bodies. Never
             // carry an old native coverage proof into the materialized seed.
             checkpoint.candidate.prefix_coverage = None;
@@ -270,6 +274,7 @@ pub(super) fn materialize(
                 checkpoint.candidate.checkpoint_id.clone(),
                 checkpoint.fingerprint.clone(),
             );
+            projections.push(&checkpoint)?;
         }
         Ok(
             LineageSeed::replayed(canonical, seed.surface_history().to_vec())?

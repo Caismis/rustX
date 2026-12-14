@@ -134,20 +134,23 @@ fn read_at_cut(
         &adopted_batches,
         projection_len,
     ) as u64);
-    let mut projections: Vec<_> = inherited
-        .as_ref()
-        .into_iter()
-        .flat_map(|parent| &parent.projections)
-        .filter(|item| item.activation.ledger <= ledger)
-        .cloned()
-        .collect();
-    projections.extend(selected_projections(
+    let mut projections = crate::projection::LineageProjections::default();
+    if let Some(parent) = inherited {
+        for checkpoint in parent.projections.iter() {
+            let checkpoint = checkpoint?;
+            if checkpoint.activation.ledger <= ledger {
+                projections.push(&checkpoint)?;
+            }
+        }
+    }
+    selected_projections(
         connection,
         conversation,
         ledger,
         read_cut.journal,
         activation,
-    )?);
+        &mut projections,
+    )?;
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
     } else {
@@ -286,7 +289,8 @@ fn selected_projections(
     ledger: rustx_types::context::resources::LedgerFrontier,
     journal: u64,
     activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
-) -> Result<Vec<crate::projection::ProjectionCheckpoint>, ConversationStoreError> {
+    projections: &mut crate::projection::LineageProjections,
+) -> Result<(), ConversationStoreError> {
     let through = activation.unwrap_or(rustx_types::context::checkpoint::ProjectionActivationId(
         i64::MAX as u64,
     ));
@@ -298,10 +302,7 @@ fn selected_projections(
             rustx_types::context::resources::JournalFrontier(journal),
         )?;
     }
-    let mut projections = Vec::new();
     let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
-    let mut remaining_projection_bytes =
-        crate::context_resources::ResourceLimits::default().total_bytes;
     loop {
         let page = crate::sqlite::projection::timeline_page(
             connection,
@@ -312,13 +313,15 @@ fn selected_projections(
                 rustx_types::context::resources::JournalFrontier(journal),
                 through,
             )),
-            remaining_projection_bytes,
+            crate::context_resources::ResourceLimits::default().total_bytes,
         )?;
         if page.is_empty() {
             break;
         }
         after = page.last().unwrap().activation.activation;
-        for checkpoint in &page {
+        for record in page {
+            let checkpoint =
+                super::projection::activated(connection, record.activation.activation.0)?;
             crate::sqlite::projection::validate_current_dependencies(
                 connection,
                 conversation,
@@ -329,21 +332,15 @@ fn selected_projections(
                     "checkpoint base exceeds activation boundary".into(),
                 ));
             }
-            remaining_projection_bytes -= crate::context_resources::bounded_encoded_len(
-                checkpoint,
-                remaining_projection_bytes,
-            )?;
+            projections.push(&checkpoint)?;
         }
-        projections.extend(page);
     }
-    if activation
-        .is_some_and(|a| a.0 > 0 && !projections.iter().any(|p| p.activation.activation == a))
-    {
+    if activation.is_some_and(|a| a.0 > 0 && after != a) {
         return Err(ConversationStoreError::InvalidReference(
             "missing selected historical checkpoint".into(),
         ));
     }
-    Ok(projections)
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)] // One native response evidence fold under the same SQLite snapshot.

@@ -427,39 +427,3 @@ pub(super) fn admit_status(
     }
     None
 }
-
-pub(crate) fn checkpoint_view(
-    store: &dyn crate::durable::ObservationStore,
-    checkpoint: &crate::durable::projection::ProjectionCheckpoint,
-) -> Result<
-    crate::observation::head::RuntimeClientProjectionHeadView,
-    crate::durable::ConversationStoreError,
-> {
-    let summary_preview = checkpoint
-        .candidate
-        .items
-        .iter()
-        .find_map(|item| match &item.message {
-            crate::context::checkpoint::CheckpointMessage::Derived(derived)
-                if derived
-                    .transformations
-                    .contains(&crate::model::projected::SemanticTransformation::Summary) =>
-            {
-                match &derived.message {
-                    crate::model::projected::ProjectedMessage::User { content, .. } => {
-                        content.iter().find_map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) => {
-                                Some(crate::observation::trace::TraceText::detail(&text.text))
-                            }
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        });
-    let mut head = store.observation_projection_activation(checkpoint.activation.activation)?;
-    head.summary_preview = summary_preview;
-    Ok(head)
-}

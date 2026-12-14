@@ -528,12 +528,20 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
                 .unwrap();
         }
         let destination = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        let mut inherited = source
+        let inherited = source
             .projection_timeline(
                 rustx_types::context::checkpoint::ProjectionActivationId(0),
                 64,
             )
             .unwrap();
+        let mut inherited = inherited
+            .into_iter()
+            .map(|record| {
+                source
+                    .projection_checkpoint(&record.activation.checkpoint_id)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
         for checkpoint in &mut inherited {
             checkpoint.candidate.read_cut.conversation_id = destination.conversation_id().clone();
             checkpoint.candidate.read_cut.journal =
@@ -557,7 +565,9 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
             }
             checkpoint.fingerprint = checkpoint.candidate.fingerprint();
         }
-        let seed = seed.with_projections(inherited).unwrap();
+        let seed = seed
+            .with_projections(inherited.try_into().unwrap())
+            .unwrap();
         destination.initialize_lineage(&seed).unwrap();
         destination.initialize(seed.canonical()).unwrap();
         assert_eq!(

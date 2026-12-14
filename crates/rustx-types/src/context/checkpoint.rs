@@ -224,12 +224,53 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
     candidate: &CheckpointCandidate,
     mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
 ) -> Result<CompiledCheckpoint, E> {
-    candidate.validate_budget()?;
-    let scope = &candidate.read_cut.conversation_id;
-    let mut messages = SelectedInputManifest::from_messages(scope, std::iter::empty()).messages();
-    let mut call_owners = BTreeMap::new();
-    let fingerprint = std::cell::OnceCell::new();
-    for (index, item) in candidate.items.iter().enumerate() {
+    let mut compiler = CheckpointCompiler::new(candidate)?;
+    for item in &candidate.items {
+        compiler.push(item, &mut resolve)?;
+    }
+    Ok(compiler.finish()?)
+}
+
+/// Compiles each occurrence into the selected manifest, retaining only explicit
+/// tool coordinates for the cross-message checks at the end of the stream.
+pub struct CheckpointCompiler<'a> {
+    candidate: &'a CheckpointCandidate,
+    fingerprint: std::cell::OnceCell<String>,
+    messages: SelectedModelInput,
+    call_owners: BTreeMap<(usize, CheckpointBlockIndex), ToolId>,
+    call_sources: BTreeMap<usize, Vec<ProjectedCallSource>>,
+    results: BTreeMap<usize, CheckpointCallCoordinate>,
+}
+
+impl<'a> CheckpointCompiler<'a> {
+    /// # Errors
+    /// Rejects a malformed checkpoint cut or coverage proof.
+    pub fn new(candidate: &'a CheckpointCandidate) -> Result<Self, CheckpointError> {
+        candidate.validate_budget()?;
+        Ok(Self {
+            candidate,
+            fingerprint: Default::default(),
+            messages: SelectedInputManifest::from_messages(
+                &candidate.read_cut.conversation_id,
+                std::iter::empty(),
+            )
+            .messages(),
+            call_owners: BTreeMap::new(),
+            call_sources: BTreeMap::new(),
+            results: BTreeMap::new(),
+        })
+    }
+
+    /// # Errors
+    /// Rejects unresolved or inconsistent canonical dependencies.
+    pub fn push<E: From<CheckpointError>>(
+        &mut self,
+        item: &CheckpointItem,
+        mut resolve: impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, E>,
+    ) -> Result<(), E> {
+        let candidate = self.candidate;
+        let index = self.messages.len();
+        let scope = &candidate.read_cut.conversation_id;
         let message = match &item.message {
             CheckpointMessage::Original(reference) => {
                 ModelInputMessage::Canonical(original(candidate, reference, &mut resolve)?)
@@ -272,7 +313,7 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                         checkpoint_sources: vec![crate::model::projected::CheckpointSourceRef {
                             conversation_id: scope.clone(),
                             checkpoint_id: candidate.checkpoint_id.clone(),
-                            content_digest: fingerprint
+                            content_digest: self.fingerprint
                                 .get_or_init(|| candidate.fingerprint())
                                 .clone(),
                         }],
@@ -297,16 +338,37 @@ pub fn compile_checkpoint<E: From<CheckpointError>>(
                 )
                 .into());
             };
-            call_owners.insert((index, source.block), native.tool_id.clone());
+            self.call_owners
+                .insert((index, source.block), native.tool_id.clone());
         }
-        messages
+        if !item.call_sources.is_empty() {
+            self.call_sources.insert(index, item.call_sources.clone());
+        }
+        if let Some(target) = &item.result_call {
+            self.results.insert(index, target.clone());
+        }
+        self.messages
             .0
             .append_history(scope, std::sync::Arc::new(message))
             .map_err(|_| CheckpointError::Capacity("cannot store compiled checkpoint body"))?;
+        Ok(())
     }
-    let calls = collect_calls(candidate, &messages, &call_owners).map_err(CheckpointError::from)?;
-    let tools = pair_results(candidate, &messages, &calls).map_err(CheckpointError::from)?;
-    Ok(CompiledCheckpoint { messages, tools })
+
+    /// # Errors
+    /// Rejects ambiguous calls, orphan results and incomplete batches.
+    pub fn finish(self) -> Result<CompiledCheckpoint, CheckpointError> {
+        let calls = collect_calls(
+            self.candidate,
+            &self.messages,
+            &self.call_owners,
+            &self.call_sources,
+        )?;
+        let tools = pair_results(self.candidate, &self.messages, &calls, &self.results)?;
+        Ok(CompiledCheckpoint {
+            messages: self.messages,
+            tools,
+        })
+    }
 }
 
 fn is_compaction_summary(derived: &DerivedModelMessage) -> Result<bool, CheckpointError> {
@@ -378,6 +440,7 @@ fn collect_calls(
     candidate: &CheckpointCandidate,
     messages: &SelectedModelInput,
     call_owners: &BTreeMap<(usize, CheckpointBlockIndex), ToolId>,
+    sources: &BTreeMap<usize, Vec<ProjectedCallSource>>,
 ) -> Result<BTreeMap<CheckpointCallCoordinate, Call>, String> {
     let mut calls = BTreeMap::new();
     if !messages.has_tool_relationships() && call_owners.is_empty() {
@@ -386,9 +449,9 @@ fn collect_calls(
     for (index, message) in messages.try_shared_iter().enumerate() {
         let message = message.map_err(|e| e.to_string())?;
         let message = message.as_ref();
-        let item = &candidate.items[index];
+        let call_sources = sources.get(&index).map_or(&[][..], Vec::as_slice);
         let ModelMessageView::Assistant(content) = message.view() else {
-            if !item.call_sources.is_empty() {
+            if !call_sources.is_empty() {
                 return Err("call source belongs to a non-Assistant item".into());
             }
             continue;
@@ -406,7 +469,7 @@ fn collect_calls(
                 CheckpointBlockIndex(u32::try_from(block).map_err(|_| "projected block overflow")?);
             let source = match message {
                 ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) => {
-                    if !item.call_sources.is_empty() {
+                    if !call_sources.is_empty() {
                         return Err("Original call has rewritten block coordinates".into());
                     }
                     ToolCallOccurrenceRef::new(
@@ -415,8 +478,7 @@ fn collect_calls(
                     )
                 }
                 ModelInputMessage::Derived(derived) => {
-                    let sources = item
-                        .call_sources
+                    let sources = call_sources
                         .iter()
                         .filter(|source| source.block == block)
                         .collect::<Vec<_>>();
@@ -450,7 +512,7 @@ fn collect_calls(
                 },
             );
         }
-        if !item.call_sources.is_empty() && used_sources.len() != item.call_sources.len() {
+        if !call_sources.is_empty() && used_sources.len() != call_sources.len() {
             return Err("unused or duplicate Derived call source".into());
         }
     }
@@ -461,22 +523,18 @@ fn pair_results(
     candidate: &CheckpointCandidate,
     messages: &SelectedModelInput,
     calls: &BTreeMap<CheckpointCallCoordinate, Call>,
+    results: &BTreeMap<usize, CheckpointCallCoordinate>,
 ) -> Result<Vec<CompiledToolAssociation>, String> {
     let mut paired = BTreeSet::new();
     let mut tools = Vec::new();
     let mut pending = BTreeSet::new();
-    if !messages.has_tool_relationships()
-        && candidate
-            .items
-            .iter()
-            .all(|item| item.result_call.is_none())
-    {
+    if !messages.has_tool_relationships() && results.is_empty() {
         return Ok(tools);
     }
     for (index, message) in messages.try_shared_iter().enumerate() {
         let message = message.map_err(|e| e.to_string())?;
         let message = message.as_ref();
-        let item = &candidate.items[index];
+        let result_call = results.get(&index);
         let here = occurrence(candidate, index)?;
         if let ModelMessageView::Tool(wire_id, _) = message.view() {
             let tool_id = match message {
@@ -487,7 +545,7 @@ fn pair_results(
                 }) => tool_id,
                 _ => unreachable!("Tool view has typed Tool body"),
             };
-            let coordinate = if let Some(target) = &item.result_call {
+            let coordinate = if let Some(target) = result_call {
                 target.clone()
             } else {
                 let ModelInputMessage::Canonical(MessageBlock::Tool(tool)) = message else {
@@ -531,7 +589,7 @@ fn pair_results(
                 wire_id: call.wire_id.clone(),
             });
         } else {
-            if item.result_call.is_some() {
+            if result_call.is_some() {
                 return Err("result coordinate belongs to a non-Tool item".into());
             }
             if !pending.is_empty() {

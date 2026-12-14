@@ -1,5 +1,7 @@
 //! Immutable checkpoint content, activation lineage and idempotent local receipts.
+mod lineage;
 use chrono::{DateTime, Utc};
+pub use lineage::LineageProjections;
 use rustx_types::context::checkpoint::{
     CheckpointCandidate, CheckpointItem, CheckpointMessage, ProjectionActivation,
 };
@@ -26,9 +28,18 @@ pub struct ProjectionCheckpoint {
     pub occupancy: Option<ContextOccupancy>,
 }
 
+/// A body continuation is pinned to the original activation and candidate digest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectionRecord {
+    pub activation: ProjectionActivation,
+    pub fingerprint: String,
+    pub bytes: usize,
+    pub pages: usize,
+}
+
 /// One bounded historical page selected under a single native read snapshot.
 pub struct ProjectionTimelinePage {
-    pub records: Vec<ProjectionCheckpoint>,
+    pub records: Vec<ProjectionRecord>,
     pub next_activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
 }
 
@@ -68,9 +79,27 @@ pub struct ProjectionCommitInput {
     pub timestamp: DateTime<Utc>,
 }
 
+/// Checkpoint evidence and explicit tool coordinates. The frozen manifest owns
+/// the messages, including the provenance of every Derived occurrence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckpointEvidence {
+    pub checkpoint_id: rustx_types::runtime::identity::CheckpointId,
+    pub fingerprint: String,
+    pub prefix_coverage: Option<rustx_types::context::coverage::PrefixCoverage>,
+    pub summary_metadata: Option<rustx_types::message::types::CompactionSummaryMetadata>,
+    pub(crate) coordinates: std::collections::BTreeMap<
+        usize,
+        (
+            Vec<rustx_types::context::checkpoint::ProjectedCallSource>,
+            Option<rustx_types::context::checkpoint::CheckpointCallCoordinate>,
+        ),
+    >,
+}
+
 /// Frozen pre-start history. Request-start Context is intentionally outside this cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalModelInput {
+    pub evidence: Option<std::sync::Arc<CheckpointEvidence>>,
     pub tool_associations: crate::model::occurrence::ToolAssociationHistory,
     pub cut: RequestHistoryCut,
     pub messages: rustx_types::model::selected_input::SelectedModelInput,
@@ -107,6 +136,43 @@ impl ProjectionCheckpoint {
 }
 
 impl HistoricalModelInput {
+    /// # Errors
+    /// Rejects request-only content in historical input.
+    pub fn retained_items(
+        &self,
+        offset: usize,
+    ) -> impl Iterator<Item = Result<CheckpointItem, crate::ConversationStoreError>> + '_ {
+        use rustx_types::model::projected::FrozenModelInput;
+        self.input_manifest
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .map(|(index, frozen)| {
+                let message = match frozen {
+                    FrozenModelInput::Original(source) => {
+                        CheckpointMessage::Original(source.clone())
+                    }
+                    FrozenModelInput::Derived(body) => CheckpointMessage::Derived(body.clone()),
+                    FrozenModelInput::RequestOnly(_) => {
+                        return Err(crate::ConversationStoreError::InvalidReference(
+                            "request-only item in historical selection".into(),
+                        ));
+                    }
+                };
+                let (call_sources, result_call) = self
+                    .evidence
+                    .as_ref()
+                    .and_then(|e| e.coordinates.get(&index))
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(CheckpointItem {
+                    message,
+                    call_sources,
+                    result_call,
+                })
+            })
+    }
+
     /// Materialize checkpoint items only for an explicit compaction. Ordinary
     /// requests already own these references in their immutable input manifest.
     ///
@@ -125,6 +191,8 @@ impl HistoricalModelInput {
 
     /// Visit a frozen projection in occurrence order without copying the checkpoint
     /// or constructing an additional manifest of all Tail references.
+    /// # Errors
+    /// Rejects a checkpoint or occurrence outside the frozen selection.
     pub(crate) fn checkpoint_occurrences<'a>(
         &'a self,
         checkpoint: Option<&'a ProjectionCheckpoint>,

@@ -107,14 +107,14 @@ pub fn bounded_encoded_len(
 pub fn inherit(
     turns: &[crate::reading::TurnReadingProvenance],
     canonical: &[rustx_types::message::types::MessageBlock],
-    projections: &[crate::projection::ProjectionCheckpoint],
+    projections: &crate::projection::LineageProjections,
 ) -> Option<rustx_types::context::occupancy::ContextOccupancy> {
     let turn = turns.iter().rev().find(|turn| {
         turn.execution
             .as_ref()
             .is_some_and(|execution| execution.model_requests > 0)
     });
-    if let Some(checkpoint) = projections.last() {
+    if let Some((base, occupancy)) = &projections.last_occupancy {
         let last_turn_position = turn.and_then(|turn| {
             turn.process_message_ids
                 .iter()
@@ -126,10 +126,8 @@ pub fn inherit(
                 })
                 .max()
         });
-        if last_turn_position
-            .is_none_or(|position| position <= checkpoint.candidate.base_frontier.0)
-        {
-            return checkpoint.occupancy.clone();
+        if last_turn_position.is_none_or(|position| position <= *base) {
+            return occupancy.clone();
         }
     }
     turn.and_then(|turn| turn.execution.as_ref())

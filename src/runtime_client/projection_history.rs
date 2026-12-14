@@ -21,7 +21,9 @@ pub(crate) fn page(
         records: page
             .records
             .into_iter()
-            .map(|checkpoint| super::projection::views::checkpoint_view(store, &checkpoint))
+            .map(|checkpoint| {
+                store.observation_projection_activation(checkpoint.activation.activation)
+            })
             .collect::<Result<_, _>>()?,
         next_activation: page.next_activation,
     })

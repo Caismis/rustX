@@ -454,12 +454,10 @@ impl ChunkPlan {
             ));
         }
         let end_index = self.sources.len();
-        let endpoints: Vec<_> = (self.index..end_index)
-            .map(|index| Endpoint {
-                index,
-                end: self.sources[index].len,
-            })
-            .collect();
+        let endpoint = |index: usize| Endpoint {
+            index,
+            end: self.sources[index].len,
+        };
         let request = |end: Endpoint| self.request(end, previous, focus, output_tokens);
         let remaining = std::cell::Cell::new(MAX_EXACT_SPLIT_CANDIDATES);
         let visits = std::cell::Cell::new(65_536usize);
@@ -486,26 +484,33 @@ impl ChunkPlan {
             Ok(estimate(&request(end)?)? <= input_limit)
         };
 
-        // Complete tool groups are preferred. If none fit, a complete message
-        // remains preferable to splitting detached text.
-        let groups: Vec<_> = endpoints
-            .iter()
-            .copied()
-            .filter(|end| self.sources[end.index].group_end)
-            .collect();
-        if let Some(end) = best_endpoint(&groups, monotone, &fits)? {
-            return request(end);
-        }
-        let messages: Vec<_> = endpoints
-            .iter()
-            .copied()
-            .filter(|end| !self.sources[end.index].group_end)
-            .collect();
-        if let Some(end) = best_endpoint(&messages, monotone, &fits)? {
-            return request(end);
-        }
-
         if monotone {
+            // Probe by occurrence count. The first complete tool group may
+            // itself be much larger than the active request window.
+            let mut low = 0;
+            let remaining = end_index - self.index;
+            let mut high = 1;
+            while high < remaining && fits(endpoint(self.index + high - 1))? {
+                low = high;
+                high = high.saturating_mul(2).min(remaining);
+            }
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if fits(endpoint(self.index + middle))? {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            if low > 0 {
+                let last = self.index + low - 1;
+                let best = (self.index..=last)
+                    .rev()
+                    .find(|&index| self.sources[index].group_end)
+                    .unwrap_or(last);
+                return request(endpoint(best));
+            }
+
             // The first whole source is known not to fit. Search its interior
             // byte boundaries without splitting a UTF-8 codepoint.
             let source = self.probe_body(self.index)?;
@@ -542,6 +547,13 @@ impl ChunkPlan {
                 });
             }
         } else {
+            for group_end in [true, false] {
+                for index in (self.index..end_index).rev() {
+                    if self.sources[index].group_end == group_end && fits(endpoint(index))? {
+                        return request(endpoint(index));
+                    }
+                }
+            }
             // Scan every possible interior endpoint in descending order. When
             // the budget runs out, no claim about unchecked larger prefixes is
             // justified, even if a smaller sampled candidate would have fit.
@@ -684,37 +696,6 @@ impl ChunkPlan {
     }
 }
 
-fn best_endpoint(
-    endpoints: &[Endpoint],
-    monotone: bool,
-    fits: &impl Fn(Endpoint) -> Result<bool, ContextError>,
-) -> Result<Option<Endpoint>, ContextError> {
-    if monotone {
-        let mut low = 0;
-        let mut high = 1.min(endpoints.len());
-        while high < endpoints.len() && fits(endpoints[high - 1])? {
-            low = high;
-            high = high.saturating_mul(2).min(endpoints.len());
-        }
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if fits(endpoints[middle])? {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        Ok(low.checked_sub(1).map(|index| endpoints[index]))
-    } else {
-        for &endpoint in endpoints.iter().rev() {
-            if fits(endpoint)? {
-                return Ok(Some(endpoint));
-            }
-        }
-        Ok(None)
-    }
-}
-
 fn validate_source_size(
     message: &crate::model::ModelInputMessage,
     limit: usize,
@@ -851,8 +832,7 @@ mod tests {
         assert!(calls > 1);
     }
 
-    #[test]
-    fn tool_call_and_result_stay_together_when_the_group_fits() {
+    fn tool_pair() -> (MessageBlock, MessageBlock) {
         let assistant = MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
             id: MessageId::new("assistant"),
@@ -886,6 +866,44 @@ mod tests {
             }
             .into(),
         });
+        (assistant, tool)
+    }
+
+    #[test]
+    fn fixed_window_probes_stay_bounded_across_growing_tool_groups() {
+        for count in [16, 1024] {
+            let (assistant, tool) = tool_pair();
+            let mut messages = vec![assistant; count];
+            messages.extend(vec![tool; count]);
+            let messages = input(messages);
+            let mut plan =
+                ChunkPlan::new_captured(&messages, &messages, count * 2, &capture_cut()).unwrap();
+            let mut next = 0;
+            while !plan.is_complete() {
+                let request = plan
+                    .next(None, None, None, 4, true, |request| {
+                        let size = request.fragment.as_ref().unwrap().ranges.len();
+                        assert!(size <= 8, "four-source window probed {size} sources");
+                        Ok(size as u64)
+                    })
+                    .unwrap();
+                for range in &request.fragment.as_ref().unwrap().ranges {
+                    assert_eq!(range.projection_index as usize, next);
+                    next += 1;
+                }
+                plan.accept(&request).unwrap();
+            }
+            assert_eq!(next, count * 2);
+            assert_eq!(
+                plan.completed_coverage().unwrap().source_count() as usize,
+                next
+            );
+        }
+    }
+
+    #[test]
+    fn tool_call_and_result_stay_together_when_the_group_fits() {
+        let (assistant, tool) = tool_pair();
         let messages = input(vec![user("first"), assistant, tool, user("last")]);
         let mut plan = ChunkPlan::new(&messages, 4).unwrap();
         let estimator = |request: &SummaryRequest| {

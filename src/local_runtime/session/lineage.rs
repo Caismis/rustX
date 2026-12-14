@@ -553,8 +553,8 @@ fn inherit_projections(
     destination: &ConversationId,
     originals: &[MessageBlock],
     mapped: &[MessageBlock],
-    projections: &[crate::durable::projection::ProjectionCheckpoint],
-) -> Result<Vec<crate::durable::projection::ProjectionCheckpoint>, SessionError> {
+    projections: &crate::durable::projection::LineageProjections,
+) -> Result<crate::durable::projection::LineageProjections, SessionError> {
     use crate::context::checkpoint::CheckpointMessage;
     use crate::model::projected::CanonicalMessageRef;
     let fail = |detail: &str| SessionError::Seed {
@@ -565,24 +565,11 @@ fn inherit_projections(
         .zip(mapped)
         .map(|(a, b)| (a.id().clone(), b))
         .collect();
-    let eligible = |p: &&crate::durable::projection::ProjectionCheckpoint| {
-        p.candidate.base_frontier.0 <= mapped.len() as u64
-            && p.activation.ledger.0 <= mapped.len() as u64
-    };
     let mut ids = BTreeMap::new();
-    for projection in projections.iter().filter(eligible) {
-        ids.entry(projection.candidate.checkpoint_id.clone())
-            .or_insert_with(|| {
-                crate::runtime::identity::CheckpointId::new(format!(
-                    "{destination}-checkpoint-{}",
-                    projection.activation.activation.0
-                ))
-            });
-    }
     let installation =
         crate::runtime::identity::LineageInstallationId::new(format!("installation:{destination}"));
     let mut fingerprints = BTreeMap::new();
-    let mut copied = Vec::new();
+    let mut copied = crate::durable::projection::LineageProjections::default();
     let remap_ref = |reference: &mut CanonicalMessageRef| -> Result<(), SessionError> {
         let original = originals
             .iter()
@@ -597,14 +584,24 @@ fn inherit_projections(
         *reference = CanonicalMessageRef::of(destination, message);
         Ok(())
     };
-    for source in projections.iter().filter(eligible) {
-        let mut checkpoint = source.clone();
+    for source in projections.iter() {
+        let mut checkpoint = source.map_err(|error| fail(&error.to_string()))?;
+        if checkpoint.activation.ledger.0 > mapped.len() as u64 {
+            continue;
+        }
+        let original_id = checkpoint.candidate.checkpoint_id.clone();
+        ids.entry(original_id.clone()).or_insert_with(|| {
+            crate::runtime::identity::CheckpointId::new(format!(
+                "{destination}-checkpoint-{}",
+                checkpoint.activation.activation.0
+            ))
+        });
         // Coverage coordinates are authenticated in the source Conversation's
         // projection domain. A copied checkpoint is a new opaque root until
         // this destination produces its own sealed native compaction.
         checkpoint.candidate.prefix_coverage = None;
-        checkpoint.candidate.checkpoint_id = ids[&source.candidate.checkpoint_id].clone();
-        checkpoint.candidate.expected_head = source
+        checkpoint.candidate.checkpoint_id = ids[&original_id].clone();
+        checkpoint.candidate.expected_head = checkpoint
             .candidate
             .expected_head
             .as_ref()
@@ -646,14 +643,13 @@ fn inherit_projections(
             }
         }
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
-        fingerprints.insert(
-            source.candidate.checkpoint_id.clone(),
-            checkpoint.fingerprint.clone(),
-        );
+        fingerprints.insert(original_id, checkpoint.fingerprint.clone());
         checkpoint.activation.checkpoint_id = checkpoint.candidate.checkpoint_id.clone();
         // Origin stays in the source coordinate domain across every copy.
         checkpoint.activation.destination_installation = Some(installation.clone());
-        copied.push(checkpoint);
+        copied
+            .push(&checkpoint)
+            .map_err(|error| fail(&error.to_string()))?;
     }
     Ok(copied)
 }

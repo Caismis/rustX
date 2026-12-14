@@ -19,13 +19,13 @@ pub(super) fn seal(
     let previous = generated.source_checkpoint();
     let previous_source = previous.map(|checkpoint| CheckpointSourceRef {
         conversation_id: cut.conversation_id.clone(),
-        checkpoint_id: checkpoint.candidate.checkpoint_id.clone(),
+        checkpoint_id: checkpoint.checkpoint_id.clone(),
         content_digest: checkpoint.fingerprint.clone(),
     });
     let predecessor = previous_source.as_ref().map(|source| {
         (
             source,
-            previous.and_then(|checkpoint| checkpoint.candidate.prefix_coverage.as_ref()),
+            previous.and_then(|checkpoint| checkpoint.prefix_coverage.as_ref()),
         )
     });
     seal_parts(

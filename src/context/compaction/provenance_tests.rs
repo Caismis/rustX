@@ -108,8 +108,8 @@ fn parent(items: Vec<CheckpointItem>) -> crate::durable::projection::ProjectionC
 // Check exactly the shape that generation emits against the actual budget validator.
 fn assert_candidate_fits(provenance: &SummaryProvenance, retained: &[CheckpointItem]) {
     let mut items = vec![item(derived(
-        provenance.sources.values().cloned().collect(),
-        provenance.checkpoint_sources.values().cloned().collect(),
+        provenance.sources.clone(),
+        provenance.checkpoint_sources.clone(),
         true,
     ))];
     items.extend_from_slice(retained);
@@ -141,16 +141,32 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
             std::iter::once(ModelInputMessage::Derived(original.clone()))
                 .chain((0..canonical_count).map(|i| ModelInputMessage::Canonical(message(i))))
                 .collect();
-        let provenance =
-            SummaryProvenance::collect(&input, canonical_count + 1, &scope(), Some(&previous))
-                .unwrap();
+        let provenance = SummaryProvenance::collect(
+            &input.freeze(&scope()),
+            canonical_count + 1,
+            &scope(),
+            Some((
+                &previous.candidate.checkpoint_id,
+                previous.fingerprint.as_str(),
+            )),
+        )
+        .unwrap();
         assert_eq!(provenance.checkpoint_sources.len(), 1023);
         assert!(!provenance.includes_previous_summary);
         assert_candidate_fits(&provenance, &[]);
     }
 
     let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(original)].into();
-    let provenance = SummaryProvenance::collect(&input, 1, &scope(), Some(&previous)).unwrap();
+    let provenance = SummaryProvenance::collect(
+        &input.freeze(&scope()),
+        1,
+        &scope(),
+        Some((
+            &previous.candidate.checkpoint_id,
+            previous.fingerprint.as_str(),
+        )),
+    )
+    .unwrap();
     for count in [1, 2] {
         let retained = vec![item(derived(
             vec![],
@@ -171,18 +187,20 @@ fn parent_is_counted_only_when_a_summary_is_retired() {
             .collect::<crate::model::SelectedModelInput>()
     };
     for canonical_count in [1023, 1024] {
-        let input = make_input(canonical_count);
-        let provenance =
-            SummaryProvenance::collect(&input, canonical_count + 1, &scope(), Some(&previous))
-                .unwrap();
+        let input = make_input(canonical_count).freeze(&scope());
+        let provenance = SummaryProvenance::collect(
+            &input,
+            canonical_count + 1,
+            &scope(),
+            Some((
+                &previous.candidate.checkpoint_id,
+                previous.fingerprint.as_str(),
+            )),
+        )
+        .unwrap();
         assert_eq!(provenance.checkpoint_sources.len(), 1);
         assert_eq!(
-            provenance
-                .checkpoint_sources
-                .values()
-                .next()
-                .unwrap()
-                .checkpoint_id,
+            provenance.checkpoint_sources[0].checkpoint_id,
             previous.candidate.checkpoint_id
         );
         assert_candidate_fits(&provenance, &[]);

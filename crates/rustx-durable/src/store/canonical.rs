@@ -200,7 +200,7 @@ pub struct LineageSeed {
     child_reports: crate::reading::ChildReports,
     code_mode_history: CodeModeStoreHistory,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
-    projections: Vec<crate::projection::ProjectionCheckpoint>,
+    projections: crate::projection::LineageProjections,
     canonical: Vec<MessageBlock>,
     surface_history: Vec<SurfaceOp>,
     surface: Vec<MessageId>,
@@ -327,7 +327,7 @@ impl LineageSeed {
         Self {
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
-            projections: Vec::new(),
+            projections: crate::projection::LineageProjections::default(),
             canonical,
             surface_history,
             surface,
@@ -423,7 +423,7 @@ impl LineageSeed {
         Ok(Self {
             child_reports: crate::reading::ChildReports::new(),
             code_mode_history: CodeModeStoreHistory::default(),
-            projections: Vec::new(),
+            projections: crate::projection::LineageProjections::default(),
             canonical,
             surface_history,
             surface,
@@ -468,10 +468,11 @@ impl LineageSeed {
     /// Rejects incompatible source boundaries, scopes, ordering or checkpoint integrity.
     pub fn with_projections(
         mut self,
-        projections: Vec<crate::projection::ProjectionCheckpoint>,
+        projections: crate::projection::LineageProjections,
     ) -> Result<Self, ConversationStoreError> {
         let mut previous = rustx_types::context::checkpoint::ProjectionActivationId(0);
-        for checkpoint in &projections {
+        for checkpoint in projections.iter() {
+            let checkpoint = checkpoint?;
             checkpoint.candidate.validate_budget()?;
             if checkpoint.fingerprint != checkpoint.candidate.fingerprint()
                 || checkpoint.activation.activation <= previous
@@ -487,7 +488,7 @@ impl LineageSeed {
         Ok(self)
     }
     #[must_use]
-    pub fn projections(&self) -> &[crate::projection::ProjectionCheckpoint] {
+    pub fn projections(&self) -> &crate::projection::LineageProjections {
         &self.projections
     }
 

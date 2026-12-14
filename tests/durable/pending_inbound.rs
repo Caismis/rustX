@@ -611,7 +611,7 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     }
     copied.fingerprint = copied.candidate.fingerprint();
     let seed = LineageSeed::history(canonical.clone())
-        .with_projections(vec![copied.clone()])
+        .with_projections(vec![copied.clone()].try_into().unwrap())
         .unwrap();
     let destination_path = directory.path().join("destination.sqlite");
     let destination =

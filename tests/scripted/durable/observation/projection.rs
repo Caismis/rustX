@@ -167,7 +167,7 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
         original,
         user_message("later-inherited-anchor", "later C"),
     ])
-    .with_projections(vec![checkpoint])
+    .with_projections(vec![checkpoint].try_into().unwrap())
     .unwrap();
     destination.initialize_lineage(&seed).unwrap();
     let head = destination
