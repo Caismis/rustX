@@ -1,6 +1,5 @@
 import { SessionPins } from '../src/workspaces/session-pins';
-import {summaryFor} from '../../protocol/app-server/testing';
-import { threadFor } from '../../protocol/app-server/testing.ts';
+import { emptyHostCatalog, summaryFor, threadFor } from '../../protocol/app-server/testing.ts';
 import { RpcFailure } from '../src/client/errors';
 import {applicationReceipt} from './fixture';
 import { settingsReceipt } from './fixture';
@@ -1073,7 +1072,7 @@ it('sidebar rows retain confirmed status across transient resync contention and 
       if (request.method === 'thread/read' && request.params.threadId === 'conversation-A') {
         throw new RpcFailure({ code: -32000, message: 'Native activity observation unavailable', data: { kind: 'observation_unavailable', diagnostic: 'metadata busy' } });
       }
-      return { type: 'thread', thread: { id: 'conversation-B', sessionId: 'B', nodeId: 'node-B', name: null, archived: false, dynamicTools: [], status: { type: 'idle' }, statusRevision: '2', runtimeIncarnation: null } };
+      return { type: 'thread', thread: { id: 'conversation-B', sessionId: 'B', nodeId: 'node-B', name: null, archived: false, dynamicTools: emptyHostCatalog, status: { type: 'idle' }, statusRevision: '2', runtimeIncarnation: null } };
     });
     vi.useFakeTimers();
     try {

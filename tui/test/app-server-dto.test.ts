@@ -70,6 +70,12 @@ it('typed SteerUnavailable formats clearly without triggering resync', () => {
 });
 
 describe("Rust-produced App Server fixtures", () => {
+  it("decodes Hosted result descriptors and body frames", () => {
+    const uploads = JSON.parse(readFileSync(new URL("host-upload-fixtures.json", FIXTURE_URL), "utf8")) as unknown[];
+    assert.ok(uploads.length > 0);
+    for (const frame of uploads) assert.ok(decodeProtocolMessage(frame), JSON.stringify(frame));
+  });
+
   it("classifies every message as a request, a response, or a notification", () => {
     assert.ok(fixtures.length > 0, "the generated fixture set is not empty");
     for (const message of fixtures) {

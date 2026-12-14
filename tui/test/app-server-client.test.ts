@@ -1088,6 +1088,9 @@ it('the shared method policy has exactly the native admission special lanes', ()
   // Complete special-case set from src/app_server/admission.rs::for_method.
   // Every other generated method must share the native ordinary/rpc lane.
   const nativeSpecialLanes = {
+    'thread/tools/stage': 'metadata',
+    'thread/tools/abort': 'metadata',
+    'thread/tools/read': 'metadata',
     'thread/resume': 'attachment',
     'thread/read':'metadata', 'thread/list':'metadata', 'thread/loaded/list':'metadata', 'thread/name/set':'metadata', 'thread/archive':'metadata', 'thread/unarchive':'metadata',
     'agent/observe': 'observation',

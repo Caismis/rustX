@@ -180,6 +180,9 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/exportPrepare': { effect: 'connection_local' },
   'session/summary': { effect: 'read' },
   // Durable identity creation performs no runtime/MCP preparation.
+  'thread/tools/stage': { effect: 'connection_local', lane: 'metadata' },
+  'thread/tools/abort': { effect: 'connection_local', lane: 'metadata' },
+  'thread/tools/read': { effect: 'read', lane: 'metadata' },
   'thread/read': {effect:'read',lane:'metadata'},
   'thread/loaded/list': {effect:'read',lane:'metadata'},
   'thread/list': {effect:'read',lane:'metadata'},
@@ -232,6 +235,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'inbound/remove': { effect: 'side_effecting' },
   'inbound/steer': { effect: 'side_effecting' },
   'turn/interrupt': { effect: 'side_effecting', lane: 'control' },
+  'session/resourcesUpload': { effect: 'connection_local' },
   'session/inputsWrite': { effect: 'side_effecting' },
   'session/settings': { effect: 'read', lane: 'metadata' },
   'session/settingsValueRead': { effect: 'read' },

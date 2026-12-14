@@ -1,3 +1,4 @@
+import {emptyHostCatalog} from '../../protocol/app-server/testing';
 import {credentialSubprotocol} from '../../protocol/app-server/auth';
 import { selectedRevision, revisionSelector } from '../src/app/settings/projection';
 import type { ProductHostWorkspaces } from '../shared/workspaces/host';
@@ -285,7 +286,7 @@ export class Server {
         const threadId=request.params.threadId;
         const sessionId=[...this.snapshots].find(([,state])=>state.conversation_id===threadId)?.[0]??id;
         const summary=this.summary(sessionId),entry=summary.thread_status!;
-        result={type:'thread',thread:{id:threadId,sessionId,nodeId:summary.active_node,name:summary.name,archived:false,dynamicTools:[],status:entry.status,statusRevision:entry.revision,runtimeIncarnation:entry.runtimeIncarnation}};
+        result={type:'thread',thread:{id:threadId,sessionId,nodeId:summary.active_node,name:summary.name,archived:false,dynamicTools:emptyHostCatalog,status:entry.status,statusRevision:entry.revision,runtimeIncarnation:entry.runtimeIncarnation}};
         break;
       }
       case 'server/info': result = { type: 'server_info', capabilities: this.capabilities }; break;
