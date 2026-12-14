@@ -1403,6 +1403,11 @@ mod tests {
             !error.contains("exceeds limit"),
             "parser detail must not cross the Agent boundary: {error}"
         );
+        let retry = read
+            .read("retry", serde_json::json!({ "path": under }))
+            .await;
+        assert_eq!(retry.status, ToolExecutionStatus::Success);
+        assert_eq!(text_of(&retry), text_of(&under_result));
     }
 
     /// Recursive embedded-object extraction is structurally disabled

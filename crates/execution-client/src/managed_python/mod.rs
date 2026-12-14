@@ -1706,6 +1706,38 @@ mod store_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn snapshot_byte_refusal_releases_only_the_dropped_source() {
+        use std::io::ErrorKind;
+        let bytes = Arc::new(AtomicU64::new(0));
+        let capture = || SnapshotQuota {
+            bytes: bytes.clone(),
+            owned: 0,
+        };
+        let mut first = capture();
+        first.reserve(SnapshotQuota::PER_SOURCE).unwrap();
+        assert_eq!(
+            first.reserve(1).unwrap_err().kind(),
+            ErrorKind::QuotaExceeded
+        );
+        let mut second = capture();
+        second.reserve(SnapshotQuota::PER_SOURCE).unwrap();
+        let mut waiting = capture();
+        assert_eq!(
+            waiting.reserve(1).unwrap_err().kind(),
+            ErrorKind::QuotaExceeded
+        );
+        drop(first);
+        waiting.reserve(SnapshotQuota::PER_SOURCE).unwrap();
+        assert_eq!(
+            capture().reserve(1).unwrap_err().kind(),
+            ErrorKind::QuotaExceeded
+        );
+        drop(second);
+        drop(waiting);
+        assert_eq!(bytes.load(Ordering::Acquire), 0);
+    }
+
     fn source(root: &Path, name: &str) -> (PythonToolPackage, Option<Vec<u8>>) {
         discover_package(root, name, &ProcessSignal::new(), Arc::default(), None).unwrap()
     }

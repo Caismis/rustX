@@ -2,7 +2,7 @@
 
 The [register](capacity-baseline.tsv) lists 199 historical limits from `b0ede1f45` plus R1–R4. Columns through `Boundaries to verify` preserve that inventory. The units, scope, failure cases and recovery paths there define what to recheck. Historical line numbers and sizes can differ from the current implementation.
 
-The #666 source review uses `3b7ed19e5`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Use the owner and consumer paths, symbols and one-based lines for the current trace. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `source-only` there means no separate measurement record.
+The #666 source review covers `5b199c92d` on `d17db1336`. Read `Decision` for the current unit, scope and recovery contract alongside the historical boundary cases. Use the owner and consumer paths, symbols and one-based lines for the current trace. For composite entries follow **all** `Findings` into the [verification record](capacity-verification.md) for the other branches. `Evidence record` still refers to that document’s physical measurements and contract decisions. `contract` links a deterministic check without a separate physical measurement.
 
 ### V01 candidate evidence
 
@@ -10,20 +10,18 @@ The #666 source review uses `3b7ed19e5`. Read `Decision` for the current unit, s
 
 | Observed | Evidence and limits |
 | --- | --- |
-| `runtime` | Individual pass in `cargo test --all-targets --all-features --locked` at `bae52a482`. The library passed 5563 tests and ignored 47. Two separate conformance failures were corrected and rerun below. |
-| `compaction` | Six focused real HTTP tests passed after the projection assertion changed in `ddb0d3c5d`. The independent benchmark wire check also passed. |
-| `integrated` | Passed in the 53-test native run after integrating the paged provenance and checkpoint work. |
+| `runtime` | The prepared all-target run with the emulator required at `d30291d75` passed 6,378 tests and ignored 96, including 5,567 library passes. |
+| `compaction` | The same run passed 60 conformance tests and ignored four. Both the repeated Summary probe and the independent request oracle passed. |
+| `integrated` | The full library run also passed these focused checkpoint, delegation and recovery regressions. |
 | `crates` | Workspace libraries other than the root and the two separately staged process packages passed 1352 tests and ignored one. |
 | `client` | Staged Execution Client library and binary passed 67 and 312 tests respectively, with four ignored in the binary. |
 | `bootstrap` | Execution Client bootstrap passed 73 tests and ignored three. Its WebSocket target passed 17. |
 | `tree` | The separate ignored-test run in the `tree` record passed once. |
 | `tui` | Matched by test title in the TUI run with the provider emulator required. 1440 passed and one skipped. |
-| `web` | Matched by source path and title in the Vitest JSON report. The 34 referenced unit-test files passed 848 tests. The complete Web suite passed 5657 tests and skipped six. |
-| `source` | Browser test declaration located. Only the pinned browser run can establish the final result. |
+| `web` | Matched by source path and title in the Vitest JSON report. The 34 referenced unit-test files passed 848 tests. The complete Web suite passed 5658 tests and skipped six. |
+| `browser` | The pinned Playwright run of `history-refresh`, `session-export` and `workflow-run-canvas` at `5b199c92d` passed all 15 tests. |
 
-The observations identify the suites that exercised each boundary during development. Final verification still requires the complete run against the PR head. The three CAD rows retain their separate assembly evidence requirement.
-
-`pending-fix` means a required F finding remains open, including any overlapping verification work. `pending-verification` lacks complete boundary or recovery results. `documented` records the direct-ID contract decision. Only U11–U13 are `deferred`. Promote a row to `implemented-and-verified` or `retained-and-verified` only with the tested revision, command, positive test count and results for every constituent limit, including the final consumer and recovery. Recheck after integration, including #664. Run `python3 -m unittest discover -s test-support -p 'test_capacity_ledger.py' -v` to check the inventory and evidence links.
+`implemented-and-verified` means a changed contract passed its listed checks. `retained-and-verified` means the retained contract passed its listed checks. These results do not certify unmeasured workload costs or every hypothetical case in the historical plan. `documented` identifies the direct-ID contract. Only U11–U13 are `deferred`. The PR's FULL job separately checks the merge candidate.
 
 Class A covers total business volume, B covers display or transport windows, C covers active resources or execution budgets, D covers protocol, authorization, or correctness constraints, E covers product fields, and F covers reclaimable caches. Assess each part of a composite entry separately. Each work package must verify the actual costs and release conditions for any budgets it retains.
 

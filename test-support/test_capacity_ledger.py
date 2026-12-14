@@ -67,14 +67,14 @@ class CapacityLedger(unittest.TestCase):
                 actual.setdefault(tag, set()).add(row['ID'])
             state = row['State']
             self.assertIn(state, {
-                'documented', 'pending-fix', 'pending-verification', 'deferred',
+                'documented', 'deferred',
                 'implemented-and-verified', 'retained-and-verified',
             }, row['ID'])
             self.assertEqual(state == 'deferred', 'CAD01' in tags, row['ID'])
             if state == 'documented':
                 self.assertEqual(row['ID'], 'CL17')
             if any(tag.startswith('F') for tag in tags):
-                self.assertIn(row['State'], {'pending-fix', 'implemented-and-verified'}, row['ID'])
+                self.assertEqual(state, 'implemented-and-verified', row['ID'])
         self.assertEqual(set(actual), set(FINDINGS) | verification)
         for tag, ids in FINDINGS.items():
             self.assertEqual(actual[tag], set(ids.split()), tag)
@@ -103,7 +103,7 @@ class CapacityLedger(unittest.TestCase):
                 results = row['Observed'].split(' | ')
                 self.assertEqual(len(anchors), len(set(anchors)))
                 self.assertEqual(len(anchors), len(results))
-                self.assertLessEqual(set(results), {'runtime', 'compaction', 'client', 'bootstrap', 'crates', 'integrated', 'tree', 'tui', 'web', 'source'})
+                self.assertLessEqual(set(results), {'runtime', 'compaction', 'client', 'bootstrap', 'crates', 'integrated', 'tree', 'tui', 'web', 'browser'})
                 for anchor, result in zip(anchors, results):
                     location, name = anchor.split('#', 1)
                     path, number = location.rsplit(':', 1)
@@ -114,7 +114,8 @@ class CapacityLedger(unittest.TestCase):
                     else:
                         self.assertRegex(line, r'\b(?:it|test)\(')
                         self.assertIn(name, line)
-                        self.assertIn(result, {'source', 'web' if path.startswith('web-console/') else 'tui'})
+                        suite = 'browser' if '/e2e/' in path else 'web' if path.startswith('web-console/') else 'tui'
+                        self.assertEqual(result, suite)
                     if result == 'tree':
                         self.assertIn('tree', row['Evidence record'].split(','))
                     if result == 'compaction':
@@ -123,15 +124,9 @@ class CapacityLedger(unittest.TestCase):
                     expected = 'assembly unavailable'
                 elif row['State'] == 'documented':
                     expected = 'direct IDs only'
-                elif set(results) == {'source'}:
-                    expected = 'no candidate result'
-                elif 'source' in results:
-                    expected = 'partial results'
                 else:
-                    expected = 'final run required'
+                    expected = 'listed checks passed'
                 self.assertEqual(row['Disposition'], expected)
-                if row['State'].endswith('-and-verified'):
-                    self.assertNotIn('source', results)
 
     def test_evidence_resolves(self):
         traces = re.findall(r'^\| (F\d+) \| (.+?) \| (.+?) \|$', self.record, re.MULTILINE)
@@ -144,7 +139,7 @@ class CapacityLedger(unittest.TestCase):
         records = set(re.findall(r'^\| ([a-z]+) \|', self.record, re.MULTILINE))
         records.update(re.findall(r'^\*\*([a-z]+) \(', self.record, re.MULTILINE))
         self.assertIn('### CAD01 assembly', self.record)
-        records.update({'assembly', 'source-only'})
+        records.add('assembly')
         for row in self.rows:
             with self.subTest(id=row['ID']):
                 owner = ROOT / row['Owner entry path']
@@ -155,8 +150,5 @@ class CapacityLedger(unittest.TestCase):
                     self.assertRegex(owner.read_text(encoding='utf-8'), rf'(?<!\w){re.escape(symbol)}(?!\w)')
                 keys = row['Evidence record'].split(',')
                 self.assertLessEqual(set(keys), records)
-                if keys == ['source-only'] and row['State'] == 'pending-verification':
-                    self.assertNotEqual(symbol, '—')
                 if row['State'].endswith('-and-verified'):
-                    self.assertNotIn('source-only', keys)
                     self.assertIn(f"`{row['ID']}`", self.record)

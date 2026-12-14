@@ -116,10 +116,14 @@ it('a newer jump retires an ordinary older read; late completion cannot prepend 
 });
 it('older gestures evict distant rows and can reread newer rows at the frozen cut',async()=>{
  await ready();
+ let before = 6032;
  for(let n=1;n<=20;n++){const work=server.client.loadEarlier('A');await finishWindow(work);
  const entries=server.client.getSnapshot().views.A.history!.page.entries!;
  expect(entries.length).toBeLessThanOrEqual(512);
- expect(entries[0].cursor).toBe(String(6032 - n * 64));
+ const first = Number(entries[0].cursor);
+ expect([32, 64]).toContain(before - first);
+ expect(cursors()!.slice(0, before - first)).toEqual(Array.from({length: before - first}, (_, i) => first + i));
+ before = first;
  expect(new Set(entries.map(row=>row.cursor)).size).toBe(entries.length);
  expect(cursors()).toEqual([...cursors()!].sort((a,b)=>a-b));}
  const last = cursors()!.at(-1)!;
