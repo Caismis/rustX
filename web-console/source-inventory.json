@@ -2674,7 +2674,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "83446044d5cd5c7432f8b77dd635fa180255f0854b034c61ea2606ed50f16016"
+      "local_sha256": "7c4d6c2c89e5f5b1281f61f3d2b1d212d88d840d038c23c94b6bb390971da8dc"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",

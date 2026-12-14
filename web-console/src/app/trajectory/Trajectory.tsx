@@ -351,7 +351,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     {search?.error && <TraceErrorNotice error={search.error} errorKind={search.errorKind} className={trajectoryCss.error} compact />}
     {!search?.error && cache.error && <TraceErrorNotice error={cache.error} errorKind={cache.errorKind} className={trajectoryCss.error} compact />}
     {!search?.error && !cache.error && cache.lineageError && <TraceErrorNotice error={cache.lineageError} errorKind={cache.lineageErrorKind} className={trajectoryCss.error} compact />}
-    {!search?.error && !cache.error && !cache.lineageError && context.error && <TraceErrorNotice error={context.error} errorKind={context.errorKind} className={trajectoryCss.error} compact />}
+    {!search?.error && !cache.error && !cache.lineageError && context.error && <TraceErrorNotice error={context.error} errorKind={context.errorKind} onRetry={context.retry} className={trajectoryCss.error} compact />}
     {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => (
       <TraceErrorNotice key={value.root.id} error={value.error} errorKind={value.errorKind} onRetry={() => retryWorkflowNodes(value.root.id)} className={trajectoryCss.error} compact />
     ))}

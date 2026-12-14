@@ -899,3 +899,88 @@ it('reloads Context continuation when the owning cut or cache epoch changes with
   expect(screen.getByTestId('ctx-list').textContent).not.toContain('CONT_CUT_9');
   expect(pageCalls).toEqual(['5:1', '9:1', '12:1']);
 });
+
+it('retries a transient Context capacity error at the same cut without spontaneous retry loops', async () => {
+  const { RpcFailure } = await import('../src/client/errors');
+  const { replaceTrace } = await import('../src/client/trace');
+  const { useTraceContexts } = await import('../src/app/trajectory/useTraceContexts');
+  const baseCut = checkpoint(snapshot('A')).read_cut;
+  const cut: CheckpointReadCut = { ...baseCut, revision: '0', through: '7' };
+  const makeContextRow = (position: number, text: string) => ({
+    locator: { type: 'by_ledger_position' as const, position },
+    context_kind: 'native_environment' as const,
+    producer: { Native: 'workspace_instructions' as const },
+    source: { type: 'runtime' as const },
+    fields: [],
+    attachments: [],
+    preview: { text, truncated: false },
+    truncated: false,
+  });
+  const baseRecord = traceRecord(4);
+  baseRecord.request!.context_domain = 'trace.records.4.context';
+  baseRecord.request!.context_total = '2';
+  baseRecord.request!.context_next_offset = 1;
+  baseRecord.request!.context_additions = [makeContextRow(1, 'INLINE_PREFIX')];
+
+  let calls = 0;
+  const reader = {
+    scope: 'context-capacity-retry',
+    value: vi.fn(),
+    content: vi.fn(),
+    page: vi.fn(async (reqCut: CheckpointReadCut, domain: string): Promise<CheckpointPage> => {
+      calls += 1;
+      if (calls === 1) {
+        throw new RpcFailure({ code: -32000, message: 'Server busy', data: { kind: 'request_capacity' } });
+      }
+      return {
+        domain,
+        cursor: reqCut.revision,
+        read_cut: reqCut,
+        total: '2',
+        collections: [],
+        next_offset: null,
+        items: [{
+          offset: '1',
+          identity: 'ctx-after-retry',
+          key: null,
+          deferred: false,
+          body_complete: true,
+          content: [],
+          value: makeContextRow(2, 'RECOVERED_CONTEXT') as unknown as Record<string, unknown>,
+        }],
+      };
+    }),
+  };
+
+  function Harness({ cache, tick }: { cache: ReturnType<typeof replaceTrace>; tick: number }) {
+    const { records, error, errorKind, retry } = useTraceContexts(cache, 'trace:4');
+    const texts = records[0]?.request?.context_additions.map(item => item.preview?.text ?? '') ?? [];
+    return (
+      <div data-tick={tick}>
+        <div data-testid="ctx-rows">{texts.join('|')}</div>
+        <div data-testid="ctx-err">{errorKind ?? ''}:{error ?? ''}</div>
+        <button type="button" onClick={retry}>Retry context</button>
+      </div>
+    );
+  }
+
+  const cache = { ...replaceTrace({ read_cut: cut, records: [baseRecord], next_cursor: null }), fields: reader };
+  const ui = render(<Harness cache={cache} tick={0} />);
+  await waitFor(() => expect(screen.getByTestId('ctx-err').textContent).toContain('capacity:'));
+  expect(screen.getByTestId('ctx-rows').textContent).toBe('INLINE_PREFIX');
+  expect(calls).toBe(1);
+
+  ui.rerender(<Harness cache={cache} tick={1} />);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(calls).toBe(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry context' }));
+  await waitFor(() => expect(screen.getByTestId('ctx-rows').textContent).toBe('INLINE_PREFIX|RECOVERED_CONTEXT'));
+  expect(screen.getByTestId('ctx-err').textContent).toBe(':');
+  expect(calls).toBe(2);
+
+  ui.rerender(<Harness cache={cache} tick={2} />);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(calls).toBe(2);
+  expect(screen.getByTestId('ctx-rows').textContent).toBe('INLINE_PREFIX|RECOVERED_CONTEXT');
+});
