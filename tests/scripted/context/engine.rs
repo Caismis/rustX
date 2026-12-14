@@ -612,8 +612,8 @@ fn default_estimator_accepts_identity_free_typed_input() {
     let original = message(1);
     let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
         message: rustx::model::projected::ProjectedMessage::from(&original),
-        sources: vec![],
-        checkpoint_sources: vec![],
+        sources: [].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
     });
     assert!(estimator.estimate_input(&[derived], "", &[]) > 0);
@@ -626,11 +626,12 @@ async fn derived_source_mention_cannot_replace_core_fresh_inbound() {
         rustx::runtime::inbound::FreshInboundTurn::new(vec![original.id().clone()]).unwrap();
     let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
         message: rustx::model::projected::ProjectedMessage::from(&original),
-        sources: vec![rustx::model::projected::CanonicalMessageRef::of(
+        sources: [rustx::model::projected::CanonicalMessageRef::of(
             &rustx::runtime::identity::ConversationId::generate(),
             &original,
-        )],
-        checkpoint_sources: vec![],
+        )]
+        .into(),
+        checkpoint_sources: [].into(),
         transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
     });
     let error = plan(

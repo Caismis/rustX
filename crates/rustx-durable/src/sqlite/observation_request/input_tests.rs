@@ -132,11 +132,12 @@ fn history(store: &SqliteConversationStore, image: &ImageReference) -> ModelInpu
             tool_id: call.tool_id,
             result: raw,
         },
-        sources: vec![CanonicalMessageRef::of(
+        sources: [CanonicalMessageRef::of(
             store.conversation_id(),
             &second_tool,
-        )],
-        checkpoint_sources: vec![],
+        )]
+        .into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::ImageDowngrade],
     })
 }

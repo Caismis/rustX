@@ -86,11 +86,13 @@ fn parent_item(
     let CheckpointMessage::Derived(body) = &mut item.message else {
         unreachable!()
     };
-    body.checkpoint_sources.push(CheckpointSourceRef {
-        conversation_id: store.conversation_id().clone(),
-        checkpoint_id: parent.checkpoint.candidate.checkpoint_id.clone(),
-        content_digest: parent.checkpoint.fingerprint.clone(),
-    });
+    body.checkpoint_sources
+        .fixture_mut()
+        .push(CheckpointSourceRef {
+            conversation_id: store.conversation_id().clone(),
+            checkpoint_id: parent.checkpoint.candidate.checkpoint_id.clone(),
+            content_digest: parent.checkpoint.fingerprint.clone(),
+        });
     item
 }
 
@@ -189,11 +191,11 @@ fn large_checkpoint_reopens_with_exact_occurrences_and_a_bounded_trace_prefix() 
         unreachable!()
     };
     *kind = rustx_types::model::projected::ProjectedUserKind::CompactionContext;
-    body.sources.push(CanonicalMessageRef::of(
+    body.sources.fixture_mut().push(CanonicalMessageRef::of(
         store.conversation_id(),
         &message(1),
     ));
-    let prior = (&body.checkpoint_sources[0], None);
+    let prior = (body.checkpoint_sources.single().unwrap(), None);
     let count = history.messages.len();
     let record = PrefixCoverage::from_capture(
         cut.clone(),
@@ -315,7 +317,7 @@ fn repeated_checkpoint_sources_must_agree_on_the_complete_digest() {
         let CheckpointMessage::Derived(body) = &mut items[1].message else {
             unreachable!()
         };
-        body.checkpoint_sources[0].content_digest = "0".repeat(64);
+        body.checkpoint_sources.fixture_mut()[0].content_digest = "0".repeat(64);
     });
     assert!(
         validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child)

@@ -996,28 +996,32 @@ fn validate_summary_metadata(
     value: &CheckpointCandidate,
     metadata: &rustx_types::message::types::CompactionSummaryMetadata,
 ) -> Result<(), ConversationStoreError> {
-    let mut original_sources = std::collections::BTreeMap::new();
-    let mut missing_reads: std::collections::BTreeSet<_> = metadata.read_files().iter().collect();
-    let mut missing_writes: std::collections::BTreeSet<_> =
-        metadata.modified_files().iter().collect();
+    let failure = |e: std::io::Error| invalid(e.to_string());
+    let index = crate::compaction_coverage::SummarySources::new().map_err(failure)?;
+    let mut missing_reads = metadata.read_files().len();
+    let mut missing_writes = metadata.modified_files().len();
     let mut observe = |physical: &rustx_types::message::types::CompactionSummaryMetadata| {
         for path in physical.read_files() {
             if metadata.modified_files().binary_search(path).is_err() {
                 if metadata.read_files().binary_search(path).is_err() {
                     return Err(invalid("missing cumulative read path"));
                 }
-                missing_reads.remove(path);
+                if index.observe_path(path, false).map_err(failure)? {
+                    missing_reads -= 1;
+                }
             }
         }
         for path in physical.modified_files() {
             if metadata.modified_files().binary_search(path).is_err() {
                 return Err(invalid("missing cumulative modified path"));
             }
-            missing_writes.remove(path);
+            if index.observe_path(path, true).map_err(failure)? {
+                missing_writes -= 1;
+            }
         }
         Ok(())
     };
-    let mut parent_ids = std::collections::BTreeSet::new();
+
     let limits = ResourceLimits::default();
     for item in value.items.iter() {
         let item = item?;
@@ -1026,11 +1030,9 @@ fn validate_summary_metadata(
                 .transformations
                 .contains(&rustx_types::model::projected::SemanticTransformation::Summary)
         {
-            for source in &derived.sources {
-                original_sources.insert(source.message_id.clone(), source.clone());
-            }
-            for source in &derived.checkpoint_sources {
-                if !parent_ids.insert(source.checkpoint_id.clone()) {
+            for source in derived.checkpoint_sources.try_iter() {
+                let source = source.map_err(failure)?;
+                if !index.parent(&source).map_err(failure)? {
                     continue;
                 }
                 let parent = pages::open(connection, &source.checkpoint_id)?;
@@ -1040,29 +1042,33 @@ fn validate_summary_metadata(
                     observe(&metadata)?;
                 }
             }
+            for source in derived.sources.try_iter() {
+                let source = source.map_err(failure)?;
+                if !index.original(&source).map_err(failure)? {
+                    continue;
+                }
+                let dependency = super::compaction_resources::dependency(
+                    connection,
+                    scope,
+                    &value.read_cut,
+                    &source,
+                    true,
+                    limits,
+                )?;
+                if dependency.reference != source {
+                    return Err(invalid("changed metadata source"));
+                }
+                let message = dependency
+                    .body
+                    .ok_or_else(|| invalid("missing trusted metadata source"))?;
+                let physical = rustx_types::context::compaction_metadata::retired_span_metadata(
+                    std::slice::from_ref(&message),
+                );
+                observe(&physical)?;
+            }
         }
     }
-    for source in original_sources.into_values() {
-        let dependency = super::compaction_resources::dependency(
-            connection,
-            scope,
-            &value.read_cut,
-            &source,
-            true,
-            limits,
-        )?;
-        if dependency.reference != source {
-            return Err(invalid("changed metadata source"));
-        }
-        let message = dependency
-            .body
-            .ok_or_else(|| invalid("missing trusted metadata source"))?;
-        let physical = rustx_types::context::compaction_metadata::retired_span_metadata(
-            std::slice::from_ref(&message),
-        );
-        observe(&physical)?;
-    }
-    if !missing_reads.is_empty() || !missing_writes.is_empty() {
+    if missing_reads != 0 || missing_writes != 0 {
         return Err(invalid("untrusted cumulative file-operation metadata"));
     }
     Ok(())
@@ -1612,8 +1618,7 @@ fn assemble_history(
                     .sources
                     .iter()
                     .find(|source| source.message_id == tool.canonical_source.assistant_message_id)
-                    .ok_or_else(|| invalid("missing compiled Derived call source"))?
-                    .clone(),
+                    .ok_or_else(|| invalid("missing compiled Derived call source"))?,
                 _ => return Err(invalid("missing compiled call")),
             };
             let call_index = tool.call.message.item_index;
@@ -1798,17 +1803,21 @@ fn validate_item_dependencies(
     value: &CheckpointCandidate,
     item: &rustx_types::context::checkpoint::CheckpointItem,
 ) -> Result<(), ConversationStoreError> {
-    let mut verified = std::collections::BTreeMap::new();
     if let CheckpointMessage::Derived(derived) = &item.message {
-        for source in &derived.checkpoint_sources {
+        let failure = |e: std::io::Error| invalid(e.to_string());
+        let verified = (derived.checkpoint_sources.len() > 1)
+            .then(crate::compaction_coverage::SummarySources::new)
+            .transpose()
+            .map_err(failure)?;
+        for source in derived.checkpoint_sources.try_iter() {
+            let source = source.map_err(failure)?;
+            if let Some(index) = &verified
+                && !index.parent(&source).map_err(failure)?
+            {
+                continue;
+            }
             if source.conversation_id != *scope {
                 return Err(invalid("foreign checkpoint provenance"));
-            }
-            if let Some(digest) = verified.get(&source.checkpoint_id) {
-                if *digest != &source.content_digest {
-                    return Err(invalid("conflicting checkpoint provenance digests"));
-                }
-                continue;
             }
             let activation = first_activation(connection, &source.checkpoint_id)?
                 .ok_or_else(|| invalid("missing immutable checkpoint provenance"))?;
@@ -1833,7 +1842,6 @@ fn validate_item_dependencies(
                 &inspected.read_cut,
                 inspected.base_frontier,
             )?;
-            verified.insert(&source.checkpoint_id, &source.content_digest);
         }
     }
     Ok(())
@@ -2029,10 +2037,10 @@ pub fn validate_request_selection(
                 reference == &rustx_types::model::projected::CanonicalMessageRef::of(scope, message)
             }
             (FrozenModelInput::Derived(derived), ModelInputMessage::Canonical(message)) => {
-                derived.sources
-                    == [rustx_types::model::projected::CanonicalMessageRef::of(
+                derived.sources.single()
+                    == Some(&rustx_types::model::projected::CanonicalMessageRef::of(
                         scope, message,
-                    )]
+                    ))
                     && derived.checkpoint_sources.is_empty()
                     && rustx_types::model::transformations::valid(
                         &rustx_types::model::projected::ProjectedMessage::from(message),

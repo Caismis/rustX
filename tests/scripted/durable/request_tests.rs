@@ -383,11 +383,12 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                         message: if derived {
                             CheckpointMessage::Derived(Box::new(DerivedModelMessage {
                                 message: ProjectedMessage::from(message),
-                                sources: vec![CanonicalMessageRef::of(
+                                sources: [CanonicalMessageRef::of(
                                     store.conversation_id(),
                                     message,
-                                )],
-                                checkpoint_sources: vec![],
+                                )]
+                                .into(),
+                                checkpoint_sources: [].into(),
                                 transformations: vec![SemanticTransformation::Summary],
                             }))
                         } else {

@@ -20,8 +20,8 @@ fn user(index: usize, text: &str) -> ModelInputMessage {
 fn derived(text: &str) -> ModelInputMessage {
     ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::from(user(0, text).as_canonical().unwrap()),
-        sources: Vec::new(),
-        checkpoint_sources: Vec::new(),
+        sources: [].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::Summary],
     })
 }

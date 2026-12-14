@@ -1038,7 +1038,7 @@ impl SelectedModelInput {
                 // Sources are evidence, not identity: one occurrence may cite
                 // the same source repeatedly. Register each (id, position)
                 // pair once; two distinct occurrences still read as ambiguous.
-                for source in &derived.sources {
+                for source in derived.sources.iter() {
                     let entry = cache
                         .positions
                         .entry(source.message_id.clone())

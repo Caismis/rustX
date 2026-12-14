@@ -681,8 +681,8 @@ fn mark_transformed(
             }
             messages[index] = ModelInputMessage::Derived(super::projected::DerivedModelMessage {
                 message: super::projected::ProjectedMessage::from(message),
-                sources: vec![source],
-                checkpoint_sources: Vec::new(),
+                sources: [source].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![transformation],
             });
         }
@@ -1188,11 +1188,12 @@ mod tests {
         };
         let derived = ModelInputMessage::Derived(crate::model::projected::DerivedModelMessage {
             message: crate::model::projected::ProjectedMessage::from(&source),
-            sources: vec![crate::model::projected::CanonicalMessageRef::of(
+            sources: [crate::model::projected::CanonicalMessageRef::of(
                 &conversation,
                 &source,
-            )],
-            checkpoint_sources: vec![],
+            )]
+            .into(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         });
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1266,10 +1267,7 @@ mod tests {
         let ModelInputMessage::Derived(d) = &materialized[0] else {
             panic!("Derived provenance lost")
         };
-        assert_ne!(
-            d.sources,
-            [] as [crate::model::projected::CanonicalMessageRef; 0]
-        );
+        assert!(!d.sources.is_empty());
         assert!(
             d.transformations
                 .contains(&SemanticTransformation::UploadRendering)

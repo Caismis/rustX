@@ -153,8 +153,8 @@ fn assert_manifest(store: &SqliteConversationStore, retired: &[MessageBlock]) {
         summary
             .sources
             .iter()
-            .map(|source| &source.message_id)
-            .eq(retired.iter().map(MessageBlock::id))
+            .map(|source| source.message_id)
+            .eq(retired.iter().map(MessageBlock::id).cloned())
     );
     let generation = head.candidate.summary_generation.as_ref().unwrap();
     let call_id = &generation.call_id;

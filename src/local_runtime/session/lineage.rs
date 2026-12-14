@@ -619,21 +619,24 @@ fn inherit_projections(
                 match &mut item.message {
                     CheckpointMessage::Original(reference) => remap_ref(reference)?,
                     CheckpointMessage::Derived(derived) => {
-                        for reference in &mut derived.sources {
-                            remap_ref(reference)?;
-                        }
-                        for reference in &mut derived.checkpoint_sources {
-                            let old = reference.checkpoint_id.clone();
-                            reference.checkpoint_id = ids
-                                .get(&old)
-                                .cloned()
-                                .ok_or_else(|| fail("missing inherited checkpoint dependency"))?;
-                            reference.content_digest =
-                                fingerprints.get(&old).cloned().ok_or_else(|| {
-                                    fail("out-of-order inherited checkpoint dependency")
-                                })?;
-                            reference.conversation_id = destination.clone();
-                        }
+                        let io = |e: std::io::Error| fail(&e.to_string());
+                        derived.sources.remap(remap_ref, io)?;
+                        derived.checkpoint_sources.remap(
+                            |reference| {
+                                let old = reference.checkpoint_id.clone();
+                                reference.checkpoint_id =
+                                    ids.get(&old).cloned().ok_or_else(|| {
+                                        fail("missing inherited checkpoint dependency")
+                                    })?;
+                                reference.content_digest =
+                                    fingerprints.get(&old).cloned().ok_or_else(|| {
+                                        fail("out-of-order inherited checkpoint dependency")
+                                    })?;
+                                reference.conversation_id = destination.clone();
+                                Ok(())
+                            },
+                            io,
+                        )?;
                     }
                 }
                 for source in &mut item.call_sources {

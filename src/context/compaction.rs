@@ -148,8 +148,8 @@ impl FrozenConstraints {
 /// The sorted source lists required by the final Summary.
 #[derive(Default)]
 struct SummaryProvenance {
-    sources: Vec<CanonicalMessageRef>,
-    checkpoint_sources: Vec<CheckpointSourceRef>,
+    sources: crate::model::projected::SourceRefs<CanonicalMessageRef>,
+    checkpoint_sources: crate::model::projected::SourceRefs<CheckpointSourceRef>,
     includes_previous_summary: bool,
 }
 
@@ -161,13 +161,12 @@ impl SummaryProvenance {
         previous: Option<(&crate::runtime::identity::CheckpointId, &str)>,
     ) -> Result<Self, CompactionExecutionError> {
         let mut result = Self::default();
-        // Borrow the unique references until the final Summary takes ownership.
-        let mut canonical = std::collections::BTreeMap::new();
-        let mut parents = std::collections::BTreeMap::new();
+        let failure = |e: std::io::Error| CompactionExecutionError::Durable(e.to_string());
+        let index = rustx_durable::compaction_coverage::SummarySources::new().map_err(failure)?;
         for message in messages.iter().take(retired_count) {
             match message {
                 FrozenModelInput::Original(source) => {
-                    canonical.insert(&source.message_id, source);
+                    index.original(source).map_err(failure)?;
                 }
                 FrozenModelInput::Derived(derived) => {
                     if derived
@@ -176,11 +175,13 @@ impl SummaryProvenance {
                     {
                         result.includes_previous_summary = true;
                     } else {
-                        for source in &derived.sources {
-                            canonical.insert(&source.message_id, source);
+                        for source in derived.sources.try_iter() {
+                            let source = &source.map_err(failure)?;
+                            index.original(source).map_err(failure)?;
                         }
-                        for source in &derived.checkpoint_sources {
-                            parents.insert(&source.checkpoint_id, source);
+                        for source in derived.checkpoint_sources.try_iter() {
+                            let source = &source.map_err(failure)?;
+                            index.parent(source).map_err(failure)?;
                         }
                     }
                 }
@@ -199,10 +200,10 @@ impl SummaryProvenance {
                 content_digest: digest.to_owned(),
             });
         if let Some(source) = &owner {
-            parents.insert(&source.checkpoint_id, source);
+            index.parent(source).map_err(failure)?;
         }
-        result.sources = canonical.into_values().cloned().collect();
-        result.checkpoint_sources = parents.into_values().cloned().collect();
+        result.sources = index.originals().map_err(failure)?;
+        result.checkpoint_sources = index.parents().map_err(failure)?;
         Ok(result)
     }
 }
@@ -922,7 +923,8 @@ pub(crate) async fn generate_compaction(
         .filter(|_| includes_previous_summary)
         .and_then(|p| p.summary_metadata.clone())
         .unwrap_or_else(crate::message::types::CompactionSummaryMetadata::empty);
-    for reference in &sources {
+    for reference in sources.try_iter() {
+        let reference = &reference.map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
         budget.check(cancellation)?;
         let dependency = resources
             .dependency(reference, true)

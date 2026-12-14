@@ -77,8 +77,8 @@ pub(super) fn uploaded_retry_fixture(
     let mut messages = vec![rustx_types::model::input::ModelInputMessage::Derived(
         DerivedModelMessage {
             message: ProjectedMessage::from(&original),
-            sources: vec![CanonicalMessageRef::of(store.conversation_id(), &original)],
-            checkpoint_sources: Vec::new(),
+            sources: [CanonicalMessageRef::of(store.conversation_id(), &original)].into(),
+            checkpoint_sources: [].into(),
             transformations: Vec::new(),
         },
     )];
@@ -123,7 +123,7 @@ fn uploaded_frozen_request_retains_the_exact_original_retry_boundary() {
         derived.transformations,
         [SemanticTransformation::UploadRendering]
     );
-    assert!(derived.sources[0].matches(&original));
+    assert!(derived.sources.single().unwrap().matches(&original));
     let before = store.presentation_frontier().unwrap();
     let committed = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
@@ -175,7 +175,7 @@ fn retry_opening_source_keeps_native_frozen_input_validation() {
     let FrozenModelInput::Derived(input) = &mut forged.input[0] else {
         unreachable!()
     };
-    input.sources[0].content_digest = "0".repeat(64);
+    input.sources.fixture_mut()[0].content_digest = "0".repeat(64);
     assert!(matches!(
         store.commit_model_turn_start(&[], &forged, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))

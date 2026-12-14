@@ -1135,7 +1135,7 @@ mod tests {
         let mut derived = DerivedModelMessage {
             message: ProjectedMessage::from(&user("short")),
             sources,
-            checkpoint_sources: Vec::new(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         };
         assert!(
@@ -1153,7 +1153,11 @@ mod tests {
         );
         plan.accept(&request).unwrap();
         let witness = plan.completed_coverage().unwrap();
-        derived.sources.pop();
+        derived.sources = derived
+            .sources
+            .iter()
+            .take(derived.sources.len() - 1)
+            .collect();
         let input =
             SelectedModelInput::from(vec![crate::model::ModelInputMessage::Derived(derived)]);
         assert_ne!(

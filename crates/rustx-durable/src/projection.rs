@@ -123,7 +123,7 @@ impl ProjectionCheckpoint {
         ) {
             return stored == selected;
         }
-        let [owner] = selected.checkpoint_sources.as_slice() else {
+        let Some(owner) = selected.checkpoint_sources.single() else {
             return false;
         };
         selected.sources.is_empty()

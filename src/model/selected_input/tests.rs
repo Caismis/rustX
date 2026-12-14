@@ -47,12 +47,13 @@ fn mixed(scope: &ConversationId) -> Vec<ModelInputMessage> {
     let source = original.as_canonical().unwrap();
     let derived = ModelInputMessage::Derived(DerivedModelMessage {
         message: ProjectedMessage::from(source),
-        sources: vec![CanonicalMessageRef::of(scope, source)],
-        checkpoint_sources: vec![CheckpointSourceRef {
+        sources: [CanonicalMessageRef::of(scope, source)].into(),
+        checkpoint_sources: [CheckpointSourceRef {
             conversation_id: scope.clone(),
             checkpoint_id: CheckpointId::new("original-checkpoint"),
             content_digest: "ab".repeat(32),
-        }],
+        }]
+        .into(),
         transformations: vec![
             SemanticTransformation::Summary,
             SemanticTransformation::ImageDowngrade,
@@ -417,8 +418,8 @@ fn cold_freeze_preserves_selected_content_across_the_former_encoded_limit() {
                 text: "x".repeat(8 * 1024 * 1024),
             })],
         },
-        sources: vec![CanonicalMessageRef::of(&scope, source)],
-        checkpoint_sources: Vec::new(),
+        sources: [CanonicalMessageRef::of(&scope, source)].into(),
+        checkpoint_sources: [].into(),
         transformations: vec![SemanticTransformation::UploadRendering],
     };
     request.messages = vec![ModelInputMessage::Derived(derived)].into();

@@ -1,5 +1,7 @@
 //! Validate and bind a Compaction Summary to the captured prefix it covers.
 
+mod sources;
+pub use sources::SummarySources;
 use std::cmp::Ordering;
 
 use rustx_types::context::checkpoint::SummaryGenerationRef;
@@ -142,43 +144,26 @@ fn validate_summary_sources(
     {
         return Err(invalid());
     }
-    // The generator emits sorted, unique source lists. Match each occurrence
-    // against the full identity and record coverage without copying a second
-    // manifest. A repeated ID with a different digest must fail immediately.
-    if !summary
-        .sources
-        .windows(2)
-        .all(|pair| pair[0].message_id < pair[1].message_id)
-        || !summary
-            .checkpoint_sources
-            .windows(2)
-            .all(|pair| pair[0].checkpoint_id < pair[1].checkpoint_id)
-    {
-        return Err(invalid());
-    }
-    let mut originals = vec![false; summary.sources.len()];
-    let mut checkpoints = vec![false; summary.checkpoint_sources.len()];
-    let mut original = |source: &CanonicalMessageRef| {
-        let index = summary
-            .sources
-            .binary_search_by(|entry| entry.message_id.cmp(&source.message_id))
-            .map_err(|_| invalid())?;
-        if source.conversation_id != *scope || summary.sources[index] != *source {
-            return Err(invalid());
+    let failure = |e: std::io::Error| ContextError::new(ContextErrorKind::Internal, e.to_string());
+    let index = SummarySources::new().map_err(failure)?;
+    let insertion = |error: std::io::Error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            invalid()
+        } else {
+            failure(error)
         }
-        originals[index] = true;
-        Ok(())
     };
-    let mut checkpoint = |source: &CheckpointSourceRef| {
-        let index = summary
-            .checkpoint_sources
-            .binary_search_by(|entry| entry.checkpoint_id.cmp(&source.checkpoint_id))
-            .map_err(|_| invalid())?;
-        if source.conversation_id != *scope || summary.checkpoint_sources[index] != *source {
+    let original = |source: &CanonicalMessageRef| {
+        if source.conversation_id != *scope {
             return Err(invalid());
         }
-        checkpoints[index] = true;
-        Ok(())
+        index.original(source).map_err(insertion)
+    };
+    let checkpoint = |source: &CheckpointSourceRef| {
+        if source.conversation_id != *scope {
+            return Err(invalid());
+        }
+        index.parent(source).map_err(insertion)
     };
     for message in input.try_shared_iter().take(count) {
         let message = message
@@ -195,17 +180,17 @@ fn validate_summary_sources(
                 checkpoint(predecessor.ok_or_else(invalid)?)?;
             }
             ModelInputMessage::Derived(derived) => {
-                for source in &derived.sources {
-                    original(source)?;
+                for source in derived.sources.try_iter() {
+                    original(&source.map_err(failure)?)?;
                 }
-                for source in &derived.checkpoint_sources {
-                    checkpoint(source)?;
+                for source in derived.checkpoint_sources.try_iter() {
+                    checkpoint(&source.map_err(failure)?)?;
                 }
             }
             ModelInputMessage::RequestOnly(_) => return Err(invalid()),
         }
     }
-    if originals.contains(&false) || checkpoints.contains(&false) {
+    if !index.matches(summary).map_err(failure)? {
         return Err(invalid());
     }
     Ok(())

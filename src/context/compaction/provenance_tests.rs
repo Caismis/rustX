@@ -47,8 +47,8 @@ fn derived(
             },
             timestamp: None,
         },
-        sources,
-        checkpoint_sources,
+        sources: sources.into(),
+        checkpoint_sources: checkpoint_sources.into(),
         transformations: vec![if summary {
             SemanticTransformation::Summary
         } else {
@@ -107,13 +107,75 @@ fn parent(items: Vec<CheckpointItem>) -> crate::durable::projection::ProjectionC
 
 // Check exactly the shape that generation emits against the actual budget validator.
 fn assert_candidate_fits(provenance: &SummaryProvenance, retained: &[CheckpointItem]) {
-    let mut items = vec![item(derived(
-        provenance.sources.clone(),
-        provenance.checkpoint_sources.clone(),
-        true,
-    ))];
+    let mut summary = derived(vec![], vec![], true);
+    summary.sources = provenance.sources.clone();
+    summary.checkpoint_sources = provenance.checkpoint_sources.clone();
+    let mut items = vec![item(summary)];
     items.extend_from_slice(retained);
     candidate(items).validate_budget().unwrap();
+}
+
+#[test]
+fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
+    use crate::model::projected::SourceRefs;
+    use std::io::{BufReader, Seek};
+    let peak = SourceRefs::<CanonicalMessageRef>::take_peak_inline_bytes;
+    let reference = |n| CanonicalMessageRef::of(&scope(), &message(100_000 + n));
+    let mut previous = None;
+    for count in [1025, 8192] {
+        let mut input = derived(vec![], vec![], false);
+        input.sources = (0..count).rev().chain(0..count).map(reference).collect();
+        input.checkpoint_sources = (0..count)
+            .rev()
+            .chain(0..count)
+            .map(|n| source(100_000 + n))
+            .collect();
+        let selected: crate::model::SelectedModelInput =
+            vec![ModelInputMessage::Derived(input)].into();
+        peak();
+        let proof =
+            SummaryProvenance::collect(&selected.freeze(&scope()), 1, &scope(), None).unwrap();
+        let hot = peak();
+        assert!((1..=64 * 1024).contains(&hot));
+        if let Some(prior) = previous.replace(hot) {
+            assert_eq!(hot, prior);
+        }
+        let mut summary = derived(vec![], vec![], true);
+        summary.sources = proof.sources;
+        summary.checkpoint_sources = proof.checkpoint_sources;
+        let value = candidate(vec![item(summary)]);
+        let mut file = tempfile::tempfile().unwrap();
+        serde_json::to_writer(&mut file, &value).unwrap();
+        file.rewind().unwrap();
+        let cold: CheckpointCandidate = serde_json::from_reader(BufReader::new(file)).unwrap();
+        assert_eq!(peak(), hot);
+        assert_eq!(cold.fingerprint(), value.fingerprint());
+        let CheckpointMessage::Derived(summary) = &cold.items[0].message else {
+            unreachable!()
+        };
+        assert!(summary.sources.is_spooled() && summary.checkpoint_sources.is_spooled());
+        assert!(summary.sources.iter().eq((0..count).map(reference)));
+        assert!(
+            summary
+                .checkpoint_sources
+                .iter()
+                .eq((0..count).map(|n| source(100_000 + n)))
+        );
+    }
+}
+
+#[test]
+fn conflicting_repeated_summary_source_fails_collection() {
+    let one = source(1);
+    let mut changed = one.clone();
+    changed.content_digest.push('x');
+    let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(derived(
+        vec![],
+        vec![one, changed],
+        false,
+    ))]
+    .into();
+    assert!(SummaryProvenance::collect(&input.freeze(&scope()), 1, &scope(), None).is_err());
 }
 
 #[test]
@@ -200,7 +262,11 @@ fn parent_is_counted_only_when_a_summary_is_retired() {
         .unwrap();
         assert_eq!(provenance.checkpoint_sources.len(), 1);
         assert_eq!(
-            provenance.checkpoint_sources[0].checkpoint_id,
+            provenance
+                .checkpoint_sources
+                .single()
+                .unwrap()
+                .checkpoint_id,
             previous.candidate.checkpoint_id
         );
         assert_candidate_fits(&provenance, &[]);

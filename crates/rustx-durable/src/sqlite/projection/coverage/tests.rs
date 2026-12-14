@@ -60,7 +60,7 @@ fn candidate(store: &SqliteConversationStore, record: &PrefixCoverage) -> Checkp
                     CanonicalMessageRef::of(store.conversation_id(), source.as_canonical().unwrap())
                 })
                 .collect(),
-            checkpoint_sources: Vec::new(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         })),
         call_sources: Vec::new(),
@@ -250,7 +250,9 @@ fn summary_proof_authenticates_the_last_byte_beyond_the_old_encoding_limits() {
     let rustx_types::model::input::ModelInputMessage::Derived(summary) = &mut changed else {
         unreachable!()
     };
-    summary.checkpoint_sources[0].content_digest.clear();
+    summary.checkpoint_sources.fixture_mut()[0]
+        .content_digest
+        .clear();
     forged.input_manifest = forged
         .input_manifest
         .replace(store.conversation_id(), 0, &changed);
@@ -282,6 +284,7 @@ fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
     let CheckpointMessage::Derived(summary) = &value.items.first().unwrap().message else {
         unreachable!()
     };
+    assert!(summary.sources.is_spooled());
     let mut size = rustx_types::model::projected::DigestWriter::default();
     serde_json::to_writer(&mut size, &summary.sources).unwrap();
     assert!(size.finish().0 > 8 * 1024 * 1024);
@@ -316,6 +319,23 @@ fn large_summary_proof_survives_cold_selection_and_primary_request_replay() {
         .unwrap();
     drop(store);
     let store = open();
+    {
+        let cold = store.projection_head().unwrap().unwrap();
+        let CheckpointMessage::Derived(summary) = &cold.candidate.items[0].message else {
+            unreachable!()
+        };
+        assert!(summary.sources.is_spooled());
+        assert_eq!(summary.sources.len(), count);
+        for (n, source) in summary.sources.iter().enumerate() {
+            assert_eq!(
+                source,
+                CanonicalMessageRef::of(
+                    store.conversation_id(),
+                    &user_message(&format!("{n:0900}"), "small")
+                )
+            );
+        }
+    }
     let mut snapshot =
         progress_request_snapshot("proof", "1", 0, store.load_head().unwrap().revision, vec![]);
     freeze_native_input(&store, &mut snapshot);

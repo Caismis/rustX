@@ -252,15 +252,17 @@ pub(super) fn materialize(
                             remap(reference)?;
                         }
                         crate::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                            for source in &mut derived.sources {
-                                remap(source)?;
-                            }
-                            for source in &mut derived.checkpoint_sources {
-                                source.content_digest = fingerprints
-                                    .get(&source.checkpoint_id)
-                                    .cloned()
-                                    .ok_or("missing copied checkpoint dependency")?;
-                            }
+                            derived.sources.remap(remap, Into::into)?;
+                            derived.checkpoint_sources.remap(
+                                |source| -> Result<(), Box<dyn std::error::Error>> {
+                                    source.content_digest = fingerprints
+                                        .get(&source.checkpoint_id)
+                                        .cloned()
+                                        .ok_or("missing copied checkpoint dependency")?;
+                                    Ok(())
+                                },
+                                Into::into,
+                            )?;
                         }
                     }
                     for source in &mut item.call_sources {

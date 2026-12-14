@@ -389,8 +389,8 @@ fn summary(text: &str) -> CheckpointItem {
                 kind: rustx_types::model::projected::ProjectedUserKind::Message,
                 timestamp: None,
             },
-            sources: Vec::new(),
-            checkpoint_sources: Vec::new(),
+            sources: [].into(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         })),
         call_sources: Vec::new(),
@@ -420,6 +420,7 @@ fn candidate(
             && body.checkpoint_sources.is_empty()
         {
             body.sources
+                .fixture_mut()
                 .push(CanonicalMessageRef::of(store.conversation_id(), &source));
         }
     }
@@ -1001,7 +1002,7 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
         let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
-        body.sources.clear();
+        body.sources.fixture_mut().clear();
         match domain {
             "ledger" => {
                 value.read_cut.ledger = LedgerFrontier(100);
@@ -1057,7 +1058,9 @@ fn trusted_metadata_sources_stream_across_the_body_working_set() {
         d.sources = messages
             .iter()
             .map(|m| CanonicalMessageRef::of(store.conversation_id(), m))
+            .flat_map(|reference| std::iter::repeat_n(reference, 64))
             .collect();
+        assert!(d.sources.is_spooled());
         let mut value = candidate(&store, "metadata", vec![item]);
         value.summary_metadata =
             Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
@@ -1178,7 +1181,7 @@ fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
     let CheckpointMessage::Derived(d) = &mut item.message else {
         unreachable!()
     };
-    d.checkpoint_sources = sources;
+    d.checkpoint_sources = sources.into();
     let mut value = candidate(&store, "child", vec![item]);
     value.summary_metadata = Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
     take_candidate_decodes();
@@ -1320,12 +1323,13 @@ fn original_and_checkpoint_only_candidates_validate_their_cut_before_commit() {
             let CheckpointMessage::Derived(d) = &mut item.message else {
                 unreachable!()
             };
-            d.checkpoint_sources
-                .push(rustx_types::model::projected::CheckpointSourceRef {
+            d.checkpoint_sources.fixture_mut().push(
+                rustx_types::model::projected::CheckpointSourceRef {
                     conversation_id: store.conversation_id().clone(),
                     checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
                     content_digest: first.candidate_fingerprint,
-                });
+                },
+            );
             item
         } else {
             CheckpointItem {
@@ -1373,6 +1377,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
         unreachable!()
     };
     d.checkpoint_sources
+        .fixture_mut()
         .push(rustx_types::model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: first.checkpoint.candidate.checkpoint_id,
@@ -1557,7 +1562,7 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
         let CheckpointMessage::Derived(body) = &mut value.items.first_mut().unwrap().message else {
             unreachable!()
         };
-        body.sources.clear();
+        body.sources.fixture_mut().clear();
         let error = store
             .commit_projection(commit_input(
                 &store,
@@ -1595,13 +1600,15 @@ fn parent_only_and_combined_immutable_provenance_commit_and_recover_receipts() {
             unreachable!()
         };
         if !canonical {
-            body.sources.clear();
+            body.sources.fixture_mut().clear();
         }
-        body.checkpoint_sources.push(CheckpointSourceRef {
-            conversation_id: store.conversation_id().clone(),
-            checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
-            content_digest: first.candidate_fingerprint.clone(),
-        });
+        body.checkpoint_sources
+            .fixture_mut()
+            .push(CheckpointSourceRef {
+                conversation_id: store.conversation_id().clone(),
+                checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
+                content_digest: first.candidate_fingerprint.clone(),
+            });
         let input = commit_input(&store, id, next, &CancellationSignal::new());
         let receipt = store.commit_projection(input.clone()).unwrap();
         assert_fresh_receipt_replays_original(&receipt, store.commit_projection(input).unwrap());
@@ -1652,7 +1659,7 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
             unreachable!()
         };
         if kind.ends_with("parent") {
-            body.sources.clear();
+            body.sources.fixture_mut().clear();
             let mut source = CheckpointSourceRef {
                 conversation_id: store.conversation_id().clone(),
                 checkpoint_id: parent.checkpoint.candidate.checkpoint_id.clone(),
@@ -1664,14 +1671,21 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
                 "corrupt-parent" => source.content_digest = "corrupt".into(),
                 _ => {}
             }
-            body.checkpoint_sources.push(source);
+            body.checkpoint_sources.fixture_mut().push(source);
         } else {
             match kind {
-                "foreign-canonical" => body.sources[0].conversation_id = ConversationId::generate(),
-                "missing-canonical" => body.sources[0].message_id = MessageId::new("missing"),
-                "corrupt-canonical" => body.sources[0].content_digest = "corrupt".into(),
+                "foreign-canonical" => {
+                    body.sources.fixture_mut()[0].conversation_id = ConversationId::generate()
+                }
+                "missing-canonical" => {
+                    body.sources.fixture_mut()[0].message_id = MessageId::new("missing")
+                }
+                "corrupt-canonical" => {
+                    body.sources.fixture_mut()[0].content_digest = "corrupt".into()
+                }
                 "future-canonical" => {
-                    body.sources[0] = CanonicalMessageRef::of(store.conversation_id(), &message(2));
+                    body.sources.fixture_mut()[0] =
+                        CanonicalMessageRef::of(store.conversation_id(), &message(2));
                     value.base_frontier = LedgerFrontier(1);
                 }
                 _ => unreachable!(),
@@ -2590,13 +2604,14 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
     let CheckpointMessage::Derived(body) = &mut child.items.first_mut().unwrap().message else {
         unreachable!()
     };
-    body.sources.clear();
-    body.checkpoint_sources
-        .push(rustx_types::model::projected::CheckpointSourceRef {
+    body.sources.fixture_mut().clear();
+    body.checkpoint_sources.fixture_mut().push(
+        rustx_types::model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: parent.candidate.checkpoint_id,
             content_digest: parent.fingerprint,
-        });
+        },
+    );
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
         store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P1'", [&value]).unwrap();
@@ -3092,7 +3107,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         projection.candidate.items.edit_fixture(|items| {
             for item in items {
                 if let CheckpointMessage::Derived(body) = &mut item.message {
-                    for reference in &mut body.sources {
+                    for reference in body.sources.fixture_mut() {
                         reference.conversation_id = destination_id.clone();
                     }
                 }
@@ -3344,7 +3359,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         projection.candidate.items.edit_fixture(|items| {
             for item in items {
                 if let CheckpointMessage::Derived(body) = &mut item.message {
-                    for reference in &mut body.sources {
+                    for reference in body.sources.fixture_mut() {
                         reference.conversation_id = destination_id.clone();
                     }
                 }

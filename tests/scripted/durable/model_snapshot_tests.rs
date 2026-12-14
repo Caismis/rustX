@@ -258,8 +258,8 @@ mod tests {
                                 *message = ModelInputMessage::Derived(
                                     rustx_types::model::projected::DerivedModelMessage {
                                         message: ProjectedMessage::from(original),
-                                        sources: vec![CanonicalMessageRef::of(&scope, original)],
-                                        checkpoint_sources: vec![],
+                                        sources: [CanonicalMessageRef::of(&scope, original)].into(),
+                                        checkpoint_sources: [].into(),
                                         transformations: vec![],
                                     },
                                 );
@@ -626,14 +626,13 @@ mod tests {
         provenance.messages[0] =
             ModelInputMessage::Derived(rustx_types::model::projected::DerivedModelMessage {
                 message: ProjectedMessage::from(&source),
-                sources: vec![
-                    rustx_types::model::projected::CanonicalMessageRef::of(
-                        &scope, &source
-                    );
-                    1025
-                ],
+                sources: std::iter::repeat_n(
+                    rustx_types::model::projected::CanonicalMessageRef::of(&scope, &source),
+                    1025,
+                )
+                .collect(),
                 transformations: vec![SemanticTransformation::UploadRendering],
-                checkpoint_sources: Vec::new(),
+                checkpoint_sources: [].into(),
             });
         snapshot.freeze_input(&scope, &provenance).unwrap();
         let rebuilt = snapshot.reconstruct_with(|_| unreachable!()).unwrap();

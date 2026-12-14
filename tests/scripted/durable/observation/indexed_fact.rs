@@ -560,7 +560,7 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
                             reference.conversation_id = destination.conversation_id().clone();
                         }
                         rustx_types::context::checkpoint::CheckpointMessage::Derived(derived) => {
-                            for reference in &mut derived.sources {
+                            for reference in derived.sources.fixture_mut() {
                                 reference.conversation_id = destination.conversation_id().clone();
                             }
                         }

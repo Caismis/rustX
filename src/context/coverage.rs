@@ -210,8 +210,8 @@ mod tests {
                 kind: crate::model::projected::ProjectedUserKind::CompactionContext,
                 timestamp: None,
             },
-            sources: vec![CanonicalMessageRef::of(&cut.conversation_id, original)],
-            checkpoint_sources: Vec::new(),
+            sources: [CanonicalMessageRef::of(&cut.conversation_id, original)].into(),
+            checkpoint_sources: [].into(),
             transformations: vec![SemanticTransformation::Summary],
         };
         let generation = SummaryGenerationRef {

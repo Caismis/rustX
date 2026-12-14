@@ -1,10 +1,12 @@
 //! Identity-free typed model context. Projection content is never an execution fact.
+mod sources;
 use crate::message::types::{
     AssistantContentBlock, InboundKind, MessageBlock, UserContentBlock, UserSource,
 };
 use crate::tools::types::ToolExecutionResult;
 use rustx_identity::{ConversationId, MessageId, ToolCallId, ToolId};
 use serde::{Deserialize, Serialize};
+pub use sources::{SourceRefs, SourceWriter};
 
 /// Immutable source scope, distinct from a projected occurrence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -143,8 +145,8 @@ impl From<&MessageBlock> for ProjectedMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DerivedModelMessage {
     pub message: ProjectedMessage,
-    pub sources: Vec<CanonicalMessageRef>,
-    pub checkpoint_sources: Vec<CheckpointSourceRef>,
+    pub sources: SourceRefs<CanonicalMessageRef>,
+    pub checkpoint_sources: SourceRefs<CheckpointSourceRef>,
     pub transformations: Vec<SemanticTransformation>,
 }
 /// Scoped immutable projection provenance, used when a summary consumes an earlier summary.

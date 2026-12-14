@@ -271,8 +271,8 @@ pub(crate) fn summary_model_input(transcript: &str) -> SummaryModelInput {
                     kind: crate::model::projected::ProjectedUserKind::Message,
                     timestamp: None,
                 },
-                sources: Vec::new(),
-                checkpoint_sources: Vec::new(),
+                sources: [].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![crate::model::projected::SemanticTransformation::Summary],
             },
         )],
@@ -683,10 +683,7 @@ mod tests {
         let crate::model::input::ModelInputMessage::Derived(wrapper) = &first.messages[0] else {
             panic!("summary service input must not fabricate a canonical identity");
         };
-        assert_eq!(
-            wrapper.sources,
-            [] as [crate::model::projected::CanonicalMessageRef; 0]
-        );
+        assert!(wrapper.sources.is_empty());
         let crate::model::projected::ProjectedMessage::User { content, .. } = &wrapper.message
         else {
             panic!("summary service input must use the User role");
@@ -1019,8 +1016,8 @@ mod tests {
                         ),
                     ],
                 },
-                sources: vec![],
-                checkpoint_sources: vec![],
+                sources: [].into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![],
             },
         );

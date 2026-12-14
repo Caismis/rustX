@@ -252,13 +252,14 @@ mod tests {
         let mut derived = vec![ModelInputMessage::Derived(
             crate::model::projected::DerivedModelMessage {
                 message: crate::model::projected::ProjectedMessage::from(source),
-                sources: vec![crate::model::projected::CanonicalMessageRef::of(
+                sources: [crate::model::projected::CanonicalMessageRef::of(
                     &rustx_identity::ConversationId::new(
                         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                     ),
                     source,
-                )],
-                checkpoint_sources: Vec::new(),
+                )]
+                .into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![crate::model::projected::SemanticTransformation::Summary],
             },
         )];
@@ -274,7 +275,7 @@ mod tests {
             item.transformations
                 .contains(&crate::model::projected::SemanticTransformation::UploadRendering)
         );
-        assert!(item.sources[0].matches(source));
+        assert!(item.sources.single().unwrap().matches(source));
         assert!(derived[0].canonical_id().is_none());
         let frozen = derived.clone();
         projection.apply(&mut derived).unwrap();

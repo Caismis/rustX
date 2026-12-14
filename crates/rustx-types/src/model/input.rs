@@ -70,11 +70,12 @@ impl ModelInputMessage {
         {
             *self = Self::Derived(super::projected::DerivedModelMessage {
                 message: super::projected::ProjectedMessage::from(&*message),
-                sources: vec![super::projected::CanonicalMessageRef::of(
+                sources: [super::projected::CanonicalMessageRef::of(
                     conversation_id,
                     source,
-                )],
-                checkpoint_sources: Vec::new(),
+                )]
+                .into(),
+                checkpoint_sources: [].into(),
                 transformations: vec![transformation],
             });
         }
