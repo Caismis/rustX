@@ -7,7 +7,7 @@ import type { AppServerClient } from '../client/app-server';
 import type { ClientView, SessionSummary } from '../client/contracts';
 import { clientSelectorStore, useClientSelector, sameValue, type ShellView } from '../client/selectors';
 import { sessionDisplayTitle } from '../bindings/session-title';
-import { deriveSessionProductState, type SessionTransition } from '../bindings/session-product';
+import { deriveSessionActivity, deriveSessionProductState, type SessionTransition } from '../bindings/session-product';
 import { actionError } from '../bindings/action-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
@@ -177,7 +177,13 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
       case 'idle': runtimeStatus = { state: 'done', labels: [tx('workspace:status.idle')] }; break;
       case 'notLoaded': runtimeStatus = { state: 'done', labels: [tx('workspace:status.notLoaded')] }; break;
       case 'systemError': runtimeStatus = { state: 'error', labels: [tx('workspace:status.systemError')] }; break;
-      case 'active': runtimeStatus = { state: entry.status.activeFlags.length ? 'warning' : 'ongoing', labels: entry.status.activeFlags.length ? entry.status.activeFlags.map(flag => tx(flag === 'waitingOnApproval' ? 'workspace:status.waitingApproval' : 'workspace:status.waitingAnswer')) : [tx('workspace:status.running')] }; break;
+      case 'active': {
+        const work = deriveSessionActivity(tx, entry.status.activeFlags, view);
+        runtimeStatus = work.status === 'working'
+          ? { state: 'ongoing', labels: [tx('workspace:status.running')] }
+          : { state: 'warning', labels: work.labels };
+        break;
+      }
     }
     return { connected, generation: state.generation, synchronized: state.threadStatusSynchronized !== false,
       running: connected && entry?.status.type === 'active',

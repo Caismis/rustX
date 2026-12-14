@@ -18,6 +18,7 @@ import { TodoDock } from '../composer/TodoDock';
 import { GoalDock } from '../composer/GoalDock';
 import { QueueDock } from '../composer/QueueDock';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
+import { deriveSessionProductState } from '../../bindings/session-product';
 import { todoDock, goalDock, queueRows } from '../../bindings/composer-context';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { Trajectory } from '../trajectory/Trajectory';
@@ -51,6 +52,12 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const scope = useSubagents();
   const tx=useTranslation(), viewport=useRef<ChatViewport>(null), [active,setActive]=useState<string | null>();
   const submission = useSyncExternalStore(firstSubmissions(client).subscribe, () => sessionId ? firstSubmissions(client).session(sessionId) : undefined);
+  // The header's projection; the transcript never labels waiting or stopping as work.
+  const pause = useClientSelector(client, state => {
+    if (!sessionId) return undefined;
+    const product = deriveSessionProductState(tx, state, state.views[sessionId], sessionId);
+    return product.status === 'waiting' || product.status === 'stopping' ? product.label : undefined;
+  });
   const tracePreview = useClientSelector(client, state => {
     const view = sessionId ? state.views[sessionId] : undefined;
     return mode === 'trajectory' && isDurableColdRead(view) ? view?.tracePreview : undefined;
@@ -276,7 +283,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       initialHistoryLoading={readingPending || view.readingPreview || view.history?.initialLoading} historical={!!view.history?.window && !view.readingPreview} onLatest={() => { client.returnToLatest(view.id); void client.loadInitialHistory(view.id); }} onActiveTurn={setActive}
       onReachTop={!readingPending && !view.retrying && !view.history?.initialLoading && !view.history?.loading && view.history?.page.next_cursor != null ? () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); } : undefined}>
       <ExpressEventContext value={sendExpressEvent}>
-      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} retrying={view.retrying} compactions={checkpoints.markers.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} retryAttached={view.readable} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical}
+      {(view.messages.length > 0 || !!view.transcript.entries?.length || !waiting) && <AgentTranscript accepted={[...(view.submissions ?? []), ...(view.sendingSubmissions ?? [])].filter(value => value.messageId !== submission?.acceptedMessageId && value.placement !== 'queued')} retrying={view.retrying} compactions={checkpoints.markers.map(({ head, command }) => ({ head, content: <CompactionCheckpoint head={head} title={command ? tx('agent:context.command-title') : undefined}/> }))} contextActivity={!readingPending && !view.retrying && !view.readingPreview && <ContextSeat key={`${view.id}:${view.target?.attachment_id}`} client={client} sessionId={view.id}/>} retryAttached={view.readable} snapshot={view} workflows={!readingPending && !view.retrying && !view.readingPreview && !view.history?.window ? workflows.snapshot : undefined} history={view.history} loadLater={readingPending ? undefined : () => client.loadLater(view.id)} loadEarlier={readingPending ? undefined : () => { viewport.current?.beginNavigation(); void (view.readingPreview ? client.loadEarlierPreview(view.id) : client.loadEarlier(view.id)).catch(() => {}); }} lineageSwitchSafe={view.safe} forking={forking} historicalDisabled={view.disabled || historicalPending} onHistorical={onHistorical} pause={view.retrying ? undefined : pause}
         editedMessage={view.retrying ? retry?.edited : undefined}
         userMessageHistory={messageControls && !view.readingPreview && !view.retrying ? {
           versions, retry: onRetryMessage, switchVersion,

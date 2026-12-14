@@ -5,7 +5,7 @@ import type { ClientView, SessionView } from '../src/client/contracts';
 import { nativeTool } from './native-tool-cases';
 import { deriveSessionProductState } from '../src/bindings/session-product';
 import { App } from '../src/app/App';
-import { Server, settingsReceipt, snapshot } from './fixture';
+import { Server, interaction, settingsReceipt, snapshot } from './fixture';
 import { RpcFailure } from '../src/client/errors';
 
 const connected = { connection: 'connected' as const, uncertain: [] };
@@ -58,7 +58,10 @@ it.each([
   ['queued accepted input', { submissions: [{ messageId: 'accepted', content: [], placement: 'queued' }] }, {}, 'idle', undefined],
   ['accepted idle input', { submissions: [{ messageId: 'accepted', content: [], placement: 'transcript' }] }, {}, 'idle', undefined],
   ['unaccepted request is not queued', { inboundRequests: 1 }, {}, 'idle', undefined],
-  ['cancellation acknowledgement leaves native work active', { threadStatus:activeStatus, snapshot: { ...snapshot(), attempt: running() }, cancellation: { attemptId: 'private-attempt', status: 'acknowledged' } }, {}, 'working', undefined],
+  ['acknowledged stop stays stopping until native settlement', { threadStatus:activeStatus, snapshot: { ...snapshot(), attempt: running() }, cancellation: { attemptId: 'private-attempt', status: 'acknowledged' } }, {}, 'stopping', undefined],
+  ['in-flight stop request is stopping', { threadStatus:activeStatus, snapshot: { ...snapshot(), attempt: running() }, cancellation: { attemptId: 'private-attempt', status: 'in-flight' } }, {}, 'stopping', undefined],
+  ['stop request outranks a pending approval', { threadStatus:{...activeStatus,status:{type:'active',activeFlags:['waitingOnApproval']}}, snapshot: { ...snapshot(), attempt: running() }, cancellation: { attemptId: 'private-attempt', status: 'in-flight' } }, {}, 'stopping', undefined],
+  ['pending approval is waiting, not working', { threadStatus:{...activeStatus,status:{type:'active',activeFlags:['waitingOnApproval']}}, snapshot: { ...snapshot(), attempt: running() } }, {}, 'waiting', undefined],
   ['another native receipt does not label stale working as stopping', { threadStatus:activeStatus, snapshot: { ...snapshot(), attempt: running() }, cancellation: { attemptId: 'actual-other-attempt', status: 'acknowledged' } }, {}, 'working', undefined],
   ['connection loss outranks stale work', { threadStatus:activeStatus, snapshot: { ...snapshot(), attempt: running() } }, { connection: 'stale' }, 'reconnect', 'connect'],
   ['incompatible versions require settings, not blind reconnect', {}, { connection: 'incompatible' }, 'failure', 'connection-settings'],
@@ -129,7 +132,7 @@ it('lost cancellation remains uncertain through reconnect and a settled snapshot
   const server = await mount(); server.held.add('turn/interrupt');
   fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
   await server.waitFor('turn/interrupt', 1);
-  expect(screen.queryByLabelText('Session status')).toBeNull();
+  expect(screen.getByLabelText('Session status').textContent).toContain('Stopping…');
   await act(async () => server.socket.close());
   expect(screen.getByLabelText('Session status').textContent).toContain('Needs verification');
   expect(screen.getByRole('button', { name: 'Review outcome' })).toBeTruthy();
@@ -232,4 +235,36 @@ it('unlisted cold session header falls back to its session id while summary is l
   expect(document.querySelector('#session-title')?.textContent).not.toBe('New session');
   await act(async () => s.reply(read));
   expect(document.querySelector('#session-title')?.textContent).toBe('Recovered title');
+});
+
+it('header, sidebar and transcript agree on waiting and stopping without a work timer', async () => {
+  server = new Server();
+  server.snapshots.get('A')!.attempt = { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 };
+  server.snapshots.get('A')!.pending_interactions = [interaction('approval')];
+  server.held.add('turn/interrupt');
+  await server.attached('A');
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => { render(<App client={server!.client} workspaceHost={server!.workspaceHost} />); });
+  const row = screen.getByRole('button', { name: 'Open Session A' }).closest('[role=treeitem]')!;
+  const running = () => document.querySelector('[data-chat-running]');
+  const agree = (label: string) => {
+    expect(screen.getByLabelText('Session status').textContent).toContain(label);
+    expect(row.textContent).toContain(label);
+    expect(running()?.getAttribute('data-chat-running')).toBe('paused');
+    expect(running()?.textContent).toContain(label);
+    expect(document.body.textContent).not.toMatch(/Deep diving/);
+  };
+  agree('Waiting for approval');
+  expect(row.querySelector('[data-state]')?.getAttribute('data-state')).toBe('warning');
+
+  await act(async () => { await server!.update('A', { ...server!.snapshots.get('A')!, pending_interactions: [] }); });
+  expect(screen.queryByLabelText('Session status')).toBeNull();
+  expect(running()?.getAttribute('data-chat-running')).not.toBe('paused');
+  expect(running()?.textContent).toMatch(/Deep diving/);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  await server.waitFor('turn/interrupt', 1);
+  agree('Stopping…');
+  expect(row.querySelector('[data-state]')?.getAttribute('data-state')).toBe('warning');
+  expect(server.requests.filter(entry => entry.request.method === 'turn/interrupt')).toHaveLength(1);
 });
