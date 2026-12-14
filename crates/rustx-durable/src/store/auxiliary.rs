@@ -26,7 +26,7 @@ pub trait AuxiliaryStore: Send + Sync + 'static {
         timestamp: DateTime<Utc>,
     ) -> Result<crate::AuxiliaryCallStartCommit, crate::AuxiliaryWriteFailure>;
 
-    /// Publish immutable Summary source pages in the same transaction as CallStart.
+    /// Publish immutable Summary source pages in the same transaction as `CallStart`.
     fn commit_auxiliary_call_start_with_sources(
         &self,
         start: &AuxiliaryCallStart,
