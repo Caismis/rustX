@@ -393,6 +393,40 @@ fn auxiliary_lifecycle_round_trips_through_real_sqlite_and_reopen() {
 }
 
 #[test]
+fn historical_direct_ids_accept_32_and_reject_33_before_publication() {
+    let store = store();
+    let messages: Vec<_> = (0..=32)
+        .map(|n| user_message(&format!("selected-{n}"), "source"))
+        .collect();
+    store.initialize(&messages).unwrap();
+    let mut call = call_start(AuxiliaryCallId::generate());
+    call.input = AuxiliaryInputEvidence::Historical {
+        cut: store.compaction_resource_cut().unwrap(),
+    };
+    call.business_source = AuxiliaryBusinessSource::HumanMessage {
+        message_id: messages[0].id().clone(),
+    };
+    call.selected_message_ids = messages
+        .iter()
+        .map(|message| message.id().clone())
+        .collect();
+    assert!(serde_json::to_vec(&call).unwrap().len() < AUXILIARY_CALL_START_ENCODED_MAX);
+    let before = store.auxiliary_audit_cut().unwrap();
+    assert!(matches!(
+        store.commit_auxiliary_call_start(&call, timestamp()),
+        Err(AuxiliaryWriteFailure::KnownNotCommitted {
+            error: ConversationStoreError::ResourceBoundExceeded(_)
+        })
+    ));
+    assert_eq!(store.auxiliary_audit_cut().unwrap(), before);
+    call.selected_message_ids.pop();
+    store
+        .commit_auxiliary_call_start(&call, timestamp())
+        .unwrap();
+    assert_ne!(store.auxiliary_audit_cut().unwrap(), before);
+}
+
+#[test]
 fn historical_input_uses_the_complete_native_cut() {
     let store = store();
     store
@@ -497,12 +531,6 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store.commit_auxiliary_request_start(&oversized_request, timestamp()),
     );
     assert_eq!(store.auxiliary_audit_cut().unwrap(), before);
-
-    let mut too_many_refs = call_start(AuxiliaryCallId::generate());
-    too_many_refs.selected_message_ids = (0..=AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX)
-        .map(|index| MessageId::new(format!("selected-{index}")))
-        .collect();
-    assert_known_not_committed(store.commit_auxiliary_call_start(&too_many_refs, timestamp()));
 
     let mut encoded_oversize = call_start(AuxiliaryCallId::generate());
     encoded_oversize.input = AuxiliaryInputEvidence::Historical {

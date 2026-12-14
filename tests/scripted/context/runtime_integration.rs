@@ -128,7 +128,7 @@ fn assert_summary_original_sources(
             _ => None,
         })
         .expect("the request contains a derived Summary");
-    assert!(summary.sources.is_empty());
+    assert_eq!(summary.sources.len(), 0);
     let [owner] = summary.checkpoint_sources.as_slice() else {
         panic!("one checkpoint owner")
     };

@@ -1,5 +1,6 @@
 //! Checkpoint publication, replay and bounded projection readers share one page root.
 use super::*;
+use crate::local_runtime::session::{LineageSide, lineage_cut};
 use rustx_types::model::projected::CheckpointSourceRef;
 
 #[test]
@@ -43,14 +44,15 @@ fn timeline_and_lineage_cross_the_old_materialization_limit() {
             assert_eq!(page.next_activation, Some(after));
         }
         assert_eq!(after.0, count);
-        assert_eq!(store.projected_history().unwrap().cut.activation, after);
-        assert_eq!(store.projected_history().unwrap().cut.activation, after);
+        let cold = store.projected_history().unwrap();
+        let warm = store.projected_history().unwrap();
+        assert_eq!(cold.cut.activation, after);
+        assert_eq!(warm.checkpoint_fingerprint, cold.checkpoint_fingerprint);
         assert_eq!(take_candidate_decodes(), 0);
         let lineage = store
             .read_projection_lineage_cut(LedgerFrontier(1), after)
             .unwrap();
         assert_eq!(lineage.projections.len() as u64, count);
-        use crate::local_runtime::session::{LineageSide, lineage_cut};
         let destination = ConversationId::generate();
         let seed = lineage_cut(&destination, &lineage, None, LineageSide::After).unwrap();
         let fork_path = root.path().join("fork.sqlite");
