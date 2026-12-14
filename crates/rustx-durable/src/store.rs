@@ -174,6 +174,7 @@ impl std::error::Error for ConversationStoreError {}
 pub trait ConversationStore:
     InboxStore
     + CanonicalStore
+    + crate::script::ScriptJournal
     + RequestStore
     + crate::hooks::HookStore
     + JournalStore
@@ -181,6 +182,7 @@ pub trait ConversationStore:
     + ProjectionStore
     + ObservationStore
     + AuxiliaryStore
+    + crate::wait::NativeWaitStore
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;

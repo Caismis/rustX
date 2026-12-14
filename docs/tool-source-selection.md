@@ -172,10 +172,11 @@ script still owns. Parent cancellation and explicit parent budgets also apply.
 
 | JavaScript | Meaning |
 | --- | --- |
-| `await api(...queries)` | TypeScript signatures for tools, namespaces, or `{query,namespace?,limit?}` searches. Default search limit 6. Long namespaces start with a name overview |
+| `await api(...queries)` | Text with TypeScript signatures for tools, namespaces, or `{query,namespace?,limit?}` searches. Default search limit 6. Long namespaces start with a name overview |
 | `ALL_TOOLS` | Currently resolved `{name,description}` entries. Pending namespaces can still add entries |
-| `await searchTools(query, {limit,namespace})` | BM25 search. Both options are optional. Default limit 8 |
-| `await describeTool(name)` and `await describeNamespace(name)` | Details or `undefined` for a missing entry |
+| `await searchTools(query, {limit,namespace})` | Array of ranked matches. Without a namespace, searches resolved tools only. Default limit 8 |
+| `await describeTool(name)` | Description and declaration as text, or `undefined` for a missing tool |
+| `await describeNamespace(name)` | Object with `name`, `tools`, optional `description` and optional server `instructions`, or `undefined` for a missing namespace |
 | `await tools.read({path:"README.md"})` or `await tools[name](args)` | Call one admitted tool with its business object |
 | `text(value)` and `return value` | Emit a string or JSON value. An undefined return emits nothing |
 | `image(value)` | Emit a data URL, `{image_url}`, or `{type:"image",data,mimeType}` for PNG, JPEG, GIF, or WebP. Remote URLs are invalid |
@@ -184,9 +185,9 @@ script still owns. Parent cancellation and explicit parent budgets also apply.
 | `exit()` | Finish successfully and clean up outstanding work |
 
 `api("jobs")`, `api("agent")`, `api("todo")`, `api("goal")`, and
-`api("scheduler")` describe reachable groups. Global searches show known tools
-and pending namespaces. An explicit namespace query or call can bind that
-server. Discovery never appends provider schemas. A known tool can be called
+`api("scheduler")` describe reachable groups. Global `api` searches report
+pending namespaces alongside known matches. A named tool or scoped query
+can bind its server. Discovery never appends provider schemas. A known tool can be called
 without a discovery step. Nonidentifier characters become `_`. A name that
 matches several tools after normalization requires disambiguation.
 
@@ -214,8 +215,8 @@ return {status: view.job.status, timedOut: view.timed_out, output: view.output}
 ### Results and commit order
 
 MCP calls resolve to `CallToolResult`, including `isError`, `content`, and any
-`structuredContent`. Other tools with an output schema return structured data.
-Text tools return strings. See [tool results](tool-reference.md) for typed
+`structuredContent`. A declared output schema describes the existing script
+value. It never converts a result. Text tools return strings. See [tool results](tool-reference.md) for typed
 business failures. The bridge rejects invalid arguments, denied calls, cycles,
 nonfinite numbers, and values it cannot encode exactly.
 

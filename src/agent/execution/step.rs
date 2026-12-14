@@ -193,23 +193,21 @@ impl<'a> AgentExecution<'a> {
     }
 
     async fn run_owned(mut self) -> SettledExecution<'a> {
-        let mut pending_attempt =
-            (!self.next_turn_started && self.staged_inbound.is_none()).then(|| {
-                self.event_envelope(RuntimeEvent::AttemptStarted {
-                    attempt_id: self.request.attempt_id.clone(),
-                })
-            });
+        let mut pending_attempt = (!self.next_turn_started
+            && self.staged_inbound.is_none()
+            && self.resume_tool_batch.is_none())
+        .then(|| {
+            self.event_envelope(RuntimeEvent::AttemptStarted {
+                attempt_id: self.request.attempt_id.clone(),
+            })
+        });
         self.bind_permission_task();
         let mut terminal = if let Err(error) = self.state.start() {
             Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             }
-        } else if let Some(message) = self.durable_failure.clone() {
-            Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            }
+        } else if let Some(failure) = self.durable_failure_terminal_from_state() {
+            failure
         } else {
             // The attempt's explicit fresh inbound trigger is pending until
             // the first successful model invocation observes it. A pure
@@ -220,7 +218,9 @@ impl<'a> AgentExecution<'a> {
                 InitialTurnTrigger::Continuation => None,
             };
             let mut terminal = None;
-            if self.tool_runtime.hooks.is_some()
+            if let Some(batch) = self.resume_tool_batch.take() {
+                terminal = Box::pin(self.resume_tools(batch)).await;
+            } else if self.tool_runtime.hooks.is_some()
                 && matches!(
                     self.request.initial_turn_trigger,
                     InitialTurnTrigger::Continuation
@@ -891,6 +891,95 @@ impl<'a> AgentExecution<'a> {
             };
         }
 
+        self.finish_tool_turn(slots, occurrences, hooks, malformed_batch)
+            .await
+    }
+
+    async fn resume_tools(
+        &mut self,
+        batch: crate::runtime::recovery::RecoveredToolBatch,
+    ) -> Option<Terminal> {
+        use crate::message::types::MessageBlock;
+        use crate::runtime::recovery::RecoveredToolPhase;
+        let owner = batch.assistant;
+        let turn = batch.turn;
+        let (completed, post) = match batch.phase {
+            RecoveredToolPhase::Open(results, post) => (results, post),
+            RecoveredToolPhase::HandedOver { binding } => {
+                self.turn = turn;
+                if self.script_binding().as_ref() != Ok(&binding) {
+                    return Some(self.durable_failure_terminal(
+                        "script continuation environment changed",
+                        &owner,
+                    ));
+                }
+                let post = match self.store.read_hook_occurrence(&format!("{owner}:post")) {
+                    Ok(post) => post,
+                    Err(error) => {
+                        return Some(self.durable_failure_terminal("read post-tool plan", &error));
+                    }
+                };
+                if let Err(error) = self.run_post_hooks(post.as_ref()).await {
+                    return Some(
+                        self.durable_failure_terminal("settle post-tool observers", &error),
+                    );
+                }
+                self.next_turn_started = true;
+                return self.safe_boundary_drain(false).err();
+            }
+        };
+        let Some(MessageBlock::Assistant(assistant)) = self.conversation.ledger().get(&owner)
+        else {
+            return Some(self.durable_failure_terminal("missing original Assistant", &owner));
+        };
+        let mut calls = Vec::new();
+        let mut occurrences = Vec::new();
+        for (index, block) in assistant.content.iter().enumerate() {
+            if let AssistantContentBlock::ToolCall(call) = block {
+                calls.push(call.clone());
+                occurrences.push(ToolCallOccurrenceRef::new(
+                    assistant.id.clone(),
+                    ContentBlockIndex::new(u32::try_from(index).expect("block index")),
+                ));
+            }
+        }
+        self.turn = turn;
+        if let Err(error) = self.state.model_finished(true) {
+            return Some(Terminal::Failed {
+                failure: AttemptFailure::Runtime { error },
+            });
+        }
+        let preflight = match self
+            .preflight_tool_calls(&calls, &crate::model::finish::ModelFinishReason::ToolCalls)
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                return Some(Terminal::Failed {
+                    failure: AttemptFailure::Runtime { error },
+                });
+            }
+        };
+        let mut slots = Self::tool_slots(calls, preflight);
+        for slot in &mut slots {
+            slot.resume(&completed);
+        }
+        let hooks = match self.recover_tool_hooks(&owner, post) {
+            Ok(hooks) => hooks,
+            Err(error) => {
+                return Some(self.durable_failure_terminal("restore tool hook receipts", &error));
+            }
+        };
+        self.finish_tool_turn(slots, occurrences, hooks, false)
+            .await
+    }
+
+    async fn finish_tool_turn(
+        &mut self,
+        slots: Vec<super::tools::CallSlot>,
+        occurrences: Vec<ToolCallOccurrenceRef>,
+        hooks: super::tools::FrozenToolHooks,
+        malformed_batch: bool,
+    ) -> Option<Terminal> {
         // The entire tool-result batch is structurally settled exactly once
         // inside `execute_tools` before this point returns: every logical
         // call of the committed batch receives exactly one canonical

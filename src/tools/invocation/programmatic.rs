@@ -1,7 +1,6 @@
 //! Programmatic child identity, admission, and invocation-local script replies.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
@@ -30,7 +29,6 @@ pub(crate) struct ProgrammaticInvocationScope<'a> {
     review: super::Review,
     attempt: &'a AttemptId,
     parent: &'a ToolCallOccurrenceRef,
-    sequence: AtomicU32,
     deliveries: std::sync::Mutex<
         std::collections::BTreeMap<u32, Vec<crate::tools::session_files::SessionFileReference>>,
     >,
@@ -55,11 +53,42 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             review,
             attempt: attempt_id,
             parent,
-            sequence: AtomicU32::new(0),
             deliveries: std::sync::Mutex::default(),
             stop,
             cancellation,
         })
+    }
+
+    pub(crate) fn restore_effects(
+        &self,
+        sequence: u32,
+        todos: Vec<crate::tools::todo::TodoEffect>,
+        deliveries: Vec<crate::tools::session_files::SessionFileReference>,
+    ) -> Result<(), String> {
+        for effect in todos {
+            let writer = self
+                .context
+                .todos()
+                .ok_or("Todo authority is unavailable")?;
+            let id = ToolInvocationId::Programmatic {
+                attempt_id: self.attempt.clone(),
+                parent: self.parent.clone(),
+                child_sequence: sequence,
+            };
+            let accepted = writer
+                .replace(&id, effect.snapshot.todos.clone())
+                .map_err(|e| e.to_string())?;
+            if accepted != effect {
+                return Err("Recovered Todo effect belongs to another child".into());
+            }
+        }
+        if !deliveries.is_empty() {
+            self.deliveries
+                .lock()
+                .expect("program deliveries")
+                .insert(sequence, deliveries);
+        }
+        Ok(())
     }
 
     pub(crate) fn take_deliveries(&self) -> Vec<crate::tools::session_files::SessionFileReference> {
@@ -84,6 +113,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
     /// reenter cancellation. A rejected Started fact prevents dispatch.
     pub(crate) async fn invoke_leaf(
         &self,
+        sequence: u32,
         selected: &[ToolRegistration],
         tool: &ToolDefinition,
         arguments: &Value,
@@ -105,24 +135,13 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             &self.cancellation,
         );
         let registration = scope.resolve(tool)?;
-        let sequence = self
-            .cancellation
-            .with_active(|| {
-                self.sequence
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                        current.checked_add(1)
-                    })
-            })
-            .ok_or_else(closed)?
-            .map_err(|_| {
-                LeafInvocationError::Rejected(
-                    "child sequence cannot represent another invocation".into(),
-                )
-            })?;
+        if self.cancellation.is_cancelled() {
+            return Err(closed());
+        }
         let id = ToolInvocationId::Programmatic {
             attempt_id: self.attempt.clone(),
             parent: self.parent.clone(),
-            child_sequence: sequence + 1,
+            child_sequence: sequence,
         };
         let stop = || {
             self.stop(ToolCancellationCause::Attempt(

@@ -16,6 +16,7 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     let plane = plane(2);
     let mut spec = spec("inspect");
     let definition = crate::tools::types::ToolDefinition {
+        output_schema: None,
         id: crate::runtime::identity::ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),

@@ -155,6 +155,7 @@ mod resources_executor;
 #[cfg(test)]
 pub(crate) use resources_executor::test_resource_contracts;
 mod result;
+mod result_schema;
 mod runtime;
 mod stdio;
 pub(crate) use stdio::launch_spec as stdio_launch_spec;

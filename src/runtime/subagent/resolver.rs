@@ -1334,6 +1334,7 @@ fn frame_pending_policy(
 /// description         model-facing prose; it changes what the model does
 /// input_schema        the accepted-argument contract, framed through the
 ///                     rustX-owned canonical JSON writer
+/// output_schema       optional programmatic result contract
 /// execution_policy    attempt-owned vs conversation-owned vs model-selected
 /// replay_policy       whether the runtime may re-execute after an unknown
 ///                     outcome
@@ -1365,6 +1366,7 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
         name,
         description,
         input_schema,
+        output_schema,
         execution_policy,
         replay_policy,
         origin,
@@ -1427,6 +1429,13 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
         &key("input_schema"),
         &crate::tools::mcp::identity::canonical_json(input_schema),
     );
+    if let Some(schema) = output_schema {
+        field(
+            hasher,
+            &key("output_schema"),
+            &crate::tools::mcp::identity::canonical_json(schema),
+        );
+    }
     field(
         hasher,
         &key("execution_policy"),
@@ -1623,6 +1632,7 @@ mod tests {
 
     fn tool(name: &str, origin: ToolOrigin) -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new(format!("tool-{name}-{origin:?}")),
             name: name.to_owned(),
             description: format!("{name} tool"),
@@ -2642,6 +2652,7 @@ mod tests {
     /// the fixed point every mutation below departs from by one field.
     fn frozen_builtin_definition() -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new("tool-read"),
             name: "read".to_owned(),
             description: "Reads one file.".to_owned(),
@@ -2698,6 +2709,10 @@ mod tests {
         })
         .into();
         variants.push(spec_with_builtin(reschematized));
+
+        let mut declared = base.clone();
+        declared.output_schema = Some(serde_json::json!({"type":"string"}).into());
+        variants.push(spec_with_builtin(declared));
 
         let mut backgrounded = base.clone();
         backgrounded.execution_policy = ToolExecutionPolicy::BackgroundOnly;
@@ -2797,6 +2812,7 @@ mod tests {
     fn sub258_an_mcp_tool_frames_both_its_definition_and_its_frozen_identity() {
         let server = McpServerId::new("github");
         let definition = ToolDefinition {
+            output_schema: None,
             id: ToolId::new("mcp-github-get_issue"),
             name: "get_issue".to_owned(),
             description: "Reads one issue.".to_owned(),

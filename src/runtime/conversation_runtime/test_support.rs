@@ -1267,6 +1267,7 @@ pub(super) fn cause_probe_registry_and_script(
 ) -> (crate::tools::executor::ToolRegistry, Vec<FakeStep>) {
     use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
     let definition = ToolDefinition {
+        output_schema: None,
         id: crate::runtime::identity::ToolId::new("tool-cause-probe"),
         name: "cause_probe".to_owned(),
         description: "park until cancellation and report the winning cause".to_owned(),

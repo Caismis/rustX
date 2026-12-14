@@ -322,6 +322,7 @@ impl InboxStore for SqliteConversationStore {
         &self,
         draft: InboundDraft,
         mut event: RuntimeEventEnvelope,
+        output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
         let owner = self.clone();
@@ -376,6 +377,22 @@ impl InboxStore for SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&owner.fail_event_remaining) {
                 return Err(storage("fault injected: accept/event journal commit"));
+            }
+            if let Some(output) = output {
+                if output.job.id != *execution_id || output.timed_out {
+                    return Err(ConversationStoreError::InvalidReference(
+                        "terminal Job snapshot differs from its publication".into(),
+                    ));
+                }
+                crate::records::tasks::create_task(
+                    transaction,
+                    &owner.conversation_id,
+                    "job_output",
+                    execution_id.as_str(),
+                    crate::records::tasks::TERMINAL,
+                    None,
+                    &output,
+                )?;
             }
             process_death::reach_event("before:event", &event.event);
             let mut persisted = persist_event_tx(

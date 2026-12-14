@@ -427,6 +427,7 @@ mod tests {
     }
     fn definition(origin: ToolOrigin) -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: crate::runtime::identity::ToolId::new(format!("{origin:?}")),
             name: "check".into(),
             description: "check".into(),

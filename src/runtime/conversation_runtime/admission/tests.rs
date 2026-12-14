@@ -344,6 +344,7 @@ async fn headless_tool_cycle_with_zero_attachments() {
     // coordinator composes over, executed by the production
     // ConversationToolRuntime path.
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-echo"),
         name: "echo".to_owned(),
         description: "echoes the call arguments".to_owned(),
@@ -740,6 +741,7 @@ async fn automatic_compaction_keeps_attempt_pinned_resources_after_external_edit
 
     fn tool_registry(id: &str, name: &str, description: &str) -> ToolRegistry {
         let definition = ToolDefinition {
+            output_schema: None,
             id: ToolId::new(id),
             name: name.to_owned(),
             description: description.to_owned(),

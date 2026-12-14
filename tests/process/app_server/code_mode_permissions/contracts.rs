@@ -13,6 +13,7 @@ pub(super) async fn host_session(
         tools::host::HostToolDefinition,
     };
     let dynamic_tools = ["lookup", "blocked"].map(|name| HostToolDefinition {
+        output_schema: None,
         namespace: Some("business".into()), name: name.into(), description: "Look up a record".into(),
         input_schema: json!({"type":"object", "properties":{"key":{"type":"string"}}, "required":["key"], "additionalProperties":false}),
         permissions: (name == "blocked").then_some(ResourcePermissionSet {
@@ -222,7 +223,7 @@ async fn invalid_children_reject_and_bash_failures_keep_typed_job_results() {
             const command = 'printf unexpected > invalid-start';
             for (const input of [{arguments:{command}}, {command, timeout:0}]) {
                 const error = await tools.bash(input).then(() => null, e => e.code);
-                if (error !== 'invocation_rejected') throw Error('bad rejection: ' + error);
+                if (error !== 'invalid_arguments') throw Error('bad rejection: ' + error);
             }
             const failures = [['exit 9', 9, undefined], ['kill -TERM $$', null, 'SIGTERM']];
             for (const [command, exit, signal] of failures) {
@@ -392,6 +393,286 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
         let result = run.finish(turn, "ask", 2).await;
         assert!(result.contains("Script completed") && result.contains("note=Ship it"), "{result}");
         run.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn parked_question_recovers_twice_without_repeating_a_write() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess,Scenario::Question).await;
+        let code=r"
+            const token = Date.now() + '/' + Math.random();
+            text('one-prefix');
+            await tools.write({path:'effect',content:token});
+            const reply=await tools.ask_user_question({questions:[{id:'note',question:'Any notes?'}]});
+            store('answer',reply.answers[0].custom);
+            return [token,load('answer')];
+        ";
+        let turn=run.begin("Record once", [script("park",code,None)]).await;
+        let mut original=None;
+        let mut started = std::time::Instant::now();
+        for generation in 1..=3 {
+            let ServerMessage::Request(request) = run.peer.callback().await else {
+                panic!("missing questionnaire in generation {generation}")
+            };
+            let ServerRequestMethod::Interaction{interaction,..}=request.call else {panic!("questionnaire")};
+            assert_eq!(original.get_or_insert_with(||interaction.interaction.clone()),&interaction.interaction);
+            wait_for_park(&run, generation).await;
+            let elapsed = started.elapsed();
+            let (rows, bytes): (i64, i64) = database(&run).query_row(
+                "SELECT count(*), sum(length(CAST(content AS BLOB))) FROM document_revisions WHERE kind='code_mode'",
+                [], |row| Ok((row.get(0)?, row.get(1)?))
+            ).unwrap();
+            eprintln!("generation {generation} parked in {elapsed:?}, {rows} revisions, {bytes} bytes");
+            assert_eq!(run.provider.request_bodies().len(),1);
+            if generation==1 {
+                let effect=run.workspace.join("effect");
+                fs::rename(&effect,run.workspace.join("original")).unwrap();
+            }
+            assert!(!run.workspace.join("effect").exists());
+            if generation==3 {
+                started = std::time::Instant::now();
+                run.peer.reply(json!({"jsonrpc":"2.0","id":request.id,"result":{
+                    "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                        {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
+                    ]}}
+                }})).await;
+                break;
+            }
+            started = std::time::Instant::now();
+            restart(&mut run).await;
+        }
+        let result=run.finish(turn,"park",2).await;
+        eprintln!("answer to settled turn {:?}, {} result bytes", started.elapsed(), result.len());
+        assert_eq!(result.matches("one-prefix").count(),1,"{result}");
+        assert!(result.contains("Ship it") && result.contains(&fs::read_to_string(run.workspace.join("original")).unwrap()),"{result}");
+        assert!(!run.workspace.join("effect").exists());
+        run.shutdown().await;
+    }).await;
+}
+
+fn database(run: &Run) -> rusqlite::Connection {
+    rusqlite::Connection::open_with_flags(
+        run.fixture
+            .root
+            .path()
+            .join("runtime/sessions")
+            .join(run.fixture.sessions[0].as_str())
+            .join("store.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+}
+
+async fn restart(run: &mut Run) {
+    run.server.kill().await.unwrap();
+    // The local Execution Client can outlive its Server until the supervisor
+    // publishes physical settlement. Never race that receipt with startup.
+    let machine =
+        rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    let runtime = run.fixture.root.path().join("runtime");
+    while let Err(error) =
+        rustx_execution_server::RecoveryFence::require_session_settled(&runtime, &machine)
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+        tokio::task::yield_now().await;
+    }
+    let mut server = run
+        .fixture
+        .command_with_program(run.bin.path().join("rustx"), "ws://127.0.0.1:0")
+        .arg("--token-file")
+        .arg(run.fixture.root.path().join("token"))
+        .arg("--local-session-root")
+        .arg(&run.workspace)
+        .spawn()
+        .unwrap();
+    let (endpoint, stderr) = websocket_startup(&mut server).await;
+    run.diagnostics = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut lines = stderr.lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            eprintln!("{line}");
+        }
+    }));
+    run.server = server;
+    run.peer = Peer::connect(&endpoint).await;
+    run.target = run.peer.follow(run.target.conversation_id.clone()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn direct_question_rejoins_a_completed_write_sibling() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::DirectQuestion).await;
+        let reply = completion(&json!({"role":"assistant","tool_calls":[
+            {"index":0,"id":"written","type":"function","function":{"name":"write","arguments":json!({"path":"effect","content":"once"}).to_string()}},
+            {"index":1,"id":"tasks","type":"function","function":{"name":"todo_write","arguments":json!({"todos":[{"content":"Retain me","status":"pending"}]}).to_string()}},
+            {"index":2,"id":"question","type":"function","function":{"name":"ask_user_question","arguments":json!({"questions":[{"id":"note","question":"Any notes?"}]}).to_string()}}
+        ]}), "tool_calls");
+        let turn = run.begin("Write and ask", [reply]).await;
+        let ServerMessage::Request(first) = run.peer.callback().await else { panic!("missing request") };
+        let ServerRequestMethod::Interaction { interaction: original, .. } = first.call else { panic!("questionnaire") };
+        let db = database(&run);
+        while !db.query_row(
+            "SELECT count(DISTINCT json_extract(event_json,'$.event.tool_call_id'))=2 FROM entries WHERE json_extract(event_json,'$.event.type')='tool_execution_completed' AND json_extract(event_json,'$.event.tool_call_id') IN ('written','tasks')",
+            [], |row| row.get::<_,bool>(0)
+        ).unwrap() {
+            tokio::task::yield_now().await;
+        }
+        drop(db);
+        fs::rename(run.workspace.join("effect"),run.workspace.join("original")).unwrap();
+        restart(&mut run).await;
+        let ServerMessage::Request(second) = run.peer.callback().await else { panic!("missing restored request") };
+        let ServerRequestMethod::Interaction { interaction, .. } = second.call else { panic!("questionnaire") };
+        assert_eq!(original.interaction,interaction.interaction);
+        run.peer.reply(json!({"jsonrpc":"2.0","id":second.id,"result":{
+            "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
+            ]}}
+        }})).await;
+        run.peer.settled(&turn.id).await;
+        let requests = run.provider.request_bodies();
+        assert_eq!(requests.len(),2);
+        let next: Value = serde_json::from_str(&requests[1]).unwrap();
+        assert!(tool_result(&next,"written").contains("Successfully wrote"));
+        assert!(tool_result(&next,"question").contains("Ship it"));
+        assert!(!run.workspace.join("effect").exists());
+        let snapshot = run.checkpoint().await.snapshot;
+        assert_eq!(snapshot.pending_interactions.len(), 0);
+        assert_eq!(snapshot.todos.unwrap().todos[0].content, "Retain me");
+        run.shutdown().await;
+    }).await;
+}
+
+async fn wait_for_park(run: &Run, generation: i64) {
+    let db = database(run);
+    loop {
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='code_mode' AND json_type(content,'$.Park')='array'",
+            [], |row| row.get(0)
+        ).unwrap();
+        if count == generation {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(db);
+    #[cfg(target_os = "linux")]
+    while super::super::installed_code_mode::descendants(run.server.id().unwrap())
+        .iter()
+        .any(|(_, path)| path.ends_with("rustx-code-mode-worker"))
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn parked_job_recovers_without_starting_another_process() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let code = r"
+            const receipt = await tools.bash({command:'printf x >> starts; exec sleep 90',run_in_background:true});
+            const {job} = await tools.job_output({job_id:receipt.job_id,wait:true});
+            if (job.id !== receipt.job_id) throw Error('different job');
+            return 'job status=' + job.status;
+        ";
+        let turn = run.begin("Observe a job", [script("job",code,None)]).await;
+        wait_for_park(&run, 1).await;
+        while !run.workspace.join("starts").exists() {
+            tokio::task::yield_now().await;
+        }
+        restart(&mut run).await;
+        let result = run.finish(turn, "job", 2).await;
+        assert!(result.contains("job status=outcome_unknown"), "{result}");
+        assert_eq!(fs::read_to_string(run.workspace.join("starts")).unwrap(),"x");
+        run.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn parked_agent_wait_recovers_the_captured_activation() {
+    for args in ["{agent_id:writer.agent_id}", "{}"] {
+        bounded(async {
+            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+            let code = format!(r"
+                const writer = await tools.subagent({{agent:'writer', prompt:'Wait for a task'}});
+                const result = await tools.wait_agent({args});
+                if (result.activation_id !== writer.activation_id) throw Error(JSON.stringify(result));
+                return 'agent status=' + result.status;
+            ");
+            let gate = HeaderGate::new();
+            let turn = run.begin("Observe an agent", [
+                script("agent", &code, None),
+                sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
+            ]).await;
+            gate.wait_entered().await;
+            wait_for_park(&run, 1).await;
+            restart(&mut run).await;
+            gate.release();
+            let result = run.finish(turn, "agent", 3).await;
+            assert!(result.contains("agent status=interrupted"), "{result}");
+            run.shutdown().await;
+        }).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn eight_parked_questions_release_workers_before_answer_or_cancellation() {
+    bounded(async {
+        let mut parked = Vec::new();
+        for _ in 0..8 {
+            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Question).await;
+            let code = r"
+                return await tools.ask_user_question({questions:[{id:'note',question:'Notes?'}]});
+            ";
+            let turn = run.begin("Ask", [script("park", code, None)]).await;
+            let ServerMessage::Request(request) = run.peer.callback().await else {
+                panic!("missing question")
+            };
+            wait_for_park(&run, 1).await;
+            parked.push((run, turn, request.id));
+        }
+        for (run, _, _) in &parked {
+            let pid = run.server.id().unwrap();
+            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+            eprintln!(
+                "parked server {}",
+                status.lines().find(|s| s.starts_with("VmRSS:")).unwrap()
+            );
+            assert!(
+                !super::super::installed_code_mode::descendants(pid)
+                    .iter()
+                    .any(|(_, path)| path.ends_with("rustx-code-mode-worker"))
+            );
+            assert_eq!(run.provider.request_bodies().len(), 1);
+        }
+        for (i, (mut run, turn, id)) in parked.into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            if i % 2 == 0 {
+                run.peer
+                    .rpc(Method::TurnCancel {
+                        target: run.target.clone(),
+                        turn_id: turn.id.clone(),
+                    })
+                    .await;
+                assert_eq!(run.settle(turn, true).await.len(), 1);
+                eprintln!("cancel us {}", start.elapsed().as_micros());
+            } else {
+                run.peer.reply(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                        {"question_index":0,"answer":{"type":"text","value":{"value":"Ship it"}}}
+                    ]}}
+                }})).await;
+                assert!(run.finish(turn, "park", 2).await.contains("Ship it"));
+                eprintln!("answer us {}", start.elapsed().as_micros());
+            }
+            run.shutdown().await;
+        }
     })
     .await;
 }

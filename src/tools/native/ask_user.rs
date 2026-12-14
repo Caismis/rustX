@@ -208,6 +208,10 @@ pub(super) fn registration() -> NativeToolRegistration {
 
 pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
+        output_schema: Some(serde_json::json!({"type":"object","properties":{"answers":{"type":"array","items":{
+            "type":"object","properties":{"id":{"type":"string"},"selected":{"type":"array","items":{"type":"string"}},"custom":{"type":"string"}},
+            "required":["id","selected"]
+        }}},"required":["answers"]}).into()),
         id: crate::runtime::identity::ToolId::new("tool-ask-user"),
         name: ASK_USER_NAME.to_owned(),
         description: "Ask the user for missing information or a choice and wait for their response. Use a unique id for each question. Omit options for free text. Answers contain id, selected labels and optional custom text. An empty selection without custom text means the user skipped the question. Do not treat a skip as approval or insist on asking again.".to_owned(),

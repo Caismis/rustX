@@ -28,12 +28,13 @@ mod input;
 mod plan;
 mod process;
 mod projection;
+mod replay;
 pub(crate) mod store;
 pub(crate) use plan::inspect;
 
 use bridge::{Response, Run, Stop};
+pub(crate) use directory::Directory;
 use directory::diagnostic;
-pub(crate) use directory::{Directory, group, group_description};
 
 pub(crate) const NAME: &str = "codemode";
 pub(crate) use rustx_types::tools::types::CODE_MODE_TOOL_ID as TOOL_ID;
@@ -54,6 +55,8 @@ pub(crate) type FactSink<'a> = dyn Fn(&ToolInvocationId, &ToolId, NativeInvocati
 #[derive(Clone, Copy)]
 pub(crate) struct InvocationContext<'a> {
     pub store: store::Invocation<'a>,
+    pub journal: &'a Arc<dyn crate::durable::ConversationStore>,
+    pub turn: u32,
     pub directory: &'a Directory,
     pub capability: &'a crate::capabilities::AttemptCapabilityLease,
     pub review: crate::tools::invocation::Review,
@@ -66,6 +69,7 @@ pub(crate) fn registration() -> ToolRegistration {
         ToolDefinition {
             id: ToolId::new(TOOL_ID),
             name: NAME.into(),
+            output_schema: None,
             description: "Run an isolated async JavaScript body. Inspect admitted tools with api(), searchTools(query), describeTool(name), describeNamespace(name) and ALL_TOOLS. Invoke await tools.name({...}). Emit text(value), image(value), console.log or return a value. store(key,value) and load(key) share JSON after success. exit() ends the script. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_ms\":60000}. Only the outer elevation_reason requests human approval of the complete script. Failures do not undo external actions.".into(),
             input_schema: json!({
                 "type":"object",
@@ -120,76 +124,152 @@ impl ToolExecutor for Executor {
                     Ok(options) => options,
                     Err(reason) => return failed_result(reason),
                 };
-                let request = |_, request| {
-                    Box::pin(handle_request(
-                        authority,
-                        &program,
-                        request,
-                        &control_failure,
+                let mut output = projection::Projection::new(options.max_output_tokens);
+                let mut controller = match replay::Replay::start(
+                    authority,
+                    &program,
+                    &context,
+                    &mut output,
+                    &code,
+                    options.timeout_ms,
+                ) {
+                    Ok(controller) => controller,
+                    Err(Stop::Control(reason)) => {
+                        control_failure(&reason);
+                        return failed_result(reason);
+                    }
+                    Err(Stop::Failed(reason)) => {
+                        let mut result = failed_result(reason);
+                        output.finish(&context, &mut result).await;
+                        return result;
+                    }
+                    Err(_) => return failed_result("Code Mode admission failed"),
+                };
+                if let Some((result, delta)) = controller.candidate.take() {
+                    if let Some(delta) = delta
+                        && let Err(error) = authority.store.stage(delta)
+                    {
+                        return failed_result(error);
+                    }
+                    return *result;
+                }
+                let controller = &controller;
+                let program = &program;
+                let control = &control_failure;
+                let request = |id, request| {
+                    Box::pin(dispatch_request(
+                        authority, program, controller, id, request, control,
                     )) as futures_util::future::BoxFuture<'_, _>
                 };
                 let stop_children = |cause| program.stop(cause);
-                let mut output = projection::Projection::new(options.max_output_tokens);
-                let terminal = Run {
-                    store: authority.store.snapshot(),
-                    executable: process::executable(),
-                    code,
-                    cancellation: &context.cancellation,
-                    child_cancellation: program.cancellation(),
-                    request: &request,
-                    stop_children: &stop_children,
-                    #[cfg(test)]
-                    write_pending: None,
-                }
-                .execute(|value| output.append(value))
-                .await;
-                let mut overlay = None;
-                let status = match terminal {
-                    Stop::Finished(changes) => {
-                        overlay = Some(changes);
-                        ToolExecutionStatus::Success
-                    }
-                    Stop::CapacityUnavailable => ToolExecutionStatus::Failed {
-                        error: "Code Mode worker capacity unavailable".into(),
-                    },
-                    Stop::Failed(error) => ToolExecutionStatus::Failed {
-                        error: diagnostic("script_failed", error).message,
-                    },
-                    Stop::Cancelled(cause) => cancellation_status(cause),
-                    Stop::Unknown(detail) => ToolExecutionStatus::OutcomeUnknown { detail },
-                    Stop::Control(reason) => {
-                        control_failure(&reason);
-                        ToolExecutionStatus::Failed { error: reason }
+                let terminal = match controller.verify_pending() {
+                    Err(stop) => stop,
+                    Ok(()) => {
+                        Run {
+                            environment: controller.environment,
+                            controller,
+                            store: authority.store.snapshot(),
+                            executable: process::executable(),
+                            code,
+                            cancellation: &context.cancellation,
+                            child_cancellation: program.cancellation(),
+                            request: &request,
+                            stop_children: &stop_children,
+                            #[cfg(test)]
+                            write_pending: None,
+                        }
+                        .execute(|value| match controller.output(&value) {
+                            Ok(true) => output.append(value),
+                            Ok(false) => Ok(()),
+                            Err(Stop::Control(reason)) => {
+                                control_failure(&reason);
+                                Err(reason)
+                            }
+                            Err(_) => Err("Code Mode replay output diverged".into()),
+                        })
+                        .await
                     }
                 };
-                let mut result = crate::tools::invocation::terminal(status);
-                result.deliveries = program.take_deliveries();
-                output.finish(&context, &mut result).await;
-                if result.status == ToolExecutionStatus::Success
-                    && let Some(changes) = overlay
-                    && let Err(error) = authority.store.stage(changes)
-                {
-                    result.status = ToolExecutionStatus::Failed { error };
-                }
-                let header = if result.status == ToolExecutionStatus::Success {
-                    String::new()
-                } else {
-                    "Script failed. Store changes were discarded. External actions may already have taken effect.\n".into()
-                };
-                result.content.insert(
-                    0,
-                    ToolResultContent::Text(crate::message::content::TextBlock {
-                        text: format!(
-                            "{header}Wall time: {:.3} seconds",
-                            started.elapsed().as_secs_f64()
-                        ),
-                    }),
-                );
-                result
+                finish_script(
+                    authority, &context, program, controller, terminal, output, started,
+                )
+                .await
             }),
             cancellation,
         )
     }
+}
+
+async fn finish_script(
+    authority: InvocationContext<'_>,
+    context: &ToolExecutionContext<'_>,
+    program: &ProgrammaticInvocationScope<'_>,
+    controller: &replay::Replay<'_>,
+    terminal: Stop,
+    output: projection::Projection,
+    started: std::time::Instant,
+) -> crate::tools::types::ToolExecutionResult {
+    let control_failure = |reason: &str| {
+        let _ = authority.control_failure.set(reason.to_owned());
+    };
+    let mut overlay = None;
+    let status = match terminal {
+        Stop::Finished(changes) => {
+            overlay = Some(changes);
+            ToolExecutionStatus::Success
+        }
+        Stop::CapacityUnavailable => ToolExecutionStatus::Failed {
+            error: "Code Mode worker capacity unavailable".into(),
+        },
+        Stop::Failed(error) => ToolExecutionStatus::Failed {
+            error: diagnostic("script_failed", error).message,
+        },
+        Stop::Cancelled(cause) => cancellation_status(cause),
+        Stop::Unknown(detail) => ToolExecutionStatus::OutcomeUnknown { detail },
+        Stop::Control(reason) => {
+            control_failure(&reason);
+            ToolExecutionStatus::Failed { error: reason }
+        }
+    };
+    let mut result = crate::tools::invocation::terminal(status);
+    result.deliveries = program.take_deliveries();
+    output.finish(context, &mut result).await;
+    if result.status == ToolExecutionStatus::Success
+        && let Some(changes) = overlay.clone()
+        && let Err(error) = authority.store.stage(changes)
+    {
+        result.status = ToolExecutionStatus::Failed { error };
+    }
+    let header = if result.status == ToolExecutionStatus::Success {
+        String::new()
+    } else {
+        let summary = match controller.summary() {
+            Ok(text) => text,
+            Err(Stop::Control(reason)) => {
+                control_failure(&reason);
+                String::new()
+            }
+            Err(_) => String::new(),
+        };
+        format!(
+            "Script failed. Store changes were discarded. External actions may already have taken effect.\n{summary}"
+        )
+    };
+    result.content.insert(
+        0,
+        ToolResultContent::Text(crate::message::content::TextBlock {
+            text: format!(
+                "{header}Wall time: {:.3} seconds",
+                started.elapsed().as_secs_f64()
+            ),
+        }),
+    );
+    if authority.control_failure.get().is_none()
+        && let Err(Stop::Control(reason)) = controller.candidate(&result, overlay)
+    {
+        control_failure(&reason);
+    }
+    result
 }
 
 fn cancellation_status(
@@ -205,9 +285,38 @@ fn cancellation_status(
     }
 }
 
+async fn dispatch_request(
+    authority: InvocationContext<'_>,
+    program: &ProgrammaticInvocationScope<'_>,
+    controller: &replay::Replay<'_>,
+    id: u32,
+    request: Request,
+    control: &(dyn Fn(&str) + Send + Sync),
+) -> Response {
+    match controller.receipt(id) {
+        Ok(Some(reply)) => return Response::Reply(reply),
+        Err(stop) => return Response::Stop(stop),
+        Ok(None) => {}
+    }
+    let response = Box::pin(controller.wait(id).scope(handle_request(
+        authority, program, controller, id, request, control,
+    )))
+    .await;
+    let Response::Reply(reply) = response else {
+        return response;
+    };
+    let reply = bridge::bounded_reply(reply);
+    match controller.ready(id, &reply) {
+        Ok(()) => Response::Reply(reply),
+        Err(stop) => Response::Stop(stop),
+    }
+}
+
 async fn handle_request(
     authority: InvocationContext<'_>,
     program: &ProgrammaticInvocationScope<'_>,
+    controller: &replay::Replay<'_>,
+    sequence: u32,
     request: Request,
     control_failure: &(dyn Fn(&str) + Send + Sync),
 ) -> Response {
@@ -236,11 +345,21 @@ async fn handle_request(
                     },
                     other => other,
                 };
+                if controller.reattaching(sequence)
+                    && matches!(
+                        fact,
+                        NativeInvocationFact::Started | NativeInvocationFact::Prepared { .. }
+                    )
+                {
+                    return Ok(());
+                }
+                controller.native(sequence, &registration.definition.name, &fact)?;
                 (authority.emit)(id, tool_id, fact)
             };
             let arguments = Value::Object(arguments);
             let result = program
                 .invoke_leaf(
+                    sequence,
                     std::slice::from_ref(&registration),
                     &registration.definition,
                     &arguments,
@@ -254,10 +373,12 @@ async fn handle_request(
                     InvocationControlFailure::Authority(reason)
                     | InvocationControlFailure::TerminalityUnproven(reason),
                 )) => return Response::Stop(Stop::Control(reason)),
-                Err(
-                    LeafInvocationError::Unavailable(reason)
-                    | LeafInvocationError::Rejected(reason),
-                ) => Err(diagnostic("invocation_rejected", reason)),
+                Err(LeafInvocationError::Unavailable(reason)) => {
+                    Err(diagnostic("source_unavailable", reason))
+                }
+                Err(LeafInvocationError::Rejected(reason)) => {
+                    Err(diagnostic("invalid_arguments", reason))
+                }
             }
         }
     };
@@ -292,14 +413,17 @@ fn project_call_result(result: ProgrammaticInvocationResult) -> Response {
         });
         return Response::Reply(Reply::Fulfilled { value });
     }
-    let reason = match result.status {
-        ToolExecutionStatus::Failed { error } => error,
-        ToolExecutionStatus::Denied { reason } => reason,
-        ToolExecutionStatus::TimedOut => "Tool timed out".into(),
-        ToolExecutionStatus::Cancelled { .. } => "Tool was cancelled".into(),
-        _ => "Tool did not supply a complete script result".into(),
+    let (code, reason) = match result.status {
+        ToolExecutionStatus::Failed { error } => ("invocation_failed", error),
+        ToolExecutionStatus::Denied { reason } => ("authority_denied", reason),
+        ToolExecutionStatus::TimedOut => ("timed_out", "Tool timed out".into()),
+        ToolExecutionStatus::Cancelled { .. } => ("cancelled", "Tool was cancelled".into()),
+        _ => (
+            "invocation_failed",
+            "Tool did not supply a complete script result".into(),
+        ),
     };
-    reject(diagnostic("invocation_failed", reason))
+    reject(diagnostic(code, reason))
 }
 
 fn reject(error: rustx_code_mode_protocol::HostError) -> Response {

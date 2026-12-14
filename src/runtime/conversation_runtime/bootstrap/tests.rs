@@ -2081,13 +2081,24 @@ async fn default_system_prompt_is_frozen_without_optional_instructions() {
         crate::context::DEFAULT_SYSTEM_PROMPT,
         runtime.tool_runtime().workspace().root().display()
     );
+    let guidance = runtime
+        .capability()
+        .current_snapshot()
+        .model_guidance(None)
+        .unwrap();
+    assert!(guidance.contains("tools.todo_write"));
+    let expected = format!("{expected}\n\n{guidance}");
     for (index, (request, snapshot)) in requests.iter().zip(&snapshots).enumerate() {
         assert_eq!(request.effective_system_prompt, expected);
         assert_eq!(
             snapshot.effective_system_prompt,
             request.effective_system_prompt
         );
-        assert_eq!(snapshot.system_sections.len(), 1);
+        assert_eq!(snapshot.system_sections.len(), 2);
+        assert_eq!(
+            snapshot.system_sections[1].lane,
+            crate::context::SystemSectionLane::NativeCapabilityGuidance
+        );
         assert_eq!(
             snapshot.system_sections[0].lane,
             crate::context::SystemSectionLane::CoreRuntimeIdentity
@@ -2149,6 +2160,13 @@ async fn agent_and_project_instructions_extend_default_system_authority() {
         runtime.tool_runtime().workspace().root().display(),
         dir.path().join("workspace/AGENTS.md").display()
     );
+    let guidance = runtime
+        .capability()
+        .current_snapshot()
+        .model_guidance(None)
+        .unwrap();
+    assert!(guidance.contains("tools.todo_write"));
+    let expected = format!("{expected}\n\n{guidance}");
     assert_eq!(model.requests()[0].effective_system_prompt, expected);
     let snapshots = request_snapshots(&runtime.request_history());
     assert_eq!(snapshots.len(), 1);
@@ -2163,6 +2181,7 @@ async fn agent_and_project_instructions_extend_default_system_authority() {
             crate::context::SystemSectionLane::CoreRuntimeIdentity,
             crate::context::SystemSectionLane::AgentProfile,
             crate::context::SystemSectionLane::WorkspaceInstructions,
+            crate::context::SystemSectionLane::NativeCapabilityGuidance,
         ]
     );
     let ledger = serde_json::to_string(&runtime.coordinator_ledger().unwrap()).unwrap();

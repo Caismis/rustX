@@ -33,6 +33,7 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> ToolDefinition {
         NAME,
         "Find files, directories and symlinks by glob, relative to the search directory. Includes hidden entries and respects ignore files. Lowercase patterns ignore case. An uppercase letter makes matching case-sensitive. Returns up to 1000 results by default, with a 50 KiB preview.",
         policy,
+        serde_json::json!({"type":"string"}),
     )
 }
 

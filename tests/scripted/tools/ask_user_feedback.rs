@@ -164,8 +164,7 @@ impl InteractionObserver for QuestionnaireObserver {
     fn on_pending(
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
-        _audit: &RuntimeEventEnvelope,
-        _transcript_cursor: rustx::durable::TranscriptCursor,
+        _audit: Option<&(RuntimeEventEnvelope, rustx::durable::TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();

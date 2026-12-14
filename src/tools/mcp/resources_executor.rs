@@ -65,6 +65,31 @@ enum ResourceTool {
     Read,
 }
 
+impl ResourceTool {
+    fn output_schema(self) -> serde_json::Value {
+        use serde_json::json;
+        let (field, item) = match self {
+            Self::Read => ("contents", super::result_schema::resource_contents()),
+            Self::List => (
+                "resources",
+                json!({"type":"object","properties":{
+                "uri":{"type":"string"},"name":{"type":"string"},
+                "mimeType":{"type":"string"},"description":{"type":"string"}
+            },"required":["uri","name"]}),
+            ),
+            Self::Templates => (
+                "resourceTemplates",
+                json!({"type":"object","properties":{
+                "uriTemplate":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"}
+            },"required":["uriTemplate","name"]}),
+            ),
+        };
+        json!({"type":"object","properties":{
+            (field):{"type":"array","items":item},"nextCursor":{"type":"string"}
+        },"required":[field]})
+    }
+}
+
 /// The output owner must verify the sealed artifact and return the bound Client's
 /// absolute path only after publication. The peer's URI is never a destination.
 type FilePublisher = for<'a> fn(
@@ -176,6 +201,7 @@ fn resource_contracts(servers: &str) -> impl Iterator<Item = (ResourceTool, Tool
     .into_iter()
     .map(move |(operation, name, description, input_schema)| {
         let definition = ToolDefinition {
+            output_schema: Some(operation.output_schema().into()),
             id: ToolId::new(format!("tool-{name}")),
             name: name.to_owned(),
             description: format!("{description} Servers: {servers}."),

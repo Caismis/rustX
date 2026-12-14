@@ -92,6 +92,7 @@ pub(super) enum AdmissionSettlement {
     RolledBack,
     Failed,
 }
+#[derive(Clone)]
 struct CapturedAgentActivation {
     id: Option<SubagentId>,
     admission: Option<tokio::sync::watch::Receiver<AdmissionSettlement>>,

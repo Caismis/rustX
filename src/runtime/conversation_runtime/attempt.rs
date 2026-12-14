@@ -233,6 +233,12 @@ impl RuntimeInner {
         // conversation authority to disagree with it), and construction
         // validated the coordinator against that same runtime.
         .expect("the conversation runtime derives its identity from this tool runtime");
+        if let crate::runtime::recovery::ResumeDisposition::ResumeToolBatch(batch) =
+            self.recovery.resume()
+            && batch.attempt_id == attempt_id
+        {
+            execution.resume_tool_batch = Some(batch);
+        }
         if let Some(goal) = goal_executor {
             execution.bind_goal_executor(goal);
         }

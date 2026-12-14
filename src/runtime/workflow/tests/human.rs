@@ -55,8 +55,7 @@ impl InteractionObserver for Published {
     fn on_pending(
         &self,
         source: &std::sync::Arc<crate::runtime::interaction::PendingInteractionSource>,
-        _: &RuntimeEventEnvelope,
-        _: crate::durable::TranscriptCursor,
+        _: Option<&(RuntimeEventEnvelope, crate::durable::TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();

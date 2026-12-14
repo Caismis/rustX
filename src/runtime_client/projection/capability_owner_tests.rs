@@ -10,6 +10,7 @@ fn tool(index: usize) -> RuntimeClientTool {
         name: format!("tool_{index}"),
         description: "unchanged 水🙂\\\"\n".repeat(64),
         input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":-0.0}}}).into(),
+        output_schema: None,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,

@@ -844,10 +844,11 @@ impl ConversationRuntime {
             .background()
             .child_job_client()
             .map_or(&[][..], |client| client.supervised());
-        let recovery = match crate::runtime::recovery::recover_with_supervised_jobs(
+        let recovery = match crate::runtime::recovery::recover_owned(
             store.as_ref(),
             clock.as_ref(),
             supervised,
+            config.role.is_root().then_some(&config.agent_id),
         ) {
             Ok(recovery) => recovery,
             Err(error) => {
@@ -979,6 +980,9 @@ impl ConversationRuntime {
             subagents.restore_sequence_watermark(recovery.highest_subagent_ordinal());
         }
         let recovered_continuation = match recovery.resume() {
+            crate::runtime::recovery::ResumeDisposition::ResumeToolBatch(batch) => {
+                Some(AttemptProvenance::RecoveredTools(batch.attempt_id))
+            }
             crate::runtime::recovery::ResumeDisposition::ResumeStopBoundary {
                 attempt_id, ..
             } => Some(AttemptProvenance::RecoveredStop(attempt_id)),
@@ -1261,6 +1265,35 @@ impl ConversationRuntime {
             .capability
             .install_mcp_retirement_failure_callback(&mcp_failure_callback);
         Ok(Self { inner })
+    }
+
+    // Model input must end at a closed batch. Hydrate that prefix, then install
+    // just the admitted Assistant in memory for the original tool handover.
+    pub(super) fn open_tool_turn(
+        store: &dyn ConversationStore,
+        assistant: &crate::runtime::identity::MessageId,
+    ) -> Result<ConversationState, ConversationRuntimeError> {
+        let (history, _) = store
+            .auxiliary_history()
+            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
+        let mut conversation = ConversationState::from_projected_head(
+            history.messages,
+            SurfaceRevision::new(history.cut.ledger.0),
+            history.cut.activation.0,
+        )
+        .map_err(ConversationRuntimeError::InvalidInitialConversation)?;
+        let message = store
+            .load_messages(std::slice::from_ref(assistant))
+            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?
+            .pop()
+            .filter(|m| m.id() == assistant)
+            .ok_or_else(|| {
+                ConversationRuntimeError::Storage("missing admitted Assistant".into())
+            })?;
+        conversation.commit(message).map_err(|error| {
+            ConversationRuntimeError::InvalidInitialConversation(error.to_string())
+        })?;
+        Ok(conversation)
     }
 
     /// Hydrates the bounded hot conversation read model from the durable

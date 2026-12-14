@@ -28,11 +28,12 @@
 //! runtime's invocation semantics of that contract:
 //!
 //! ```text
-//! MCP_TOOL_IDENTITY_V2
+//! MCP_TOOL_IDENTITY_V3
 //!   + server_id
 //!   + canonical tool name
 //!   + description
 //!   + canonical(input_schema)
+//!   + canonical(programmatic output schema), or an empty field if absent
 //!   + effective execution policy
 //! ```
 //!
@@ -60,13 +61,13 @@
 //! by a child build of the same rustX version are equal exactly when the
 //! Tool contract is equal.
 //!
-//! # V2 frame format (architecture-independent)
+//! # V3 frame format (architecture-independent)
 //!
 //! The hashed preimage is a sequence of framed fields:
 //!
 //! ```text
 //! frame  = field(domain) field(server_id) field(name) field(description)
-//!        , field(canonical_json(input_schema)) field(execution)
+//!        , field(canonical_json(input_schema)) field(output) field(execution)
 //! field  = u64_le_byte_length ++ utf8_bytes
 //! ```
 //!
@@ -89,7 +90,7 @@ use crate::tools::types::{ToolDefinition, ToolExecutionPolicy};
 ///
 /// It is part of the hashed input, so a future revision of the covered
 /// field set can never collide with a `V1` digest.
-pub const MCP_TOOL_IDENTITY_DOMAIN: &str = "MCP_TOOL_IDENTITY_V2";
+pub const MCP_TOOL_IDENTITY_DOMAIN: &str = "MCP_TOOL_IDENTITY_V3";
 
 /// Derives the deterministic cross-process identity of one canonical MCP
 /// Tool definition.
@@ -102,9 +103,17 @@ pub fn mcp_tool_identity(
     name: &str,
     description: &str,
     input_schema: &serde_json::Value,
+    output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
 ) -> SourceToolIdentity {
-    let frame = identity_frame(server_id, name, description, input_schema, execution);
+    let frame = identity_frame(
+        server_id,
+        name,
+        description,
+        input_schema,
+        output_schema,
+        execution,
+    );
     let digest = sha2::Sha256::digest(&frame);
     let mut hex = String::with_capacity(71);
     hex.push_str("sha256:");
@@ -115,7 +124,7 @@ pub fn mcp_tool_identity(
     SourceToolIdentity::new(hex)
 }
 
-/// Builds the canonical V2 preimage bytes (see the module documentation for
+/// Builds the canonical V3 preimage bytes (see the module documentation for
 /// the exact frame format).
 ///
 /// Every component is length-prefixed with a fixed-width `u64`
@@ -127,6 +136,7 @@ fn identity_frame(
     name: &str,
     description: &str,
     input_schema: &serde_json::Value,
+    output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
 ) -> Vec<u8> {
     let mut frame = Vec::new();
@@ -144,6 +154,7 @@ fn identity_frame(
     field(name);
     field(description);
     field(&canonical_json(input_schema));
+    field(&output_schema.map_or_default(canonical_json));
     field(execution_token(execution));
     frame
 }
@@ -276,22 +287,24 @@ mod tests {
             "get_issue",
             "Reads one issue.",
             schema,
+            None,
             ToolExecutionPolicy::ForegroundOnly,
         )
         .into_string()
     }
 
-    /// The V2 frame is frozen byte-for-byte: every field is prefixed by a
+    /// The V3 frame is frozen byte-for-byte: every field is prefixed by a
     /// **fixed-width** `u64` little-endian length, so the canonical bytes
     /// are identical on 32-bit and 64-bit targets. This vector must never
     /// change; a framing change is a new identity version.
     #[test]
-    fn the_v2_frame_is_frozen_byte_for_byte() {
+    fn the_v3_frame_is_frozen_byte_for_byte() {
         let frame = identity_frame(
             &McpServerId::new("github"),
             "get_issue",
             "Reads one issue.",
             &serde_json::json!({"type": "object"}),
+            None,
             ToolExecutionPolicy::ForegroundOnly,
         );
         let mut expected = Vec::new();
@@ -299,28 +312,29 @@ mod tests {
             expected.extend_from_slice(&(value.len() as u64).to_le_bytes());
             expected.extend_from_slice(value.as_bytes());
         };
-        field("MCP_TOOL_IDENTITY_V2");
+        field("MCP_TOOL_IDENTITY_V3");
         field("github");
         field("get_issue");
         field("Reads one issue.");
         field(r#"{"type":"object"}"#);
+        field("");
         field("execution=foreground_only");
-        assert_eq!(frame, expected, "the V2 frame format is frozen");
+        assert_eq!(frame, expected, "the V3 frame format is frozen");
         // Every length prefix is exactly 8 bytes: fixed-width framing, not
         // the target-width-dependent `usize` encoding.
         assert_eq!(&frame[..8], &20u64.to_le_bytes());
     }
 
-    /// The V2 identity digest over the frozen frame is a fixed constant.
+    /// The V3 identity digest over the frozen frame is a fixed constant.
     /// The expected value below is reproduced independently of the
     /// implementation (the frame format is fully specified in the module
     /// documentation), so this test freezes the architecture-independent
-    /// V2 representation rather than the code's current output.
+    /// V3 representation rather than the code's current output.
     #[test]
-    fn the_v2_identity_digest_is_frozen() {
+    fn the_v3_identity_digest_is_frozen() {
         assert_eq!(
             identity(&serde_json::json!({"type": "object"})),
-            "sha256:3d04b21e29fa0116238964b59bba2a7c746413c9ea3f8895e6e78eab472c61a8"
+            "sha256:f12eb8ac4231db22b5859aeecb4be7f8ebfaa453d9a99c17eba3fa1d84bce7c5"
         );
     }
 
@@ -364,14 +378,24 @@ mod tests {
             "get_issue",
             "Reads one issue.",
             &schema,
+            None,
             ToolExecutionPolicy::ForegroundOnly,
         );
         let variants = [
+            mcp_tool_identity(
+                &McpServerId::new("github"),
+                "get_issue",
+                "Reads one issue.",
+                &schema,
+                Some(&schema),
+                ToolExecutionPolicy::ForegroundOnly,
+            ),
             mcp_tool_identity(
                 &McpServerId::new("gitlab"),
                 "get_issue",
                 "Reads one issue.",
                 &schema,
+                None,
                 ToolExecutionPolicy::ForegroundOnly,
             ),
             mcp_tool_identity(
@@ -379,6 +403,7 @@ mod tests {
                 "get_issues",
                 "Reads one issue.",
                 &schema,
+                None,
                 ToolExecutionPolicy::ForegroundOnly,
             ),
             mcp_tool_identity(
@@ -386,6 +411,7 @@ mod tests {
                 "get_issue",
                 "Reads one issue!",
                 &schema,
+                None,
                 ToolExecutionPolicy::ForegroundOnly,
             ),
             mcp_tool_identity(
@@ -393,6 +419,7 @@ mod tests {
                 "get_issue",
                 "Reads one issue.",
                 &serde_json::json!({"type": "array"}),
+                None,
                 ToolExecutionPolicy::ForegroundOnly,
             ),
             mcp_tool_identity(
@@ -400,6 +427,7 @@ mod tests {
                 "get_issue",
                 "Reads one issue.",
                 &schema,
+                None,
                 ToolExecutionPolicy::BackgroundOnly,
             ),
         ];
@@ -418,6 +446,7 @@ mod tests {
             "c",
             "",
             &schema,
+            None,
             ToolExecutionPolicy::ForegroundOnly,
         );
         let right = mcp_tool_identity(
@@ -425,6 +454,7 @@ mod tests {
             "bc",
             "",
             &schema,
+            None,
             ToolExecutionPolicy::ForegroundOnly,
         );
         assert_ne!(left, right);

@@ -44,6 +44,7 @@ impl ToolExecutor for FixedTool {
 
 fn fixed_tool() -> ToolDefinition {
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-read"),
         name: "read".to_owned(),
         description: String::new(),

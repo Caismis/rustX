@@ -496,6 +496,7 @@ pub struct AgentExecution<'a> {
     turn: u32,
     terminal_emitted: bool,
     pub(crate) next_turn_started: bool,
+    pub(crate) resume_tool_batch: Option<crate::runtime::recovery::RecoveredToolBatch>,
     precommitted_terminal: Option<RuntimeEvent>,
     /// Sparse permission-mode reminder eligibility for this attempt.
     pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,

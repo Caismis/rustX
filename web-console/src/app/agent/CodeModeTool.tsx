@@ -56,7 +56,11 @@ export function CodeModeTool({ tool: projected, disclosure }: {
     setLocalChoice(undefined);
   } : undefined;
   const code = codeModeSource(input.tool.state.arguments || tool.state.arguments);
-  const status = control ? tx('tools:code-mode.control-failed') : tx(`common:state.${view.state}`);
+  const progress = tool.state.type === 'running' ? tool.state.progress?.message : undefined;
+  const status = control ? tx('tools:code-mode.control-failed')
+    : progress === 'Waiting for a tool' ? tx('tools:code-mode.waiting')
+    : progress === 'Resuming script' ? tx('tools:code-mode.resuming')
+    : tx(`common:state.${view.state}`);
   const summary = [status, total == null ? undefined : tx('tools:code-mode.count', { count: total }),
     result?.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: result.duration_ms })].filter(Boolean).join(' · ');
   return <ToolCard inspect={inspect} disclosure={{ open, toggle: () => {
@@ -69,7 +73,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
         : typeof code === 'string' ? <CodeBlock code={code} lang="javascript" copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>
           : <p>{tx('tools:code-mode.source-unavailable')}</p>}
       {(ready || tool.code_mode) && <CodeModeChildren run={run} parent={tool.occurrence} messageId={tool.message_id}/>}
-      {view.output && <pre className="whitespace-pre-wrap break-words">{view.output}</pre>}
+      {!progress && view.output && <pre className="whitespace-pre-wrap break-words">{view.output}</pre>}
       {tool.committed_result_deferred && !view.output && <p>{tx('tools:code-mode.details-unavailable')}</p>}
       {control && <p role="alert" className="whitespace-pre-wrap break-words">{control}</p>}
     </div>}/>;

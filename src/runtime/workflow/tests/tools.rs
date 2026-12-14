@@ -89,6 +89,7 @@ impl ToolExecutor for Probe {
 
 fn definition() -> ToolDefinition {
     ToolDefinition {
+        output_schema: None,
         id: crate::runtime::identity::ToolId::new("tool-check"),
         name: "check".into(),
         description: "fixed check".into(),

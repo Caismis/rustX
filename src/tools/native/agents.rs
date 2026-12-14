@@ -56,11 +56,88 @@ struct MessageInput {
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List all child Agents, newest first, with their current activation, last confirmed result and outstanding Jobs. Use the stable agent_id for controls.", input_schema::<ListInput>()),
-        (NAMES[1], "Send a message to a running Agent or resume the same inactive Agent. The receipt confirms durable delivery. activation_started indicates that the message admitted a new activation. The child may still be waiting to read it.", input_schema::<MessageInput>()),
-        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. A timeout leaves the child running.", input_schema::<WaitInput>()),
-        (NAMES[3], "Interrupt the current activation and wait for physical settlement. Handed-off Jobs survive. Manage them separately using the returned background_job_ids.", input_schema::<TargetInput>()),
-    ].into_iter().map(|(name, description, input_schema)| ToolDefinition {
+        (NAMES[0], "List all child Agents, newest first, with their current activation, last confirmed result and outstanding Jobs. Use the stable agent_id for controls.", input_schema::<ListInput>(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "running": {"type": "integer"},
+                    "agents": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "agent_id": {"type": "string"},
+                                "agent": {"type": "string"},
+                                "status": {"type": "string"},
+                                "background_job_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"}
+                                },
+                                "last_result": {
+                                    "type": "object",
+                                    "properties": {
+                                        "activation_id": {"type": "string"},
+                                        "status": {"type": "string"},
+                                        "summary": {"type": "string"}
+                                    }
+                                },
+                                "activation_id": {"type": "string"},
+                                "description": {"type": "string"},
+                                "error": {"type": "object"}
+                            },
+                            "required": ["agent_id", "agent", "status", "background_job_ids"]
+                        }
+                    }
+                },
+                "required": ["running", "agents"]
+            })),
+        (NAMES[1], "Send a message to a running Agent or resume the same inactive Agent. The receipt confirms durable delivery. activation_started indicates that the message admitted a new activation. The child may still be waiting to read it.", input_schema::<MessageInput>(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": {"type": "string"},
+                    "activation_id": {"type": "string"},
+                    "message_id": {"type": "string"},
+                    "activation_started": {"type": "boolean"}
+                },
+                "required": ["agent_id", "activation_id", "message_id", "activation_started"]
+            })),
+        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. A timeout leaves the child running.", input_schema::<WaitInput>(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "enum": ["agent_completed", "no_activation", "message", "user_input", "timed_out"]
+                    },
+                    "agent_id": {"type": "string"},
+                    "activation_id": {"type": "string"},
+                    "message_id": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "state": {"type": "string"},
+                    "status": {"type": "string"}
+                },
+                "required": ["reason"]
+            })),
+        (NAMES[3], "Interrupt the current activation and wait for physical settlement. Handed-off Jobs survive. Manage them separately using the returned background_job_ids.", input_schema::<TargetInput>(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "agent_id": {"type": "string"},
+                    "activation_id": {
+                        "type": ["string", "null"]
+                    },
+                    "outcome": {
+                        "enum": ["already_inactive", "no_activation", "stopped"]
+                    },
+                    "background_job_ids": {
+                        "type": "array",
+                        "items": {"type": "string"}
+                    }
+                },
+                "required": ["agent_id", "activation_id", "outcome", "background_job_ids"]
+            })),
+    ].into_iter().map(|(name, description, input_schema, output_schema)| ToolDefinition {
+        output_schema: Some(output_schema.into()),
         id: super::agent_control_tool_id(name),
         name: name.into(),
         description: description.into(),
@@ -162,22 +239,7 @@ impl ToolExecutor for AgentExecutor {
                     };
                 }
                 if invocation.tool_name == NAMES[2] {
-                    let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
-                        Ok(input) => input,
-                        Err(error) => return failed_result(error),
-                    };
-                    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
-                    if timeout.is_zero() {
-                        return failed_result("wait_agent timeout_ms must be a positive integer");
-                    }
-                    return tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-                        result = self.0.wait_agent_event(input.agent_id.as_ref(), timeout) => match result {
-                            Ok(event) => wait_result(event),
-                            Err(error) => failed_result(error.to_string()),
-                        },
-                    };
+                    return observe_agent(&self.0, &invocation, &cancellation).await;
                 }
                 let input = match decode::<TargetInput>(NAMES[3], &invocation.arguments) {
                     Ok(input) => input,
@@ -193,6 +255,37 @@ impl ToolExecutor for AgentExecutor {
             }),
             context.cancellation.clone(),
         )
+    }
+}
+
+async fn observe_agent(
+    registry: &SubagentRegistry,
+    invocation: &ToolInvocation,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) -> ToolExecutionResult {
+    let input = match decode::<WaitInput>(NAMES[2], &invocation.arguments) {
+        Ok(input) => input,
+        Err(error) => return failed_result(error),
+    };
+    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
+    if timeout.is_zero() {
+        return failed_result("wait_agent timeout_ms must be a positive integer");
+    }
+    if let Some(wait) = crate::runtime::wait::NativeWait::current(&invocation.id) {
+        return registry
+            .observe_agent(
+                input.agent_id.as_ref(),
+                timeout,
+                wait,
+                cancellation,
+                wait_outcome,
+            )
+            .await;
+    }
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
+        result = registry.wait_agent_event(input.agent_id.as_ref(), timeout) => wait_outcome(result),
     }
 }
 
@@ -231,8 +324,20 @@ fn confirmed_result(snapshot: &SubagentSnapshot) -> Option<Value> {
     Some(result)
 }
 
-fn wait_result(event: AgentWaitEvent) -> ToolExecutionResult {
+pub(crate) fn wait_outcome(
+    event: Result<AgentWaitEvent, AgentControlError>,
+) -> ToolExecutionResult {
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => return failed_result(error.to_string()),
+    };
     let value = match event {
+        AgentWaitEvent::Completed(snapshot) if snapshot.state == SubagentState::Interrupted => {
+            json!({
+                "reason":"agent_completed", "status":"interrupted",
+                "agent_id":snapshot.child_agent_id,"activation_id":snapshot.subagent_id,
+            })
+        }
         AgentWaitEvent::Completed(snapshot) => {
             let Some(mut result) = confirmed_result(&snapshot) else {
                 return failed_result(AgentControlError::Settlement.to_string());

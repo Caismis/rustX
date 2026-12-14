@@ -474,6 +474,7 @@ pub(super) struct InstantTool;
 impl InstantTool {
     pub(super) fn definition(id: &str, name: &str) -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new(id),
             name: name.to_owned(),
             description: String::new(),

@@ -921,6 +921,7 @@ impl CanonicalStore for SqliteConversationStore {
                 )
                 .map(|entry| entry.event)
             };
+            let mut script_receipt = None;
             let mut handover = handover;
             let mut completion = Vec::new();
             if let Some(round) = &mut handover {
@@ -962,6 +963,14 @@ impl CanonicalStore for SqliteConversationStore {
                             },
                         )
                     })?;
+                if let MessageBlock::Tool(tool) = message {
+                    script_receipt = super::script::retire(
+                        transaction,
+                        store.conversation_id.as_str(),
+                        &tool.occurrence,
+                    )?
+                    .or(script_receipt);
+                }
                 receipts.push(cursor);
                 persisted.push(fact.event);
             }
@@ -1005,7 +1014,16 @@ impl CanonicalStore for SqliteConversationStore {
             if let Some(round) = &handover {
                 persisted.push(persist_round_event(&round.turn_completed)?);
                 if let Some(next) = &round.next_turn {
-                    persisted.push(persist_round_event(next)?);
+                    let event = persist_round_event(next)?;
+                    if let Some(receipt) = script_receipt {
+                        super::script::handover(
+                            transaction,
+                            store.conversation_id.as_str(),
+                            receipt,
+                            &event,
+                        )?;
+                    }
+                    persisted.push(event);
                 }
             }
             process_death::reach("before:append_canonical_batch");

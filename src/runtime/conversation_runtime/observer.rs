@@ -475,14 +475,16 @@ impl InteractionObserver for RuntimeObserver {
     fn on_pending(
         &self,
         source: &Arc<crate::runtime::interaction::source::PendingInteractionSource>,
-        audit: &crate::events::types::RuntimeEventEnvelope,
-        transcript_cursor: crate::durable::TranscriptCursor,
+        audit: Option<&(
+            crate::events::types::RuntimeEventEnvelope,
+            crate::durable::TranscriptCursor,
+        )>,
         proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         self.push(ConversationObservation::ObservationBatch(vec![
             ConversationObservation::InteractionPending {
                 interaction: source.header().clone(),
-                audit: Some((audit.clone(), transcript_cursor)),
+                audit: audit.cloned(),
             },
             pending_head_observation(proof),
         ]));

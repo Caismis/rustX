@@ -153,10 +153,7 @@ fn agent_control_registrations(
     Ok(registrations)
 }
 
-/// Model-facing structured output schema, when the tool declares one.
-pub(crate) fn output_schema(name: &str) -> Option<serde_json::Value> {
-    (name == "bash").then(bash::output_schema)
-}
+pub(crate) use bash::workflow_output_schema as bash_workflow_output_schema;
 
 pub(crate) fn definitions(
     policies: NativeToolPolicies,
@@ -574,6 +571,13 @@ mod tests {
             ]);
         let mut schemas = std::collections::BTreeMap::new();
         for tool in tools {
+            if !crate::tools::code_mode::is_wrapper(&tool) {
+                let output = tool.output_schema.as_deref().unwrap_or_else(|| {
+                    panic!("{} is missing its programmatic output schema", tool.name)
+                });
+                crate::tools::schema::build_validator(output)
+                    .unwrap_or_else(|error| panic!("{} output schema: {error}", tool.name));
+            }
             let supports = crate::runtime::permission::supports_elevation(&tool);
             let model = crate::tools::schema::compile_model_definition(&tool, supports).unwrap();
             assert!(

@@ -36,6 +36,7 @@ pub mod inbound;
 /// stay behind the runtime facade; the public domain values are re-exported
 /// below.
 pub(crate) mod interaction;
+pub(crate) mod wait;
 /// The rustX-side driver of one long-lived interactive process (MCP stdio
 /// servers), owning physical settlement of the interactive supervisor unit.
 /// Runtime-owned monotonic elapsed time for deterministic policy deadlines.

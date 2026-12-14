@@ -308,6 +308,7 @@ struct ParkedProgressTool {
 impl ParkedProgressTool {
     fn definition() -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new("tool-progress"),
             name: "progress".to_owned(),
             description: String::new(),

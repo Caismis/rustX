@@ -10,6 +10,61 @@ their full before/after commit matrix. Local TUI child death is exercised in
 `tui/test/integration.test.ts` and remains a process failure/uncertain response,
 never a fabricated runtime outcome.
 
+### Code Mode and direct native waits
+
+The installed test `parked_question_recovers_twice_without_repeating_a_write`
+moves the first write's file away before killing the server. It reconnects
+twice to the original conversation and checks the same questionnaire, one
+provider request before the answer, one output prefix, the original time and
+random value, and absence of a second write. On Linux it also waits for the
+worker process to disappear at each park. This cut exercises a pending
+questionnaire after the park commit. It does not cover death during dispatch
+or final handover.
+
+The direct-call test `direct_question_rejoins_a_completed_write_sibling`
+waits for Write and Todo completion in the Journal before moving the file and
+killing the server. It checks the original interaction identity, the Write
+and question results in the next model request, the committed Todo list and
+an empty pending head after settlement.
+
+The installed test `parked_job_recovers_without_starting_another_process`
+counts starts with an append-only file. It kills the server after parking,
+then requires one start and an unknown outcome for the same Job.
+`parked_agent_wait_recovers_the_captured_activation` gates the child
+provider and repeats the kill for targeted and untargeted waits. Each
+recovered observation must identify the interrupted child. These tests use
+the same Linux worker-exit check as the questionnaire test.
+
+### Script execution and commit boundaries
+
+The Linux boundary suite `script_receipts_survive_process_death` uses the
+external HTTP provider emulator and the real QuickJS worker. The child stops
+at an instrumented commit and the parent kills its process group. Every
+successful row requires a single Attempt, one outer start and completion,
+one canonical tool result, Store value `receipt = 1` and exactly two provider
+requests including continuation.
+
+| Kill after | Before death | Recovery check |
+| --- | --- | --- |
+| Admission or first logical issuance | No file | The original invocation writes once |
+| Ready receipt | File moved aside | Kill again after delivery commit, then verify the file stays absent |
+| Delivery commit before IPC | File moved aside | Consume the recorded result without another Write |
+| Provisional outcome | File moved aside | Commit the staged Store change without a new VM |
+| Canonical batch commit before acknowledgement | File moved aside | Use the committed next turn without another result or Store change |
+
+The last two rows install a real command gate and an observer. The marker
+file must contain exactly one pre-tool entry followed by exactly one
+post-tool entry. The candidate path reuses the recorded gate decision
+and commits the frozen observer with the tool batch. The canonical path
+reads the reserved observer from the committed batch.
+
+`script_dispatch_requires_admission_and_a_known_outcome` brackets native
+admission and child dispatch intent. No admission permits no resumption.
+A committed dispatch intent without a receipt cannot prove whether the
+effect occurred. Recovery leaves the file absent and Store unchanged.
+
+### Cross-user recovery
+
 Both process roots, Sessions and cross-user catalog checks are prepared before
 either turn starts. The other user's provider gate is held through the killed
 process's observed disconnect and the unchanged live attempt check, then

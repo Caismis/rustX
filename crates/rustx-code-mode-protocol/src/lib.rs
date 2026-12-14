@@ -1,5 +1,5 @@
 //! One invocation per supervised process. The host owns authorization, child
-//! settlement and physical cancellation. Request IDs are worker message IDs.
+//! settlement and physical cancellation. Calls, messages and deliveries advance independently.
 //! JSON values (including i64/u64) are never passed through a JS string parser.
 
 #![allow(clippy::missing_errors_doc)]
@@ -20,7 +20,7 @@ pub use rustx_execution_protocol::{
 pub use wire::{Decoder, EncodedMessage, encode_host, encode_worker, read_host, read_worker};
 
 pub const VM_HEAP_BYTES: usize = 256 * 1024 * 1024;
-/// Flow-control window. Further calls wait inside the worker until a reply arrives.
+/// Flow-control window. The host admits further calls as replies are delivered.
 pub const MAX_PENDING_REQUESTS: usize = 64;
 pub const MAX_BRIDGE_BYTES: usize = 8 * MAX_FRAME_BYTES;
 pub const MAX_OUTPUT_CHARS: usize = 16_777_216;
@@ -31,19 +31,48 @@ pub const MAX_DIAGNOSTIC_BYTES: usize = 2048;
 
 pub type RequestId = u32;
 
+#[must_use]
+pub fn fingerprint() -> &'static str {
+    env!("CODE_MODE_FINGERPRINT")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    pub start_ms: u64,
+    pub seed: u32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frontier {
+    pub issued: u32,
+    pub delivered: u32,
+    pub outputs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub id: RequestId,
+    pub sequence: u32,
+    pub time_ms: u64,
+    pub reply: Reply,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostMessage {
     Start {
+        fingerprint: String,
+        environment: Environment,
         code: String,
         /// Remaining time at dispatch, if the script or an ancestor set a deadline.
         timeout_ms: Option<u64>,
         store: BTreeMap<String, Value>,
     },
-    Reply {
-        id: RequestId,
-        reply: Reply,
-    },
+    Reply(Delivery),
+    Release {},
     /// Best effort. Supervisor shutdown is independent of the data pipes.
     Cancel {},
 }
@@ -51,9 +80,28 @@ pub enum HostMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerMessage {
-    Request { id: RequestId, request: Request },
-    Output { id: RequestId, output: Output },
-    Finished { id: RequestId, result: RunResult },
+    Request {
+        id: u32,
+        call: RequestId,
+        request: Request,
+    },
+    Idle {
+        id: u32,
+        frontier: Frontier,
+    },
+    Released {
+        id: u32,
+        frontier: Frontier,
+    },
+    Output {
+        id: u32,
+        output: Output,
+    },
+    Finished {
+        id: u32,
+        frontier: Frontier,
+        result: RunResult,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +116,19 @@ pub enum Request {
         method: Discovery,
         arguments: Vec<Value>,
     },
+}
+
+impl Request {
+    #[must_use]
+    pub fn synchronous(&self) -> bool {
+        matches!(
+            self,
+            Self::Discover {
+                method: Discovery::AllTools,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

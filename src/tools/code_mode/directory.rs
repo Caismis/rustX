@@ -17,10 +17,11 @@ use crate::tools::mcp::{self, McpRuntimeBinding, McpServerBinding, source_server
 use crate::tools::types::ToolOrigin;
 
 mod discovery;
+mod guidance;
 mod names;
-pub(crate) use names::{group, group_description};
 mod ranking;
 mod signatures;
+
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,7 @@ use names::{Lookup, identifier};
 
 pub(crate) struct Directory {
     prepared: Vec<Tool>,
+    instructions: BTreeMap<String, Arc<str>>,
     sources: Vec<Source>,
     slots: Arc<Semaphore>,
     agent_store: Option<Arc<SqliteConversationStore>>,
@@ -82,20 +84,70 @@ struct Catalog<'a> {
 #[derive(Default)]
 struct Namespace<'a> {
     description: Option<&'a str>,
+    instructions: Option<&'a str>,
     pending: Option<&'a Source>,
 }
 
+fn source_namespace(id: &ToolSourceId) -> String {
+    match id {
+        ToolSourceId::Mcp(server) => format!("mcp__{server}"),
+        ToolSourceId::ManagedPython(package) => format!("python__{package}"),
+    }
+}
+
+type SourceGrant = (
+    ToolSourceId,
+    SourcePolicyDocument,
+    McpServerBinding,
+    McpRuntimeBinding,
+);
+
+fn pending_grants(
+    snapshot: &crate::capabilities::CapabilitySnapshot,
+) -> impl Iterator<Item = SourceGrant> + '_ {
+    use crate::capabilities::selection::{RouteStatus, SourceDemand};
+    snapshot
+        .resolved_profile()
+        .into_iter()
+        .flat_map(move |profile| {
+            profile
+                .routes
+                .sources
+                .iter()
+                .filter_map(move |(source, route)| {
+                    // A Workflow or hook may already have prepared an otherwise
+                    // lazy source. Such a catalog belongs in the frozen entries.
+                    if route.script != RouteStatus::Pending || route.demand != SourceDemand::Lazy {
+                        return None;
+                    }
+                    let server = crate::tools::mcp::source_server_id(source);
+                    Some((
+                        source.clone(),
+                        profile.tool_selection.sources.get(source)?.clone(),
+                        snapshot.mcp_servers().get(&server)?.clone(),
+                        snapshot.hook_mcp_binding(&server)?,
+                    ))
+                })
+        })
+        .filter(|(_, policy, _, _)| policy.demands(SourceExposure::CodeMode))
+}
+
 impl Directory {
-    pub(crate) fn new(
+    pub(crate) fn from_snapshot(
+        snapshot: &crate::capabilities::CapabilitySnapshot,
+        slots: Arc<Semaphore>,
+    ) -> Self {
+        Self::new(
+            snapshot.script_registrations(),
+            pending_grants(snapshot),
+            slots,
+        )
+        .with_instructions(snapshot)
+    }
+
+    fn new(
         registrations: impl IntoIterator<Item = ToolRegistration>,
-        grants: impl IntoIterator<
-            Item = (
-                ToolSourceId,
-                SourcePolicyDocument,
-                McpServerBinding,
-                McpRuntimeBinding,
-            ),
-        >,
+        grants: impl IntoIterator<Item = SourceGrant>,
         slots: Arc<Semaphore>,
     ) -> Self {
         let prepared = registrations
@@ -104,9 +156,8 @@ impl Directory {
             .collect();
         let sources = grants
             .into_iter()
-            .filter(|(_, policy, _, _)| policy.demands(SourceExposure::CodeMode))
             .map(|(id, policy, binding, runtime)| Source {
-                namespace: format!("mcp__{id}"),
+                namespace: source_namespace(&id),
                 grant: Arc::new(Grant {
                     id,
                     policy,
@@ -119,10 +170,27 @@ impl Directory {
             .collect();
         Self {
             prepared,
+            instructions: BTreeMap::new(),
             sources,
             slots,
             agent_store: None,
         }
+    }
+
+    fn with_instructions(mut self, snapshot: &crate::capabilities::CapabilitySnapshot) -> Self {
+        for tool in &self.prepared {
+            if self.instructions.contains_key(&tool.namespace) {
+                continue;
+            }
+            if let Some(source) = tool.registration().definition.origin.source()
+                && let Some(binding) = snapshot.hook_mcp_binding(&source_server_id(&source))
+                && let Some(instructions) = binding.instructions
+            {
+                self.instructions
+                    .insert(tool.namespace.clone(), instructions);
+            }
+        }
+        self
     }
 
     pub(crate) fn retain_agent_catalogs(&mut self, store: Arc<SqliteConversationStore>) {
@@ -138,6 +206,7 @@ impl Directory {
                     .entry(tool.namespace.as_str())
                     .or_insert_with(|| Namespace {
                         description: names::group_description(&tool.namespace),
+                        instructions: self.instructions.get(&tool.namespace).map(AsRef::as_ref),
                         pending: None,
                     });
             }
@@ -148,11 +217,13 @@ impl Directory {
                     tools.extend(&bound.tools);
                     Namespace {
                         description: bound.snapshot.discovery.server.title.as_deref(),
+                        instructions: bound.snapshot.discovery.instructions.as_deref(),
                         pending: None,
                     }
                 }
                 None => Namespace {
                     description: None,
+                    instructions: None,
                     pending: Some(source),
                 },
             };

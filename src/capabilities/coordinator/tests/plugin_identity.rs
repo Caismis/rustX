@@ -517,6 +517,11 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
         RAW_TOOL,
         tool.description.as_deref().unwrap_or_default(),
         &serde_json::Value::Object((*tool.input_schema).clone()),
+        Some(
+            &crate::tools::mcp::CanonicalMcpTool::try_from(tool.clone())
+                .unwrap()
+                .programmatic_schema(),
+        ),
         cad_binding.policy.execution,
     );
     // The parent allocated this suffixed alias while a colliding sibling was
@@ -549,6 +554,11 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
         RAW_TOOL,
         "a different remote contract",
         &serde_json::Value::Object((*tool.input_schema).clone()),
+        Some(
+            &crate::tools::mcp::CanonicalMcpTool::try_from(tool.clone())
+                .unwrap()
+                .programmatic_schema(),
+        ),
         cad_binding.policy.execution,
     );
     let error = coordinator

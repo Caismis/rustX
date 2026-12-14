@@ -60,6 +60,12 @@ pub(super) struct PendingPostToolBatch {
     pub(super) transcript_anchor: Option<TranscriptCursor>,
 }
 
+struct CallOutcome {
+    result: ToolExecutionResult,
+    facts: Vec<RuntimeEvent>,
+    control_failure: Option<String>,
+}
+
 /// One result slot of a committed tool-call batch, preallocated in model
 /// call order so completion timing can never influence message identities or
 /// canonical ordering.
@@ -83,6 +89,20 @@ pub(super) struct CallSlot {
     /// phase), committed ahead of the call's terminal completion event.
     completion_facts: Vec<RuntimeEvent>,
     completion_committed: bool,
+}
+
+impl CallSlot {
+    pub(super) fn resume(
+        &mut self,
+        completed: &std::collections::BTreeMap<ToolCallId, ToolExecutionResult>,
+    ) {
+        self.executor_started = true;
+        if let Some(result) = completed.get(&self.call.id) {
+            self.prepared = None;
+            self.result = Some(result.clone());
+            self.completion_committed = true;
+        }
+    }
 }
 
 /// Observation-only metadata for one call in an already settled batch.
@@ -290,12 +310,79 @@ impl ProgressReporter for ForegroundProgressFanout<'_> {
     }
 }
 
+struct CallResources<'a> {
+    todos: Option<crate::tools::todo::TodoWriter>,
+    store: Option<code_store::Invocation<'a>>,
+    post: Option<&'a crate::durable::hooks::HookOccurrence>,
+}
+
+#[derive(Default)]
 pub(super) struct FrozenToolHooks {
+    receipts: Vec<(
+        crate::durable::hooks::HookFence,
+        rustx_types::hooks::HookDisposition,
+    )>,
     pub(super) pre: Option<crate::durable::hooks::HookOccurrence>,
-    post: Option<crate::durable::hooks::HookOccurrence>,
+    pub(super) post: Option<crate::durable::hooks::HookOccurrence>,
 }
 
 impl AgentExecution<'_> {
+    pub(super) async fn run_post_hooks(
+        &self,
+        post: Option<&crate::durable::hooks::HookOccurrence>,
+    ) -> Result<(), crate::durable::ConversationStoreError> {
+        if let (Some(runtime), Some(plan)) = (&self.tool_runtime.hooks, post) {
+            runtime
+                .chain(
+                    &*self.store,
+                    plan,
+                    None,
+                    std::time::Instant::now(),
+                    self.cancellation.signal(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn recover_tool_hooks(
+        &self,
+        assistant: &MessageId,
+        post: Option<Box<crate::durable::hooks::HookOccurrence>>,
+    ) -> Result<FrozenToolHooks, crate::durable::ConversationStoreError> {
+        use crate::durable::hooks::HookRunState;
+        use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
+        let pre = self
+            .store
+            .read_hook_occurrence(&format!("{assistant}:pre"))?;
+        let mut receipts = Vec::new();
+        if let Some(plan) = &pre {
+            for row in self.store.read_hook_runs(&plan.key)? {
+                // Only admitted calls can rejoin this batch. Their pre-tool
+                // decisions already own fences. Never claim the handlers again.
+                if let (
+                    HookRunState::ResultRecorded,
+                    Some(fence),
+                    Some(HookOutcome::Returned {
+                        reply: HookDecision::Allow,
+                    }),
+                ) = (row.state, row.fence, row.outcome)
+                {
+                    receipts.push((fence, HookDisposition::Applied));
+                } else if row.state != HookRunState::Settled {
+                    return Err(crate::durable::ConversationStoreError::TransactionInvalid(
+                        "Missing confirmed pre-tool admission receipt".into(),
+                    ));
+                }
+            }
+        }
+        Ok(FrozenToolHooks {
+            pre,
+            post: post.map(|p| *p),
+            receipts,
+        })
+    }
+
     pub(super) async fn freeze_tool_hooks(
         &self,
         message: &MessageId,
@@ -303,10 +390,7 @@ impl AgentExecution<'_> {
     ) -> FrozenToolHooks {
         use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
         use rustx_types::hooks::HookPhase;
-        let empty = FrozenToolHooks {
-            pre: None,
-            post: None,
-        };
+        let empty = FrozenToolHooks::default();
         let Some(runtime) = self.tool_runtime.hooks.as_ref() else {
             return empty;
         };
@@ -341,7 +425,11 @@ impl AgentExecution<'_> {
             runtime.freeze(&policy, identity(HookPhase::PreToolUse, "pre"), &inputs),
             runtime.freeze(&policy, identity(HookPhase::PostToolUse, "post"), &inputs),
         );
-        FrozenToolHooks { pre, post }
+        FrozenToolHooks {
+            pre,
+            post,
+            ..Default::default()
+        }
     }
 
     /// Preflights every model-issued tool call of the turn.
@@ -629,12 +717,22 @@ impl AgentExecution<'_> {
         &self,
         slots: &mut [CallSlot],
         index: usize,
-        result: ToolExecutionResult,
-        facts: Vec<RuntimeEvent>,
+        outcome: CallOutcome,
     ) -> Result<(), CanonicalCommitError> {
+        let CallOutcome {
+            result,
+            facts,
+            control_failure,
+        } = outcome;
         let provisional = crate::tools::code_mode::is_wrapper_id(&slots[index].tool_id)
             && matches!(result.status, ToolExecutionStatus::Success);
         slots[index].result = Some(result);
+        if let Some(reason) = control_failure {
+            slots[index].completion_facts = facts;
+            return Err(CanonicalCommitError::Durable(
+                crate::durable::ConversationStoreError::Storage(reason),
+            ));
+        }
         if !provisional && slots.iter().any(|slot| slot.result.is_none()) {
             let slot = &mut slots[index];
             let result = Arc::new(slot.result.as_ref().expect("settled").clone());
@@ -655,7 +753,7 @@ impl AgentExecution<'_> {
         mut hooks: FrozenToolHooks,
     ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
         let phase_started = std::time::Instant::now();
-        let gates = std::sync::Mutex::new(Vec::new());
+        let gates = std::sync::Mutex::new(std::mem::take(&mut hooks.receipts));
         assert_eq!(slots.len(), occurrences.len());
         // One committed snapshot for the whole Assistant batch. Authorized
         // siblings never read another executor's uncommitted overlay.
@@ -839,9 +937,12 @@ impl AgentExecution<'_> {
                                             slot_index,
                                             prepared.clone(),
                                             review,
-                                            todos.as_ref().map(|batch| batch.writer(occurrences[slot_index].clone())),
                                             occurrences[slot_index].clone(),
-                                            scripts.as_ref().map(|(_, batch)| batch.invocation(slot_index)),
+                                            CallResources {
+                                                todos: todos.as_ref().map(|batch| batch.writer(occurrences[slot_index].clone())),
+                                                store: scripts.as_ref().map(|(_, batch)| batch.invocation(slot_index)),
+                                                post: hooks.post.as_ref(),
+                                            },
                                         )));
                                     }
                                     Err(error) => {
@@ -850,8 +951,8 @@ impl AgentExecution<'_> {
                                     }
                                 }
                             }
-                            Some((slot_index, result, facts)) = futures.next(), if !futures.is_empty() => {
-                                if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, result, facts) { group_error.get_or_insert(error); }
+                            Some((slot_index, outcome)) = futures.next(), if !futures.is_empty() => {
+                                if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
                             }
                         }
                     }
@@ -907,8 +1008,8 @@ impl AgentExecution<'_> {
                             tokio::select! {
                                 biased;
                                 () = self.cancellation.cancelled() => break,
-                                Some((slot_index, result, facts)) = futures.next() => {
-                                    if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, result, facts) { group_error.get_or_insert(error); }
+                                Some((slot_index, outcome)) = futures.next() => {
+                                    if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
                                     remaining -= 1;
                                     if remaining == 0 {
                                         break;
@@ -927,9 +1028,9 @@ impl AgentExecution<'_> {
                     // confirms, so this drain is finite. The futures are
                     // awaited to completion, never dropped with external
                     // work abandoned.
-                    while let Some((slot_index, result, facts)) = futures.next().await {
+                    while let Some((slot_index, outcome)) = futures.next().await {
                         if let Err(error) =
-                            self.receive_tool_completion(&mut slots, slot_index, result, facts)
+                            self.receive_tool_completion(&mut slots, slot_index, outcome)
                         {
                             group_error.get_or_insert(error);
                         }
@@ -1042,6 +1143,15 @@ impl AgentExecution<'_> {
                     _ => None,
                 });
                 let result = slot.result.as_mut().expect("settled script slot");
+                // A sibling can keep the batch open after this VM returned.
+                // The pending Store delta remains subject to cancellation.
+                let cancellation = cancellation.or_else(|| {
+                    self.cancellation.is_cancelled().then(|| {
+                        crate::tools::deadline::ToolCancellationCause::Attempt(
+                            self.cancellation.reason(),
+                        )
+                    })
+                });
                 if batch.settle(index, result, cancellation) {
                     owner = Some(occurrences[index].clone());
                 }
@@ -1128,18 +1238,9 @@ impl AgentExecution<'_> {
             next_turn,
         };
         let batch_anchor = self.commit_tool_result_batch(blocks, todos, effects, round)?;
-        if let (Some(runtime), Some(plan)) = (&self.tool_runtime.hooks, post) {
-            runtime
-                .chain(
-                    &*self.store,
-                    plan,
-                    None,
-                    std::time::Instant::now(),
-                    self.cancellation.signal(),
-                )
-                .await
-                .map_err(CanonicalCommitError::Durable)?;
-        }
+        self.run_post_hooks(post)
+            .await
+            .map_err(CanonicalCommitError::Durable)?;
         // The complete canonical ToolResult batch, not an individual tool
         // completion, establishes one attempt-local PostToolBatch
         // opportunity for the next primary step that already exists.
@@ -1354,40 +1455,45 @@ impl AgentExecution<'_> {
         call_index: usize,
         prepared: PreparedInvocation,
         review: Review,
-        todos: Option<crate::tools::todo::TodoWriter>,
         occurrence: crate::message::types::ToolCallOccurrenceRef,
-        store: Option<code_store::Invocation<'_>>,
-    ) -> (usize, ToolExecutionResult, Vec<RuntimeEvent>) {
+        resources: CallResources<'_>,
+    ) -> (usize, CallOutcome) {
         let environment = self.capability.snapshot().effective_environment().clone();
-        let (mut result, facts) = match prepared.invocation.mode {
+        let mut outcome = match prepared.invocation.mode {
             ToolInvocationMode::Foreground => {
                 self.run_foreground(
                     &prepared,
                     review,
-                    todos.clone(),
                     &occurrence,
                     environment,
-                    store,
+                    CallResources {
+                        todos: resources.todos.clone(),
+                        ..resources
+                    },
                 )
                 .await
             }
             // A detached execution outlives this batch, so it is handed no
             // task-list authority: nothing it does can land in the snapshot
             // this batch is about to commit.
-            ToolInvocationMode::Background => (
-                self.dispatch_background(&prepared.invocation, environment)
+            ToolInvocationMode::Background => CallOutcome {
+                result: self
+                    .dispatch_background(&prepared.invocation, environment)
                     .await,
-                Vec::new(),
-            ),
+                facts: Vec::new(),
+                control_failure: None,
+            },
         };
-        result.add_output_guidance(self.capability.snapshot().native_route("read"));
+        outcome
+            .result
+            .add_output_guidance(self.capability.snapshot().native_route("read"));
         // The batch writer owns these effects even when the outer script failed.
-        if let Some(writer) = todos {
-            writer.finish(&mut result);
+        if let Some(writer) = resources.todos {
+            writer.finish(&mut outcome.result);
         } else {
-            result.todo_effects.clear();
+            outcome.result.todo_effects.clear();
         }
-        (call_index, result, facts)
+        (call_index, outcome)
     }
 
     #[cfg(test)]
@@ -1429,18 +1535,85 @@ impl AgentExecution<'_> {
         }
     }
 
+    pub(super) fn script_binding(&self) -> Result<String, String> {
+        let snapshot = self.capability.snapshot();
+        let binding = serde_json::to_vec(&(
+            self.request.model.primary().invocation_config(),
+            snapshot.revision(),
+            snapshot.workspace_root(),
+            snapshot.tool_registry().definitions(),
+            snapshot.script_registry().definitions(),
+            self.capability.code_directory().review_capabilities(),
+            self.tool_runtime
+                .hooks
+                .as_ref()
+                .map_or_default(|runtime| runtime.policy().hooks.clone()),
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(&binding)
+        ))
+    }
+
+    fn admit_resumable(
+        &self,
+        owner: &crate::message::types::ToolCallOccurrenceRef,
+        invocation: &crate::tools::types::ToolInvocation,
+        review: Review,
+        post: Option<&crate::durable::hooks::HookOccurrence>,
+    ) -> Result<Option<Review>, String> {
+        use crate::durable::script::Admission;
+        let mut admission = Admission {
+            attempt: self.request.attempt_id.clone(),
+            principal: self.request.agent_id.clone(),
+            turn: self.turn,
+            invocation: invocation.clone(),
+            approved: review == Review::HumanApproved,
+            binding: self.script_binding()?,
+            post: post.cloned().map(Box::new),
+        };
+        if let Some(body) = self
+            .store
+            .script_transition(owner, 1)
+            .map_err(|e| e.to_string())?
+        {
+            let original: Admission = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            admission.approved = original.approved;
+            if original != admission {
+                return Ok(None);
+            }
+            return Ok(Some(if original.approved {
+                Review::HumanApproved
+            } else {
+                Review::ModeCleared
+            }));
+        }
+        crate::runtime::process_death::reach("before:script_admission");
+        self.store
+            .commit_script_transition(
+                owner,
+                0,
+                vec![serde_json::to_string(&admission).map_err(|e| e.to_string())?],
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        crate::runtime::process_death::reach("after:script_admission");
+        Ok(Some(review))
+    }
+
     /// Caller resources and canonical observation surround the native driver.
     #[allow(clippy::too_many_lines)] // Caller context and canonical fact projection stay together.
     async fn run_foreground(
         &self,
         prepared: &PreparedInvocation,
         review: Review,
-        todos: Option<crate::tools::todo::TodoWriter>,
         occurrence: &crate::message::types::ToolCallOccurrenceRef,
         environment: ToolEnvironment,
-        store: Option<code_store::Invocation<'_>>,
-    ) -> (ToolExecutionResult, Vec<RuntimeEvent>) {
+        resources: CallResources<'_>,
+    ) -> CallOutcome {
         use crate::tools::invocation::InvocationFact;
+        let CallResources { todos, store, post } = resources;
         let invocation = &prepared.invocation;
         let progress_capability = prepared.progress_capability;
         let call_id = invocation
@@ -1554,8 +1727,39 @@ impl AgentExecution<'_> {
                 .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
             };
         let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
+        let direct_wait = prepared.origin == ToolOrigin::Builtin
+            && (matches!(
+                invocation.tool_name.as_str(),
+                "ask_user_question" | "wait_agent"
+            ) || (invocation.tool_name == "job_output"
+                && invocation.arguments["wait"] == true));
+        let review = if is_code_mode || direct_wait {
+            match self.admit_resumable(occurrence, invocation, review, post) {
+                Ok(Some(review)) => review,
+                Ok(None) => {
+                    return CallOutcome {
+                        result: failed_result(
+                            "The admitted tool or its execution environment changed. Recovery stopped before dispatch.",
+                        ),
+                        facts: Vec::new(),
+                        control_failure: None,
+                    };
+                }
+                Err(reason) => {
+                    return CallOutcome {
+                        result: failed_result(&reason),
+                        facts: Vec::new(),
+                        control_failure: Some(reason),
+                    };
+                }
+            }
+        } else {
+            review
+        };
         if is_code_mode {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                journal: &self.store,
+                turn: self.turn,
                 directory: self.capability.code_directory(),
                 capability: &self.capability,
                 review,
@@ -1606,14 +1810,24 @@ impl AgentExecution<'_> {
             completion_won: Some(&completion_won),
         };
         let execution: &dyn ToolExecutor = handoff.as_ref().map_or(&*executor, |executor| executor);
-        let outcome = driver
-            .execute(
-                execution,
-                invocation_to_execute,
-                progress_capability,
-                context,
+        let operation = driver.execute(
+            execution,
+            invocation_to_execute,
+            progress_capability,
+            context,
+        );
+        let outcome = if direct_wait {
+            crate::runtime::wait::NativeWait::direct(
+                self.store.clone(),
+                self.request.attempt_id.clone(),
+                invocation.id.clone(),
+                occurrence,
             )
-            .await;
+            .scope(operation)
+            .await
+        } else {
+            operation.await
+        };
         let result = outcome.result;
         let facts = outcome.facts;
         let mut events = buffer.take();
@@ -1645,7 +1859,11 @@ impl AgentExecution<'_> {
                 }
             }
         }));
-        (result, events)
+        CallOutcome {
+            result,
+            facts: events,
+            control_failure: code_control_failure.into_inner(),
+        }
     }
 
     /// Dispatches one background invocation through the conversation-owned

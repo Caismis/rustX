@@ -520,6 +520,7 @@ mod tests {
 
     fn definition(name: &str, origin: ToolOrigin) -> ToolDefinition {
         ToolDefinition {
+            output_schema: None,
             id: ToolId::new(format!("tool-{name}")),
             name: name.to_owned(),
             description: format!("{name} tool"),

@@ -226,6 +226,7 @@ chat_reasoning_replay = "omit"
     let agents = AgentCatalog::new([reviewer]).unwrap();
     let empty: Value = serde_json::from_str(EMPTY).unwrap();
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-check"),
         name: "check".into(),
         description: input.tool_description.into(),

@@ -1435,34 +1435,29 @@ propagated. `finish_attempt` clears the slot only after the attempt's semantic
 settlement and final callback, while interaction waiter admissions keep
 quiescence behind the same boundary.
 
-Interaction IDs are derived as `{AttemptId}-interaction-{ordinal}`. Attempt
-identities are recovered from durable history and never reused, so a process
-restart cannot make a delayed pre-crash response name post-restart work. Live
-pending interactions are process-owned observations, not durable workflow
-records. Recovery does not replay or reconstruct an old approval request; a
-new runtime starts with no phantom pending interaction.
+Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An admitted
+native questionnaire uses a unique ID saved with its executable wait. On
+reentry the original direct call or programmatic child must match the owning
+Conversation, Attempt, Assistant occurrence, invocation, turn and questionnaire.
+The coordinator reuses the same pending ID or returns its committed settlement.
+A new call cannot receive the prior answer.
 
 ### 1.3.1 Durable interaction audit (FND-04 / Issue #109)
 
-The interaction plane owns two things that must never be confused:
-
-```text
-pending waiter / prompt lifecycle  = process-owned workflow state (never durable)
-requested / settled semantic facts = durable audit evidence (Event Journal)
-```
-
-Only the second is persisted, as two low-frequency Event Journal facts:
+The coordinator keeps live channels and cancellation handles in memory.
+A native questionnaire task references the exact committed request. The
+Event Journal owns both the immutable validation contract and the answer.
 
 ```text
 InteractionRequested { interaction_id, subject }
 InteractionSettled   { interaction_id, settlement }
 ```
 
-The coordinator reaches durability through the narrow
-`ConversationInteractionAudit` capability, which commits exactly those two
-facts and rejects every other payload. It receives no Ledger, Surface,
-Request Snapshot, publication, or general Journal authority, so an audit seam
-can never become a second way to authorize a side effect.
+`ConversationInteractionAudit` accepts only these two facts. For a native
+`ask_user_question` wait, `NativeWaitStore::commit_questionnaire` additionally
+creates or settles the task in that same transaction. An audit record alone
+cannot restore a prompt. Approval, MCP elicitation and Workflow review keep
+their live owners and have no executable wait record.
 
 The native Runtime Client projection and App Server clients fail closed for cursor contradictions:
 cursor absence is legal only for a hidden Context-kind User message. A visible
@@ -1551,20 +1546,9 @@ path. `InteractionSettled(Approved)` remains strictly before
 `ToolExecutionStarted`, but a historical or undiscoverable settled frame never
 grants recovery authority.
 
-The hard invariant is that this is audit and nothing more:
-
-> A historical `Approved` interaction is audit evidence only. It never grants
-> execution authority after recovery/restart.
-
-Recovery therefore has no interaction dimension at all. It takes the attempt
-identity watermark these facts carry and nothing else: it reconstructs no
-waiter, republishes no prompt, and never converts an old approval into
-permission to run the tool it referred to. A call whose `ToolExecutionStarted`
-is absent is simply a call that never started, and recovery settles it with
-the ordinary pre-start cancelled canonical result slot. After a restart the
-historical identity is durably spent in both directions, so a current runtime
-that wants the same tool must reach a **new** live approval under a new
-identity.
+Historical approval never grants permission to run a new tool. Only the
+original eligible invocation can resume its admitted work. A new approval
+uses a new identity. An abandoned owner cannot authorize a new prompt.
 
 Payloads stay bounded. A Questionnaire subject is stored by value because the
 questionnaire contract bounds every question, option description/preview, and
@@ -2714,6 +2698,40 @@ The host checks access, explicit resource restrictions, bindings, and domain
 authority for that occurrence. A child cannot initiate a second mode review.
 Only the outer model call and result enter canonical history. Typed effect
 records preserve child identity and order.
+
+The conversation store owns a revision stream per outer occurrence. Admission
+records the principal, approved invocation and a digest of the model and tool
+selection. The next revision fixes the source, initial Store, VM fingerprint,
+seed, clock and deadline. The host compares each replayed request, output and
+idle or terminal checkpoint with the next recorded fact. It writes delivery
+order and virtual time before replying to QuickJS. A logical child sequence
+counts issued requests, including discovery. Output frames have their own
+cursor.
+
+A parked script keeps the native futures alive. A transaction checks each
+pending wait and appends the park revision before the bridge reaps the VM.
+A native receipt makes progress possible again. The replacement VM reconstructs
+local state from the beginning, consuming historical deliveries without invoking
+their tools. A possibly dispatched child without a reply or native wait blocks
+continuation. Success stages a Store delta. Canonical batch handover retires
+the occurrence journal in the transaction that publishes the tool messages.
+
+Root recovery can resume the original tool turn when the provider request
+completed, its assistant is still open and each pending call has matching
+admission evidence. This path excludes configured hooks and unresolved
+publication. A direct wait also needs its native wait owner. Other interrupted
+batches use ordinary repair. A resumed turn retains its Attempt ID and ordinal
+and reaches the next model request through the usual batch settlement.
+
+When that settlement admits another turn, the transaction stores one compact
+handover receipt per Conversation. Its sequence identifies the committed
+`TurnStarted`. A lost commit acknowledgement can continue only while that
+event remains the last journal fact, the original Attempt remains open, its
+Assistant and principal match and the execution binding is unchanged. This
+path hydrates the closed conversation and consumes the existing turn start.
+It skips the VM, tools, Store merge and canonical publication. Later journal
+activity invalidates this narrowly scoped receipt, including any new provider
+request start.
 
 Worker reservation is independent of ordinary child execution capacity. A
 failed reservation returns `CapacityUnavailable` before startup. The host closes

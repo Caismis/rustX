@@ -26,11 +26,10 @@
 //! Publication plane      = user-facing release durability (Issue #108)
 //! ```
 //!
-//! Human interaction (Issue #109) deliberately adds **no** seventh domain. A
-//! pending Questionnaire/Approval waiter is process-owned workflow state and is
-//! never made durable; only its low-frequency requested/settled semantic facts
-//! are persisted, and those are ordinary Event Journal facts reached through
-//! the narrow [`inbox::ConversationInteractionAudit`] capability.
+//! Human interaction uses the Event Journal for immutable request and
+//! settlement facts. A native questionnaire additionally records its executable
+//! dependency through [`wait::NativeWaitStore`] in the same transaction.
+//! Approval audit entries cannot authorize a restored executable wait.
 //!
 //! The publication plane is the newest and most easily confused of the six. It
 //! owns exactly one question — *what did rustX durably commit for release to a
@@ -100,10 +99,12 @@ pub mod records;
 pub mod recovery;
 pub mod recovery_frontier;
 pub mod scheduler;
+pub mod script;
 pub mod sqlite;
 pub mod store;
 pub mod subagent_facts;
 pub mod trace;
+pub mod wait;
 pub mod workflow;
 
 pub use auxiliary::{

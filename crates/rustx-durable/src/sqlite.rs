@@ -1283,6 +1283,7 @@ mod scheduled_workflow;
 pub mod schema;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schema;
+mod script;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod start_probe;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1365,6 +1366,7 @@ mod observation_tools;
 pub mod observation_trace;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_trace;
+mod wait;
 mod workflow_documents;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod workflow_trace;

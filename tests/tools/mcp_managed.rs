@@ -1429,6 +1429,7 @@ def ping() -> str:
     let base_tool_registry = rustx::tools::executor::ToolRegistry::new()
         .compose([(
             rustx::tools::types::ToolDefinition {
+                output_schema: None,
                 id: rustx::runtime::identity::ToolId::new("native-unrelated"),
                 name: "read".to_owned(),
                 description: "An unrelated native capability.".to_owned(),

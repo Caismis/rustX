@@ -1570,15 +1570,23 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         "turns never append or re-resolve generation diagnostics"
     );
     let expected_base = format!(
-        "{}\n\nCurrent working directory: {}\n\n{catalog}\nInspect and control background jobs. Inspect this group in codemode with api('jobs').",
+        "{}\n\nCurrent working directory: {}\n\n{catalog}\nCode Mode\n",
         rustx::context::DEFAULT_SYSTEM_PROMPT,
         conversation.workspace.root().display()
     );
+    assert_eq!(
+        requests[0].effective_system_prompt,
+        requests[1].effective_system_prompt
+    );
     for (index, request) in requests.iter().enumerate() {
-        assert_eq!(
-            request.effective_system_prompt, expected_base,
-            "the immutable Skill snapshot extends the built-in System Prompt (request {index})"
-        );
+        let guidance = request
+            .effective_system_prompt
+            .strip_prefix(&expected_base)
+            .unwrap_or_else(|| {
+                panic!("missing Skill snapshot or Code Mode guidance in request {index}")
+            });
+        assert!(guidance.contains("api('jobs')"));
+        assert!(guidance.contains("tools.read → string"));
         assert!(
             !request.messages.iter().any(|message| {
                 serde_json::to_string(message)

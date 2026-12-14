@@ -327,8 +327,10 @@ impl InteractionObserver for NativePendingSignal {
     fn on_pending(
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
-        _audit: &rustx::events::types::RuntimeEventEnvelope,
-        _transcript_cursor: rustx::durable::TranscriptCursor,
+        _audit: Option<&(
+            rustx::events::types::RuntimeEventEnvelope,
+            rustx::durable::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();
@@ -2674,6 +2676,7 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
     let observed = policy.observed();
     let mut tools = ToolRegistry::new();
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         description: "requires a path".to_owned(),

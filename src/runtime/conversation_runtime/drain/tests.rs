@@ -129,6 +129,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
     use crate::tools::types::{ToolCall, ToolCallStart};
 
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-approval-user-first"),
         name: "approval".to_owned(),
         description: "a deterministic approval test tool".to_owned(),
@@ -2344,6 +2345,7 @@ async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
     use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
 
     let definition = |id: &str, name: &str| ToolDefinition {
+        output_schema: None,
         id: crate::runtime::identity::ToolId::new(id),
         name: name.to_owned(),
         description: String::new(),

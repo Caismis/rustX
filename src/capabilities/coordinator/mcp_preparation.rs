@@ -229,9 +229,10 @@ impl McpPreparationOwner {
         server_id: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
         epoch: u64,
-        generation: McpRuntimeGeneration,
+        mut generation: McpRuntimeGeneration,
         discovery: Arc<crate::tools::mcp::McpDiscoveryOutcome>,
     ) -> McpPreparationOutcome {
+        generation.instructions.clone_from(&discovery.instructions);
         // This per-server validation happens before the catalog-wide exposed
         // names exist. A plugin registration is validated under provisional
         // allocated names, because its raw declaration is a routing identity

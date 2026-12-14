@@ -8,6 +8,7 @@ use crate::tools::types::{ToolOrigin, ToolReplayPolicy};
 
 fn definition(policy: ToolExecutionPolicy, schema: Value) -> ToolDefinition {
     ToolDefinition {
+        output_schema: None,
         id: ToolId::new("example"),
         name: "example".into(),
         description: "Business operation".into(),

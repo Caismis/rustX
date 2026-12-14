@@ -572,7 +572,7 @@ impl RuntimeInner {
         }
         if matches!(
             state.foreground.recovered_continuation,
-            Some(AttemptProvenance::RecoveredStop(_))
+            Some(AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_))
         ) {
             self.admit_continuation(state);
             return;
@@ -841,6 +841,39 @@ impl RuntimeInner {
         self: &Arc<Self>,
         mut state: MutexGuard<'_, CoordinatorState>,
     ) {
+        if matches!(
+            state.foreground.recovered_continuation,
+            Some(AttemptProvenance::RecoveredTools(_))
+        ) {
+            let crate::runtime::recovery::ResumeDisposition::ResumeToolBatch(batch) =
+                self.recovery.resume()
+            else {
+                unreachable!("recovered tool batch has an assistant")
+            };
+            if matches!(
+                batch.phase,
+                crate::runtime::recovery::RecoveredToolPhase::Open(..)
+            ) {
+                match super::ConversationRuntime::open_tool_turn(
+                    self.store.as_ref(),
+                    &batch.assistant,
+                ) {
+                    Ok(conversation) => {
+                        state.foreground.slot = super::foreground::ForegroundSlot::Idle(
+                            super::foreground::IdleConversation::Owned(conversation),
+                        );
+                    }
+                    Err(error) => {
+                        self.record_durability_failure(
+                            &mut state,
+                            DurableOperation::HydrateConversation,
+                            error.to_string(),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
         let conversation = match state.foreground.slot.hydrate(self.store.as_ref()) {
             Ok(_) => state
                 .foreground
@@ -916,6 +949,12 @@ impl RuntimeInner {
         // the active conversation is at a safe boundary (no incomplete tool
         // call without its committed ToolResult sibling). This closes the
         // window a failed tool-result batch would otherwise leave open.
+        if matches!(
+            state.foreground.recovered_continuation,
+            Some(AttemptProvenance::RecoveredTools(_))
+        ) {
+            return true;
+        }
         match self.store.unsettled_canonical_tool_calls(Some(1)) {
             Ok(calls) if !calls.is_empty() => {
                 self.record_durability_failure(
@@ -958,7 +997,9 @@ impl RuntimeInner {
         start_events: Option<[crate::events::types::RuntimeEventEnvelope; 2]>,
         staged: Option<crate::runtime::inbound::InboundBatch>,
     ) {
-        let attempt_id = if let AttemptProvenance::RecoveredStop(id) = &provenance {
+        let attempt_id = if let AttemptProvenance::RecoveredStop(id)
+        | AttemptProvenance::RecoveredTools(id) = &provenance
+        {
             id.clone()
         } else {
             let id = AttemptId::for_conversation(

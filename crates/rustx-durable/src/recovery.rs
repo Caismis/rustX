@@ -205,6 +205,7 @@ pub use crate::recovery_frontier::{
 /// been classified.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecoveryEvidence {
+    resumable: Option<RecoveredToolBatch>,
     stop_boundary: Option<crate::hooks::StopBoundary>,
     conversation_id: ConversationId,
     /// Only canonical Assistants with unresolved physical Tool calls.
@@ -374,6 +375,167 @@ impl RecoveryEvidence {
             }
         }
         Ok(evidence)
+    }
+
+    fn handed_over_batch(
+        &self,
+        store: &dyn ConversationStore,
+        principal: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<RecoveredToolBatch>, RecoveryError> {
+        if self.unsettled_attempts.is_empty()
+            || self.stop_boundary.is_some()
+            || !self.unsettled_publications.is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(receipt) = store.script_handover()? else {
+            return Ok(None);
+        };
+        let Some(open) = self.unsettled_attempts.get(&receipt.attempt) else {
+            return Ok(None);
+        };
+        if &receipt.principal != principal
+            || open.last_accepted_assistant.as_ref() != Some(&receipt.assistant)
+            || open.tools == ToolExternalSummary::UnknownIrreversible
+            || !matches!(
+                open.request,
+                ExternalRequestLifecycle::StartedOutcomeKnown {
+                    request_id: Some(_),
+                    outcome: RequestOutcome::Completed
+                }
+            )
+            || !store
+                .read_events(Some(receipt.sequence), 1)?
+                .events
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        // An outstanding dispatch claim cannot be transferred to a new
+        // tool hook owner. Only untouched or already settled observers rejoin.
+        let key = format!("{}:post", receipt.assistant);
+        if store.read_hook_occurrence(&key)?.is_some()
+            && store.read_hook_runs(&key)?.iter().any(|run| {
+                !matches!(
+                    run.state,
+                    crate::hooks::HookRunState::Pending | crate::hooks::HookRunState::Settled
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let next = Self::journal_fact(store, receipt.sequence)?;
+        if next.attempt_id.as_ref() != Some(&receipt.attempt)
+            || !matches!(next.event, RuntimeEvent::TurnStarted)
+        {
+            return Err(RecoveryError::Durable(
+                "invalid script handover receipt".into(),
+            ));
+        }
+        Ok(Some(RecoveredToolBatch {
+            attempt_id: receipt.attempt,
+            assistant: receipt.assistant,
+            turn: receipt.turn,
+            phase: RecoveredToolPhase::HandedOver {
+                binding: receipt.binding,
+            },
+        }))
+    }
+
+    fn resumable_batch(
+        &self,
+        store: &dyn ConversationStore,
+        principal: &rustx_types::runtime::identity::AgentId,
+    ) -> Result<Option<RecoveredToolBatch>, RecoveryError> {
+        use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+        if self.active.is_empty() {
+            return self.handed_over_batch(store, principal);
+        }
+        let [MessageBlock::Assistant(assistant)] = self.active.as_slice() else {
+            return Ok(None);
+        };
+        let Some(attempt) = self.assistant_attempts.get(&assistant.id) else {
+            return Ok(None);
+        };
+        let Some(open) = self.unsettled_attempts.get(attempt) else {
+            return Ok(None);
+        };
+        if !matches!(
+            open.request,
+            ExternalRequestLifecycle::StartedOutcomeKnown {
+                request_id: Some(_),
+                outcome: RequestOutcome::Completed
+            }
+        ) || open.last_accepted_assistant.as_ref() != Some(&assistant.id)
+            || open.tools == ToolExternalSummary::UnknownIrreversible
+            || !self.unsettled_publications.is_empty()
+            || self.stop_boundary.is_some()
+        {
+            return Ok(None);
+        }
+        let mut completed = BTreeMap::new();
+        let mut turn = None;
+        let mut post = None;
+        for (index, block) in assistant.content.iter().enumerate() {
+            let AssistantContentBlock::ToolCall(call) = block else {
+                continue;
+            };
+            let owner = ToolCallOccurrenceRef::new(
+                assistant.id.clone(),
+                ContentBlockIndex::new(u32::try_from(index).expect("block index")),
+            );
+            if !self.unsettled_canonical_calls.contains(&owner) {
+                return Ok(None);
+            }
+            let Some(repair) = self.tool_repair_for(&call.id, Some(attempt)) else {
+                return Ok(None);
+            };
+            if repair.tool_id != call.tool_id {
+                return Ok(None);
+            }
+            if let ToolExternalLifecycle::OutcomeKnown(result) = &repair.lifecycle {
+                // A sealed result already owns its ordered Todo replacements.
+                // TodoBatch publishes from canonical blocks, even after restart.
+                if matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. }) {
+                    return Ok(None);
+                }
+                completed.insert(call.id.clone(), (**result).clone());
+                continue;
+            }
+            let Some(body) = store.script_transition(&owner, 1)? else {
+                return Ok(None);
+            };
+            let admission: crate::script::Admission =
+                serde_json::from_str(&body).map_err(|e| RecoveryError::Durable(e.to_string()))?;
+            if admission.attempt != *attempt
+                || admission.principal != *principal
+                || post
+                    .replace(admission.post.clone())
+                    .is_some_and(|previous| previous != admission.post)
+                || admission.invocation.id.canonical_call_id() != Some(&call.id)
+                || admission.invocation.tool_id != call.tool_id
+                || turn
+                    .replace(admission.turn)
+                    .is_some_and(|t| t != admission.turn)
+            {
+                return Ok(None);
+            }
+            if call.tool_id.as_str() != rustx_types::tools::types::CODE_MODE_TOOL_ID
+                && !store.has_native_wait(&crate::wait::WaitOwner {
+                    attempt: attempt.clone(),
+                    invocation: admission.invocation.id,
+                    direct: Some(owner),
+                })?
+            {
+                return Ok(None);
+            }
+        }
+        Ok(turn.map(|turn| RecoveredToolBatch {
+            attempt_id: attempt.clone(),
+            assistant: assistant.id.clone(),
+            turn,
+            phase: RecoveredToolPhase::Open(std::sync::Arc::new(completed), post.flatten()),
+        }))
     }
 
     /// Folds every Journal fact after `frontier` into it.
@@ -607,6 +769,7 @@ impl RecoveryEvidence {
             .map(rustx_conversation::ledger::message_id_of)
             .collect();
         Ok(Self {
+            resumable: None,
             conversation_id,
             active,
             unsettled_canonical_calls,
@@ -688,6 +851,9 @@ impl RecoveryEvidence {
 /// retry decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRecoveryClass {
+    ResumableToolBatch {
+        attempt_id: AttemptId,
+    },
     StopBoundaryOpen {
         attempt_id: AttemptId,
         state: crate::hooks::StopBoundary,
@@ -797,12 +963,33 @@ pub struct SubagentRecoveryClass {
     pub evidence: SubagentEvidence,
 }
 
+/// Rejoin this exact open turn, preserving the results of settled siblings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecoveredToolBatch {
+    pub attempt_id: AttemptId,
+    pub assistant: MessageId,
+    pub turn: u32,
+    pub phase: RecoveredToolPhase,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecoveredToolPhase {
+    Open(
+        std::sync::Arc<BTreeMap<ToolCallId, ToolExecutionResult>>,
+        Option<Box<crate::hooks::HookOccurrence>>,
+    ),
+    HandedOver {
+        binding: String,
+    },
+}
+
 /// What the recovered runtime is permitted to continue.
 ///
 /// A permission, never an obligation to replay: the conversation runtime
 /// consumes it at activation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResumeDisposition {
+    ResumeToolBatch(RecoveredToolBatch),
     ResumeStopBoundary {
         attempt_id: AttemptId,
         state: crate::hooks::StopBoundary,
@@ -904,7 +1091,11 @@ impl RecoveryPlan {
     /// Pure: the same evidence always yields the same plan.
     #[must_use]
     pub fn classify(evidence: &RecoveryEvidence) -> Self {
-        let tool_repairs = Self::plan_tool_repairs(evidence);
+        let tool_repairs = if evidence.resumable.is_some() {
+            Vec::new()
+        } else {
+            Self::plan_tool_repairs(evidence)
+        };
         let mut attempt = Self::classify_attempt(evidence);
         if let Some(stop) = &evidence.stop_boundary
             && evidence.unsettled_attempts.contains_key(&stop.attempt_id)
@@ -936,7 +1127,12 @@ impl RecoveryPlan {
         // request outcome is known while the turn adopted after it never
         // reached a request start (Class E). Indeterminacy dominates: Pending
         // Inbound stays admissible, but recovery itself starts nothing.
-        let resume = if matches!(
+        let resume = if let Some(batch) = &evidence.resumable {
+            attempt = AttemptRecoveryClass::ResumableToolBatch {
+                attempt_id: batch.attempt_id.clone(),
+            };
+            ResumeDisposition::ResumeToolBatch(batch.clone())
+        } else if matches!(
             &attempt,
             AttemptRecoveryClass::IndeterminateExternalOutcome { .. }
         ) {
@@ -1502,7 +1698,8 @@ impl RecoveryPlan {
                     ),
                 )
             }
-            AttemptRecoveryClass::StopBoundaryOpen { .. }
+            AttemptRecoveryClass::ResumableToolBatch { .. }
+            | AttemptRecoveryClass::StopBoundaryOpen { .. }
             | AttemptRecoveryClass::NotStarted
             | AttemptRecoveryClass::AlreadyTerminal => {
                 return Ok(());
@@ -1534,7 +1731,7 @@ impl RecoveryPlan {
                 &class.evidence.tool_name,
                 clock.now(),
             );
-            store.accept_inbound_with_event(draft, event)?;
+            store.accept_inbound_with_event(draft, event, None)?;
             committed
                 .background_terminals
                 .push(class.evidence.execution_id.clone());
@@ -1823,17 +2020,31 @@ pub fn recover_with_supervised_jobs(
     clock: &dyn RuntimeClock,
     supervised: &[ToolExecutionId],
 ) -> Result<RecoveryReport, RecoveryError> {
-    let evidence = RecoveryEvidence::reconstruct(store)?;
+    recover_owned(store, clock, supervised, None)
+}
+
+/// Only a live root owner may accept the original foreground batch.
+pub fn recover_owned(
+    store: &dyn ConversationStore,
+    clock: &dyn RuntimeClock,
+    supervised: &[ToolExecutionId],
+    root: Option<&rustx_types::runtime::identity::AgentId>,
+) -> Result<RecoveryReport, RecoveryError> {
+    let mut evidence = RecoveryEvidence::reconstruct(store)?;
+    if let Some(principal) = root {
+        evidence.resumable = evidence.resumable_batch(store, principal)?;
+    }
     let mut plan = RecoveryPlan::classify(&evidence);
     plan.background
         .retain(|job| !supervised.contains(&job.evidence.execution_id));
     let report = plan.reconcile(store, clock)?;
     // The post-condition of the whole pipeline, re-read from the durable
     // authority rather than from the pre-reconciliation working set.
-    if let Some((_, tool_call_id)) = store
-        .unsettled_canonical_tool_calls(Some(1))?
-        .into_iter()
-        .next()
+    if !matches!(report.resume, ResumeDisposition::ResumeToolBatch(_))
+        && let Some((_, tool_call_id)) = store
+            .unsettled_canonical_tool_calls(Some(1))?
+            .into_iter()
+            .next()
     {
         return Err(RecoveryError::Unrecoverable(format!(
             "the reconciled Surface still ends inside an incomplete tool turn: tool call \
@@ -1902,6 +2113,7 @@ mod tests {
 
     fn base_evidence() -> RecoveryEvidence {
         RecoveryEvidence {
+            resumable: None,
             stop_boundary: None,
             conversation_id: conversation(),
             active: Vec::new(),

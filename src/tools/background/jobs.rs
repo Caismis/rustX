@@ -268,17 +268,49 @@ impl ConversationBackgroundRegistry {
         id: &ToolExecutionId,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<JobOutput, JobControlError> {
-        let owner = self.owner_of(id)?;
+        let owner = match self.owner_of(id) {
+            Ok(owner) => owner,
+            Err(JobControlError::UnknownJob) => {
+                for registry in self.visible_owners()? {
+                    let agent = registry
+                        .state()
+                        .job_owner
+                        .as_ref()
+                        .ok_or(JobControlError::UnknownJob)?
+                        .agent_id
+                        .clone();
+                    if let Some(mut output) =
+                        registry
+                            .resources
+                            .mailbox
+                            .published_job(id, &agent)
+                            .map_err(|error| JobControlError::Unavailable(error.to_string()))?
+                    {
+                        output.timed_out =
+                            deadline.is_some_and(|at| at <= tokio::time::Instant::now());
+                        return Ok(output);
+                    }
+                }
+                return Err(JobControlError::UnknownJob);
+            }
+            Err(error) => return Err(error),
+        };
         let timed_out = if let Some(deadline) = deadline {
-            match tokio::time::timeout_at(deadline, owner.wait_until_terminal(id)).await {
-                Ok(Ok(_)) => false,
-                Ok(Err(BackgroundWaitError::UnknownJob)) => {
-                    return Err(JobControlError::UnknownJob);
+            // An expired recovered observation cannot start another wait, even
+            // when the reconciled terminal snapshot is now immediately ready.
+            if deadline <= tokio::time::Instant::now() {
+                true
+            } else {
+                match tokio::time::timeout_at(deadline, owner.wait_until_terminal(id)).await {
+                    Ok(Ok(_)) => false,
+                    Ok(Err(BackgroundWaitError::UnknownJob)) => {
+                        return Err(JobControlError::UnknownJob);
+                    }
+                    Ok(Err(BackgroundWaitError::PublicationAbandoned)) => {
+                        return Err(JobControlError::PublicationAbandoned);
+                    }
+                    Err(_) => true,
                 }
-                Ok(Err(BackgroundWaitError::PublicationAbandoned)) => {
-                    return Err(JobControlError::PublicationAbandoned);
-                }
-                Err(_) => true,
             }
         } else {
             false
@@ -435,7 +467,27 @@ fn control_detail(result: &ToolExecutionResult) -> &str {
 }
 
 fn snapshot(record: &BackgroundRecord, agent_id: &AgentId) -> JobSnapshot {
-    let result = record.result.as_deref();
+    job_snapshot(record, agent_id, record.result.as_deref())
+}
+
+pub(super) fn published_output(
+    record: &BackgroundRecord,
+    owner: &JobOwner,
+    lifecycle: BackgroundLifecycle,
+    result: &ToolExecutionResult,
+    finished_at: chrono::DateTime<chrono::Utc>,
+) -> JobOutput {
+    let mut job = job_snapshot(record, &owner.agent_id, Some(result));
+    job.status = lifecycle.into();
+    job.finished_at = Some(finished_at);
+    terminal_output(job, result, false)
+}
+
+fn job_snapshot(
+    record: &BackgroundRecord,
+    agent_id: &AgentId,
+    result: Option<&ToolExecutionResult>,
+) -> JobSnapshot {
     let label = record
         .bash
         .as_ref()

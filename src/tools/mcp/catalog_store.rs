@@ -186,9 +186,13 @@ impl McpCatalogSnapshot {
             .collect();
         let encoded_bytes = tool_bytes.iter().sum::<usize>()
             + tool_bytes.len().saturating_sub(1)
-            + serde_json::to_vec(&(&discovery.capabilities, &discovery.server))
-                .expect("server display encodes")
-                .len()
+            + serde_json::to_vec(&(
+                &discovery.capabilities,
+                &discovery.server,
+                &discovery.instructions,
+            ))
+            .expect("server display encodes")
+            .len()
             + 32; // keys and punctuation in the snapshot envelope
         Arc::new(Self {
             version: NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -439,6 +443,7 @@ mod tests {
 
     fn snapshot() -> Arc<McpCatalogSnapshot> {
         McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            instructions: None,
             capabilities: super::super::McpNegotiatedCapabilities {
                 tools: false,
                 resources: false,
@@ -500,6 +505,7 @@ mod tests {
             output_schema: Some(serde_json::json!({"type":"object"})),
         }).collect();
         let mut snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            instructions: None,
             capabilities: super::super::McpNegotiatedCapabilities {
                 tools: true,
                 resources: false,
@@ -590,6 +596,7 @@ mod tests {
             ),
         };
         let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+            instructions: None,
             capabilities: super::super::McpNegotiatedCapabilities {
                 tools: true,
                 resources: false,

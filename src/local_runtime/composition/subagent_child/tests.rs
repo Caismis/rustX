@@ -1442,6 +1442,7 @@ async fn frozen_fixture_tool(
         .expect("the fixture publishes the tool");
     runtime.close().await.expect("the fixture runtime closes");
     ToolDefinition {
+        output_schema: Some(tool.programmatic_schema().into()),
         id: ToolId::new(format!("mcp:{server_id}:{name}")),
         name: tool.name,
         description: tool.description,
@@ -1599,6 +1600,7 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
         "gamma_",
     );
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("mcp:gamma:gamma_absent"),
         name: "gamma_absent".to_owned(),
         description: "a tool the server does not publish".to_owned(),
@@ -1653,6 +1655,7 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
     let dir = lab();
     let server_id = crate::runtime::identity::McpServerId::new("github");
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),
@@ -1715,6 +1718,7 @@ async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
     let dir = lab();
     let server_id = crate::runtime::identity::McpServerId::new("github");
     let definition = ToolDefinition {
+        output_schema: None,
         id: ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),

@@ -66,6 +66,8 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         ],
         Arc::new(Semaphore::new(1)),
     );
+    let prompt = directory.guidance(&std::collections::BTreeSet::new());
+    assert!(prompt.contains("Pending namespace: mcp__docs"));
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
         matches!(directory.resolve_plan(&path), Ok(Some(PlanTarget::PendingMcp(Some(policy)))) if policy == permissions)
@@ -132,6 +134,24 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     )
     .await;
     assert_eq!(namespace["tools"], json!([id]));
+    let instructions = "Use the fixture vocabulary for indexing.";
+    assert_eq!(namespace["instructions"], instructions);
+    assert_eq!(answer.as_str().unwrap().matches(instructions).count(), 1);
+    assert_eq!(
+        ask(
+            &directory,
+            Discovery::SearchTools,
+            vec![json!("vocabulary")]
+        )
+        .await[0]["name"],
+        id
+    );
+    assert!(
+        answer
+            .as_str()
+            .unwrap()
+            .contains("structuredContent?: unknown")
+    );
     assert_eq!(
         ask(
             &directory,
@@ -170,6 +190,10 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
             .is_null()
         );
     }
+    assert_eq!(
+        directory.guidance(&std::collections::BTreeSet::new()),
+        prompt
+    );
     assert_eq!(first.control.catalog_reads(), 1);
     assert_eq!(other.control.catalog_reads(), 0);
     assert_eq!(first.control.accepted_calls(), 0);

@@ -2457,7 +2457,15 @@ impl ConversationBackgroundRegistry {
         );
         let draft = crate::durable::background_facts::inbound_draft(notification, correlation);
         let mut committed_sequence = None;
-        match self.resources.mailbox.accept_draft_with_event(draft, event) {
+        let finished_at = event.timestamp;
+        let output = state.job_owner.as_ref().map(|owner| {
+            jobs::published_output(&state.records[index], owner, settled, &stored, finished_at)
+        });
+        match self
+            .resources
+            .mailbox
+            .accept_draft_with_event(draft, event, output)
+        {
             Ok((_, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
@@ -2467,7 +2475,7 @@ impl ConversationBackgroundRegistry {
                 state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = settled;
-                record.finished_at = Some(self.resources.clock.now());
+                record.finished_at = Some(finished_at);
                 record.result = Some(stored);
                 record.notification = NotificationState::Published;
                 record.pending_terminal = None;
@@ -2655,7 +2663,21 @@ impl ConversationBackgroundRegistry {
         );
         let draft = crate::durable::background_facts::inbound_draft(notification, correlation);
         let mut committed_sequence = None;
-        match self.resources.mailbox.accept_draft_with_event(draft, event) {
+        let finished_at = event.timestamp;
+        let output = state.job_owner.as_ref().map(|owner| {
+            jobs::published_output(
+                &state.records[index],
+                owner,
+                candidate.settled,
+                &candidate.result,
+                finished_at,
+            )
+        });
+        match self
+            .resources
+            .mailbox
+            .accept_draft_with_event(draft, event, output)
+        {
             Ok((_, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
@@ -2665,7 +2687,7 @@ impl ConversationBackgroundRegistry {
                 state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = candidate.settled;
-                record.finished_at = Some(self.resources.clock.now());
+                record.finished_at = Some(finished_at);
                 record.result = Some(candidate.result);
                 record.notification = NotificationState::Published;
                 record.pending_terminal = None;
@@ -5807,6 +5829,106 @@ mod tests {
                 .push((execution_id.clone(), diagnostic));
             self.notify.notify_one();
         }
+    }
+
+    #[tokio::test]
+    async fn job_observation_reattaches_to_one_published_result_after_registry_loss() {
+        use crate::agent::cancellation::AgentCancellation;
+        use crate::durable::wait::NativeWaitStore;
+        use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+        use crate::runtime::identity::{AgentId, AttemptId, MessageId};
+        use crate::runtime::wait::NativeWait;
+        let plane = file_registry("conv_9322b284-dad8-7d4c-bca9-737a4585658c");
+        let jobs = &plane.registry;
+        let agent = AgentId::new("root");
+        jobs.bind_job_owner(agent.clone(), Vec::new).unwrap();
+        let mut result = success();
+        result.content.push(ToolResultContent::Json {
+            value: serde_json::json!({"output":"one result"}),
+        });
+        let (executor, mut started, release) = IgnoreCancellationExecutor::new(result);
+        let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
+        let environment = ToolEnvironment::new();
+        let prepared = jobs
+            .prepare_dispatch(
+                &background_invocation("bash"),
+                &executor,
+                environment.clone(),
+            )
+            .unwrap();
+        let BackgroundDispatchOutcome::Accepted { execution_id, .. } = jobs
+            .commit_dispatch(
+                prepared,
+                &crate::runtime::cancellation::CancellationSignal::new(),
+            )
+            .unwrap()
+        else {
+            panic!("Job admission")
+        };
+        await_test_started(&mut started, "Job started").await;
+        let mut call = background_invocation("job_output");
+        call.mode = ToolInvocationMode::Foreground;
+        call.arguments = serde_json::json!({"job_id":execution_id,"wait":true});
+        let wait = NativeWait::direct(
+            plane.store.clone(),
+            AttemptId::new("job-observer"),
+            call.id.clone(),
+            &ToolCallOccurrenceRef::new(MessageId::new("job-parent"), ContentBlockIndex::new(0)),
+        );
+        let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+        {
+            let mut operation = Box::pin(wait.clone().scope(jobs.execute_child_job_tool(
+                call.clone(),
+                None,
+                &environment,
+                cancel.execution_cancellation(),
+            )));
+            assert!(futures_util::poll!(&mut operation).is_pending());
+        }
+        let original = plane.store.observation_wait(&wait.owner).unwrap().unwrap();
+        assert!(original.result.is_none());
+        assert_eq!(
+            jobs.job_list().unwrap().jobs[0].status,
+            super::JobStatus::Running
+        );
+        release.send_replace(true);
+        jobs.wait_until_terminal(&execution_id).await.unwrap();
+        let published = jobs.job_output(&execution_id, None).await.unwrap();
+        assert_eq!(published.output, "one result");
+        let mut resources = jobs.resources.clone();
+        let reopened = Arc::new(
+            crate::durable::SqliteConversationStore::open(
+                jobs.conversation_id.clone(),
+                plane.store_path(),
+            )
+            .unwrap(),
+        );
+        resources.mailbox = ConversationInboundMailbox::over_store(reopened);
+        let restored = ConversationBackgroundRegistry::new(jobs.conversation_id.clone(), resources);
+        restored.bind_job_owner(agent, Vec::new).unwrap();
+        let (result, _) = wait
+            .clone()
+            .scope(restored.execute_child_job_tool(
+                call,
+                None,
+                &environment,
+                cancel.execution_cancellation(),
+            ))
+            .await;
+        assert_eq!(
+            result.content,
+            vec![ToolResultContent::Json {
+                value: serde_json::json!(published)
+            }]
+        );
+        let settled = plane.store.observation_wait(&wait.owner).unwrap().unwrap();
+        assert_eq!(settled.deadline, original.deadline);
+        assert_eq!(settled.result.as_deref(), Some(&result));
+        assert_eq!(
+            restored.job_output(&execution_id, None).await.unwrap(),
+            published
+        );
+        assert_eq!(plane.store.load_pending().unwrap().len(), 1);
     }
 
     /// Issue #63 (Blocker 2, Tests 1+2): when the real runner's first

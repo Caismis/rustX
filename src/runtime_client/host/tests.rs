@@ -259,6 +259,7 @@ impl ParkingBackgroundTool {
         (
             Self {
                 definition: ToolDefinition {
+                    output_schema: None,
                     id: ToolId::new("tool-bg"),
                     name: "bg".to_owned(),
                     description: String::new(),

@@ -644,8 +644,18 @@ async fn capability_field<T: serde::de::DeserializeOwned + schemars::JsonSchema>
     item_offset: u64,
     field: &str,
 ) -> T {
+    capability_value(driver, id, cut, domain, item_offset, vec![field.to_owned()]).await
+}
+
+async fn capability_value<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
+    driver: &mut dyn RuntimeClientProtocolDriver,
+    id: u64,
+    cut: &rustx::observation::cut::CheckpointReadCut,
+    domain: &str,
+    item_offset: u64,
+    path: Vec<String>,
+) -> T {
     use base64::Engine as _;
-    let path = vec![field.to_owned()];
     let RuntimeClientResult::CheckpointValueChunk { chunk } = result(
         driver
             .request(RuntimeClientRequest::CheckpointValueRead {
@@ -668,7 +678,7 @@ async fn capability_field<T: serde::de::DeserializeOwned + schemars::JsonSchema>
     assert_eq!(chunk.offset, 0);
     assert!(
         chunk.next_offset.is_none(),
-        "this fixture's selected scalar fits one bounded chunk"
+        "this fixture's selected value fits one bounded chunk"
     );
     assert!(chunk.bytes_base64.len() <= 87_384);
     let bytes = base64::engine::general_purpose::STANDARD
@@ -2361,14 +2371,7 @@ pub async fn capability_projection_covers_python_origins() {
     for factory in all_driver_factories() {
         let mut driver = connect(&fixture, &*factory);
         initialize(&mut *driver, 1).await;
-        let capabilities: rustx::observation::capability_source::CapabilityView =
-            super::super::common::native_domain_single(result(
-                driver
-                    .request(RuntimeClientRequest::CapabilityGet {
-                        id: RequestId::new(2),
-                    })
-                    .await,
-            ));
+        let capabilities = complete_capabilities(&mut *driver).await;
         let python = capabilities
             .tools
             .iter()
@@ -2401,6 +2404,52 @@ pub async fn capability_projection_covers_python_origins() {
         } else {
             projected = Some(capabilities);
         }
+    }
+}
+
+/// A capability header may defer whole tool declarations. Read every
+/// collection from the original cut, including schemas omitted from the header.
+async fn complete_capabilities(
+    driver: &mut dyn RuntimeClientProtocolDriver,
+) -> rustx::observation::capability_source::CapabilityView {
+    let RuntimeClientResult::DomainPage { page } = result(
+        driver
+            .request(RuntimeClientRequest::CapabilityGet {
+                id: RequestId::new(2),
+            })
+            .await,
+    ) else {
+        panic!("capability page")
+    };
+    assert_eq!(page.domain, "capabilities");
+    assert_eq!(page.total, 1);
+    let revision = capability_field(driver, 3, &page.read_cut, "capabilities", 0, "revision").await;
+    let mut id = 3;
+    macro_rules! rows {
+        ($domain:literal) => {{
+            let total = page
+                .collections
+                .iter()
+                .find(|c| c.domain == $domain)
+                .expect("capability collection")
+                .total;
+            let mut values = Vec::new();
+            for offset in 0..total {
+                id += 1;
+                values.push(
+                    capability_value(driver, id, &page.read_cut, $domain, offset, vec![]).await,
+                );
+            }
+            values
+        }};
+    }
+    rustx::observation::capability_source::CapabilityView {
+        revision,
+        tools: rows!("capabilities.tools"),
+        configured_tools: rows!("capabilities.configured_tools"),
+        available_tools: rows!("capabilities.available_tools"),
+        skills: rows!("capabilities.skills"),
+        sources: rows!("capabilities.sources"),
     }
 }
 
@@ -2449,14 +2498,7 @@ pub async fn capability_projection_covers_mcp_origins(
     let mut driver = connect(&fixture, factory);
     initialize(&mut *driver, 1).await;
 
-    let capabilities: rustx::observation::capability_source::CapabilityView =
-        super::super::common::native_domain_single(result(
-            driver
-                .request(RuntimeClientRequest::CapabilityGet {
-                    id: RequestId::new(2),
-                })
-                .await,
-        ));
+    let capabilities = complete_capabilities(&mut *driver).await;
     assert!(capabilities.revision.get() >= 1);
     let mcp: Vec<_> = capabilities
         .tools
@@ -2470,6 +2512,7 @@ pub async fn capability_projection_covers_mcp_origins(
         vec!["echo", "mutate", "slow"]
     );
     for tool in mcp {
+        assert!(tool.output_schema.is_some());
         assert!(matches!(
             &tool.origin,
             ToolOrigin::Mcp { server_id , .. } if server_id.as_str() == "fixture"

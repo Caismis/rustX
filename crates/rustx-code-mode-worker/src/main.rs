@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use rquickjs::function::Constructor;
 use rquickjs::{Context, Ctx, Function, Promise, Runtime, Value};
 use rustx_code_mode_protocol::{
-    Diagnostic, FailureKind, HostMessage, RequestId, RunResult, StoreChanges, VM_HEAP_BYTES,
-    WorkerMessage, encode_worker, parse_options,
+    Diagnostic, Environment, FailureKind, Frontier, HostMessage, RunResult, StoreChanges,
+    VM_HEAP_BYTES, WorkerMessage, encode_worker, parse_options,
 };
 
 use bridge::{Bridge, diagnostic};
@@ -37,6 +37,8 @@ fn run() -> io::Result<()> {
     let input = Rc::new(ipc::Input::spawn()?);
     let Some(HostMessage::Start {
         code,
+        environment,
+        fingerprint,
         timeout_ms,
         store,
     }) = input.start()?
@@ -48,6 +50,12 @@ fn run() -> io::Result<()> {
     };
     let output = Rc::new(ipc::Output::spawn()?);
     let setup = || {
+        if fingerprint != rustx_code_mode_protocol::fingerprint() {
+            return Err(diagnostic(
+                FailureKind::Protocol,
+                "incompatible Code Mode worker fingerprint",
+            ));
+        }
         let options =
             parse_options(&code).map_err(|error| diagnostic(FailureKind::Syntax, error))?;
         let timeout = timeout_ms.into_iter().chain(options.timeout_ms).min();
@@ -62,18 +70,32 @@ fn run() -> io::Result<()> {
             Store::new(store).map_err(|error| diagnostic(FailureKind::InvalidValue, error))?;
         Ok::<_, Diagnostic>((deadline, store))
     };
-    let (id, result) = match setup() {
-        Ok((deadline, store)) => evaluate(input, output.clone(), &code, deadline, store),
-        Err(error) => (1, Err(error)),
+    let terminal = match setup() {
+        Ok((deadline, store)) => {
+            evaluate(input, output.clone(), &code, deadline, store, environment)
+        }
+        Err(error) => finished(1, Frontier::default(), Err(error)),
     };
+    let frame = encode_worker(&terminal)?;
+    // The host has a separate supervisor shutdown path. A large successful
+    // overlay must be allowed to drain, even on a slow pipe.
+    output.write(frame, None)
+}
+
+fn finished(
+    id: u32,
+    frontier: Frontier,
+    result: Result<StoreChanges, Diagnostic>,
+) -> WorkerMessage {
     let result = match result {
         Ok(changes) => RunResult::Succeeded { changes },
         Err(error) => RunResult::Failed { error },
     };
-    let frame = encode_worker(&WorkerMessage::Finished { id, result })?;
-    // The host has a separate supervisor shutdown path. A large successful
-    // overlay must be allowed to drain, even on a slow pipe.
-    output.write(frame, None)
+    WorkerMessage::Finished {
+        id,
+        frontier,
+        result,
+    }
 }
 
 fn evaluate(
@@ -82,7 +104,8 @@ fn evaluate(
     code: &str,
     deadline: Option<Instant>,
     store: Store,
-) -> (RequestId, Result<StoreChanges, Diagnostic>) {
+    environment: Environment,
+) -> WorkerMessage {
     let interrupt = Arc::new(AtomicBool::new(false));
     let initialize = || {
         let runtime = Runtime::new()?;
@@ -98,15 +121,18 @@ fn evaluate(
         Context::full(&runtime)
     };
     let Ok(context) = initialize() else {
-        return (
+        return finished(
             1,
+            Frontier::default(),
             Err(diagnostic(FailureKind::Worker, "cannot initialize QuickJS")),
         );
     };
     context.with(|ctx| {
-        let Ok(bridge) = Bridge::new(&ctx, input, output, deadline, interrupt, store) else {
-            return (
+        let Ok(bridge) = Bridge::new(&ctx, input, output, deadline, interrupt, store, environment)
+        else {
+            return finished(
                 1,
+                Frontier::default(),
                 Err(diagnostic(
                     FailureKind::Worker,
                     "cannot initialize the JS bridge",

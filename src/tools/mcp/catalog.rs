@@ -230,6 +230,7 @@ mod tests {
         };
         let snapshot = crate::tools::mcp::catalog_store::McpCatalogSnapshot::new(
             std::sync::Arc::new(McpDiscoveryOutcome {
+                instructions: None,
                 capabilities: McpNegotiatedCapabilities {
                     tools: true,
                     resources: false,

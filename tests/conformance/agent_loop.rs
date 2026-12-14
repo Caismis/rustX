@@ -1461,9 +1461,13 @@ async fn default_system_prompt_layers_project_instructions_on_every_protocol() {
                 .join("AGENTS.md")
                 .display()
         );
-        assert!(prompt.ends_with(&format!(
-            "{project_instructions}\n\nInspect and control background jobs. Inspect this group in codemode with api('jobs')."
-        )), "{prompt}");
+        assert!(
+            prompt.ends_with(&format!(
+                "{project_instructions}\n\n{}",
+                include_str!("agent_loop/runtime_benchmark/expected_code_mode.txt").trim_end()
+            )),
+            "{prompt}"
+        );
         assert!(!prompt.contains("Execution permission mode:"));
         let snapshots = driver.request_history().page(None, 32).unwrap().snapshots;
         assert_eq!(snapshots.len(), 1);

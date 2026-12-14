@@ -44,12 +44,19 @@ fn page_size() -> u32 {
 }
 
 pub(crate) fn definitions() -> Vec<ToolDefinition> {
+    let value = super::registration::output_schema::<crate::scheduler::ScheduleValue>();
+    let edit = json!({"anyOf":[value,{
+        "type":"object",
+        "properties":{"id":{"type":"string"},"deleted":{"const":true}},
+        "required":["id","deleted"]
+    }]});
     [
-        (NAMES[0], "Only on explicit current Human scheduling intent, schedule a prompt or pinned Workflow. Use two lines, e.g. DTSTART:20300101T090000Z\nRRULE:FREQ=DAILY;COUNT=1. Use UTC or explicit TZID. this_session delivers here, new_once reuses one new Session, new creates one per occurrence. Future executions require their own permissions.", input_schema::<ScheduleCreate>()),
-        (NAMES[1], "Only on explicit current Human intent, update or delete a schedule using its exact revision. Never blindly retry a conflict. Omit target to retain its original environment. Explicit workflow_id prepares a new pin. Pausing or deleting preserves claimed work.", input_schema::<ScheduleEdit>()),
-        (NAMES[2], "List the user's schedules across Sessions, active first, then next trigger and ID. Omit active for all, use false for paused or ended. Defaults to 100 items at offset zero.", input_schema::<List>()),
-        (NAMES[3], "Read one schedule by ID, including its revision, next trigger and most recent confirmed delivery or error.", input_schema::<View>()),
-    ].into_iter().map(|(name,description,input_schema)| ToolDefinition {
+        (NAMES[0], "Only on explicit current Human scheduling intent, schedule a prompt or pinned Workflow. Use two lines, e.g. DTSTART:20300101T090000Z\nRRULE:FREQ=DAILY;COUNT=1. Use UTC or explicit TZID. this_session delivers here, new_once reuses one new Session, new creates one per occurrence. Future executions require their own permissions.", input_schema::<ScheduleCreate>(), value.clone()),
+        (NAMES[1], "Only on explicit current Human intent, update or delete a schedule using its exact revision. Never blindly retry a conflict. Omit target to retain its original environment. Explicit workflow_id prepares a new pin. Pausing or deleting preserves claimed work.", input_schema::<ScheduleEdit>(), edit),
+        (NAMES[2], "List the user's schedules across Sessions, active first, then next trigger and ID. Omit active for all, use false for paused or ended. Defaults to 100 items at offset zero.", input_schema::<List>(), super::registration::output_schema::<crate::scheduler::ScheduleList>()),
+        (NAMES[3], "Read one schedule by ID, including its revision, next trigger and most recent confirmed delivery or error.", input_schema::<View>(), value),
+    ].into_iter().map(|(name,description, input_schema, output_schema)| ToolDefinition {
+        output_schema: Some(output_schema.into()),
         id: crate::runtime::identity::ToolId::new(format!("native.{name}")), name: name.into(), description: description.into(), input_schema,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,

@@ -80,7 +80,8 @@ fn text(role: &str, value: &str) -> Value {
 
 fn expected_system_prompt() -> String {
     format!(
-        "{CORE_SYSTEM_PROMPT}{WORKSPACE_CWD_PREFIX}<WORKSPACE>\n\nInspect and control background jobs. Inspect this group in codemode with api('jobs')."
+        "{CORE_SYSTEM_PROMPT}{WORKSPACE_CWD_PREFIX}<WORKSPACE>\n\n{}",
+        include_str!("expected_code_mode.txt").trim_end()
     )
 }
 

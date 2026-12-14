@@ -109,6 +109,7 @@ fn append(store: &dyn ConversationStore, kind: E, seconds: i64) {
                         correlation: Some(format!("background:{execution_id}")),
                     },
                     envelope,
+                    None,
                 )
                 .unwrap();
         }

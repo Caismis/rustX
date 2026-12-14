@@ -1355,16 +1355,52 @@ settlement, attempt-task exit, and `Quiescent`. A parked waiter keeps shutdown
 incomplete even when the pending map is empty, and no stale response can call
 back after quiescence.
 
+### Code Mode replay and handover
+
+One Assistant block owns a revision stream. Admission binds the invocation,
+principal, approval decision and environment. Start fixes VM inputs and the
+original deadline. Logical call IDs advance on JavaScript issuance. A worker
+message number, output cursor or delivery sequence cannot identify a child.
+Each Ready revision contains the exact worker-visible result inline or
+references the preceding UTF-8 chunks in the same occurrence. The writer
+commits the chunks and Ready together. Replay reads one chunk at a time,
+checks the byte count and SHA-256 digest before delivery, and materializes
+the worker reply. A delivery names that call and commits the sequence and
+clock before IPC. Reconstruction
+matches the historical frontier and reads the receipt by revision. An
+unresolved dispatch without native wait evidence blocks new execution.
+
+A park requires a nonempty set of pending calls equal to the registered
+native waits at an acknowledged idle frontier. The conversation writer
+rechecks all dependencies before recording the park. Physical worker exit
+precedes capacity release. Native tasks retain ownership through wake.
+The original deadline applies throughout reconstruction.
+
+A candidate is provisional. Cancellation observed before sibling Store
+settlement discards its delta. The canonical batch publishes sealed Todo
+effects in Assistant order and retires replay evidence in the transaction
+that commits results and Store. A completed sibling is never dispatched
+again to restore a Todo replacement. The transaction leaves a handover
+receipt for the admitted Attempt. It can resume the next turn only while
+the receipt still matches the latest event sequence and the original
+execution binding. Later activity invalidates that proof.
+
+An admitted tool reuses the existing pre-tool fence and recorded Allow.
+Its admission preserves the frozen post-tool plan until the canonical
+transaction reserves the observer. After a lost acknowledgement, the
+observer can rejoin only if each rule is pending or settled. A dispatch
+claim with no settlement blocks continuation. Recovery never transfers
+that claim to a new handler.
+
 ### Identity, provider availability, and recovery
 
-`InteractionId` is `{AttemptId}-interaction-{ordinal}`. The attempt identity
-domain is recovered from durable history and never reused, so a process-local
-ordinal reset after a crash cannot alias a delayed old response to new work.
-Pending interactions are process/operation-owned observations, not durable
-human-workflow records. A crash leaves no phantom pending interaction; M9
-recovery settles the owning interrupted work from durable evidence, does not
-replay the old request, and does not regenerate it from current policy or
-tool configuration.
+Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An
+executable native questionnaire instead retains a unique ID across reentry
+of the same admitted occurrence. The restored request matches the exact
+Conversation, Attempt, turn, invocation, requester and validation contract.
+Settled requests return their original outcome without publication. Only a
+pending owner can accept a response. A historical audit record alone cannot
+create that owner.
 
 ### Routed interactions and the root human surface
 
@@ -1435,20 +1471,14 @@ router record prolongs the child's lifetime or becomes a replacement authority.
 
 ### Durable interaction audit (FND-04 / Issue #109)
 
-Pending interaction is workflow state; requested/settled facts are audit:
-
-```text
-pending waiter / prompt lifecycle  = process-owned workflow state (never durable)
-requested / settled semantic facts = durable audit evidence (Event Journal)
-```
-
-The Event Journal carries exactly two low-frequency interaction facts,
+Live channels remain process-owned. The Event Journal stores
 `InteractionRequested { interaction_id, subject }` and
-`InteractionSettled { interaction_id, settlement }`, covering Approval and
-Questionnaire/`ask_user_question` alike. The coordinator reaches them only through the
-narrow `ConversationInteractionAudit` capability, which rejects every other
-payload; it holds no Ledger, Surface, publication, or general Journal
-authority. `InteractionRequested` opens `interaction:{id}` and
+`InteractionSettled { interaction_id, settlement }`. For executable native
+questionnaires, opening or closing the corresponding task shares the same
+transaction as the journal fact. Approval and audit-only interactions use
+`ConversationInteractionAudit` and never acquire a task.
+
+`InteractionRequested` opens `interaction:{id}` and
 `InteractionSettled` closes it exactly once. The durable authority rejects a
 duplicate request, a duplicate or contradictory settlement, a settlement
 without its request, and a settlement whose terminal its subject cannot
@@ -1611,14 +1641,9 @@ list; attempt cancellation is still `ToolExecutionStatus::Cancelled`, and
 provider unavailability remains a failed result.
 
 **A historical `Approved` interaction is audit evidence only. It never grants
-execution authority after recovery/restart.** Recovery has no interaction
-dimension: it takes the attempt identity watermark these facts carry and
-nothing else, reconstructs no waiter, republishes no prompt, and never treats
-an old approval as permission to execute. A call whose `ToolExecutionStarted`
-is absent is a call that never started, and it receives the ordinary
-cancelled pre-start (`BeforeStart`) canonical result slot. After restart the historical
-identity is durably spent in both directions, so current semantics must reach
-a new live approval under a new identity.
+execution authority after recovery/restart.** An approval is spent once.
+The runtime must review new work under a new identity. Recovery can only
+continue the original authorized invocation from its admission evidence.
 
 Payloads are bounded. A Questionnaire subject is stored by value (the
 questionnaire contract bounds every question, option description/preview, and
@@ -6684,6 +6709,16 @@ runtime supervision/quiescence contract.
   `ToolExecutionStarted` until the attempt terminalizes, so a
   crash/restart/recovery cycle never turns historical external-start
   evidence into a later claim that no external work started;
+
+- **resumable tool batches** preserve prior external-start evidence. Only the
+  Root owner can resume an admitted open batch after a completed provider
+  request. The same occurrence must match the captured principal, invocation,
+  tool selection and Turn. Each journal append checks the previous revision.
+  A delivery precedes its VM reply and a checked issued frontier precedes
+  dispatch. Recovery reuses a recorded answer or reattaches a native wait.
+  Missing evidence for a possibly executed effect blocks new dispatch.
+  Parking commits only while all outstanding dependencies are pending.
+  Canonical handover retires the replay journal with the batch.
 
 - **the recovery-prefix invariant**: every successfully committed prefix of
   recovery reconciliation is itself a valid, truth-preserving input to a

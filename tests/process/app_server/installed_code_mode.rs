@@ -429,7 +429,7 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
 }
 
 #[cfg(target_os = "linux")]
-fn descendants(server: u32) -> Vec<(i32, std::path::PathBuf)> {
+pub(super) fn descendants(server: u32) -> Vec<(i32, std::path::PathBuf)> {
     let mut remaining = vec![i32::try_from(server).unwrap()];
     let mut processes = Vec::new();
     while let Some(parent) = remaining.pop() {

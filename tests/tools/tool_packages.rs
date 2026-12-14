@@ -170,6 +170,7 @@ fn composed_registry_rejects_global_name_collisions() {
     let schema =
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false});
     let definition = |id: &str, name: &str| ToolDefinition {
+        output_schema: None,
         id: ToolId::new(id),
         name: name.to_owned(),
         description: String::new(),

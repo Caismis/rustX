@@ -39,6 +39,9 @@ pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::T
         NAME,
         "Read a UTF-8 file, a PDF, DOCX, XLSX, or PPTX document as deterministic Markdown, or a PNG, JPEG, GIF, WebP or BMP image as an attachment. Resolve relative paths from the execution cwd. All absolute paths refer to the Client filesystem. For text, offset is the 1-based first line (default 1) and limit selects a positive number of lines. Previews show up to 2000 complete lines or 50 KiB. Use the suggested next offset to continue.",
         policy,
+        serde_json::json!({"anyOf":[{"type":"string"},{"type":"object","properties":{
+            "type":{"const":"image"},"data":{"type":"string"},"mimeType":{"type":"string"},"note":{"type":"string"}
+        },"required":["type","data","mimeType","note"]}]}),
     )
 }
 

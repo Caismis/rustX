@@ -16,18 +16,11 @@
 //!                               original owner resumes
 //! ```
 //!
-//! Pending interactions are process/operation-owned in 0.1.  They are not
-//! durable workflow records and are not recovered from client state or
-//! current policy configuration.
-//!
-//! # The two planes (Issue #109)
-//!
-//! ```text
-//! pending waiter / prompt lifecycle  = process-owned workflow state (never durable)
-//! requested / settled semantic facts = durable audit evidence (Event Journal)
-//! ```
-//!
-//! The coordinator owns both, and keeps them strictly separate. It commits
+//! Native tool questionnaires have an executable wait record attached to
+//! the original occurrence. Only reentry through that same owner can restore
+//! a pending prompt or consume its settlement. Approvals and audit-only
+//! interactions remain process-owned.
+//! The coordinator commits
 //! the requested fact **before** the prompt is released to a client, and the
 //! settled fact **before** the semantic waiter is released, which is what
 //! makes the durable order
@@ -37,12 +30,9 @@
 //! InteractionSettled(Approved) -> ToolExecutionStarted -> external side effect
 //! ```
 //!
-//! observable rather than merely intended. Nothing recovers from those facts:
-//! a process death settles or reconciles the enclosing operation through the
-//! existing recovery semantics and never resurrects a prompt waiter, and a
-//! historical `Approved` is audit evidence that never grants execution
-//! authority to a later process.
+//! observable. Historical approvals grant no authority to a later process.
 
+use crate::runtime::wait::NativeWait;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -253,6 +243,27 @@ fn audit_settlement(outcome: &InteractionOutcome) -> InteractionSettlement {
     }
 }
 
+fn questionnaire_outcome(
+    settlement: InteractionSettlement,
+) -> Result<InteractionOutcome, InteractionFailure> {
+    let response = match settlement {
+        InteractionSettlement::Cancelled { reason } => {
+            return Ok(InteractionOutcome::Cancelled { reason });
+        }
+        InteractionSettlement::DeadlineExpired { kind } => {
+            return Ok(InteractionOutcome::DeadlineExpired { kind });
+        }
+        InteractionSettlement::QuestionnaireSubmitted { submission } => {
+            QuestionnaireResponse::Submitted(submission)
+        }
+        InteractionSettlement::QuestionnaireDeclined => QuestionnaireResponse::Declined,
+        _ => return Err(InteractionFailure::Invalid),
+    };
+    Ok(InteractionOutcome::Responded {
+        response: InteractionResponse::Questionnaire { response },
+    })
+}
+
 /// Builds the durable requested envelope of one live request.
 fn requested_envelope(
     request: &InteractionRequest,
@@ -440,12 +451,11 @@ pub(crate) struct PendingHeadProof {
 }
 
 pub(crate) trait InteractionObserver: Send + Sync {
-    /// Publishes one newly pending request.
+    /// Restored requests already appear in the Journal and carry no new audit batch.
     fn on_pending(
         &self,
         source: &Arc<PendingInteractionSource>,
-        audit: &RuntimeEventEnvelope,
-        transcript_cursor: TranscriptCursor,
+        audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         proof: &PendingHeadProof,
     );
     /// Publishes the one terminal transition for a request after the owning
@@ -653,6 +663,7 @@ impl Drop for WaiterPayload {
 }
 
 struct PendingInteraction {
+    wait: Option<NativeWait>,
     sequence: Option<u64>,
     request: Arc<InteractionRequest>,
     source: Arc<PendingInteractionSource>,
@@ -1177,6 +1188,7 @@ impl InteractionCoordinator {
     /// coordinator.
     async fn publish_async(
         &self,
+        restored: bool,
         request: InteractionRequest,
         subject: InteractionSubject,
         cancellation: &ExecutionCancellation,
@@ -1207,7 +1219,13 @@ impl InteractionCoordinator {
         } else {
             false
         };
-        let published = self.publish_inner(request, subject, cancellation, publication_admitted)?;
+        let published = self.publish_inner(
+            restored,
+            request,
+            subject,
+            cancellation,
+            publication_admitted,
+        )?;
         if let Some(route) = route
             && let Err(error) = route
                 .publish(InteractionRouteEvent::Requested(Box::new(
@@ -1266,7 +1284,8 @@ impl InteractionCoordinator {
         } else {
             false
         };
-        let published = self.publish_inner(request, subject, cancellation, publication_admitted)?;
+        let published =
+            self.publish_inner(false, request, subject, cancellation, publication_admitted)?;
         if let Some(route) = route
             && let Err(error) = route.try_publish(InteractionRouteEvent::Requested(Box::new(
                 published.route_header(),
@@ -1282,6 +1301,7 @@ impl InteractionCoordinator {
     /// calls the child route while holding the returned ticket's owner.
     fn publish_inner(
         &self,
+        restored: bool,
         request: InteractionRequest,
         subject: InteractionSubject,
         cancellation: &ExecutionCancellation,
@@ -1299,18 +1319,35 @@ impl InteractionCoordinator {
         self.lifecycle
             .admit_running_commit(|admission| {
                 let mut state = self.state.lock().expect("interaction state poisoned");
-                let publication_admitted = publication_admitted || state.provider_available;
-                if !publication_admitted {
+                if !publication_admitted && !state.provider_available && !restored {
                     return Err(InteractionFailure::Unavailable);
                 }
-                let (requested_audit, requested_cursor) = self
-                    .audit
-                    .commit_interaction_requested(requested_envelope(
-                        &request,
-                        subject.clone(),
-                        Utc::now(),
-                    ))
-                    .map_err(|_| InteractionFailure::PublicationFailed)?;
+                if state.pending.contains_key(&id) {
+                    return Err(InteractionFailure::Invalid);
+                }
+                let wait = match &subject {
+                    InteractionSubject::Questionnaire {
+                        invocation_id,
+                        requester,
+                        ..
+                    } if requester.origin == ToolOrigin::Builtin => {
+                        NativeWait::current(invocation_id)
+                    }
+                    _ => None,
+                };
+                // Restoring a pending head publishes no new Journal batch.
+                let audit = if restored {
+                    None
+                } else {
+                    let event = requested_envelope(&request, subject.clone(), Utc::now());
+                    Some(
+                        match &wait {
+                            Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
+                            None => self.audit.commit_interaction_requested(event),
+                        }
+                        .map_err(|_| InteractionFailure::PublicationFailed)?,
+                    )
+                };
                 let sequence = (state.next_pending_sequence < 4_503_599_627_370_495)
                     .then_some(state.next_pending_sequence);
                 if let Some(sequence) = sequence {
@@ -1323,6 +1360,7 @@ impl InteractionCoordinator {
                 let previous = state.pending.insert(
                     id.clone(),
                     PendingInteraction {
+                        wait,
                         sequence,
                         request,
                         source: source.clone(),
@@ -1338,8 +1376,7 @@ impl InteractionCoordinator {
                 // already own.
                 self.notify_pending(
                     &state.pending[&id].source,
-                    &requested_audit,
-                    requested_cursor,
+                    audit.as_ref(),
                     &state.head_proof(),
                 );
                 drop(state);
@@ -1381,18 +1418,8 @@ impl InteractionCoordinator {
     ) -> Result<InteractionTicket, InteractionFailure> {
         let id = self.allocate_id(&execution)?;
         let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
-        self.publish_async(request, subject, cancellation).await
-    }
-
-    async fn publish_questionnaire_async(
-        &self,
-        execution: InteractionExecution,
-        facts: QuestionnaireFacts,
-        cancellation: &ExecutionCancellation,
-    ) -> Result<InteractionTicket, InteractionFailure> {
-        let id = self.allocate_id(&execution)?;
-        let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
-        self.publish_async(request, subject, cancellation).await
+        self.publish_async(false, request, subject, cancellation)
+            .await
     }
 
     pub(crate) async fn request_review(
@@ -1423,7 +1450,9 @@ impl InteractionCoordinator {
                 review,
             },
         };
-        let ticket = self.publish_async(request, subject, &cancellation).await?;
+        let ticket = self
+            .publish_async(false, request, subject, &cancellation)
+            .await?;
         self.wait_result(ticket, cancellation).await
     }
 
@@ -1452,13 +1481,59 @@ impl InteractionCoordinator {
         facts: QuestionnaireFacts,
         cancellation: ExecutionCancellation,
     ) -> Result<InteractionOutcome, InteractionFailure> {
-        let ticket = match self
-            .publish_questionnaire_async(execution, facts, &cancellation)
-            .await
-        {
-            Ok(ticket) => ticket,
-            Err(failure) => return Err(failure),
+        let wait = NativeWait::current(&facts.invocation_id)
+            .filter(|_| facts.requester.origin == ToolOrigin::Builtin);
+        let previous = wait
+            .as_ref()
+            .map(|wait| wait.store.questionnaire(&wait.owner))
+            .transpose()
+            .map_err(|_| InteractionFailure::AuditFailed)?
+            .flatten();
+        let id = match &previous {
+            Some(receipt) => match &receipt.requested.0.event {
+                RuntimeEvent::InteractionRequested { interaction_id, .. } => interaction_id.clone(),
+                _ => return Err(InteractionFailure::Invalid),
+            },
+            // A restarted Attempt may already have issued process-local ordinals.
+            None if wait.is_some() => InteractionId::new(format!(
+                "{}:question:{}",
+                execution.namespace(),
+                uuid::Uuid::new_v4()
+            )),
+            None => self.allocate_id(&execution)?,
         };
+        let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
+        let restored = if let Some(receipt) = previous {
+            let (event, _) = receipt.requested;
+            let expected = requested_envelope(&request, subject.clone(), event.timestamp);
+            if expected.event != event.event
+                || expected.conversation_id != event.conversation_id
+                || expected.attempt_id != event.attempt_id
+                || expected.turn_id != event.turn_id
+            {
+                return Err(InteractionFailure::Invalid);
+            }
+            if let Some(settlement) = receipt.settlement {
+                return questionnaire_outcome(settlement);
+            }
+            if cancellation.is_cancelled()
+                && let Some(wait) = &wait
+            {
+                let outcome = InteractionOutcome::interrupted(&cancellation);
+                let event = settled_envelope(&request, audit_settlement(&outcome), Utc::now());
+                wait.store
+                    .commit_questionnaire(&wait.owner, event)
+                    .map_err(|_| InteractionFailure::AuditFailed)?;
+                return Ok(outcome);
+            }
+            true
+        } else {
+            false
+        };
+        let ticket = self
+            .publish_async(restored, request, subject, &cancellation)
+            .await?;
+        let _registration = wait.as_ref().map(NativeWait::ready);
         self.wait_result(ticket, cancellation).await
     }
 
@@ -1953,14 +2028,12 @@ impl InteractionCoordinator {
         // record: a prompt existed and its settlement never committed. The
         // waiter receives an internal audit failure, never a product-level
         // provider-absence result.
-        let settled_audit = self
-            .audit
-            .commit_interaction_settled(settled_envelope(
-                &pending.request,
-                audit_settlement(&outcome),
-                Utc::now(),
-            ))
-            .ok();
+        let event = settled_envelope(&pending.request, audit_settlement(&outcome), Utc::now());
+        let settled_audit = match &pending.wait {
+            Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
+            None => self.audit.commit_interaction_settled(event),
+        }
+        .ok();
         let settled = settled_audit.is_some();
         let observer = self
             .observer
@@ -2101,8 +2174,7 @@ impl InteractionCoordinator {
     fn notify_pending(
         &self,
         source: &Arc<PendingInteractionSource>,
-        audit: &RuntimeEventEnvelope,
-        transcript_cursor: TranscriptCursor,
+        audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         proof: &PendingHeadProof,
     ) {
         if let Some(observer) = self
@@ -2111,7 +2183,7 @@ impl InteractionCoordinator {
             .expect("interaction observer poisoned")
             .as_ref()
         {
-            observer.on_pending(source, audit, transcript_cursor, proof);
+            observer.on_pending(source, audit, proof);
         }
         #[cfg(test)]
         self.pending_published.notify_one();
@@ -2326,15 +2398,15 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                event: &RuntimeEventEnvelope,
-                cursor: TranscriptCursor,
+                event: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
+                let (event, cursor) = event.expect("fresh request");
                 self.publish(
                     event.sequence,
                     ConversationObservation::InteractionPending {
                         interaction: source.header().clone(),
-                        audit: Some((event.clone(), cursor)),
+                        audit: Some((event.clone(), *cursor)),
                     },
                 );
             }
@@ -2682,8 +2754,7 @@ mod tests {
         fn on_pending(
             &self,
             source: &Arc<PendingInteractionSource>,
-            _audit: &RuntimeEventEnvelope,
-            _transcript_cursor: TranscriptCursor,
+            _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
             _proof: &PendingHeadProof,
         ) {
             let request = source.request();
@@ -2859,8 +2930,7 @@ mod tests {
         fn on_pending(
             &self,
             source: &Arc<PendingInteractionSource>,
-            _audit: &RuntimeEventEnvelope,
-            _transcript_cursor: TranscriptCursor,
+            _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
             _proof: &PendingHeadProof,
         ) {
             let request = source.request();
@@ -3128,6 +3198,89 @@ mod tests {
             ),
             Err(InteractionError::NotPending { interaction_id: id })
         );
+    }
+
+    #[tokio::test]
+    async fn executable_questionnaire_reattaches_then_reuses_the_committed_answer() {
+        use crate::durable::{CanonicalStore, JournalStore, SqliteConversationStore};
+        use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+        use crate::runtime::identity::{EventId, MessageId};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.sqlite");
+        let conversation = coordinator().conversation_id().clone();
+        let attempt = AttemptId::new("question-attempt");
+        let occurrence = ToolCallOccurrenceRef::new(
+            MessageId::new("question-parent"),
+            ContentBlockIndex::new(0),
+        );
+        let open = || Arc::new(SqliteConversationStore::open(conversation.clone(), &path).unwrap());
+        let request = |coordinator: Arc<InteractionCoordinator>| {
+            let facts = questionnaire_facts();
+            let wait = NativeWait::direct(
+                open(),
+                attempt.clone(),
+                facts.invocation_id.clone(),
+                &occurrence,
+            );
+            let execution = InteractionExecution::Attempt {
+                attempt_id: attempt.clone(),
+                turn: 1,
+            };
+            let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+            async move {
+                wait.scope(coordinator.request_questionnaire(
+                    execution,
+                    facts,
+                    cancellation.execution_cancellation(),
+                ))
+                .await
+            }
+        };
+        let original = {
+            let store = open();
+            store.initialize(&[]).unwrap();
+            store
+                .append_event(RuntimeEventEnvelope {
+                    event_id: EventId::new("question-attempt-start"),
+                    attempt_id: Some(attempt.clone()),
+                    turn_id: None,
+                    conversation_id: conversation.clone(),
+                    tool_occurrence: None,
+                    observation: None,
+                    sequence: 0,
+                    timestamp: Utc::now(),
+                    event: RuntimeEvent::AttemptStarted {
+                        attempt_id: attempt.clone(),
+                    },
+                })
+                .unwrap();
+            drop(store);
+            let first = coordinator();
+            first.set_provider_available(true);
+            let mut waiter = Box::pin(request(first.clone()));
+            assert!(futures_util::poll!(&mut waiter).is_pending());
+            first.pending_snapshot().pop().unwrap()
+        };
+        let answer = single_response(0);
+        {
+            let second = coordinator();
+            let mut waiter = Box::pin(request(second.clone()));
+            assert!(futures_util::poll!(&mut waiter).is_pending());
+            assert_eq!(second.pending_snapshot(), vec![original.clone()]);
+            second.respond(&original.id, answer.clone()).unwrap();
+            assert!(matches!(
+                second.respond(&original.id, answer.clone()),
+                Err(InteractionError::NotPending { .. })
+            ));
+            // Drop before the waiter can consume the answer.
+        }
+        let third = coordinator();
+        assert_eq!(
+            request(third.clone()).await.unwrap(),
+            InteractionOutcome::Responded { response: answer }
+        );
+        assert_eq!(third.pending_count(), 0);
+        assert_eq!(open().read_events(None, 10).unwrap().events.len(), 3);
     }
 
     #[tokio::test]
@@ -3972,8 +4125,7 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                _audit: &RuntimeEventEnvelope,
-                _transcript_cursor: TranscriptCursor,
+                _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
                 let _request = source.request();
@@ -4181,8 +4333,7 @@ mod tests {
             fn on_pending(
                 &self,
                 source: &Arc<PendingInteractionSource>,
-                _audit: &RuntimeEventEnvelope,
-                _transcript_cursor: TranscriptCursor,
+                _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
                 let _request = source.request();
@@ -4465,9 +4616,8 @@ mod tests {
     }
 
     /// A coordinator constructed over durable state that already holds an
-    /// unanswered interaction starts with **no** pending waiter. Pending
-    /// interaction is process-owned workflow state; it is never reconstructed
-    /// from the audit plane. The restarted coordinator asks its own new
+    /// unanswered approval starts with **no** pending waiter. Approval
+    /// authority is process-owned and cannot be recovered from the audit. The restarted coordinator asks its own new
     /// question under its own new identity.
     #[test]
     fn a_restarted_coordinator_reconstructs_no_pending_waiter() {

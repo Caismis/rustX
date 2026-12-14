@@ -54,6 +54,12 @@ stop, `await tools.job_kill({job_id:"job-123",reason:"Superseded by a new run"})
 waits for physical settlement. Cancelling that wait cannot undo a committed
 stop. A terminal Job keeps its actual outcome. See [Job results](tool-reference.md#bash-and-jobs).
 
+With `wait: true`, the observation retains the exact Job ID, original timeout
+and absolute deadline. Terminal publication commits its finite output with
+the inbox notice. After restart the authorized owner can read this snapshot
+again. A Job interrupted by restart reports `outcome_unknown` and an output
+diagnostic. Reattaching an observation never launches another process.
+
 `job_list({})` gives one finite snapshot. Completion reaches the owning inbox
 once. A notification can contain just the ID and status after a wait. An
 inactive child's completion also reaches authorized Root supervision without
@@ -139,6 +145,15 @@ Activation cannot extend or redirect the wait. Without an ID, it waits for an
 inbox message, completion notice, or user input. A pending unreported message
 wakes it immediately. Repeated waits in one script remember reported events
 without consuming the canonical inbox.
+
+The observation records its target, captured Activation IDs, original
+deadline and independent message and human-input watermarks. A targeted
+wait that captured no Activation stays empty. A wait that captured an
+Activation reconciled as interrupted returns that ID with
+`status: "interrupted"`. Both wait forms observe new human input. A single
+transaction records each inbox wake and its result, so competing waiters
+cannot report the same input. Replay returns that result without adopting
+any message.
 
 Both waits default to 30,000 ms. A user message can end either wait early.
 Check `reason` before treating a wakeup as completion. On `user_input`, return
