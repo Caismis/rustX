@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
@@ -24,10 +24,10 @@ function LivePage({ source, cut, frontiers }: { source: Attached; cut: Checkpoin
   const [body, setBody] = useState<{ binding: ContentBinding; text: string; next?: number; decoder: TextDecoder }>();
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const operation = useRef<object | undefined>(undefined);
-  useEffect(() => () => { operation.current = undefined; }, []);
+  const panel = useRef<HTMLDivElement>(null);
   async function load(selection: CollectionFrontier | ContentBinding) {
     const token = operation.current = {};
-    const current = () => operation.current === token && source.owned() && source.cut() === cut;
+    const current = () => panel.current !== null && operation.current === token && source.owned() && source.cut() === cut;
     setBusy(true);
     setFailed(false);
     try {
@@ -57,7 +57,7 @@ function LivePage({ source, cut, frontiers }: { source: Attached; cut: Checkpoin
       if (operation.current === token) setBusy(false);
     }
   }
-  return <div>
+  return <div ref={panel}>
     {frontiers.map(row => {
       const label = row.domain === liveDomains.blocks ? tx('agent:agent-transcript.live-blocks') : tx('agent:agent-transcript.foreground-calls');
       const active = page?.domain === row.domain;

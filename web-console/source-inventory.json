@@ -619,7 +619,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "29ac11c1d54d88097c0131b6da8e8caf919ce59314ace046d608ce3a65fe3634",
+      "local_sha256": "6fba2b3fd6f8b5b12ae06cc77db49a73584251d5d10d8bbb9ffd97a204adf763",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -673,7 +673,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "6298bc55c4f19ac6a61227e6b4ed1d512005ea1d5641f181dc6be90f22d2f3ac"
+      "local_sha256": "f771a4ab61ad817c0b971e2644faf883702b53f8e7fd34e0b02d720fc6d20bb0"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -1026,7 +1026,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "427497473323a47e1e3ff20fd68759b97d9902531fb60522b1b08b6e8f872be1",
+      "local_sha256": "094a28a6644d7766120ef93730bb3b9a49ac232f6d6a03b463520ac49531dede",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1132,7 +1132,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "46a9d6b5c8c2789ca419c36b42700efce7589c6956a4cfdfa9ab45fd3762e63f"
+      "local_sha256": "c857236722a6ad2076f61b36b9e6b48d3c97cf968323a6f549395ee3fd3cd10b"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",

@@ -40,8 +40,12 @@ export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, 
     if (!open || !pinned.current) return undefined;
     const frame = requestAnimationFrame(() => focusAt(0));
     return () => cancelAnimationFrame(frame);
-  }, [open, catalog?.offset]);
-  useEffect(() => { setExpanded(new Set()); }, [catalog?.offset]);
+  }, [open]);
+  const changePage = async (offset: number) => {
+    setExpanded(new Set());
+    await catalog?.load(offset);
+    if (pinned.current) requestAnimationFrame(() => focusAt(0));
+  };
   useEffect(() => {
     if (!open || !inventory.some(agentRunning)) return;
     setNow(Date.now()); const clock = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(clock);
@@ -97,8 +101,8 @@ export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, 
     </div>{catalog && <div className={subagentCatalogCss.notice}>
       <p role="status">{catalog.status === 'loading' ? tx('common:activity.loading') : tx('common:subagents.range', { start: catalog.offset + Number(!!catalog.agents.length), end: catalog.offset + catalog.agents.length, total: catalog.total })}</p>
       {catalog.status === 'failed' && <p role="alert">{tx('common:subagents.page-failed')}</p>}
-      {catalog.offset > 0 && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => catalog.load(Math.max(0, catalog.offset - 32))}>{tx('common:subagents.previous')}</Button>}
-      {catalog.next != null && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => catalog.load(catalog.next!)}>{tx('common:activity.next-page')}</Button>}
+      {catalog.offset > 0 && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => changePage(Math.max(0, catalog.offset - 32))}>{tx('common:subagents.previous')}</Button>}
+      {catalog.next != null && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => changePage(catalog.next!)}>{tx('common:activity.next-page')}</Button>}
     </div>}{limited && <p role="status" className={subagentCatalogCss.notice}>{tx(scope.workflows?.loading ? 'common:activity.loading' : 'common:subagents.workflow-records-limited')}</p>}
     {scope.workflows?.error && <p role="alert" className={subagentCatalogCss.notice}>{scope.workflows.error}</p>}</PopoverPopup>}
   </div></Popover>;

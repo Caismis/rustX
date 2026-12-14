@@ -68,6 +68,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   }
 
   function loadHome() {
+    setPage(undefined);
     run('list', async signal => {
       const { home, capabilities } = await host.workspaceBrowseInfo!(scope, signal);
       signal.throwIfAborted();
@@ -78,7 +79,6 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   }
 
   useEffect(() => {
-    setPage(undefined);
     loadHome();
     return () => request.current?.abort();
   }, [host, scope]);

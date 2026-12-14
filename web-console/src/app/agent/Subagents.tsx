@@ -40,7 +40,8 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const intent = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentIntent : undefined);
   const admission = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentObservation : undefined);
   const owner = JSON.stringify([generation, sessionId, target, admission]);
-  const catalog = useAgentCatalog(client, sessionId, owner, agents);
+  const catalogRequest = useMemo<{ current?: AbortController }>(() => ({}), [owner]);
+  const catalog = useAgentCatalog(client, sessionId, owner, agents, catalogRequest);
   const inventoryRef = useRef(agents);
   const scope = useMemo<MeterScope>(() => ({
     target,
@@ -123,7 +124,10 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   },[client,owner,target,scope,agentRevision,workflowRevision,agents,residents,headerWork]);
   const attached = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachment : undefined);
   const deleting = useClientSelector(client, state => sessionId ? state.views[sessionId]?.deleting : undefined);
-  useLayoutEffect(() => () => client.agentMeters.retire(scope), [client, scope]);
+  useLayoutEffect(() => () => {
+    catalogRequest.current?.abort();
+    client.agentMeters.retire(scope);
+  }, [client, scope, catalogRequest]);
   useLayoutEffect(() => { client.agentMeters.update(scope, id); }, [client, scope, agents, residents, observations, attached, intent, deleting, id]);
   const readings = useSyncExternalStore(client.agentMeters.subscribe, client.agentMeters.getSnapshot);
   const metrics: Record<string, AgentStatistics> = {}, metricErrors: Record<string, string> = {};
@@ -194,13 +198,11 @@ function CatalogAside({ id, visible }: { id: string; visible: boolean }) {
   const [retained, setRetained] = useState(current);
   if (current && current !== retained) setRetained(current);
   const agent = current ?? retained;
-  useEffect(() => visible && agent ? scope.observeWorkflow?.(agent) : undefined, [visible, agent, scope.observeWorkflow]);
   return agent ? <SubagentAsideView agent={agent} visible={visible} oneShot={scope.oneShot?.has(id)}/> : <p role="status">{tx('common:activity.unavailable')}</p>;
 }
 
 function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: { client: AppServerClient; sessionId?: string; id: string; activation: string; visible: boolean }) {
   const tx = useTranslation();
-  const observe = useSubagents()?.observeWorkflow;
   const admission = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentObservation : undefined);
   const revision = useClientSelector(client, state => sessionId ? state.views[sessionId]?.snapshot?.workflows.revision : undefined);
   const [read, setRead] = useState<{ owner: NonNullable<typeof admission>; agent?: RuntimeClientAgent; error?: unknown }>();
@@ -217,10 +219,6 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
     return () => controller.abort();
   }, [client, sessionId, admission, revision, id, activation, visible, retry]);
   const current = read?.owner === admission ? read : undefined;
-  const agent = current?.agent;
-  useLayoutEffect(() => {
-    if (visible && agent) return observe?.(agent);
-  }, [observe, visible, agent]);
   if (current?.agent) return <SubagentAsideView agent={current.agent} visible={visible} oneShot/>;
   if (current) return <SubagentObservationNotice error={current.error} loading={false} disabled={!visible} retry={() => { setRead(undefined); setRetry(value => value + 1); }}/>;
   return <p role="status">{tx(admission ? 'common:activity.loading' : 'common:activity.unavailable')}</p>;
@@ -229,6 +227,9 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
 function SubagentAsideView({ agent, visible, oneShot }: { agent: RuntimeClientAgent; visible: boolean; oneShot?: boolean }) {
   const scope = useSubagents()!, tx = useTranslation();
   const [mode, setMode] = useState<'chat' | 'trajectory'>('chat');
+  useLayoutEffect(() => {
+    if (visible) return scope.observeWorkflow?.(agent);
+  }, [scope.observeWorkflow, visible, agent]);
   return <section className={`conversation-panel ${conversationCss.body} ${conversationCss.embeddedBody}`} data-content-phase="active">
     <div className={conversationCss.tabs} role="tablist" aria-label={tx('agent:conversation-header.conversation-view')}>{(['chat', 'trajectory'] as const).map(value => <button type="button" key={value} role="tab" aria-selected={value === mode} className={`${conversationCss.tab} ${value === mode ? conversationCss.tabActive : ''}`} onClick={() => setMode(value)}>{tx(value === 'chat' ? 'agent:conversation-header.chat' : 'agent:conversation-header.trajectory')}</button>)}</div>
     <div className={`${conversationCss.scrollBody} relative h-full min-h-0`} data-conversation-scroll><AgentCard oneShot={oneShot} onMode={setMode} mode={mode} embedded visible={visible} agent={agent} metrics={scope.metrics[agent.agent_id]} metricsError={scope.metricErrors[agent.agent_id]} client={scope.client} sessionId={scope.sessionId}/></div>

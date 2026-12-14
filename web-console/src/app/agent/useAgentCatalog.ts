@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { domainItems } from '../../../../protocol/app-server/domain-observation';
 import type { RuntimeClientAgent } from '../../../../protocol/app-server/v91';
@@ -12,15 +12,13 @@ interface CatalogPage {
 }
 
 /** The checkpoint owns the first window. Retain at most one continuation. */
-export function useAgentCatalog(client: AppServerClient, sessionId: string | undefined, owner: string, head: RuntimeClientAgent[]) {
+export function useAgentCatalog(client: AppServerClient, sessionId: string | undefined, owner: string, head: RuntimeClientAgent[], request: { current?: AbortController }) {
   const collection = useClientSelector(client, state => sessionId ? state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.agents : undefined);
   const total = collection?.total ?? 0;
   const key = JSON.stringify([owner, collection?.generation, total]);
   const [read, setRead] = useState<{ key: string; page: CatalogPage; status: 'ready' | 'loading' | 'failed' }>();
   const active = read?.key === key ? read : undefined;
   if (read && !active) setRead(undefined);
-  const request = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => request.current?.abort(), [key]);
   if (!sessionId || total <= head.length) return;
   const page = active?.page ?? { offset: 0, agents: head, next: head.length };
   const load = async (offset: number) => {
