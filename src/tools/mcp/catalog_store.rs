@@ -510,9 +510,14 @@ mod tests {
         for i in (0..1025).rev() {
             index.insert(&declaration(i)).unwrap();
         }
-        let catalog =
-            ManagementCatalog::build(&index, McpServerDisplay::default(), capabilities, || false)
-                .unwrap();
+        let catalog = ManagementCatalog::build(
+            &index,
+            McpServerDisplay::default(),
+            capabilities,
+            None,
+            || false,
+        )
+        .unwrap();
         assert!(matches!(catalog, ManagementCatalog::Disk(_)));
         for i in 0..1025 {
             assert!(catalog.validates(&declaration(i)).unwrap());
@@ -526,11 +531,16 @@ mod tests {
             index.insert(&declaration(i)).unwrap();
         }
         let reads = std::cell::Cell::new(0);
-        let result =
-            ManagementCatalog::spill(&index, McpServerDisplay::default(), capabilities, || {
+        let result = ManagementCatalog::spill(
+            &index,
+            McpServerDisplay::default(),
+            capabilities,
+            None,
+            || {
                 reads.set(reads.get() + 1);
                 reads.get() == 3
-            });
+            },
+        );
         assert!(matches!(result,Err(error) if error.kind()==std::io::ErrorKind::Interrupted));
         assert_eq!(reads.get(), 3);
     }
@@ -558,6 +568,7 @@ mod tests {
                 tools: true,
                 resources: false,
             },
+            None,
             || false,
         )
         .unwrap();

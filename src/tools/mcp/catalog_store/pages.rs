@@ -58,10 +58,12 @@ impl ManagementCatalog {
         index: &ToolIndex,
         server: McpServerDisplay,
         capabilities: McpNegotiatedCapabilities,
+        instructions: Option<Arc<str>>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, McpError> {
         if index.bytes <= BYTE_BUDGET {
             let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+                instructions: instructions.clone(),
                 server: server.clone(),
                 capabilities,
                 tools: index.declarations(&cancelled)?,
@@ -70,13 +72,14 @@ impl ManagementCatalog {
                 return Ok(Self::Hot(snapshot));
             }
         }
-        Self::spill(index, server, capabilities, cancelled)
+        Self::spill(index, server, capabilities, instructions, cancelled)
             .map_err(|_| McpError::Discovery("cannot store MCP tool catalog".into()))
     }
     pub(super) fn spill(
         index: &ToolIndex,
         server: McpServerDisplay,
         capabilities: McpNegotiatedCapabilities,
+        instructions: Option<Arc<str>>,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Self> {
         // Write the offset table and payload through independent file positions.
@@ -99,6 +102,7 @@ impl ManagementCatalog {
         drop(data);
         Ok(Self::Disk(Arc::new(Spill {
             file,
+            instructions,
             total: index.total,
             capabilities,
             server,
@@ -123,6 +127,7 @@ impl ManagementCatalog {
                 }
                 Ok(Arc::new(McpDiscoveryOutcome {
                     tools,
+                    instructions: spill.instructions.clone(),
                     server: spill.server.clone(),
                     capabilities: spill.capabilities,
                 }))
@@ -183,6 +188,7 @@ pub(crate) struct Spill {
     observed_at: Instant,
     capabilities: McpNegotiatedCapabilities,
     server: McpServerDisplay,
+    instructions: Option<Arc<str>>,
     total: usize,
     file: File,
 }
