@@ -442,6 +442,9 @@ pub struct RuntimeClientTool {
     pub description: String,
     /// The canonical JSON Schema of accepted arguments.
     pub input_schema: std::sync::Arc<serde_json::Value>,
+    /// Programmatic result contract, omitted when the source declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<std::sync::Arc<serde_json::Value>>,
     /// Who owns an invocation: attempt (foreground) or conversation
     /// (background).
     pub execution_policy: ToolExecutionPolicy,

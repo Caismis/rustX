@@ -11,6 +11,7 @@ fn tool() -> RuntimeClientTool {
         name: "original".into(),
         description: "水🙂\\\"\n".into(),
         input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":1}}}).into(),
+        output_schema: None,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Builtin,

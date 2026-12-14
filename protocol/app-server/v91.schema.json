@@ -22398,6 +22398,9 @@
         "input_schema": {
           "description": "The canonical JSON Schema of accepted arguments."
         },
+        "output_schema": {
+          "description": "Programmatic result contract, omitted when the source declares none."
+        },
         "execution_policy": {
           "description": "Who owns an invocation: attempt (foreground) or conversation\n(background).",
           "$ref": "#/$defs/ToolExecutionPolicy"

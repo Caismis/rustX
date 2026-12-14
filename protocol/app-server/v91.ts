@@ -17372,6 +17372,12 @@ export interface RuntimeClientTool {
     [k: string]: unknown;
   };
   /**
+   * Programmatic result contract, omitted when the source declares none.
+   */
+  output_schema?: {
+    [k: string]: unknown;
+  };
+  /**
    * Who owns an invocation: attempt (foreground) or conversation
    * (background).
    */

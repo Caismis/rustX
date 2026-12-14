@@ -2470,6 +2470,7 @@ pub async fn capability_projection_covers_mcp_origins(
         vec!["echo", "mutate", "slow"]
     );
     for tool in mcp {
+        assert!(tool.output_schema.is_some());
         assert!(matches!(
             &tool.origin,
             ToolOrigin::Mcp { server_id , .. } if server_id.as_str() == "fixture"
