@@ -10,7 +10,7 @@ their full before/after commit matrix. Local TUI child death is exercised in
 `tui/test/integration.test.ts` and remains a process failure/uncertain response,
 never a fabricated runtime outcome.
 
-### Code Mode questionnaire
+### Code Mode and direct native waits
 
 The installed test `parked_question_recovers_twice_without_repeating_a_write`
 moves the first write's file away before killing the server. It reconnects
@@ -26,6 +26,15 @@ waits for the sibling completion in the Journal before moving its file and
 killing the server. It checks both result slots in the next model request,
 the original interaction identity and an empty pending head after settlement.
 
+The installed test `parked_job_recovers_without_starting_another_process`
+counts starts with an append-only file. It kills the server after parking,
+then requires one start and an unknown outcome for the same Job.
+`parked_agent_wait_recovers_the_captured_activation` gates the child
+provider and repeats the kill for targeted and untargeted waits. Each
+recovered observation must identify the interrupted child. These tests use
+the same Linux worker-exit check as the questionnaire test.
+
+### Cross-user recovery
 
 Both process roots, Sessions and cross-user catalog checks are prepared before
 either turn starts. The other user's provider gate is held through the killed

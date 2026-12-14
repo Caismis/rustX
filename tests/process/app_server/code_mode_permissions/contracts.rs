@@ -418,17 +418,7 @@ async fn parked_question_recovers_twice_without_repeating_a_write() {
             };
             let ServerRequestMethod::Interaction{interaction,..}=request.call else {panic!("questionnaire")};
             assert_eq!(original.get_or_insert_with(||interaction.interaction.clone()),&interaction.interaction);
-            let db = database(&run);
-            loop {
-                let count:i64=db.query_row("SELECT count(*) FROM document_revisions WHERE kind='code_mode' AND json_type(content,'$.Park')='array'",[],|r|r.get(0)).unwrap();
-                if count==generation {break;}
-                tokio::task::yield_now().await;
-            }
-            drop(db);
-            #[cfg(target_os="linux")]
-            while super::super::installed_code_mode::descendants(run.server.id().unwrap()).iter().any(|(_,path)|path.ends_with("rustx-code-mode-worker")){
-                tokio::task::yield_now().await;
-            }
+            wait_for_park(&run, generation).await;
             assert_eq!(run.provider.request_bodies().len(),1);
             if generation==1 {
                 let effect=run.workspace.join("effect");
@@ -470,9 +460,12 @@ async fn restart(run: &mut Run) {
     run.server.kill().await.unwrap();
     // The local Execution Client can outlive its Server until the supervisor
     // publishes physical settlement. Never race that receipt with startup.
-    let machine = rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    let machine =
+        rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
     let runtime = run.fixture.root.path().join("runtime");
-    while let Err(error) = rustx_execution_server::RecoveryFence::require_session_settled(&runtime, &machine) {
+    while let Err(error) =
+        rustx_execution_server::RecoveryFence::require_session_settled(&runtime, &machine)
+    {
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
         tokio::task::yield_now().await;
     }
@@ -537,4 +530,78 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         assert_eq!(run.checkpoint().await.snapshot.pending_interactions.len(), 0);
         run.shutdown().await;
     }).await;
+}
+
+async fn wait_for_park(run: &Run, generation: i64) {
+    let db = database(run);
+    loop {
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='code_mode' AND json_type(content,'$.Park')='array'",
+            [], |row| row.get(0)
+        ).unwrap();
+        if count == generation {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(db);
+    #[cfg(target_os = "linux")]
+    while super::super::installed_code_mode::descendants(run.server.id().unwrap())
+        .iter()
+        .any(|(_, path)| path.ends_with("rustx-code-mode-worker"))
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn parked_job_recovers_without_starting_another_process() {
+    bounded(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
+        let code = r"
+            const receipt = await tools.bash({command:'printf x >> starts; exec sleep 90',run_in_background:true});
+            const {job} = await tools.job_output({job_id:receipt.job_id,wait:true});
+            if (job.id !== receipt.job_id) throw Error('different job');
+            return 'job status=' + job.status;
+        ";
+        let turn = run.begin("Observe a job", [script("job",code,None)]).await;
+        wait_for_park(&run, 1).await;
+        while !run.workspace.join("starts").exists() {
+            tokio::task::yield_now().await;
+        }
+        restart(&mut run).await;
+        let result = run.finish(turn, "job", 2).await;
+        assert!(result.contains("job status=outcome_unknown"), "{result}");
+        assert_eq!(fs::read_to_string(run.workspace.join("starts")).unwrap(),"x");
+        run.shutdown().await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn parked_agent_wait_recovers_the_captured_activation() {
+    for args in ["{agent_id:writer.agent_id}", "{}"] {
+        bounded(async {
+            let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
+            let code = format!(r"
+                const writer = await tools.subagent({{agent:'writer', prompt:'Wait for a task'}});
+                const result = await tools.wait_agent({args});
+                if (result.activation_id !== writer.activation_id) throw Error(JSON.stringify(result));
+                return 'agent status=' + result.status;
+            ");
+            let gate = HeaderGate::new();
+            let turn = run.begin("Observe an agent", [
+                script("agent", &code, None),
+                sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
+            ]).await;
+            gate.wait_entered().await;
+            wait_for_park(&run, 1).await;
+            restart(&mut run).await;
+            gate.release();
+            let result = run.finish(turn, "agent", 3).await;
+            assert!(result.contains("agent status=interrupted"), "{result}");
+            run.shutdown().await;
+        }).await;
+    }
 }

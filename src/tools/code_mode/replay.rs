@@ -77,6 +77,7 @@ struct Cursor {
 
 #[derive(Default)]
 struct History {
+    projected: u32,
     revision: u64,
     interrupted: BTreeSet<RequestId>,
     ready: BTreeMap<RequestId, u64>,
@@ -87,11 +88,16 @@ impl History {
     fn restore(
         &mut self,
         program: &super::ProgrammaticInvocationScope<'_>,
+        output: &mut super::projection::Projection,
         read: impl Fn(u64) -> Result<Option<Record>, Stop>,
     ) -> Result<(), Stop> {
         while let Some(record) = read(self.revision + 1)? {
             self.revision += 1;
             match record {
+                Record::Output(value) => {
+                    output.append(value).map_err(Stop::Failed)?;
+                    self.projected += 1;
+                }
                 Record::Dispatched(id, _) => {
                     self.interrupted.insert(id);
                 }
@@ -141,12 +147,14 @@ impl<'a> Replay<'a> {
     pub fn start(
         authority: InvocationContext<'_>,
         program: &super::ProgrammaticInvocationScope<'_>,
-        progress: &'a dyn crate::tools::executor::ProgressReporter,
-        attempt: &AttemptId,
-        owner: &ToolCallOccurrenceRef,
+        context: &super::ToolExecutionContext<'a>,
+        output: &mut super::projection::Projection,
         code: &str,
         timeout: Option<u64>,
     ) -> Result<Self, Stop> {
+        let progress = context.progress;
+        let attempt = context.attempt_id.expect("native attempt");
+        let owner = context.canonical_occurrence.expect("native occurrence");
         let read = |seq| {
             authority
                 .journal
@@ -185,12 +193,12 @@ impl<'a> Replay<'a> {
                 message: Some("Resuming script".into()),
                 ..Default::default()
             });
+            history.restore(program, output, read)?;
             if original != start {
                 return Err(Stop::Failed(
                     "Incompatible Code Mode execution environment or script".into(),
                 ));
             }
-            history.restore(program, read)?;
         } else {
             authority
                 .journal
@@ -203,6 +211,7 @@ impl<'a> Replay<'a> {
                 .map_err(control)?;
         }
         let History {
+            projected,
             revision,
             candidate,
             interrupted,
@@ -226,7 +235,7 @@ impl<'a> Replay<'a> {
                 pending: BTreeSet::new(),
                 acknowledged: 0,
                 outputs: 0,
-                projected: 0,
+                projected,
             }),
             waits: Arc::default(),
             changed: Arc::default(),

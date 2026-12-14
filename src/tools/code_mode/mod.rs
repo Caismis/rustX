@@ -124,12 +124,12 @@ impl ToolExecutor for Executor {
                     Ok(options) => options,
                     Err(reason) => return failed_result(reason),
                 };
+                let mut output = projection::Projection::new(options.max_output_tokens);
                 let mut controller = match replay::Replay::start(
                     authority,
                     &program,
-                    context.progress,
-                    context.attempt_id.expect("native attempt"),
-                    context.canonical_occurrence.expect("native occurrence"),
+                    &context,
+                    &mut output,
                     &code,
                     options.timeout_ms,
                 ) {
@@ -138,7 +138,11 @@ impl ToolExecutor for Executor {
                         control_failure(&reason);
                         return failed_result(reason);
                     }
-                    Err(Stop::Failed(reason)) => return failed_result(reason),
+                    Err(Stop::Failed(reason)) => {
+                        let mut result = failed_result(reason);
+                        output.finish(&context, &mut result).await;
+                        return result;
+                    }
                     Err(_) => return failed_result("Code Mode admission failed"),
                 };
                 if let Some((result, delta)) = controller.candidate.take() {
@@ -149,18 +153,6 @@ impl ToolExecutor for Executor {
                     }
                     return *result;
                 }
-                if let Err(stop) = controller.verify_pending() {
-                    return finish_script(
-                        authority,
-                        &context,
-                        &program,
-                        &controller,
-                        stop,
-                        projection::Projection::new(options.max_output_tokens),
-                        started,
-                    )
-                    .await;
-                }
                 let controller = &controller;
                 let program = &program;
                 let control = &control_failure;
@@ -170,30 +162,34 @@ impl ToolExecutor for Executor {
                     )) as futures_util::future::BoxFuture<'_, _>
                 };
                 let stop_children = |cause| program.stop(cause);
-                let mut output = projection::Projection::new(options.max_output_tokens);
-                let terminal = Run {
-                    environment: controller.environment,
-                    controller,
-                    store: authority.store.snapshot(),
-                    executable: process::executable(),
-                    code,
-                    cancellation: &context.cancellation,
-                    child_cancellation: program.cancellation(),
-                    request: &request,
-                    stop_children: &stop_children,
-                    #[cfg(test)]
-                    write_pending: None,
-                }
-                .execute(|value| match controller.output(&value) {
-                    Ok(true) => output.append(value),
-                    Ok(false) => Ok(()),
-                    Err(Stop::Control(reason)) => {
-                        control_failure(&reason);
-                        Err(reason)
+                let terminal = match controller.verify_pending() {
+                    Err(stop) => stop,
+                    Ok(()) => {
+                        Run {
+                            environment: controller.environment,
+                            controller,
+                            store: authority.store.snapshot(),
+                            executable: process::executable(),
+                            code,
+                            cancellation: &context.cancellation,
+                            child_cancellation: program.cancellation(),
+                            request: &request,
+                            stop_children: &stop_children,
+                            #[cfg(test)]
+                            write_pending: None,
+                        }
+                        .execute(|value| match controller.output(&value) {
+                            Ok(true) => output.append(value),
+                            Ok(false) => Ok(()),
+                            Err(Stop::Control(reason)) => {
+                                control_failure(&reason);
+                                Err(reason)
+                            }
+                            Err(_) => Err("Code Mode replay output diverged".into()),
+                        })
+                        .await
                     }
-                    Err(_) => Err("Code Mode replay output diverged".into()),
-                })
-                .await;
+                };
                 finish_script(
                     authority, &context, program, controller, terminal, output, started,
                 )
