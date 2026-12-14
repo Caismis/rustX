@@ -4,6 +4,9 @@
 //! independently of the separators used when several occurrences are sent.
 //! Only an accepted request can move the cursor.
 
+mod index;
+use index::SourceIndex;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -133,7 +136,7 @@ impl CompletedSourceCoverage {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Source {
     offset: u64,
     len: usize,
@@ -181,7 +184,7 @@ struct Endpoint {
 
 /// Captured one-time renderings and the first unaccepted position.
 pub(crate) struct ChunkPlan {
-    sources: Vec<Source>,
+    sources: SourceIndex,
     bodies: Mutex<tempfile::SpooledTempFile>,
     index: usize,
     offset: usize,
@@ -245,7 +248,7 @@ impl ChunkPlan {
             ));
         }
 
-        let mut sources = Vec::with_capacity(retired_count);
+        let mut sources = SourceIndex::new();
         let mut pending = BTreeMap::<String, usize>::new();
         let mut pending_count = 0_usize;
         let mut bodies = tempfile::spooled_tempfile(limits.page_bytes);
@@ -301,13 +304,13 @@ impl ChunkPlan {
                 )
             })? as usize;
             progress_units = progress_units.saturating_add(len.max(1));
-            sources.push(Source {
+            sources.push(&Source {
                 offset,
                 len,
                 role,
                 identity: source_identity(message),
                 group_end: pending_count == 0,
-            });
+            })?;
         }
         if pending_count != 0 {
             return Err(failure(
@@ -378,7 +381,8 @@ impl ChunkPlan {
         let mut bodies = self.bodies.lock().expect("source spool");
         let digest_error = || failure(ContextErrorKind::Internal, "frozen source digest failed");
         bodies.rewind().map_err(|_| digest_error())?;
-        for (index, source) in self.sources.iter().enumerate() {
+        for index in 0..self.sources.len() {
+            let source = self.sources.get(index)?;
             // Length-frame the raw UTF-8 so hashing never needs a complete JSON string.
             serde_json::to_writer(&mut digest, &(index, &source.role, source.len))
                 .map_err(|_| digest_error())?;
@@ -447,14 +451,15 @@ impl ChunkPlan {
                 "compaction carryover or focus exceeds its captured body bound",
             ));
         }
-        let window_end =
-            self.sources[self.index].offset + self.offset as u64 + limits.page_bytes as u64;
-        let end_index = self.index
-            + self.sources[self.index..]
-                .partition_point(|source| source.offset + source.len as u64 <= window_end);
-        let endpoint = |index: usize| Endpoint {
-            index,
-            end: self.sources[index].len,
+        let first = self.sources.get(self.index)?;
+        let window_start = first.offset + self.offset as u64;
+        let window_end = window_start + limits.page_bytes as u64;
+        let end_index = self.sources.partition_point(self.index, window_end)?;
+        let endpoint = |index: usize| -> Result<Endpoint, ContextError> {
+            Ok(Endpoint {
+                index,
+                end: self.sources.get(index)?.len,
+            })
         };
         let request = |end: Endpoint| self.request(end, previous, focus, output_tokens);
         let remaining = std::cell::Cell::new(MAX_EXACT_SPLIT_CANDIDATES);
@@ -475,9 +480,7 @@ impl ChunkPlan {
                         .checked_sub(end.index - self.index + 1)
                         .ok_or_else(exhausted)?,
                 );
-                let size = self.sources[end.index].offset + end.end as u64
-                    - self.sources[self.index].offset
-                    - self.offset as u64;
+                let size = self.sources.get(end.index)?.offset + end.end as u64 - window_start;
                 bytes.set(
                     bytes
                         .get()
@@ -494,13 +497,13 @@ impl ChunkPlan {
             let mut low = 0;
             let remaining = end_index - self.index;
             let mut high = 1.min(remaining);
-            while high < remaining && fits(endpoint(self.index + high - 1))? {
+            while high < remaining && fits(endpoint(self.index + high - 1)?)? {
                 low = high;
                 high = high.saturating_mul(2).min(remaining);
             }
             while low < high {
                 let middle = low + (high - low) / 2;
-                if fits(endpoint(self.index + middle))? {
+                if fits(endpoint(self.index + middle)?)? {
                     low = middle + 1;
                 } else {
                     high = middle;
@@ -508,15 +511,20 @@ impl ChunkPlan {
             }
             if low > 0 {
                 let last = self.index + low - 1;
-                let best = (self.index..=last)
-                    .rev()
-                    .find(|&index| self.sources[index].group_end)
-                    .unwrap_or(last);
-                return request(endpoint(best));
+                for index in (self.index..=last).rev() {
+                    let source = self.sources.get(index)?;
+                    if source.group_end {
+                        return request(Endpoint {
+                            index,
+                            end: source.len,
+                        });
+                    }
+                }
+                return request(endpoint(last)?);
             }
 
             // Include the last complete scalar when the window ends inside a source.
-            let source = self.window(&self.sources[self.index], self.offset, limits.page_bytes)?;
+            let source = self.window(&first, self.offset, limits.page_bytes)?;
             let mut low = 0;
             let mut high = source.len();
             while low < high {
@@ -539,8 +547,13 @@ impl ChunkPlan {
         } else {
             for group_end in [true, false] {
                 for index in (self.index..end_index).rev() {
-                    if self.sources[index].group_end == group_end && fits(endpoint(index))? {
-                        return request(endpoint(index));
+                    let source = self.sources.get(index)?;
+                    let end = Endpoint {
+                        index,
+                        end: source.len,
+                    };
+                    if source.group_end == group_end && fits(end)? {
+                        return request(end);
                     }
                 }
             }
@@ -550,11 +563,12 @@ impl ChunkPlan {
             let end_index = (end_index + 1).min(self.sources.len());
             for index in (self.index..end_index).rev() {
                 let start = if index == self.index { self.offset } else { 0 };
-                let limit = usize::try_from(window_end - self.sources[index].offset)
-                    .unwrap_or(limits.page_bytes);
-                let source = self.window(&self.sources[index], start, limit)?;
+                let metadata = self.sources.get(index)?;
+                let limit =
+                    usize::try_from(window_end - metadata.offset).unwrap_or(limits.page_bytes);
+                let source = self.window(&metadata, start, limit)?;
                 for end in source.char_indices().map(|(i, c)| i + c.len_utf8()).rev() {
-                    if start + end == self.sources[index].len {
+                    if start + end == metadata.len {
                         continue;
                     }
                     let end = Endpoint {
@@ -584,14 +598,14 @@ impl ChunkPlan {
         let mut sources = Vec::with_capacity(endpoint.index - self.index + 1);
         let mut text = String::new();
         for index in self.index..=endpoint.index {
-            let source = &self.sources[index];
+            let source = self.sources.get(index)?;
             let start = if index == self.index { self.offset } else { 0 };
             let end = if index == endpoint.index {
                 endpoint.end
             } else {
                 source.len
             };
-            let slice = self.window(source, start, end - start)?;
+            let slice = self.window(&source, start, end - start)?;
             if !slice.is_empty() {
                 if !text.is_empty() {
                     text.push_str("\n\n");
@@ -604,7 +618,7 @@ impl ChunkPlan {
                 byte_start: u32::try_from(start).expect("source body is bounded"),
                 byte_end: u32::try_from(end).expect("source body is bounded"),
             });
-            sources.push(source.identity.clone());
+            sources.push(source.identity);
         }
         Ok(SummaryRequest {
             retired: Vec::new(),
@@ -645,9 +659,10 @@ impl ChunkPlan {
         let mut separated = false;
         let mut remaining = ResourceLimits::default().page_bytes;
         for (position, range) in fragment.ranges.iter().enumerate() {
-            let Some(source) = self.sources.get(index) else {
+            if index >= self.sources.len() {
                 return Err(invalid());
-            };
+            }
+            let source = self.sources.get(index)?;
             let start = range.byte_start as usize;
             let end = range.byte_end as usize;
             if range.projection_index as usize != index
@@ -661,7 +676,7 @@ impl ChunkPlan {
                 return Err(invalid());
             }
             remaining = remaining.checked_sub(end - start).ok_or_else(invalid)?;
-            let slice = self.window(source, start, end - start)?;
+            let slice = self.window(&source, start, end - start)?;
             if slice.len() != end - start {
                 return Err(invalid());
             }
@@ -761,10 +776,9 @@ mod tests {
     fn oversized_unicode_source_has_exact_contiguous_coverage() {
         let messages = input(vec![user(&"x界🦀".repeat(400)), user("last")]);
         let mut plan = ChunkPlan::new(&messages, 2).unwrap();
-        let expected: Vec<_> = plan
-            .sources
-            .iter()
-            .map(|source| plan.window(source, 0, source.len).unwrap())
+        let expected: Vec<_> = (0..plan.sources.len())
+            .map(|index| plan.sources.get(index).unwrap())
+            .map(|source| plan.window(&source, 0, source.len).unwrap())
             .collect();
         let mut rendered = vec![String::new(); expected.len()];
         let mut calls = 0;
@@ -834,13 +848,18 @@ mod tests {
 
     #[test]
     fn fixed_window_probes_stay_bounded_across_growing_tool_groups() {
-        for count in [16, 1024] {
+        for (count, spilled) in [
+            (16, (false, false)),
+            (256, (false, true)),
+            (1024, (true, true)),
+        ] {
             let (assistant, tool) = tool_pair();
             let mut messages = vec![assistant; count];
             messages.extend(vec![tool; count]);
             let messages = input(messages);
             let mut plan =
                 ChunkPlan::new_captured(&messages, &messages, count * 2, &capture_cut()).unwrap();
+            assert_eq!(plan.sources.spilled(), spilled);
             let mut next = 0;
             while !plan.is_complete() {
                 let request = plan
@@ -934,6 +953,7 @@ mod tests {
 
     #[test]
     fn completed_source_witness_requires_every_exact_accepted_fragment() {
+        use std::io::Write as _;
         let messages = input(vec![user(&"雪🦀payload".repeat(30)), user("last")]);
         let cut = capture_cut();
         let mut plan = ChunkPlan::new_captured(&messages, &messages, 2, &cut).unwrap();
@@ -971,17 +991,16 @@ mod tests {
         );
         assert_eq!(
             witness.rendered_bytes(),
-            plan.sources
-                .iter()
-                .map(|source| source.len as u64)
+            (0..plan.sources.len())
+                .map(|index| plan.sources.get(index).unwrap().len as u64)
                 .sum::<u64>()
         );
         let mut digest = crate::model::projected::DigestWriter::default();
-        for (index, source) in plan.sources.iter().enumerate() {
-            use std::io::Write as _;
+        for index in 0..plan.sources.len() {
+            let source = plan.sources.get(index).unwrap();
             serde_json::to_writer(&mut digest, &(index, &source.role, source.len)).unwrap();
             digest
-                .write_all(plan.window(source, 0, source.len).unwrap().as_bytes())
+                .write_all(plan.window(&source, 0, source.len).unwrap().as_bytes())
                 .unwrap();
         }
         assert_eq!(
@@ -1045,7 +1064,7 @@ mod tests {
     fn arbitrary_estimates_search_exactly_or_report_incomplete() {
         let messages = input(vec![user("abcdefghijklmnop")]);
         let plan = ChunkPlan::new(&messages, 1).unwrap();
-        let target = plan.sources[0].len - 5;
+        let target = plan.sources.get(0).unwrap().len - 5;
         let request = plan
             .next(None, None, None, 1, false, |request| {
                 Ok(if request.fragment.as_ref().unwrap().text.len() == target {
@@ -1093,6 +1112,8 @@ mod tests {
             let mut plan = ChunkPlan::new(&messages, count).unwrap();
             let first = plan.next(None, None, None, u64::MAX, true, cost).unwrap();
             let fragment = first.fragment.as_ref().unwrap();
+            let exact = plan.next(None, None, None, u64::MAX, false, cost).unwrap();
+            assert_eq!(exact.fragment, first.fragment);
             assert_eq!(fragment.ranges.len(), count);
             assert_eq!(first.render_transcript(), fragment.text);
             plan.accept(&first).unwrap();
