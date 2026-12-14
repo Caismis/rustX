@@ -220,6 +220,104 @@ fn provenance_history() -> Vec<MessageBlock> {
         .collect()
 }
 
+#[tokio::test]
+async fn native_summary_manifest_round_trip() {
+    for count in [40, 100, 1025] {
+        native_summary_case(count).await;
+    }
+}
+
+async fn native_summary_case(count: usize) {
+    use crate::durable::ProjectionStore;
+    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
+    use crate::message::types::ContentBlockIndex;
+    use crate::scripted_suites::support::{
+        attempt_model_with_window,
+        context::ScriptedEstimator,
+        fake::{FakeStep, fake_model},
+    };
+    let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
+        &[],
+        Some("answer"),
+    )]));
+    let model = fake_model(vec![vec![
+        FakeStep::Emit(ModelEvent::Started),
+        FakeStep::Emit(ModelEvent::TextDelta {
+            block_index: ContentBlockIndex::new(0),
+            text: r#"{"goal":"continue","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#.into(),
+        }),
+        FakeStep::Emit(ModelEvent::Completed { finish_reason: ModelFinishReason::Stop, usage: None }),
+    ]]);
+    let summary = attempt_model_with_window(model.clone(), "summary-test", 10_000_000, 1024);
+    let summarizer = Arc::new(crate::context::ModelBackedSummarizer::new(
+        summary.summary_invocation().clone(),
+        crate::model::ModelTimeoutPolicy::default(),
+        crate::scripted_suites::support::default_monotonic_clock(),
+    ));
+    let engine = ContextEngine::new(
+        ContextConfig {
+            context_window_tokens: 111,
+            reserve_tokens: 0,
+            keep_recent_tokens: 0,
+        },
+        Arc::new(ScriptedEstimator::new(50, 10, 0)),
+    )
+    .unwrap();
+    let runtime = ContextRuntime::with_scripted_summarizer(
+        engine,
+        summarizer,
+        None,
+        CompactionBudgets::new(1, 1024, 1_000_000),
+    );
+    let mut request = request(&adapter);
+    request.model = attempt_model_with_window(adapter.clone(), "compaction-test", 111, 1);
+    request.conversation = ConversationState::from_messages(
+        provenance_history()
+            .into_iter()
+            .take(count)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let tools = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
+    let lease = capability_lease(ToolRegistry::new(), &tools)
+        .await
+        .into_lease();
+    let result = AgentExecution::new(
+        request,
+        lease,
+        &cancellation,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime,
+        &tools,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap()
+    .run()
+    .await;
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "{count}: {:?}",
+        result.outcome
+    );
+    assert_eq!(model.requests().len(), 1);
+    assert_eq!(adapter.requests().len(), 1);
+    let store = crate::durable::SqliteConversationStore::open(
+        tools.conversation_id().clone(),
+        &tools.storage_root().join("conversation.sqlite"),
+    )
+    .unwrap();
+    assert!(store.projection_head().unwrap().is_some());
+    let snapshots = request_snapshot_history(&store);
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        store
+            .reconstruct_model_request(&snapshots[0].request_id)
+            .unwrap(),
+        adapter.requests()[0]
+    );
+}
+
 async fn assert_large_provenance_compacts(mandatory: bool) {
     use crate::context::{
         CompactionBudgets, ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator,
