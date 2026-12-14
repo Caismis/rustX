@@ -1116,10 +1116,28 @@ mod tests {
             assert!(plan.is_complete());
         }
 
-        let too_large = input(vec![user(
-            &"x".repeat(ResourceLimits::default().record_bytes),
-        )]);
-        assert!(ChunkPlan::new(&too_large, 1).is_err());
+    }
+
+    #[test]
+    fn oversized_source_spills_and_preserves_exact_utf8_ranges() {
+        let text = "x界🦀".repeat(300_000);
+        let messages = input(vec![user(&text)]);
+        let mut plan = ChunkPlan::new_captured(&messages, &messages, 1, &capture_cut()).unwrap();
+        let expected = format!("[User]: {text}");
+        let mut offset = 0;
+        while !plan.is_complete() {
+            let request = plan.next(None, None, None, 131_071, true, cost).unwrap();
+            let fragment = request.fragment.as_ref().unwrap();
+            assert!(fragment.text.len() <= 131_071);
+            let [range] = fragment.ranges.as_slice() else { panic!() };
+            assert_eq!(range.projection_index, 0);
+            assert_eq!(range.byte_start as usize, offset);
+            assert_eq!(fragment.text, expected[offset..range.byte_end as usize]);
+            offset = range.byte_end as usize;
+            plan.accept(&request).unwrap();
+        }
+        assert_eq!(offset, expected.len());
+        assert_eq!(plan.completed_coverage().unwrap().rendered_bytes(), offset as u64);
     }
 
     #[test]
