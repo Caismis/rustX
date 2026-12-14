@@ -134,7 +134,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
       if (reading.error) metricErrors[agent.agent_id] = reading.error;
     } else if (readings.blocked) metricErrors[agent.agent_id] = tx('agent:usage.reads-unresolved');
   }
-  return <Context value={{ client, sessionId, onMode, catalog, agents: navigationAgents, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
+  return <Context value={{ owner, client, sessionId, onMode, catalog, agents: navigationAgents, workflows, workflowChildren: workflowCatalog, metrics, metricErrors, observeWorkflow, full: selection?.owner === owner && selection.full, headerError: headerError?.owner===owner&&selection?.leases?.get(headerError.id)===headerError.lease?headerError.message:undefined, oneShot: selection?.owner === owner ? selection.oneShot : undefined, openWorkflow: target && scope.current() ? openWorkflow : undefined,
     openWorkflowAside: openAside && target && scope.current() ? child => {
       openAside(WORKFLOW_ASIDE + JSON.stringify([child.agentId, child.activationId]), child.title);
     } : undefined,
@@ -185,7 +185,16 @@ export function SubagentAside({ id, visible }: { id: string; visible: boolean })
     const [agentId, activation] = JSON.parse(id.slice(WORKFLOW_ASIDE.length)) as [string, string];
     return <WorkflowSubagentAside key={id} client={scope.client} sessionId={scope.sessionId} id={agentId} activation={activation} visible={visible}/>;
   }
-  const agent = scope.agents.find(agent => agent.agent_id === id);
+  return <CatalogAside key={JSON.stringify([scope.owner, id])} id={id} visible={visible}/>;
+}
+
+function CatalogAside({ id, visible }: { id: string; visible: boolean }) {
+  const scope = useSubagents()!, tx = useTranslation();
+  const current = scope.agents.find(agent => agent.agent_id === id);
+  const [retained, setRetained] = useState(current);
+  if (current && current !== retained) setRetained(current);
+  const agent = current ?? retained;
+  useEffect(() => visible && agent ? scope.observeWorkflow?.(agent) : undefined, [visible, agent, scope.observeWorkflow]);
   return agent ? <SubagentAsideView agent={agent} visible={visible} oneShot={scope.oneShot?.has(id)}/> : <p role="status">{tx('common:activity.unavailable')}</p>;
 }
 

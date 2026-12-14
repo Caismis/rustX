@@ -611,7 +611,9 @@
         "./subagent-state",
         "./subagentCatalogCss",
         "./token-format",
+        "./useAgentCatalog",
         "./workflow-state",
+        "@/components/ui/button",
         "@/components/ui/popover",
         "react"
       ],
@@ -666,11 +668,12 @@
         "./SubagentCatalog",
         "./SubagentObservationNotice",
         "./subagent-context",
+        "./useAgentCatalog",
         "./useWorkflowContent",
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "14162add12cbe2e7761b4ade76f3f828e9ef1a5e1a7bd3d4f1f88122d28bc7ec"
+      "local_sha256": "6298bc55c4f19ac6a61227e6b4ed1d512005ea1d5641f181dc6be90f22d2f3ac"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -1129,7 +1132,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "f978f37263139eceffeeb06e0b9c91b28ba08d5e4c2e19513ecd0efca08fe749"
+      "local_sha256": "46a9d6b5c8c2789ca419c36b42700efce7589c6956a4cfdfa9ab45fd3762e63f"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -2742,6 +2745,7 @@
         "../../presentation/primitives/icons",
         "../../presentation/primitives/json",
         "../agent/CodeModeChildren",
+        "../agent/OriginalViewer",
         "../agent/UserMessageVersions",
         "../agent/workflow-state",
         "../components/Artifact",
@@ -2808,7 +2812,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "5d65191d1a6c97666712c933fec630f71d6d178075e8da230895f7f606c70740"
+      "local_sha256": "aa0d55dd67bdc5328a48bcf36767555d09e97587b3e3eb391353c9daee91b35a"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3185,7 +3189,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "10a8813507183012f64a37e9926b84f4057774fa08adba8d287f16a074b7a50d"
+      "local_sha256": "30305e0f5dcbe4cf000ce9856505551e2606546c91d9c9da64cac289ff71aeea"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3422,7 +3426,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "928a1846cbb221ec08675059fee9dcbd6044c2153649ecb5e382503d7c16bc31",
+      "local_sha256": "49f8bb19c7f104713530a956771c9738c375c5af3cb2592950dc3e3ce89e3932",
       "classification": "B",
       "additional_sources": [
         {

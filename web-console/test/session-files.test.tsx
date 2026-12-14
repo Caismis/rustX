@@ -359,6 +359,19 @@ it('600 KiB text previews through the page reader without allocating an original
   expect(ui.getByRole('button', { name: 'Download artifact' })).toBeTruthy();
 });
 
+it('keeps Markdown source literal when a window starts inside a code fence', async () => {
+  const f = await fixture();
+  const ui = render(<ArtifactPreview artifact={{ source, name: 'large.md', image: false, mimeType: 'text/markdown' }} resources={f.lease} {...viewState}/>);
+  const page = (index: number, offset: number, text: string) => f.calls[index].response.resolve({
+    file, data: new TextEncoder().encode(text), bytes: 30100, version: 'one', offset, lines: offset === 1 ? 5000 : 2, eof: offset > 1,
+  });
+  await act(async () => page(0, 1, 'first\n'.repeat(4999) + '```'));
+  fireEvent.click(ui.getByRole('button', { name: 'Load more' }));
+  await act(async () => page(1, 5001, '# literal\n```'));
+  expect(ui.queryByRole('heading', { name: 'literal' })).toBeNull();
+  expect(ui.container.querySelector('pre')?.textContent).toBe('# literal\n```');
+});
+
 it('navigates session file windows with absolute line targets and resets scroll', async () => {
   const f = await fixture();
   const ui = render(<ArtifactPreview artifact={{ source, name: 'large.txt', image: false, mimeType: 'text/plain' }} resources={f.lease} {...viewState}/>);
