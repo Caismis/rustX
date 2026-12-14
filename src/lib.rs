@@ -7,6 +7,7 @@
 pub mod agent;
 pub mod app_server;
 pub mod capabilities;
+mod catalog_index;
 pub mod context;
 pub mod conversation;
 pub mod durable;

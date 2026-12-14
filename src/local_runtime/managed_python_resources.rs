@@ -477,7 +477,16 @@ fn discover_authoring(
                 continue;
             }
         };
-        for path in paths {
+        for path in paths.iter() {
+            let path = match path {
+                Ok(path) => path,
+                Err(e) => {
+                    locations.clear();
+                    diagnostics
+                        .push(RuntimeResourceLoadError::new(e.to_string()).at(&root, "resources"));
+                    break;
+                }
+            };
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 diagnostics.push(
                     RuntimeResourceLoadError::new("invalid Managed Python filename identity")

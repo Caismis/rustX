@@ -188,11 +188,34 @@ pub(super) struct RemoteTask {
     /// The server-assigned task id, echoed verbatim in every follow-up.
     task_id: String,
     /// The last status the server reported, seeded from `CreateTaskResult`.
-    status: TaskStatus,
+    status: String,
     /// The current wait between polls, refreshed from every snapshot.
     poll_interval: Duration,
     /// Every input-request key this task has already been answered for.
     answered: BTreeSet<String>,
+}
+
+fn status_preview(
+    credentials: &crate::credentials::SourceCredentials,
+    task: &rmcp::model::Task,
+) -> String {
+    let status = match task.status {
+        TaskStatus::Working => "working",
+        TaskStatus::InputRequired => "input_required",
+        TaskStatus::Completed => "completed",
+        TaskStatus::Failed => "failed",
+        TaskStatus::Cancelled => "cancelled",
+        _ => "unknown",
+    };
+    let Some(message) = task.status_message.as_deref() else {
+        return status.to_owned();
+    };
+    let message = credentials.redact(message);
+    if message.len() <= MCP_TASK_MAX_STATUS_MESSAGE_BYTES {
+        return format!("{status}: {message}");
+    }
+    let end = message.floor_char_boundary(MCP_TASK_MAX_STATUS_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{status}: {}…", &message[..end])
 }
 
 impl RemoteTask {
@@ -202,7 +225,10 @@ impl RemoteTask {
     ///
     /// Returns a bounded diagnostic when the seed task is not one rustX can
     /// address: an empty or oversized id is not a usable protocol identity.
-    pub(super) fn create(result: &CreateTaskResult) -> Result<Self, McpTaskViolation> {
+    pub(super) fn create(
+        credentials: &crate::credentials::SourceCredentials,
+        result: &CreateTaskResult,
+    ) -> Result<Self, McpTaskViolation> {
         let task_id = result.task.task_id.clone();
         if task_id.is_empty() {
             return Err(McpTaskViolation::new(
@@ -217,25 +243,10 @@ impl RemoteTask {
         }
         Ok(Self {
             task_id,
-            status: result.task.status,
+            status: status_preview(credentials, &result.task),
             poll_interval: poll_interval(result.task.poll_interval_ms),
             answered: BTreeSet::new(),
         })
-    }
-
-    /// Validate creation metadata after accepting the independently usable id.
-    pub(super) fn validate_creation(result: &CreateTaskResult) -> Result<(), McpTaskViolation> {
-        if result
-            .task
-            .status_message
-            .as_ref()
-            .is_some_and(|message| message.len() > MCP_TASK_MAX_STATUS_MESSAGE_BYTES)
-        {
-            return Err(McpTaskViolation::new(
-                "the MCP task status message exceeds the rustX retention bound",
-            ));
-        }
-        Ok(())
     }
 
     /// The server-assigned task id.
@@ -243,18 +254,9 @@ impl RemoteTask {
         &self.task_id
     }
 
-    /// The last status the server reported for this task, as the protocol
-    /// spells it. It is diagnostic evidence: an invocation that cannot reach
-    /// a terminal task state reports what it last saw.
-    pub(super) const fn status(&self) -> &'static str {
-        match self.status {
-            TaskStatus::Working => "working",
-            TaskStatus::InputRequired => "input_required",
-            TaskStatus::Completed => "completed",
-            TaskStatus::Failed => "failed",
-            TaskStatus::Cancelled => "cancelled",
-            _ => "unknown",
-        }
+    /// The last protocol status with a bounded diagnostic preview.
+    pub(super) fn status(&self) -> &str {
+        &self.status
     }
 
     /// The wait before the next poll.
@@ -296,16 +298,7 @@ impl RemoteTask {
                 bounded_id(&credentials.redact(&task.task_id))
             )));
         }
-        if let Some(message) = &task.status_message
-            && message.len() > MCP_TASK_MAX_STATUS_MESSAGE_BYTES
-        {
-            return Err(McpTaskViolation::new(format!(
-                "the MCP task status message is {} bytes, above the \
-                 {MCP_TASK_MAX_STATUS_MESSAGE_BYTES}-byte rustX bound",
-                message.len()
-            )));
-        }
-        self.status = task.status;
+        self.status = status_preview(credentials, task);
         self.poll_interval = poll_interval(task.poll_interval_ms);
         match &snapshot.task.payload {
             TaskPayload::Working => Ok(RemoteTaskObservation::Working),
@@ -503,7 +496,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let mut task = RemoteTask::create(&seed(&secret)).unwrap();
+        let mut task = RemoteTask::create(&credentials, &seed(&secret)).unwrap();
         let error = task
             .observe(&credentials, &snapshot("foreign", TaskPayload::Working))
             .unwrap_err()
@@ -532,25 +525,40 @@ mod tests {
 
     #[test]
     fn a_task_id_must_be_a_usable_bounded_protocol_identity() {
-        assert!(RemoteTask::create(&seed("")).is_err());
-        let oversized = "t".repeat(MCP_TASK_ID_MAX_BYTES + 1);
-        assert!(RemoteTask::create(&seed(&oversized)).is_err());
+        let mut invalid = seed("");
+        invalid.task.status_message = Some("m".repeat(1025));
+        assert!(
+            RemoteTask::create(&Default::default(), &invalid)
+                .unwrap_err()
+                .diagnostic
+                .contains("empty task id")
+        );
+        invalid.task.task_id = "t".repeat(MCP_TASK_ID_MAX_BYTES + 1);
+        assert!(
+            RemoteTask::create(&Default::default(), &invalid)
+                .unwrap_err()
+                .diagnostic
+                .contains("task id is 513 bytes")
+        );
         assert_eq!(
-            RemoteTask::create(&seed("task-a"))
+            RemoteTask::create(&Default::default(), &seed("task-a"))
                 .expect("a bounded id")
                 .task_id(),
             "task-a"
         );
     }
 
+    fn remote_task() -> RemoteTask {
+        RemoteTask::create(&Default::default(), &seed("task-a")).expect("task")
+    }
+
     #[test]
     fn a_snapshot_of_another_task_is_a_second_identity_and_is_refused() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
+        let mut foreign = snapshot("task-b", TaskPayload::Working);
+        foreign.task.task.status_message = Some("m".repeat(1025));
         let error = task
-            .observe(
-                &crate::credentials::SourceCredentials::default(),
-                &snapshot("task-b", TaskPayload::Working),
-            )
+            .observe(&crate::credentials::SourceCredentials::default(), &foreign)
             .expect_err("a foreign snapshot is refused");
         assert!(
             error.diagnostic.contains("task-a") && error.diagnostic.contains("task-b"),
@@ -561,7 +569,7 @@ mod tests {
 
     #[test]
     fn an_already_answered_request_key_reads_as_working_rather_than_a_new_ask() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         let payload = TaskPayload::InputRequired {
             input_requests: requests(serde_json::json!({"a": elicitation("channel")})),
         };
@@ -588,7 +596,7 @@ mod tests {
 
     #[test]
     fn a_genuinely_new_key_alongside_an_answered_one_is_still_processed() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         task.record_answered(&requests(serde_json::json!({"a": elicitation("channel")})));
         let payload = TaskPayload::InputRequired {
             input_requests: requests(serde_json::json!({
@@ -610,7 +618,7 @@ mod tests {
 
     #[test]
     fn an_input_required_task_naming_no_request_is_contradictory() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         let error = task
             .observe(
                 &crate::credentials::SourceCredentials::default(),
@@ -627,7 +635,7 @@ mod tests {
 
     #[test]
     fn a_completed_task_must_carry_a_tools_call_result() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         let malformed = serde_json::from_value(serde_json::json!({"content": 7})).expect("object");
         assert!(
             task.observe(
@@ -656,7 +664,7 @@ mod tests {
 
     #[test]
     fn a_failed_task_must_carry_a_json_rpc_error() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         let malformed =
             serde_json::from_value(serde_json::json!({"code": "boom"})).expect("object");
         assert!(
@@ -683,7 +691,7 @@ mod tests {
 
     #[test]
     fn an_over_budget_round_is_rejected_before_publication_without_consuming_keys() {
-        let mut task = RemoteTask::create(&seed("task-a")).expect("task");
+        let mut task = remote_task();
         task.answered
             .extend((0..29).map(|index| format!("key-{index}")));
         let round = |start: usize, count: usize| {
@@ -715,7 +723,8 @@ mod tests {
         assert!(task.outstanding(&round(29, 4)).is_err());
         assert_eq!(task.answered_count(), 32);
 
-        let mut other = RemoteTask::create(&seed("task-b")).expect("independent task");
+        let mut other =
+            RemoteTask::create(&Default::default(), &seed("task-b")).expect("independent task");
         other.record_answered(&round(0, 31));
         assert!(other.outstanding(&round(31, 2)).is_err());
         assert_eq!(other.answered_count(), 31);
@@ -756,15 +765,47 @@ mod tests {
     }
 
     #[test]
-    fn a_status_message_above_the_retention_bound_is_refused() {
-        let mut seed = seed("task-a");
-        seed.task.status_message = Some("m".repeat(MCP_TASK_MAX_STATUS_MESSAGE_BYTES + 1));
-        let mut task = RemoteTask::create(&seed).expect("identity remains addressable");
-        assert!(RemoteTask::validate_creation(&seed).is_err());
-        let snapshot = GetTaskResult::new(DetailedTask::new(seed.task, TaskPayload::Working));
-        assert!(
-            task.observe(&crate::credentials::SourceCredentials::default(), &snapshot)
-                .is_err()
-        );
+    fn task_status_is_a_bounded_preview_through_completion() {
+        let credentials = crate::credentials::SourceCredentials::default();
+        let output = "result界".repeat(256);
+        for (message, preview) in [
+            ("m".repeat(1024), "m".repeat(1024)),
+            ("m".repeat(1025), format!("{}…", "m".repeat(1021))),
+            ("é".repeat(512), "é".repeat(512)),
+            (
+                format!("{}界", "é".repeat(511)),
+                format!("{}…", "é".repeat(510)),
+            ),
+        ] {
+            let mut created = seed("task-a");
+            created.task.status_message = Some(message.clone());
+            let mut task = RemoteTask::create(&credentials, &created).expect("valid task");
+            assert_eq!(task.status(), format!("working: {preview}"));
+            let mut working = snapshot("task-a", TaskPayload::Working);
+            task.observe(&credentials, &working).unwrap();
+            assert_eq!(task.status(), "working");
+            working.task.task.status_message = Some(message.clone());
+            assert!(matches!(
+                task.observe(&credentials, &working),
+                Ok(RemoteTaskObservation::Working)
+            ));
+            assert_eq!(task.status(), format!("working: {preview}"));
+            let result = serde_json::from_value(serde_json::json!({
+                "content": [{"type": "text", "text": output}],
+            }))
+            .unwrap();
+            let mut completed = snapshot("task-a", TaskPayload::Completed { result });
+            completed.task.task.status_message = Some(message);
+            let RemoteTaskObservation::Completed(result) =
+                task.observe(&credentials, &completed).unwrap()
+            else {
+                panic!("expected the complete result");
+            };
+            assert_eq!(task.status(), format!("completed: {preview}"));
+            assert_eq!(
+                serde_json::to_value(result).unwrap()["content"][0]["text"],
+                output
+            );
+        }
     }
 }

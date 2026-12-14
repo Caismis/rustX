@@ -10,7 +10,7 @@ use super::{
     },
 };
 use crate::tools::mcp::catalog::{CatalogKind, CatalogPage, InventoryError, tools_inventory};
-use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
+use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, ManagementCatalog};
 use crate::{
     runtime::{CancellationSignal, identity::McpServerId},
     tools::{
@@ -178,22 +178,19 @@ impl McpProbeRegistry {
         }
         if let Some(ticket) = ticket {
             let signal = cancellation.clone();
-            ticket
-                .publish_management(snapshot.clone(), move || {
-                    signal.is_cancelled() || tokio::time::Instant::now() >= deadline
-                })
-                .await
-                .map_err(SettingsError::Io)?;
+            ticket.publish_management(snapshot.clone(), move || {
+                signal.is_cancelled() || tokio::time::Instant::now() >= deadline
+            });
             if let Some(outcome) = stop() {
                 return Ok(Err(outcome));
             }
         }
-        let budget = if key.is_some_and(|key| catalog_store::retained(key, snapshot.version)) {
+        let budget = if key.is_some_and(|key| catalog_store::retained(key, snapshot.version())) {
             crate::tools::mcp::catalog::TOOL_PAGE_BYTES
         } else {
             crate::app_server::transport::MAX_MESSAGE_BYTES
         };
-        Ok(Ok(snapshot.window(0, budget)))
+        Ok(Ok(snapshot.window(budget).map_err(SettingsError::Io)?))
     }
 
     async fn discover_tool_catalog(
@@ -203,7 +200,7 @@ impl McpProbeRegistry {
         permit: tokio::sync::OwnedSemaphorePermit,
         cancelled: impl Future<Output = McpProbeOutcome>,
         stop: impl FnOnce() -> Option<McpProbeOutcome>,
-    ) -> Result<Arc<McpCatalogSnapshot>, McpProbeOutcome> {
+    ) -> Result<ManagementCatalog, McpProbeOutcome> {
         use McpProbeOutcome as O;
         let connected = connect_probe(
             read.id,
@@ -224,13 +221,7 @@ impl McpProbeRegistry {
                 let discovered = tokio::select! {
                     biased;
                     outcome = cancelled => Err(outcome),
-                    result = async {
-                        if read.mode == ToolCatalogMode::Probe {
-                            runtime.probe_tools().await
-                        } else {
-                            runtime.discover().await.map(Some)
-                        }
-                    } => result.map_err(|_| O::ListFailed).and_then(|catalog| catalog.ok_or(O::Incomplete)),
+                    result = runtime.management_catalog(read.mode == ToolCatalogMode::Probe) => result.map_err(|_| O::ListFailed).and_then(|catalog| catalog.ok_or(O::Incomplete)),
                 };
                 if runtime.close().await.is_err() {
                     (Err(O::SettlementFailed), Some(runtime))
@@ -239,10 +230,7 @@ impl McpProbeRegistry {
                 } else if epoch != runtime.change_epoch() {
                     (Err(O::ListFailed), None)
                 } else {
-                    (
-                        discovered.map(|discovery| McpCatalogSnapshot::new(Arc::new(discovery))),
-                        None,
-                    )
+                    (discovered, None)
                 }
             }
             Err(outcome) => (Err(outcome), None),

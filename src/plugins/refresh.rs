@@ -24,26 +24,12 @@ pub struct PluginRefreshState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<String>,
     #[serde(deserialize_with = "crate::runtime::workflow::deserialize_unique_map")]
-    revisions: BTreeMap<PluginBindingKey, PluginRefreshHistory>,
+    revisions: BTreeMap<PluginBindingKey, Vec<(String, String)>>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct PluginRefreshHistory(Vec<(String, String)>);
-
-impl PluginRefreshHistory {
-    pub(crate) fn latest(&self) -> Option<&str> {
-        self.0.last().map(|(_, revision)| revision.as_str())
-    }
-
-    pub(crate) fn revision(&self, name: &str, release: &PluginRelease) -> Option<&str> {
-        let key = release_key(name, release);
-        self.0
-            .iter()
-            .find(|(id, _)| *id == key)
-            .map(|(_, revision)| revision.as_str())
-    }
-}
+mod index;
+pub(crate) use index::PluginRefreshHistory;
+use index::RefreshIndex;
 
 fn release_key(name: &str, release: &PluginRelease) -> String {
     evidence(b"rustx plugin refresh release v1\0", &(name, release))
@@ -69,8 +55,8 @@ impl PluginRefreshState {
             .as_deref()
             .is_some_and(|id| !rustx_execution_protocol::skills::valid_cache_id(id))
             || state.revisions.values().any(|history| {
-                history.0.is_empty()
-                    || history.0.iter().any(|(key, revision)| {
+                history.is_empty()
+                    || history.iter().any(|(key, revision)| {
                         !rustx_execution_protocol::skills::valid_cache_id(key)
                             || !super::valid_refresh(revision)
                     })
@@ -87,28 +73,16 @@ impl PluginRefreshState {
         agents: &Path,
         access: CollectionAccess<'_>,
         budget: &ReadBudget<'_>,
-    ) -> io::Result<Self> {
-        let Some(head) = head else {
-            return Ok(Self::default());
-        };
+    ) -> io::Result<RefreshIndex> {
+        budget.check()?;
+        let state = RefreshIndex::new()?;
+        let Some(head) = head else { return Ok(state) };
         let mut page = Self::decode(head)?;
-        if page.previous.is_none() {
-            return Ok(page);
-        }
-        let mut state = Self::default();
-        // Pages arrive newest first. Reverse each fragment and then the final
-        // history so a binding may span any number of page boundaries.
         loop {
             budget.check()?;
-            for (key, history) in page.revisions {
-                state
-                    .revisions
-                    .entry(key)
-                    .or_default()
-                    .0
-                    .extend(history.0.into_iter().rev());
-            }
-            let Some(digest) = page.previous else { break };
+            let previous = page.previous.clone();
+            state.append(page, budget)?;
+            let Some(digest) = previous else { break };
             let bytes = access
                 .read_host_state(
                     &page_path(agents, &digest),
@@ -121,25 +95,17 @@ impl PluginRefreshState {
             }
             page = Self::decode(&bytes)?;
         }
-        for history in state.revisions.values_mut() {
-            history.0.reverse();
-        }
-        state.validate_unique()?;
         Ok(state)
     }
 
     fn validate_unique(&self) -> io::Result<()> {
         for history in self.revisions.values() {
             let mut keys = BTreeSet::new();
-            if history.0.iter().any(|(key, _)| !keys.insert(key)) {
+            if history.iter().any(|(key, _)| !keys.insert(key)) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
         Ok(())
-    }
-
-    pub(super) fn take(&mut self, binding: &PluginBindingKey) -> PluginRefreshHistory {
-        self.revisions.remove(binding).unwrap_or_default()
     }
 
     pub(crate) fn prepare_refresh(
@@ -151,7 +117,7 @@ impl PluginRefreshState {
     ) -> io::Result<(String, Vec<u8>)> {
         let signal = CancellationSignal::default();
         let access = endpoint.map_or(CollectionAccess::Local, CollectionAccess::Workspace);
-        let mut state = Self::load(head, agents, access, &ReadBudget::new(&signal))?;
+        let state = Self::load(head, agents, access, &ReadBudget::new(&signal))?;
         let revision = state.advance(
             reference,
             expected,
@@ -162,94 +128,6 @@ impl PluginRefreshState {
             store_refresh_page(agents, endpoint, reference, digest, bytes)
         })?;
         Ok((revision, bytes))
-    }
-
-    /// Advance a refresh document only if this slot still has the observed generation.
-    /// # Errors
-    /// Rejects concurrent changes or a missing installation.
-    pub(crate) fn advance(
-        &mut self,
-        reference: &PluginRef,
-        expected: Option<&str>,
-        collection: &Path,
-        endpoint: Option<&LocalExecutionEndpoint>,
-    ) -> io::Result<String> {
-        let binding = &reference.source.binding;
-        if self
-            .revisions
-            .get(binding)
-            .and_then(PluginRefreshHistory::latest)
-            != expected
-        {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        let signal = CancellationSignal::default();
-        let access = endpoint.map_or(CollectionAccess::Local, CollectionAccess::Workspace);
-        let mut live = BTreeSet::new();
-        access.visit_installations(collection, &ReadBudget::new(&signal), |slot, kind| {
-            if kind == EntryKind::Directory
-                && (&slot == binding || self.revisions.contains_key(&slot))
-            {
-                live.insert(slot);
-            }
-            Ok(())
-        })?;
-        if !live.contains(binding) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        self.revisions.retain(|slot, _| live.contains(slot));
-        let release = release_key(&reference.name, &reference.release);
-        let revision = uuid::Uuid::new_v4().simple().to_string();
-        let history = &mut self.revisions.entry(binding.clone()).or_default().0;
-        history.retain(|(key, _)| *key != release);
-        history.push((release, revision.clone()));
-        Ok(revision)
-    }
-
-    /// Pack the sorted generation incrementally. The only mutable publication
-    /// is the returned head. A failed CAS cannot alter an older reader's pages.
-    pub(crate) fn encode(
-        self,
-        mut store: impl FnMut(&str, &[u8]) -> io::Result<()>,
-    ) -> io::Result<Vec<u8>> {
-        let limit = usize::try_from(MAX_RESOURCE_BYTES).map_err(io::Error::other)?;
-        let mut page = Self::default();
-        // Envelope, optional previous SHA-256 link and closing delimiters.
-        let mut weight = 128;
-        for (binding, history) in self.revisions {
-            let binding_bytes = serde_json::to_vec(&binding)
-                .map_err(io::Error::other)?
-                .len();
-            for pair in history.0 {
-                // Quoted digest and UUID, array separators, and a possible new map key.
-                let pair_bytes = pair.0.len() + pair.1.len() + 8;
-                let key_bytes = if page.revisions.contains_key(&binding) {
-                    0
-                } else {
-                    binding_bytes + 4
-                };
-                if weight + key_bytes + pair_bytes > limit {
-                    let bytes = rustx_bounded_json::encode_capped_bytes(&page, limit)
-                        .map_err(io::Error::other)?;
-                    let digest = format!("{:x}", Sha256::digest(&bytes));
-                    store(&digest, &bytes)?;
-                    page = Self {
-                        previous: Some(digest),
-                        ..Self::default()
-                    };
-                    weight = 128 + binding_bytes + 4;
-                } else {
-                    weight += key_bytes;
-                }
-                weight += pair_bytes;
-                page.revisions
-                    .entry(binding.clone())
-                    .or_default()
-                    .0
-                    .push(pair);
-            }
-        }
-        rustx_bounded_json::encode_capped_bytes(&page, limit).map_err(io::Error::other)
     }
 }
 
@@ -332,6 +210,66 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn plugin_scale_refresh_history_spills_and_reopens_at_a_fixed_window() {
+        let home = tempfile::tempdir().unwrap();
+        let agents = home.path().canonicalize().unwrap();
+        fs::create_dir(agents.join(PAGE_DIRECTORY)).unwrap();
+        let signal = CancellationSignal::new();
+        let binding = PluginBindingKey::try_from("cad".to_owned()).unwrap();
+        let release = |i: usize| PluginRelease::Version(i.to_string());
+        let mut previous = None;
+        for page in 0..32 {
+            let pairs: Vec<_> = (page * 512..(page + 1) * 512)
+                .map(|i| (release_key("cad", &release(i)), format!("{i:032x}")))
+                .collect();
+            let head = serde_json::to_vec(&serde_json::json!({
+                "previous": previous, "revisions": {"cad": pairs}
+            }))
+            .unwrap();
+            if matches!(page, 7 | 31) {
+                let index = PluginRefreshState::load(
+                    Some(&head),
+                    &agents,
+                    CollectionAccess::Local,
+                    &ReadBudget::new(&signal),
+                )
+                .unwrap();
+                let history = index.history(&binding).unwrap();
+                assert_eq!(
+                    history.latest(),
+                    Some(format!("{:032x}", (page + 1) * 512 - 1).as_str())
+                );
+                for i in 0..(page + 1) * 512 {
+                    assert_eq!(
+                        history.lookup("cad", &release(i)).unwrap(),
+                        Some(format!("{i:032x}"))
+                    );
+                }
+                let (cache, disk) = index.storage_bytes();
+                assert_eq!(cache, 256 * 1024);
+                assert!(disk > cache && disk < (page + 1) * 512 * 512);
+            }
+            let digest = format!("{:x}", Sha256::digest(&head));
+            fs::write(page_path(&agents, &digest), head).unwrap();
+            previous = Some(digest);
+        }
+        let duplicate = serde_json::to_vec(&serde_json::json!({
+            "previous": previous, "revisions": {"cad": [[release_key("cad", &release(0)), "a".repeat(32)]]}
+        })).unwrap();
+        let load = || {
+            PluginRefreshState::load(
+                Some(&duplicate),
+                &agents,
+                CollectionAccess::Local,
+                &ReadBudget::new(&signal),
+            )
+        };
+        assert_eq!(load().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        signal.cancel();
+        assert_eq!(load().unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
     fn plugin_scale_decode_enforces_page_bytes_and_link_identity() {
         let mut bytes = br#"{"revisions":{}}"#.to_vec();
         bytes.resize(usize::try_from(MAX_RESOURCE_BYTES).unwrap(), b' ');
@@ -371,13 +309,14 @@ mod tests {
             .entry(reference.source.binding.clone())
             .or_default();
         for index in 0..11_000 {
-            history
-                .0
-                .push((format!("{index:064x}"), format!("{index:032x}")));
+            history.push((format!("{index:064x}"), format!("{index:032x}")));
         }
-        let expected = history.latest().unwrap().to_owned();
-        let head = original
-            .clone()
+        let expected = history.last().unwrap().1.clone();
+        let index = RefreshIndex::new().unwrap();
+        index
+            .append(original, &ReadBudget::new(&CancellationSignal::new()))
+            .unwrap();
+        let head = index
             .encode(|digest, bytes| {
                 assert!(bytes.len() as u64 <= MAX_RESOURCE_BYTES);
                 store_refresh_page(&agents, None, &reference, digest, bytes)
@@ -395,7 +334,14 @@ mod tests {
                 &ReadBudget::new(&signal),
             )
         };
-        assert_eq!(load(&head).unwrap(), original);
+        assert_eq!(
+            load(&head)
+                .unwrap()
+                .history(&reference.source.binding)
+                .unwrap()
+                .latest(),
+            Some(expected.as_str())
+        );
         let stale = WriteTarget::prepare(
             PackageDirectory::open(&agents).unwrap(),
             OsStr::new(PLUGIN_REFRESH_STATE),
@@ -411,11 +357,19 @@ mod tests {
         assert_eq!(
             load(&published)
                 .unwrap()
-                .take(&reference.source.binding)
+                .history(&reference.source.binding)
+                .unwrap()
                 .latest(),
             Some(revision.as_str())
         );
-        assert_eq!(load(&head).unwrap(), original);
+        assert_eq!(
+            load(&head)
+                .unwrap()
+                .history(&reference.source.binding)
+                .unwrap()
+                .latest(),
+            Some(expected.as_str())
+        );
         let segment = page_path(&agents, &page);
         fs::write(&segment, b"{}").unwrap();
         assert!(load(&published).is_err());

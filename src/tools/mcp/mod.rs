@@ -164,6 +164,7 @@ mod task_driver;
 mod tasks;
 #[cfg(test)]
 mod test_context;
+mod tool_index;
 /// Deterministic MCP ownership synchronization seams used by the M9c
 /// regressions. Test-only: no production path constructs these.
 #[cfg(test)]

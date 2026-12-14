@@ -21,7 +21,6 @@ use crate::runtime::workflow::{MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowId};
 use crate::workflow_file::WorkflowFileDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -612,23 +611,26 @@ impl UserConfigManager {
                 return Ok(library);
             }
         };
+        let user = Scope::of(self, &SourceTarget::User);
         let global = match target {
-            SourceTarget::User => BTreeSet::new(),
+            SourceTarget::User => Default::default(),
             SourceTarget::Workspace { .. } => {
-                let user = Scope::of(self, &SourceTarget::User);
                 super::resource_directory::files(&user.boundary, &user.directory, "yaml")
                     .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|path| path.file_name().map(OsStr::to_os_string))
-                    .collect()
             }
         };
-        library.files.extend(paths.into_iter().filter_map(|path| {
-            let shadows_global = path.file_name().is_some_and(|name| global.contains(name));
-            let mut summary = summarize(&scope, &directory, &path, shadows_global)?;
+        for path in paths.iter() {
+            let path = path.map_err(SettingsError::Io)?;
+            let shadows_global = global
+                .get(&user.directory.join(path.file_name().unwrap()))
+                .map_err(SettingsError::Io)?
+                .is_some();
+            let Some(mut summary) = summarize(&scope, &directory, &path, shadows_global) else {
+                continue;
+            };
             summary.enabled = summary.id.as_ref().is_some_and(|id| enabled.contains(id));
-            Some(summary)
-        }));
+            library.files.push(summary);
+        }
         library
             .files
             .sort_by(|left, right| left.file_name.as_bytes().cmp(right.file_name.as_bytes()));
@@ -725,28 +727,31 @@ impl UserConfigManager {
             }
         };
         let user = Scope::of(self, &SourceTarget::User);
-        let global: BTreeSet<_> =
-            super::resource_directory::files(&user.boundary, &user.directory, "yaml")
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|path| path.file_name().map(OsStr::to_os_string))
-                .collect();
-        library.files.extend(paths.into_iter().filter_map(|path| {
-            let shadows = path.file_name().is_some_and(|name| global.contains(name));
-            let mut summary = summary_row(&scope, &path, shadows, None)?;
+        let global = super::resource_directory::files(&user.boundary, &user.directory, "yaml")
+            .unwrap_or_default();
+        for path in paths.iter() {
+            let path = path.map_err(SettingsError::Io)?;
+            let shadows = global
+                .get(&user.directory.join(path.file_name().unwrap()))
+                .map_err(SettingsError::Io)?
+                .is_some();
+            let Some(mut summary) = summary_row(&scope, &path, shadows, None) else {
+                continue;
+            };
             let (bytes, stamp) = match catalog
                 .read_stamped(&path, crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64)
             {
                 Ok(file) => file,
                 Err(error) => {
                     summary.diagnostic = Some(WorkflowDiagnostic::from_resource(&error));
-                    return Some(summary);
+                    library.files.push(summary);
+                    continue;
                 }
             };
             summary.modified_ms = stamp.modified_at_ms;
             summary.enabled = summary.id.as_ref().is_some_and(|id| enabled.contains(id));
-            Some(fill_summary(summary, &path, &bytes))
-        }));
+            library.files.push(fill_summary(summary, &path, &bytes));
+        }
         catalog.verify().map_err(|error| {
             SettingsError::InvalidWorkflow(Box::new(WorkflowDiagnostic::from_resource(&error)))
         })?;

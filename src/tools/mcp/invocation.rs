@@ -259,7 +259,7 @@ impl McpServerRuntime {
                 // identity can appear.
                 McpRoundOutcome::Task(created) => {
                     return Box::pin(
-                        self.drive_remote_task(&created, identity, context, generation, started),
+                        self.drive_remote_task(*created, identity, context, generation, started),
                     )
                     .await;
                 }
@@ -623,7 +623,7 @@ impl McpServerRuntime {
                     // not poll it, asks the server cooperatively to stop it,
                     // and reports the outcome it genuinely cannot prove.
                     McpRoundOutcome::Task(created) => McpRoundOutcome::terminal(
-                        self.abandon_remote_task(&created, context, started, generation)
+                        self.abandon_remote_task(*created, context, started, generation)
                             .await,
                     ),
                     outcome @ (McpRoundOutcome::Terminal(_) | McpRoundOutcome::Returned(_)) => {

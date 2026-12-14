@@ -1,8 +1,10 @@
 //! Bounded resource definition collections read through the admitted Client.
 
+use crate::catalog_index::PathIndex;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use rustx_execution_protocol::{EntryKind, EntryStamp, MAX_DIRECTORY_PAGE_ENTRIES, PageEntry};
+use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,11 +32,19 @@ enum Observation {
     Directory(Collection),
 }
 
-#[derive(PartialEq, Eq, serde::Serialize)]
+#[derive(serde::Serialize)]
 struct Collection {
     identity: String,
-    entries: Vec<PageEntry>,
+    digest: [u8; 32],
+    #[serde(skip)]
+    entries: PathIndex,
 }
+impl PartialEq for Collection {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity && self.digest == other.digest
+    }
+}
+impl Eq for Collection {}
 
 impl<'a> BoundDefinitions<'a> {
     pub(in crate::local_runtime) fn capture(
@@ -87,20 +97,16 @@ impl<'a> BoundDefinitions<'a> {
     pub(in crate::local_runtime) fn files(
         &self,
         root: &Path,
-    ) -> Result<Vec<PathBuf>, RuntimeResourceLoadError> {
+    ) -> Result<PathIndex, RuntimeResourceLoadError> {
         match self
             .collections
             .iter()
             .find(|collection| collection.root == root)
             .map(|collection| &collection.observation)
         {
-            Some(Observation::Directory(collection)) => Ok(collection
-                .entries
-                .iter()
-                .map(|entry| root.join(&entry.name))
-                .collect()),
+            Some(Observation::Directory(collection)) => Ok(collection.entries.clone()),
             Some(Observation::Invalid { reason, .. }) => Err(failure(root, reason)),
-            Some(Observation::Missing) => Ok(Vec::new()),
+            Some(Observation::Missing) => Ok(PathIndex::default()),
             None => Err(failure(
                 root,
                 "resource collection is outside the bound catalog",
@@ -121,17 +127,21 @@ impl<'a> BoundDefinitions<'a> {
         path: &Path,
         byte_limit: u64,
     ) -> Result<(Vec<u8>, rustx_execution_protocol::FileStamp), RuntimeResourceLoadError> {
-        let stamp = self.collections.iter().find_map(|captured| {
-            let name = path.strip_prefix(&captured.root).ok()?.to_str()?;
-            let Observation::Directory(collection) = &captured.observation else {
-                return None;
-            };
-            let index = collection
-                .entries
-                .binary_search_by(|entry| entry.name.as_str().cmp(name))
-                .ok()?;
-            collection.entries.get(index)
-        });
+        let mut stamp = None;
+        for captured in &self.collections {
+            if let Observation::Directory(collection) = &captured.observation
+                && let Some(bytes) = collection
+                    .entries
+                    .get(path)
+                    .map_err(|error| io_failure(path, error))?
+            {
+                stamp = Some(
+                    serde_json::from_slice::<PageEntry>(&bytes)
+                        .map_err(|error| failure(path, error))?,
+                );
+                break;
+            }
+        }
         let Some(entry) = stamp.filter(|entry| entry.metadata.kind == EntryKind::RegularFile)
         else {
             return Err(failure(
@@ -187,12 +197,7 @@ impl<'a> BoundDefinitions<'a> {
             path == root
                 || (path.parent() == Some(root)
                     && matches!(collection, Observation::Directory(collection) if {
-                        path.file_name().is_some_and(|name| {
-                            collection
-                                .entries
-                                .iter()
-                                .any(|entry| name == entry.name.as_str())
-                        })
+                        collection.entries.get(path).is_ok_and(|entry|entry.is_some())
                     }))
         })
     }
@@ -217,7 +222,8 @@ fn list(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Observation::Missing),
         Err(error) => return Err(io_failure(root, error)),
     };
-    let mut entries = Vec::new();
+    let mut entries = PathIndex::default();
+    let mut digest = Sha256::new();
     let mut previous = None::<String>;
     loop {
         let deadline = Instant::now() + READ_BUDGET;
@@ -248,12 +254,17 @@ fn list(
                 .extension()
                 .is_some_and(|value| value == extension)
             {
-                entries.push(entry);
+                let bytes = serde_json::to_vec(&entry).map_err(|error| failure(root, error))?;
+                digest.update(&bytes);
+                entries
+                    .insert(&root.join(&entry.name), &bytes)
+                    .map_err(|error| io_failure(root, error))?;
             }
         }
         if complete {
             return Ok(Observation::Directory(Collection {
                 identity: directory.stamp.identity,
+                digest: digest.finalize().into(),
                 entries,
             }));
         }

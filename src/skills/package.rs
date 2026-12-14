@@ -736,7 +736,7 @@ impl SkillDiscovery {
                 )?);
             }
         }
-        let mut outcome = merge_candidates(candidates, diagnostics);
+        let mut outcome = merge_candidates(candidates, diagnostics)?;
         roots.sort();
         roots.dedup();
         outcome.roots = roots;
@@ -849,11 +849,14 @@ impl SkillDiscoveryOutcome {
 fn merge_candidates(
     candidates: Vec<Candidate>,
     mut diagnostics: Vec<SkillDiagnostic>,
-) -> SkillDiscoveryOutcome {
+) -> io::Result<SkillDiscoveryOutcome> {
     let mut identities: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = [
+        crate::catalog_index::PathIndex::default(),
+        crate::catalog_index::PathIndex::default(),
+    ];
     for candidate in candidates {
-        if seen.insert((candidate.bound, candidate.identity.clone())) {
+        if seen[usize::from(candidate.bound)].insert(&candidate.identity, &[])? {
             identities
                 .entry(candidate.name.clone())
                 .or_default()
@@ -915,14 +918,14 @@ fn merge_candidates(
     }
     diagnostics.sort();
     diagnostics.dedup();
-    SkillDiscoveryOutcome {
+    Ok(SkillDiscoveryOutcome {
         observed_workspace: std::collections::BTreeMap::new(),
         invalid,
         roots: Vec::new(),
         packages,
         provenance,
         diagnostics,
-    }
+    })
 }
 
 fn invalid_collection(
@@ -975,19 +978,19 @@ fn collect_automatic_source(
         }
         Err(error) => Err(error),
     }
-    .map(|directory| {
-        (
-            super::discovery::collect_from(&directory, cancellation, tree),
-            directory,
-        )
+    .and_then(|directory| {
+        let mut files = crate::catalog_index::PathIndex::default();
+        super::discovery::visit_from(&directory, cancellation, tree, &mut |event| {
+            if let super::discovery::Discovery::File(file) = event {
+                files.insert(file, &[])?;
+            }
+            Ok(())
+        })?;
+        Ok((files, directory))
     });
     let (files, collection_root) = match collection {
-        Ok((collection, directory)) if collection.error.is_none() => (collection.files, directory),
-        failed => {
-            let error = match failed {
-                Ok((collection, _)) => collection.error.expect("matched failed collection"),
-                Err(error) => error,
-            };
+        Ok(result) => result,
+        Err(error) => {
             let budget_exceeded = error.get_ref().is_some_and(
                 <dyn std::error::Error + Send + Sync>::is::<super::discovery::CollectionLimit>,
             );
@@ -999,8 +1002,10 @@ fn collect_automatic_source(
         }
     };
     let mut candidates = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for file in files {
+    let mut seen = crate::catalog_index::PathIndex::default();
+    for file in files.iter() {
+        crate::package_io::check_cancelled(cancellation)?;
+        let file = file?;
         tree.observe(&file);
         let canonical = match tree.canonical(&file) {
             Ok(canonical) => canonical,
@@ -1008,7 +1013,7 @@ fn collect_automatic_source(
             Err(_) => continue,
         };
         tree.observe(&canonical);
-        if view != CollectionView::BoundUser && seen.contains(&canonical) {
+        if view != CollectionView::BoundUser && seen.get(&canonical)?.is_some() {
             continue;
         }
         let Some(directory) = file.parent().and_then(Path::file_name) else {
@@ -1052,7 +1057,7 @@ fn collect_automatic_source(
         } else {
             canonical.clone()
         };
-        if !seen.insert(identity.clone()) {
+        if !seen.insert(&identity, &[])? {
             continue;
         }
         let result = match inspected {
@@ -1703,7 +1708,8 @@ mod frontmatter_tests {
                     .count(),
                 1
             );
-            let outcome = super::merge_candidates(captured.candidates, captured.diagnostics);
+            let outcome =
+                super::merge_candidates(captured.candidates, captured.diagnostics).unwrap();
             assert_eq!(names(&outcome.packages), [real_name], "{linked_name}");
             assert_eq!(outcome.invalid.len(), 1);
             assert_eq!(

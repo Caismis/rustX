@@ -7,8 +7,9 @@ use crate::tools::mcp::{
     CanonicalMcpTool, McpNegotiatedCapabilities,
     catalog::{McpServerDisplay, TOOL_PAGE_BYTES},
 };
+use crate::tools::mcp::{McpDiscoveryOutcome, McpError, tool_index::ToolIndex};
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -46,7 +47,138 @@ impl McpCatalogSnapshot {
     }
 }
 
-pub(super) struct Spill {
+#[derive(Clone)]
+pub(crate) enum ManagementCatalog {
+    Hot(Arc<McpCatalogSnapshot>),
+    Disk(Arc<Spill>),
+}
+
+impl ManagementCatalog {
+    pub(in crate::tools::mcp) fn build(
+        index: ToolIndex,
+        server: McpServerDisplay,
+        capabilities: McpNegotiatedCapabilities,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, McpError> {
+        if index.bytes <= BYTE_BUDGET {
+            let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
+                server: server.clone(),
+                capabilities,
+                tools: index.declarations(&cancelled)?,
+            }));
+            if snapshot.encoded_bytes <= BYTE_BUDGET {
+                return Ok(Self::Hot(snapshot));
+            }
+        }
+        Self::spill(index, server, capabilities, cancelled)
+            .map_err(|_| McpError::Discovery("cannot store MCP tool catalog".into()))
+    }
+    pub(super) fn spill(
+        index: ToolIndex,
+        server: McpServerDisplay,
+        capabilities: McpNegotiatedCapabilities,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Self> {
+        // Write the offset table and payload through independent file positions.
+        let file = tempfile::tempfile()?;
+        let mut position = (index.total as u64 + 1) * 8;
+        let mut data = BufWriter::new(&file);
+        data.seek(SeekFrom::Start(position))?;
+        file.write_all_at(&position.to_le_bytes(), 0)?;
+        let mut offset = 0;
+        index.visit(|bytes| {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            data.write_all(bytes)?;
+            position += bytes.len() as u64;
+            offset += 8;
+            file.write_all_at(&position.to_le_bytes(), offset)
+        })?;
+        data.flush()?;
+        drop(data);
+        Ok(Self::Disk(Arc::new(Spill {
+            file,
+            total: index.total,
+            capabilities,
+            server,
+            observed_at: Instant::now(),
+            version: super::NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        })))
+    }
+    // Only consumers explicitly requesting the complete native declaration set
+    // materialize it. Connection retention and invocation use the indexed view.
+    pub(in crate::tools::mcp) fn discovery(&self) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
+        match self {
+            Self::Hot(snapshot) => Ok(snapshot.discovery.clone()),
+            Self::Disk(spill) => {
+                let mut tools = Vec::with_capacity(spill.total);
+                while tools.len() < spill.total {
+                    tools.extend(
+                        spill
+                            .window(tools.len(), TOOL_PAGE_BYTES)
+                            .map_err(read_error)?
+                            .tools,
+                    );
+                }
+                Ok(Arc::new(McpDiscoveryOutcome {
+                    tools,
+                    server: spill.server.clone(),
+                    capabilities: spill.capabilities,
+                }))
+            }
+        }
+    }
+    pub(in crate::tools::mcp) fn validates(
+        &self,
+        expected: &CanonicalMcpTool,
+    ) -> Result<bool, McpError> {
+        let matches = |tool: &CanonicalMcpTool| {
+            tool.input_schema == expected.input_schema
+                && tool.output_schema == expected.output_schema
+        };
+        match self {
+            Self::Hot(snapshot) => {
+                let tools = &snapshot.discovery.tools;
+                Ok(tools
+                    .binary_search_by(|tool| tool.name.cmp(&expected.name))
+                    .is_ok_and(|index| matches(&tools[index])))
+            }
+            Self::Disk(spill) => {
+                let (mut start, mut end) = (0, spill.total);
+                while start < end {
+                    let mid = start + (end - start) / 2;
+                    let row = spill.window(mid, 0).map_err(read_error)?;
+                    let tool = &row.tools[0];
+                    match tool.name.cmp(&expected.name) {
+                        std::cmp::Ordering::Equal => return Ok(matches(tool)),
+                        std::cmp::Ordering::Less => start = mid + 1,
+                        std::cmp::Ordering::Greater => end = mid,
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+    pub(crate) fn version(&self) -> u64 {
+        match self {
+            Self::Hot(snapshot) => snapshot.version,
+            Self::Disk(spill) => spill.version,
+        }
+    }
+    pub(crate) fn window(&self, budget: usize) -> io::Result<ToolWindow> {
+        match self {
+            Self::Hot(snapshot) => Ok(snapshot.window(0, budget)),
+            Self::Disk(spill) => spill.window(0, budget),
+        }
+    }
+}
+
+fn read_error(_: io::Error) -> McpError {
+    McpError::Discovery("cannot read MCP catalog".into())
+}
+
+pub(crate) struct Spill {
     version: u64,
     observed_at: Instant,
     capabilities: McpNegotiatedCapabilities,
@@ -56,39 +188,7 @@ pub(super) struct Spill {
 }
 
 impl Spill {
-    fn write(
-        snapshot: &McpCatalogSnapshot,
-        cancelled: &impl Fn() -> bool,
-    ) -> io::Result<Option<Self>> {
-        let mut file = BufWriter::new(tempfile::tempfile()?);
-        let mut position = (snapshot.tool_bytes.len() as u64 + 1) * 8;
-        file.write_all(&position.to_le_bytes())?;
-        for &size in &snapshot.tool_bytes {
-            if cancelled() {
-                return Ok(None);
-            }
-            position += size as u64;
-            file.write_all(&position.to_le_bytes())?;
-        }
-        for tool in &snapshot.discovery.tools {
-            if cancelled() {
-                return Ok(None);
-            }
-            serde_json::to_writer(&mut file, tool)?;
-        }
-        Ok(Some(Self {
-            version: snapshot.version,
-            observed_at: snapshot.observed_at,
-            server: snapshot.discovery.server.clone(),
-            capabilities: snapshot.discovery.capabilities,
-            total: snapshot.discovery.tools.len(),
-            file: file
-                .into_inner()
-                .map_err(std::io::IntoInnerError::into_error)?,
-        }))
-    }
-
-    fn window(&self, offset: usize) -> io::Result<ToolWindow> {
+    fn window(&self, offset: usize, budget: usize) -> io::Result<ToolWindow> {
         let mut window = ToolWindow {
             version: self.version,
             offset,
@@ -108,7 +208,7 @@ impl Spill {
                 .checked_sub(start)
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| io::Error::other("invalid MCP catalog index"))?;
-            if index > offset && bytes + size > TOOL_PAGE_BYTES {
+            if index > offset && bytes + size > budget {
                 break;
             }
             let mut data = vec![0; size];
@@ -122,20 +222,18 @@ impl Spill {
 }
 
 impl CatalogTicket {
-    pub(crate) async fn publish_management(
+    pub(crate) fn publish_management(
         self,
-        snapshot: Arc<McpCatalogSnapshot>,
-        cancelled: impl Fn() -> bool + Send + 'static,
-    ) -> io::Result<()> {
-        if snapshot.encoded_bytes <= BYTE_BUDGET {
-            self.publish(snapshot, cancelled);
-            return Ok(());
-        }
-        let (spill, cancelled) =
-            tokio::task::spawn_blocking(move || (Spill::write(&snapshot, &cancelled), cancelled))
-                .await
-                .map_err(io::Error::other)?;
-        let Some(spill) = spill? else { return Ok(()) };
+        snapshot: ManagementCatalog,
+        cancelled: impl Fn() -> bool,
+    ) {
+        let spill = match snapshot {
+            ManagementCatalog::Hot(snapshot) => {
+                self.publish(snapshot, cancelled);
+                return;
+            }
+            ManagementCatalog::Disk(spill) => spill,
+        };
         let mut store = store().lock().expect("MCP catalog store");
         if store.tickets.get(&self.key) == Some(&self.sequence) && !cancelled() {
             store.remove(self.key);
@@ -145,9 +243,8 @@ impl CatalogTicket {
             if store.spills.len() >= CAPACITY {
                 store.spills.pop_front();
             }
-            store.spills.push_back((self.key, Arc::new(spill)));
+            store.spills.push_back((self.key, spill));
         }
-        Ok(())
     }
 }
 
@@ -203,7 +300,7 @@ async fn window(
             .map(|(_, spill)| spill.clone())
     };
     let Some(spill) = spill else { return Ok(None) };
-    let window = tokio::task::spawn_blocking(move || spill.window(offset))
+    let window = tokio::task::spawn_blocking(move || spill.window(offset, TOOL_PAGE_BYTES))
         .await
         .map_err(io::Error::other)??;
     Ok(retained(key, window.version).then_some(window))

@@ -38,7 +38,9 @@ fn candidates(
         Some(bound) => bound.files(root)?,
         None => super::resource_directory::files(boundary, root, "toml")?,
     };
-    for path in paths {
+    for path in paths.iter() {
+        let path =
+            path.map_err(|e| RuntimeResourceLoadError::new(e.to_string()).at(root, "resources"))?;
         let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
             diagnostics.push(
                 RuntimeResourceLoadError::new("Agent filename must be UTF-8").at(&path, "agents"),

@@ -7,7 +7,7 @@ use crate::runtime::hooks::{HookFileDocument, HookRule};
 struct Scope {
     boundary: PathBuf,
     root: PathBuf,
-    files: Vec<PathBuf>,
+    files: crate::catalog_index::PathIndex,
     rules: Vec<HookRule>,
     admitted: Vec<AdmittedSource>,
     blocked: Option<String>,
@@ -90,7 +90,7 @@ impl<'a> HookSources<'a> {
                 None
             };
             let files = if blocked.is_some() {
-                Vec::new()
+                crate::catalog_index::PathIndex::default()
             } else {
                 match bound {
                     Some(bound) => bound.files(&root),
@@ -107,7 +107,8 @@ impl<'a> HookSources<'a> {
                 blocked,
                 revisions: BTreeMap::new(),
             };
-            for path in files {
+            for path in files.iter() {
+                let path = path.map_err(|e| failure(&root, e.to_string()))?;
                 let bytes = match bound {
                     Some(bound) => bound.read(&path, rustx_bounded_file::MAX_RESOURCE_BYTES),
                     None => resource_directory::read_resource(
@@ -287,7 +288,10 @@ impl<'a> HookSources<'a> {
             }
             let files = resource_directory::files(&scope.boundary, &scope.root, "toml")
                 .map_err(LaunchFailure::resource)?;
-            if files != scope.files {
+            if !files
+                .same_paths(&scope.files)
+                .map_err(|error| failure(&scope.root, error.to_string()))?
+            {
                 return Err(failure(
                     &scope.root,
                     "hook discovery changed during capture. Rescan to retry.",
