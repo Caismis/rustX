@@ -119,8 +119,9 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
       });
   }, [owner, !!page], !!page && !!reader, `${generation}:${identity}`);
   const loaded = displayed?.identity === identity && displayed.reader === reader ? displayed : undefined;
-  return displayed && { ...displayed, pages: loaded?.view?.pages ?? [], navigate(position: CollectionPosition) {
-    const pages = loaded?.view?.pages ?? [];
+  return displayed && { ...displayed, pages: displayed.view?.pages ?? [], refreshing: !loaded, navigate(position: CollectionPosition) {
+    if (!loaded) return;
+    const pages = loaded.view?.pages ?? [];
     move({ selection, positions: [...pages.slice(0, pages.findIndex(row => row.domain === position.domain)), position] });
   } };
 }

@@ -956,9 +956,9 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       {adoptedVersions.length > 0 && <ul className={trajectoryCss.adoptedVersions}>{adoptedVersions}</ul>}
       {native?.view?.originals.map((source, index) => <OriginalViewer key={index} source={source} owned={() => !stale}/>)}
       {native?.pages.map(({domain, offset, total, next}) => <div key={domain}>
-        {offset > 0 && <Button variant="ghost" onClick={() => native.navigate({domain, total, offset: 0})}>↤</Button>}
+        {offset > 0 && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: 0})}>↤</Button>}
         {domain} · {offset} / {total}
-        {next !== undefined && <Button variant="ghost" onClick={() => native.navigate({domain, total, offset: next})}>{tx('trajectory:input.more')}</Button>}
+        {next !== undefined && <Button variant="ghost" disabled={native.refreshing} onClick={() => native.navigate({domain, total, offset: next})}>{tx('trajectory:input.more')}</Button>}
       </div>)}
       {native?.original ? <OriginalViewer source={native.original} owned={() => !stale}/> : body()}
     </div>
