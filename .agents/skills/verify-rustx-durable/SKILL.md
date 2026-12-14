@@ -92,3 +92,9 @@ cargo test -p rustx-durable --all-features --locked final_model_
 ## Maintenance
 
 Use `/maintain-formal-verification-skill` to keep `FinalSettlement.tla`, `artifacts/`, and `syncCommit` synchronized whenever `final_settlement.rs` changes.
+
+## Code Mode replay and parking
+
+Run `python3 .agents/skills/verify-rustx-durable/model/check_replay.py` from the repository root. The runner uses Java and `~/.cache/tla/tla2tools.jar` in a temporary directory. It checks `CodeModeReplay.tla` with `CodeModeReplay.cfg`, then changes one guard or update per run. Each change must trigger its named property. A parse error, a stale mutation or an unrelated violation fails verification.
+
+The replay model covers the tool batch after the assistant requests tools. It does not change the model settlement transaction or its sync record above. The replay sync record and measured results live in [the replay report](artifacts/replay.md). Update the correspondence and rerun the checks when the worker loop, script journal, native wait arbitration or canonical batch transaction changes.
