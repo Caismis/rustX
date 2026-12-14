@@ -992,7 +992,10 @@ fn a_listing_over_the_frame_bound_resumes_after_the_last_encoded_entry() {
         let page = connection
             .list_directory(&rig.workspace_path, None, Some(&token))
             .unwrap();
-        assert!(!page.entries.is_empty());
+        assert_ne!(
+            page.entries,
+            [] as [rustx_execution_protocol::machine::BrowseEntry; 0]
+        );
         received.extend(page.entries);
         assert!(received.len() <= names.len());
         cursor = page.next_cursor;

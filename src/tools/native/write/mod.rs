@@ -53,6 +53,7 @@ pub(super) async fn stage(
     use crate::runtime::permission::review::LARGE_ARGUMENTS_BUDGET;
     use crate::tools::text_input::TextInput;
     use std::io::{Cursor, Read, Seek};
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
     match content {
         TextInput::Inline(text) => {
             let len = text.len() as u64;
@@ -63,7 +64,6 @@ pub(super) async fn stage(
                     review: None,
                 });
             }
-            use tokio::io::{AsyncSeekExt, AsyncWriteExt};
             let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
             for chunk in text.as_bytes().chunks(LARGE_ARGUMENTS_BUDGET) {
                 if cancellation.is_cancelled() {

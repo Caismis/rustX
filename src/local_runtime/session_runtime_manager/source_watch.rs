@@ -659,6 +659,7 @@ fn desired(sources: &KnownSources) -> BTreeMap<PathBuf, RecursiveMode> {
 }
 
 fn watch_plan(sources: &KnownSources) -> WatchPlan {
+    use crate::skills::discovery::{Discovery, Native, visit_from};
     let KnownSources {
         user,
         workspaces,
@@ -693,12 +694,11 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
                 .or_insert(RecursiveMode::NonRecursive);
         }
         let signal = crate::runtime::CancellationSignal::new();
-        use crate::skills::discovery::{Discovery, Native, visit_from};
         let _ = visit_from(root, &signal, &Native, &mut |event| {
             match event {
                 Discovery::File(_) => {}
                 Discovery::Directory(directory, package) => {
-                    if let Ok(path) = std::fs::canonicalize(&directory) {
+                    if let Ok(path) = std::fs::canonicalize(directory) {
                         plan.skill_directories
                             .entry(path.clone())
                             .or_default()

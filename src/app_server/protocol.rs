@@ -1383,13 +1383,13 @@ pub enum Method {
     },
     #[serde(rename = "session/settings")]
     SettingsRead { session_id: SessionId },
-    /// Stage UTF-8 JSON for one SessionResources value on this connection.
+    /// Stage UTF-8 JSON for one `SessionResources` value on this connection.
     #[serde(rename = "session/resourcesUpload")]
     ResourceUpload(ResourceUpload),
     /// Save a validated Session candidate at the current settings revision.
     #[serde(rename = "session/inputsWrite")]
     SessionInputsWrite {
-        /// Consume a staged resource set in place of session_resources.
+        /// Consume a staged resource set in place of `session_resources`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resource_upload: Option<String>,
         session_id: SessionId,

@@ -237,7 +237,7 @@ mod tests {
         })
         .err();
         if error.is_some() {
-            files.clear()
+            files.clear();
         }
         files.sort_unstable();
         Collection { files, error }

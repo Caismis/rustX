@@ -647,7 +647,7 @@ async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &
             },
             input_references: None,
             submission: false,
-            dynamic_tools: Default::default(),
+            dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         })
         .await
     else {

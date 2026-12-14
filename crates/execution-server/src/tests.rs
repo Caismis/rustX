@@ -2031,6 +2031,23 @@ fn write_reader_checks_inline_lengths_before_sending_even_for_empty_files() {
     answer.join().unwrap();
 }
 
+struct WriteSource<'a> {
+    sent: &'a std::cell::Cell<usize>,
+    remaining: usize,
+    read: usize,
+}
+impl Read for WriteSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        assert!(buf.len() <= MAX_RAW_CHUNK_BYTES);
+        assert!(self.sent.get() > self.read / MAX_RAW_CHUNK_BYTES);
+        let n = buf.len().min(self.remaining).min(8191);
+        buf[..n].fill(b'x');
+        self.remaining -= n;
+        self.read += n;
+        Ok(n)
+    }
+}
+
 #[test]
 fn write_reader_streams_one_frame_at_a_time_and_aborts_length_mismatches() {
     let (binding, hello) = write_rig();
@@ -2089,22 +2106,6 @@ fn write_reader_streams_one_frame_at_a_time_and_aborts_length_mismatches() {
             assert_eq!(received, if id == 4 { len } else { len - 1 });
         }
     });
-    struct Source<'a> {
-        sent: &'a std::cell::Cell<usize>,
-        remaining: usize,
-        read: usize,
-    }
-    impl Read for Source<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            assert!(buf.len() <= MAX_RAW_CHUNK_BYTES);
-            assert!(self.sent.get() > self.read / MAX_RAW_CHUNK_BYTES);
-            let n = buf.len().min(self.remaining).min(8191);
-            buf[..n].fill(b'x');
-            self.remaining -= n;
-            self.read += n;
-            Ok(n)
-        }
-    }
     for (actual, expected_error) in [
         (len - 1, Some(io::ErrorKind::UnexpectedEof)),
         (len + 1, Some(io::ErrorKind::InvalidData)),
@@ -2112,9 +2113,9 @@ fn write_reader_streams_one_frame_at_a_time_and_aborts_length_mismatches() {
         (len, None),
     ] {
         let sent = std::cell::Cell::new(0);
-        let reader = Source {
+        let reader = WriteSource {
             sent: &sent,
-            remaining: actual as usize,
+            remaining: usize::try_from(actual).unwrap(),
             read: 0,
         };
         let result = connection.prepare_write_reader(

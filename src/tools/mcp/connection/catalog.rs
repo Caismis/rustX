@@ -259,7 +259,7 @@ impl McpConnection {
         transport: &McpConnectionGeneration,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
     ) -> Result<ManagementCatalog, McpError> {
-        let discover = async {
+        let discover = || async {
             transport
                 .runtime()
                 .management_catalog(false)
@@ -276,9 +276,9 @@ impl McpConnection {
             (None, Some(authority)) => tokio::select! {
                 biased;
                 () = authority.cancellation.cancelled() => Err(McpError::Discovery("MCP discovery cancelled".into())),
-                result = discover => result,
+                result = discover() => result,
             },
-            (None, None) => discover.await,
+            (None, None) => discover().await,
         }
     }
 

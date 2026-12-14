@@ -158,7 +158,7 @@ fn frozen_prompt_survives_edit_reopen_and_delivery() {
     assert_eq!(store.get(&first.id).unwrap().unwrap(), updated);
     assert_eq!(
         store.list(None, 0, 1, None, Some("😃énd")).unwrap().items,
-        [updated.clone()]
+        std::slice::from_ref(&updated)
     );
     let claim = store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
     drop(store);

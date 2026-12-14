@@ -613,7 +613,7 @@ impl UserConfigManager {
         };
         let user = Scope::of(self, &SourceTarget::User);
         let global = match target {
-            SourceTarget::User => Default::default(),
+            SourceTarget::User => crate::catalog_index::PathIndex::default(),
             SourceTarget::Workspace { .. } => {
                 super::resource_directory::files(&user.boundary, &user.directory, "yaml")
                     .unwrap_or_default()
@@ -622,7 +622,9 @@ impl UserConfigManager {
         for path in paths.iter() {
             let path = path.map_err(SettingsError::Io)?;
             let shadows_global = global
-                .get(&user.directory.join(path.file_name().unwrap()))
+                .get(&user.directory.join(path.file_name().ok_or_else(|| {
+                    SettingsError::Io(std::io::Error::other("missing workflow filename"))
+                })?))
                 .map_err(SettingsError::Io)?
                 .is_some();
             let Some(mut summary) = summarize(&scope, &directory, &path, shadows_global) else {
@@ -732,7 +734,9 @@ impl UserConfigManager {
         for path in paths.iter() {
             let path = path.map_err(SettingsError::Io)?;
             let shadows = global
-                .get(&user.directory.join(path.file_name().unwrap()))
+                .get(&user.directory.join(path.file_name().ok_or_else(|| {
+                    SettingsError::Io(std::io::Error::other("missing workflow filename"))
+                })?))
                 .map_err(SettingsError::Io)?
                 .is_some();
             let Some(mut summary) = summary_row(&scope, &path, shadows, None) else {

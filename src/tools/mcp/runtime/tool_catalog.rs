@@ -64,7 +64,7 @@ impl CatalogPages {
             tools: ToolIndex::new()?,
             cursor: None,
             terminal: false,
-            pending: Default::default(),
+            pending: std::vec::IntoIter::default(),
             bytes: 0,
         })
     }
@@ -165,13 +165,13 @@ impl McpServerRuntime {
         // Drop the receiver on cancellation so a blocking writer stops on its next row.
         let (sender, _receiver) = tokio::sync::oneshot::channel::<()>();
         let build = tokio::task::spawn_blocking(move || {
-            ManagementCatalog::build(index, server, capabilities, || sender.is_closed())
+            ManagementCatalog::build(&index, server, capabilities, || sender.is_closed())
         });
         let stopped = async {
             if let Some(cancel) = cancellation {
-                cancel.cancelled().await
+                cancel.cancelled().await;
             } else {
-                std::future::pending::<()>().await
+                std::future::pending::<()>().await;
             }
         };
         tokio::select! {

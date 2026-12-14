@@ -47,7 +47,7 @@ impl Frame {
             leaf: leaf.to_owned(),
             revision,
             destination,
-            names: Default::default(),
+            names: rustx_confined_fs::TreeNames::default(),
         })
     }
 

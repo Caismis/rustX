@@ -251,7 +251,14 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
             claim.start.head
         );
         let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
-        let context = super::uncertain::native_context(&current, &start, monotonic.clone());
+        let mut context = super::uncertain::native_context(&current, &start, monotonic.clone());
+        context.agent = context.agent.with_workflow_models(
+            crate::runtime::auxiliary::executor::AuxiliaryExecutor::for_test(
+                store.clone(),
+                monotonic.clone(),
+            )
+            .unwrap(),
+        );
         let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
         let cancellation = ExecutionCancellation::detached(
             CancellationSignal::new(),

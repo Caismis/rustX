@@ -190,12 +190,7 @@ pub(super) fn materialize(
         let mut projections = seed.projections().to_vec();
         // Index the frozen seed on disk. Preserve lexical allocation order across
         // canonical and projected references without retaining the ID set in RAM.
-        let index = rusqlite::Connection::open("")?;
-        index.execute_batch(
-            "CREATE TABLE refs (id TEXT PRIMARY KEY) WITHOUT ROWID;
-            CREATE TABLE copies (source TEXT PRIMARY KEY, destination TEXT NOT NULL) WITHOUT ROWID;
-            BEGIN",
-        )?;
+        let index = copy_index()?;
         let mut insert = index.prepare("INSERT OR IGNORE INTO refs VALUES (?1)")?;
         let mut remember = |id: &mut ArtifactId| -> CopyResult {
             insert.execute([id.as_str()])?;
@@ -293,4 +288,14 @@ pub(super) fn materialize(
         path: root.into(),
         detail: e.to_string(),
     })
+}
+
+fn copy_index() -> rusqlite::Result<rusqlite::Connection> {
+    let index = rusqlite::Connection::open("")?;
+    index.execute_batch(
+        "CREATE TABLE refs (id TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TABLE copies (source TEXT PRIMARY KEY, destination TEXT NOT NULL) WITHOUT ROWID;
+            BEGIN",
+    )?;
+    Ok(index)
 }

@@ -528,28 +528,35 @@ mod tests {
         let mut invalid = seed("");
         invalid.task.status_message = Some("m".repeat(1025));
         assert!(
-            RemoteTask::create(&Default::default(), &invalid)
+            RemoteTask::create(&crate::credentials::SourceCredentials::default(), &invalid)
                 .unwrap_err()
                 .diagnostic
                 .contains("empty task id")
         );
         invalid.task.task_id = "t".repeat(MCP_TASK_ID_MAX_BYTES + 1);
         assert!(
-            RemoteTask::create(&Default::default(), &invalid)
+            RemoteTask::create(&crate::credentials::SourceCredentials::default(), &invalid)
                 .unwrap_err()
                 .diagnostic
                 .contains("task id is 513 bytes")
         );
         assert_eq!(
-            RemoteTask::create(&Default::default(), &seed("task-a"))
-                .expect("a bounded id")
-                .task_id(),
+            RemoteTask::create(
+                &crate::credentials::SourceCredentials::default(),
+                &seed("task-a")
+            )
+            .expect("a bounded id")
+            .task_id(),
             "task-a"
         );
     }
 
     fn remote_task() -> RemoteTask {
-        RemoteTask::create(&Default::default(), &seed("task-a")).expect("task")
+        RemoteTask::create(
+            &crate::credentials::SourceCredentials::default(),
+            &seed("task-a"),
+        )
+        .expect("task")
     }
 
     #[test]
@@ -723,8 +730,11 @@ mod tests {
         assert!(task.outstanding(&round(29, 4)).is_err());
         assert_eq!(task.answered_count(), 32);
 
-        let mut other =
-            RemoteTask::create(&Default::default(), &seed("task-b")).expect("independent task");
+        let mut other = RemoteTask::create(
+            &crate::credentials::SourceCredentials::default(),
+            &seed("task-b"),
+        )
+        .expect("independent task");
         other.record_answered(&round(0, 31));
         assert!(other.outstanding(&round(31, 2)).is_err());
         assert_eq!(other.answered_count(), 31);

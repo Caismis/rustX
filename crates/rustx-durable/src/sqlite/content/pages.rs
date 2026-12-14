@@ -1,6 +1,11 @@
 //! Frozen byte representations for messages larger than the inline read budget.
 //! The document head holds the byte length. Revision n+1 owns page n.
-use super::*;
+use super::{
+    ArtifactId, CONTENT_READ_MAX_BYTES, CanonicalContentComponent, Connection, ConversationId,
+    ConversationStoreError, Engine, FixedStatements, MessageBlock, OptionalExtension, Rep, Value,
+    artifact, artifact_id, block_metadata, canonical_json, invalid, message_metadata, params,
+    payload, range_index, record_read, storage,
+};
 use CanonicalContentComponent::{BlockMetadata, MessageMetadata as Metadata, Payload, TodoEffects};
 use base64::engine::general_purpose::STANDARD;
 
@@ -135,6 +140,11 @@ pub(crate) fn index_message(
     Ok(())
 }
 
+pub(super) enum CanonicalField {
+    Inline,
+    Indexed(Option<Value>),
+}
+
 /// A missing metadata head means the message is inline. For indexed messages
 /// the requested field can itself be absent (for example text on an image).
 pub(super) fn canonical(
@@ -143,22 +153,25 @@ pub(super) fn canonical(
     block: u32,
     component: CanonicalContentComponent,
     rep: Rep,
-) -> Result<Option<Option<Value>>, ConversationStoreError> {
+) -> Result<CanonicalField, ConversationStoreError> {
     let marker = key(position, 0, Metadata, Rep::CanonicalJsonV1);
     let Some(metadata) = lookup(connection, &marker)? else {
-        return Ok(None);
+        return Ok(CanonicalField::Inline);
     };
     let field = key(position, block, component, rep);
     if field == marker {
-        return Ok(Some(Some(metadata)));
+        return Ok(CanonicalField::Indexed(Some(metadata)));
     }
     if let Some(value) = lookup(connection, &field)? {
         if rep == Rep::BinaryBytes {
             let len = value.len();
             let id = String::from_utf8(value.range(connection, 0, len)?).map_err(|_| invalid())?;
-            return Ok(Some(artifact(connection, &ArtifactId::new(id))));
+            return Ok(CanonicalField::Indexed(artifact(
+                connection,
+                &ArtifactId::new(id),
+            )));
         }
-        return Ok(Some(Some(value)));
+        return Ok(CanonicalField::Indexed(Some(value)));
     }
-    Ok(Some(None))
+    Ok(CanonicalField::Indexed(None))
 }

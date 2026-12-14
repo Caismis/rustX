@@ -89,6 +89,28 @@ fn publish_value(output: &crate::tools::invocation::ProgrammaticOutput, value: s
     );
 }
 
+async fn read_delegation(
+    input: ReadInput,
+    context: &ToolExecutionContext<'_>,
+) -> ToolExecutionResult {
+    if input.offset.is_some() || input.limit.is_some() {
+        return failed_result("use the delegation continuation path without offset or limit");
+    }
+    let store = context.artifacts.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        crate::tools::text_input::read_page(&store, &input.path)
+    })
+    .await;
+    if context.cancellation.is_cancelled() {
+        return cancelled_result(context.cancellation.reason());
+    }
+    match page {
+        Ok(Ok(text)) => success_text(text, None),
+        Ok(Err(error)) => failed_result(error.to_string()),
+        Err(error) => failed_result(error.to_string()),
+    }
+}
+
 async fn run_read(
     invocation: &ToolInvocation,
     context: &ToolExecutionContext<'_>,
@@ -108,22 +130,7 @@ async fn run_read(
         .path
         .starts_with(crate::tools::text_input::DELEGATION_PREFIX)
     {
-        if input.offset.is_some() || input.limit.is_some() {
-            return failed_result("use the delegation continuation path without offset or limit");
-        }
-        let store = context.artifacts.clone();
-        let page = tokio::task::spawn_blocking(move || {
-            crate::tools::text_input::read_page(&store, &input.path)
-        })
-        .await;
-        if context.cancellation.is_cancelled() {
-            return cancelled_result(context.cancellation.reason());
-        }
-        return match page {
-            Ok(Ok(text)) => success_text(text, None),
-            Ok(Err(error)) => failed_result(error.to_string()),
-            Err(error) => failed_result(error.to_string()),
-        };
+        return read_delegation(input, context).await;
     }
     if image::supports(&target) {
         return image::read(

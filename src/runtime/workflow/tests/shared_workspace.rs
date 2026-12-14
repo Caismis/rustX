@@ -121,7 +121,7 @@ async fn shared_write_publishes_only_verified_artifact_bytes() {
     writer.finish().unwrap();
     let digest = format!("{:x}", hash.finalize());
     let (definition, _) = crate::tools::native::definitions(
-        Default::default(),
+        crate::tools::NativeToolPolicies::default(),
         &crate::runtime::subagent::AgentCatalog::empty(),
     )
     .into_iter()

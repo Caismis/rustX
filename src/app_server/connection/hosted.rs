@@ -44,7 +44,7 @@ impl Staging {
 impl AppServerConnection {
     pub(super) fn stage_tools(
         &self,
-        previous: Option<HostCatalog>,
+        previous: Option<&HostCatalog>,
         expected: usize,
         definitions: &[HostToolDefinition],
     ) -> Result<MethodResult, RpcError> {
@@ -59,7 +59,7 @@ impl AppServerConnection {
         }
         let mut slot = self.hosted.lock().expect("Hosted staging lock");
         if self.service_events.closed.is_cancelled()
-            || slot.as_ref().map(Staging::catalog) != previous
+            || slot.as_ref().map(Staging::catalog).as_ref() != previous
             || slot.as_ref().is_some_and(|s| s.expected != expected)
         {
             return Err(invalid());

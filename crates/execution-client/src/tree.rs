@@ -69,6 +69,28 @@ pub(super) fn sync_cleanup_parent(directory: &PackageDirectory) -> io::Result<()
     rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
 }
 
+fn create_directories(
+    root: &PackageDirectory,
+    path: &Path,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    leaf_path(path)?;
+    let mut current = root.child(OsStr::new("."))?;
+    for part in path.components() {
+        authority.check()?;
+        let Component::Normal(name) = part else {
+            return Err(invalid("directory path requires normal components"));
+        };
+        match mkdir(&current, name, authority) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        current = current.child(name)?;
+    }
+    rustix::fs::fsync(current.descriptor()).map_err(Into::into)
+}
+
 fn execute(
     root: &PackageDirectory,
     authority: &Authority<'_>,
@@ -78,23 +100,7 @@ fn execute(
         TreeMutation::CreateDirectory {
             path,
             recursive: true,
-        } => {
-            leaf_path(path)?;
-            let mut current = root.child(OsStr::new("."))?;
-            for part in path.components() {
-                authority.check()?;
-                let Component::Normal(name) = part else {
-                    return Err(invalid("directory path requires normal components"));
-                };
-                match mkdir(&current, name, authority) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error),
-                }
-                current = current.child(name)?;
-            }
-            rustix::fs::fsync(current.descriptor()).map_err(Into::into)
-        }
+        } => create_directories(root, path, authority),
         TreeMutation::CreateDirectory {
             path,
             recursive: false,
@@ -217,7 +223,7 @@ fn set_skill_mode(
     let (directory, leaf) = parent(root, path, authority)?;
     let file = open(&directory, &leaf)?;
     let metadata = file.metadata()?;
-    if !metadata.is_dir() && !(metadata.is_file() && metadata.nlink() == 1) {
+    if !(metadata.is_dir() || metadata.is_file() && metadata.nlink() == 1) {
         return Err(invalid("invalid stage entry"));
     }
     authority.commit(|| {

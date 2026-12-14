@@ -42,7 +42,7 @@ impl std::fmt::Debug for BoundMutationTarget {
             .debug_struct("BoundMutationTarget")
             .field("logical", &self.logical)
             .field("live", &self.prepared.live_for_debug())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

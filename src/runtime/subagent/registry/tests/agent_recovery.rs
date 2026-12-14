@@ -179,19 +179,7 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         "inert physical evidence is retained until Session deletion"
     );
     assert_eq!(events(&plane).iter().filter(|event| matches!(event, crate::events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 1);
-    let child = stage_exit0(&plane);
-    let next = start(&plane, &spec("different agent after proof")).await;
-    assert_ne!(next.child_agent_id, admitted.child_agent_id);
-    child
-        .complete(ChildResultStatus::Succeeded, Some("done"))
-        .await;
-    assert!(
-        recovered
-            .wait_until_settled(&next.subagent_id)
-            .await
-            .unwrap()
-            .is_settled()
-    );
+    assert_admission_reopens(&plane, &admitted).await;
     assert_physical_receipt_retry_is_idempotent(&plane, &admitted);
     let reopened = SubagentRegistry::new(plane.registry.config.clone());
     reopened.restore_agents(plane.store.as_ref()).unwrap();
@@ -225,6 +213,23 @@ async fn assert_interrupted_wait(
 
     assert!(
         matches!(recovered.wait_agent_event(Some(&admitted.child_agent_id), std::time::Duration::from_secs(30)).await.unwrap(), AgentWaitEvent::NoActivation(id) if id == admitted.child_agent_id)
+    );
+}
+
+async fn assert_admission_reopens(plane: &TestPlane, admitted: &SubagentAccepted) {
+    let child = stage_exit0(plane);
+    let next = start(plane, &spec("different agent after proof")).await;
+    assert_ne!(next.child_agent_id, admitted.child_agent_id);
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    assert!(
+        plane
+            .registry
+            .wait_until_settled(&next.subagent_id)
+            .await
+            .unwrap()
+            .is_settled()
     );
 }
 

@@ -592,10 +592,10 @@ impl rmcp::service::Service<rmcp::RoleServer> for TaskReviewPeer {
         if let Ok(message) = std::env::var("RUSTX_TASK_STATUS_MESSAGE") {
             match &mut result {
                 ServerResult::CreateTaskResult(created) => {
-                    created.task.status_message = Some(message)
+                    created.task.status_message = Some(message);
                 }
                 ServerResult::GetTaskResult(snapshot) => {
-                    snapshot.task.task.status_message = Some(message)
+                    snapshot.task.task.status_message = Some(message);
                 }
                 _ => {}
             }

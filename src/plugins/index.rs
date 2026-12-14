@@ -321,12 +321,7 @@ impl PluginIndex {
             refresh: match refreshes.lookup(&manifest.name, &release) {
                 Ok(value) => value,
                 Err(error) => {
-                    return unavailable(PluginDiagnostic::new(
-                        PluginBoundary::PackagePath,
-                        io_code(&error),
-                        "",
-                        "Cannot read plugin refresh history",
-                    ));
+                    return unavailable(refresh_error(&error));
                 }
             },
             release,
@@ -414,6 +409,15 @@ impl PluginIndex {
         });
         descriptor
     }
+}
+
+fn refresh_error(error: &io::Error) -> PluginDiagnostic {
+    PluginDiagnostic::new(
+        PluginBoundary::PackagePath,
+        io_code(error),
+        "",
+        "Cannot read plugin refresh history",
+    )
 }
 
 fn import_diagnostics(

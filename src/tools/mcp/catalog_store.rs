@@ -511,7 +511,7 @@ mod tests {
             index.insert(&declaration(i)).unwrap();
         }
         let catalog =
-            ManagementCatalog::build(index, McpServerDisplay::default(), capabilities, || false)
+            ManagementCatalog::build(&index, McpServerDisplay::default(), capabilities, || false)
                 .unwrap();
         assert!(matches!(catalog, ManagementCatalog::Disk(_)));
         for i in 0..1025 {
@@ -527,7 +527,7 @@ mod tests {
         }
         let reads = std::cell::Cell::new(0);
         let result =
-            ManagementCatalog::spill(index, McpServerDisplay::default(), capabilities, || {
+            ManagementCatalog::spill(&index, McpServerDisplay::default(), capabilities, || {
                 reads.set(reads.get() + 1);
                 reads.get() == 3
             });
@@ -552,7 +552,7 @@ mod tests {
             index.insert(tool).unwrap();
         }
         let snapshot = ManagementCatalog::spill(
-            index,
+            &index,
             McpServerDisplay::default(),
             super::super::McpNegotiatedCapabilities {
                 tools: true,

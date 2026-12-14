@@ -653,7 +653,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         } = first
             .rpc(Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Default::default(),
+                dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
                 submission: false,
                 settings: SessionPersistentState {
                     session_config: None,

@@ -209,7 +209,7 @@ pub(super) fn write_summary_message(
                 match block {
                     UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
                     UserContentBlock::UploadedFile(file) => {
-                        write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?
+                        write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?;
                     }
                     UserContentBlock::Image(_) => out.write_all(b"[image]")?,
                     UserContentBlock::File(file) => write!(
@@ -235,7 +235,7 @@ pub(super) fn write_summary_message(
                         out.write_all(b")")?;
                     }
                     AssistantContentBlock::Refusal(refusal) => {
-                        write!(out, "[Assistant refusal]: {}", refusal.text)?
+                        write!(out, "[Assistant refusal]: {}", refusal.text)?;
                     }
                     AssistantContentBlock::Image(_) => out.write_all(b"[Assistant image]")?,
                     AssistantContentBlock::Reasoning(_) => unreachable!(),
@@ -331,7 +331,7 @@ fn render_tool(
     let mut offset = 0;
     let mut append_until = |rendered: &mut dyn Write, end: usize| -> io::Result<()> {
         if offset < omitted.start {
-            rendered.write_all(text[offset..end.min(omitted.start)].as_bytes())?;
+            rendered.write_all(&text.as_bytes()[offset..end.min(omitted.start)])?;
         }
         if offset <= omitted.start && end > omitted.start {
             write!(
@@ -341,7 +341,7 @@ fn render_tool(
             )?;
         }
         if end > omitted.end {
-            rendered.write_all(text[offset.max(omitted.end)..end].as_bytes())?;
+            rendered.write_all(&text.as_bytes()[offset.max(omitted.end)..end])?;
         }
         offset = end;
         Ok(())

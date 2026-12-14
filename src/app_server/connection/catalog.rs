@@ -21,7 +21,7 @@ impl AppServerConnection {
                 previous,
                 count,
                 definitions,
-            } => self.stage_tools(previous, count, &definitions),
+            } => self.stage_tools(previous.as_ref(), count, &definitions),
             Method::ThreadToolsAbort { catalog } => self.abort_tools(&catalog),
             Method::ThreadToolsRead {
                 thread_id,

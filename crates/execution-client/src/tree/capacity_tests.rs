@@ -90,7 +90,7 @@ fn skill_chunks_and_modes_publish_empty_and_nested_files_without_overwrite() {
     ));
     let package = temp.path().join(destination);
     assert_eq!(fs::read(package.join("scripts/run")).unwrap(), b"abcdef");
-    assert!(fs::read(package.join("empty")).unwrap().is_empty());
+    assert_eq!(fs::read(package.join("empty")).unwrap(), [] as [u8; 0]);
     for (entry, mode) in [("", 0o755), ("scripts", 0o555), ("scripts/run", 0o750)] {
         assert_eq!(
             fs::metadata(package.join(entry)).unwrap().mode() & 0o7777,

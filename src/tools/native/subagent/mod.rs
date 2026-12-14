@@ -112,6 +112,24 @@ pub(super) struct SubagentInput {
 }
 
 impl SubagentInput {
+    fn admission(
+        self,
+        artifacts: &crate::tools::ArtifactStore,
+        invocation_id: crate::tools::types::ToolInvocationId,
+        approval_mode: crate::runtime::types::ApprovalMode,
+    ) -> crate::runtime::subagent::ActivationAdmission {
+        crate::runtime::subagent::ActivationAdmission {
+            attachments: Vec::new(),
+            task: crate::runtime::subagent::ActivationTask::bind(self.prompt, artifacts),
+            context: self
+                .context
+                .map(|text| crate::runtime::subagent::ActivationContext::bind(text, artifacts)),
+            origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool { invocation_id },
+            terminal: SubagentTerminalMode::Normal,
+            approval_mode,
+        }
+    }
+
     fn parse(arguments: &serde_json::Value) -> Result<Self, String> {
         let mut input: Self = decode(SUBAGENT_TOOL_NAME, arguments)?;
         if let Some(description) = &mut input.description {
@@ -141,7 +159,7 @@ impl ToolExecutor for SubagentExecutor {
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                let input = match SubagentInput::parse(&invocation.arguments) {
+                let mut input = match SubagentInput::parse(&invocation.arguments) {
                     Ok(input) => input,
                     Err(error) => return failed_result(error),
                 };
@@ -171,30 +189,18 @@ impl ToolExecutor for SubagentExecutor {
                     Ok(resolved) => resolved,
                     Err(error) => return failed_result(error.to_string()),
                 };
+                let description = input.description.take();
                 let spec = SubagentStartSpec {
                     authority: crate::runtime::subagent::DurableAgentAuthority {
-                        title: input.description.as_deref().unwrap_or_default().into(),
+                        title: description.as_deref().unwrap_or_default().into(),
                         execution_policy: subagent_context.execution_policy(),
                         resolved,
                     },
-                    admission: crate::runtime::subagent::ActivationAdmission {
-                        attachments: Vec::new(),
-                        task: crate::runtime::subagent::ActivationTask::bind(
-                            input.prompt,
-                            context.artifacts,
-                        ),
-                        context: input.context.map(|text| {
-                            crate::runtime::subagent::ActivationContext::bind(
-                                text,
-                                context.artifacts,
-                            )
-                        }),
-                        origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                            invocation_id: invocation.id,
-                        },
-                        terminal: SubagentTerminalMode::Normal,
-                        approval_mode: subagent_context.approval_mode(),
-                    },
+                    admission: input.admission(
+                        context.artifacts,
+                        invocation.id,
+                        subagent_context.approval_mode(),
+                    ),
                 };
                 // One attempt-derived cancellation authority owns the whole
                 // pre-commit lifecycle: preparation (identity, spawn, startup
@@ -233,7 +239,7 @@ impl ToolExecutor for SubagentExecutor {
                     .native_route("read");
                 match self.subagents.commit(prepared, &child_cancellation).await {
                     Ok(SubagentStartOutcome::Accepted(accepted)) => {
-                        accepted_result(&accepted, input.description.as_deref())
+                        accepted_result(&accepted, description.as_deref())
                     }
                     // The attempt cancellation won the race against the
                     // ownership commit: nothing was published, the staged child
@@ -321,7 +327,7 @@ mod tests {
 
     #[test]
     fn delegation_accepts_sealed_task_and_context() {
-        let source = serde_json::json!({"artifact_id": "artifact_1", "bytes": 16777217, "sha256": "ab".repeat(32)});
+        let source = serde_json::json!({"artifact_id": "artifact_1", "bytes": 16_777_217, "sha256": "ab".repeat(32)});
         SubagentInput::parse(
             &serde_json::json!({"agent":"explore", "prompt":source, "context":source}),
         )
@@ -719,7 +725,7 @@ chat_reasoning_replay = "omit"
         ));
         let id = plane.artifacts.create_artifact().unwrap();
         let mut writer = plane.artifacts.open_writer(&id).unwrap();
-        let chunk = [b'x'; 65536];
+        let chunk = vec![b'x'; 65_536];
         let mut digest = Sha256::new();
         for _ in 0..257 {
             writer.write_all(&chunk).unwrap();

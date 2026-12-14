@@ -17,11 +17,14 @@ use rustx_types::tools::types::ToolResultContent;
 use std::collections::BTreeMap;
 pub(super) mod pages;
 
-fn record_read(_bytes: usize) {
-    #[cfg(any(test, feature = "test-hooks"))]
+#[cfg(not(any(test, feature = "test-hooks")))]
+fn record_read(_: usize) {}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn record_read(count: usize) {
     LAST_READ_WORK.with(|work| {
         let (pages, bytes) = work.get();
-        work.set((pages + 1, bytes + _bytes));
+        work.set((pages + 1, bytes + count));
     });
 }
 
@@ -574,7 +577,7 @@ fn representation_value(
                 }
                 return pages::lookup(connection, &pages::raw_key(position, block_index.get()));
             }
-            if let Some(value) =
+            if let pages::CanonicalField::Indexed(value) =
                 pages::canonical(connection, position, block_index.get(), *component, rep)?
             {
                 return Ok(value);

@@ -55,7 +55,7 @@ pub(crate) enum ManagementCatalog {
 
 impl ManagementCatalog {
     pub(in crate::tools::mcp) fn build(
-        index: ToolIndex,
+        index: &ToolIndex,
         server: McpServerDisplay,
         capabilities: McpNegotiatedCapabilities,
         cancelled: impl Fn() -> bool,
@@ -74,7 +74,7 @@ impl ManagementCatalog {
             .map_err(|_| McpError::Discovery("cannot store MCP tool catalog".into()))
     }
     pub(super) fn spill(
-        index: ToolIndex,
+        index: &ToolIndex,
         server: McpServerDisplay,
         capabilities: McpNegotiatedCapabilities,
         cancelled: impl Fn() -> bool,

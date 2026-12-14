@@ -277,7 +277,7 @@ async fn session_creation_repairs_both_sources_before_resolution() {
         let MethodResult::SessionTransition { .. } = call(
             &creator,
             1,
-            Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
+            Method::SessionCreate { input_references: None, dynamic_tools: crate::app_server::protocol::DynamicTools::default(), submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[0].clone(),
                 )),
@@ -464,7 +464,7 @@ async fn an_unrepairable_workspace_is_announced_and_manual_repair_clears_it() {
                 id: RequestId::Integer(1),
                 call: Method::SessionCreate {
                     input_references: None,
-                    dynamic_tools: Default::default(),
+                    dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                     submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.workspaces[1].clone(),
@@ -807,7 +807,7 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                     id: RequestId::Integer(2),
                     call: Method::SessionCreate {
                         input_references: None,
-                        dynamic_tools: Default::default(),
+                        dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                         submission: false,
                         settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                             selected.clone(),
@@ -914,7 +914,7 @@ async fn a_valid_selected_workspace_repairs_both_sources_independently() {
             2,
             Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Default::default(),
+                dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                 submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[1].clone(),
@@ -998,7 +998,7 @@ async fn an_unresolvable_session_workspace_repairs_no_source() {
                 id: RequestId::Integer(1),
                 call: Method::SessionCreate {
                     input_references: None,
-                    dynamic_tools: Default::default(),
+                    dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
                     submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(missing)),
                 },

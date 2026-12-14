@@ -105,7 +105,7 @@ fn canonical_tail_reads_stay_bounded_after_reopen() {
                 base64::engine::general_purpose::STANDARD
                     .decode(page.data_base64)
                     .unwrap(),
-                &text.as_bytes()[offset..page.end_offset as usize]
+                &text.as_bytes()[offset..usize::try_from(page.end_offset).unwrap()]
             );
             assert!(last_read_work().1 <= 2 * 65_536);
         }

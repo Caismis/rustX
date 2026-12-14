@@ -6,7 +6,11 @@ use rustx_types::runtime::subagent::{ChildReport, ChildReportSource, ReportArchi
 use std::io::{Read, Write};
 
 fn nested_copy(
-    history: impl FnOnce(&ArtifactStore, &SqliteConversationStore) -> Vec<MessageBlock>,
+    history: impl FnOnce(
+        &std::path::Path,
+        &ArtifactStore,
+        &SqliteConversationStore,
+    ) -> Vec<MessageBlock>,
 ) -> (TempDir, ArtifactStore, Vec<MessageBlock>) {
     let (root, mut catalog, _) = open_catalog();
     let (mut owner, mut session, _) = append_history(&catalog, &[]);
@@ -15,7 +19,11 @@ fn nested_copy(
         ArtifactStore::session_root(&catalog.database_path(&session)),
     )
     .unwrap();
-    let mut messages = history(&artifacts, &store_for(&catalog, &session, &owner));
+    let mut messages = history(
+        root.path(),
+        &artifacts,
+        &store_for(&catalog, &session, &owner),
+    );
     messages.push(user("last", "next"));
     append_history(&catalog, &messages);
     drop(artifacts);
@@ -67,7 +75,7 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
         let answer = "x".repeat(size - 4) + "tail";
         let path =
             std::path::Path::new("/absent/rustx-save-test/0123456789abcdef0123456789abcdef.txt");
-        let (_root, store, _) = nested_copy(|source, parent| {
+        let (_root, store, _) = nested_copy(|root, source, parent| {
             let artifact_id = source.create_artifact().unwrap();
             let mut writer = source.open_writer(&artifact_id).unwrap();
             writer.write_all(answer.as_bytes()).unwrap();
@@ -84,9 +92,9 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
                     reader: crate::capabilities::selection::SourceExposure::Disabled,
                 }),
             };
-            let child = SubagentId::new("child");
-            let agent = AgentId::new("agent");
-            crate::durable::sqlite::test_support::own_normal_subagent(parent, &child, &agent);
+            let id = super::super::deletion_tests::child(root, parent, 1, false);
+            let child = SubagentId::for_conversation(parent.conversation_id(), 1);
+            let agent = AgentId::new(format!("agent-{id}"));
             let now = Utc::now();
             let notice = crate::durable::subagent_facts::terminal_notice(
                 &agent,
@@ -198,7 +206,7 @@ async fn nested_fork_owns_bash_capture_after_deletion() {
     let output = vec![b'b'; 1024 * 1024];
     for complete in [true, false] {
         let (_root, store, messages) =
-            nested_copy(|source, _| bash_history(source, &output, complete));
+            nested_copy(|_, source, _| bash_history(source, &output, complete));
         let MessageBlock::Tool(tool) = &messages[2] else {
             panic!()
         };

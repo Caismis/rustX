@@ -1,4 +1,4 @@
-//! Immutable scheduler content. ProductRoot dispatches share the published pages.
+//! Immutable scheduler content. `ProductRoot` dispatches share the published pages.
 //! Each accepted Workflow start owns a copy until its payload is pruned.
 use super::SchedulerStoreError;
 use crate::workflow::scheduled::{MAX_SCHEDULED_WORKFLOW_CONTRACT_BYTES, PinnedScheduledWorkflow};

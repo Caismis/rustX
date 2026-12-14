@@ -5,8 +5,8 @@ pub fn protocol_schema() -> serde_json::Value {
     super::wire::protocol_schema()
 }
 use super::protocol::{
-    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, Failure, InitializeParams,
-    JsonRpcVersion, Method, MethodResult, Notification, NotificationMethod,
+    APP_SERVER_PROTOCOL_VERSION, AttachmentTarget, ClientIdentity, DynamicTools, Failure,
+    InitializeParams, JsonRpcVersion, Method, MethodResult, Notification, NotificationMethod,
     PresentationCapabilities, ProtocolMessage, Request, RequestId, Response, RpcError,
     ServerCapabilities, Success,
 };
@@ -120,7 +120,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-initial-model".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -134,7 +134,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-native-default".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: Default::default(), submission: false,
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
                 settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -167,7 +167,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             id: RequestId::String("first-submission-create".into()),
             call: Method::SessionCreate {
                 input_references: None,
-                dynamic_tools: Default::default(),
+                dynamic_tools: DynamicTools::default(),
                 settings: crate::local_runtime::session::SessionPersistentState { session_config: None, session_resources: None, cwd: "/workspace".into(), model: None },
                 submission: true,
             },

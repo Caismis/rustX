@@ -4,6 +4,7 @@ use crate::tools::ArtifactStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::io::{self, Write};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -58,10 +59,12 @@ pub(crate) fn read_page(store: &ArtifactStore, path: &str) -> io::Result<String>
     let next = offset + page.len() as u64;
     let mut text = String::from_utf8(page).map_err(io::Error::other)?;
     if next < reader.len {
-        text.push_str(&format!(
+        write!(
+            text,
             "\n[Continue with read path {}]",
             delegation_path(&id, version, next)
-        ));
+        )
+        .map_err(io::Error::other)?;
     }
     Ok(text)
 }

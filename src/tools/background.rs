@@ -6904,6 +6904,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_live_output_is_readable_while_running_and_reused_at_settlement() {
         use crate::tools::types::ToolResultContent;
+        use sha2::Digest as _;
 
         let mut fixture = registry("conv_0907d190-8db0-7774-9bd6-d370a8da311c");
         fixture
@@ -6958,7 +6959,6 @@ mod tests {
         let mut write = tool_context();
         let artifacts = &fixture.registry.resources().artifacts;
         let id = artifacts.put_bounded(b"line-A\n").unwrap();
-        use sha2::Digest as _;
         let args = serde_json::json!({"path": "input.txt", "content": {
             "artifact_id": id, "bytes": 7, "sha256": format!("{:x}", sha2::Sha256::digest(b"line-A\n"))
         }});

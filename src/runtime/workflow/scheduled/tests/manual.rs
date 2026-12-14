@@ -31,6 +31,13 @@ async fn manual_execution_returns_the_task_after_skipping_a_large_model_graph() 
         current.model,
         current.models,
         ApprovalMode::FullAccess,
+    )
+    .with_workflow_models(
+        crate::runtime::auxiliary::executor::AuxiliaryExecutor::for_test(
+            store.clone(),
+            clock.clone(),
+        )
+        .unwrap(),
     );
     let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,

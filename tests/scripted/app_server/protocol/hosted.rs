@@ -58,14 +58,14 @@ async fn hosted_catalog_crosses_frames_and_reopens_in_order() {
             assert_eq!(cold.dynamic_tools,tools);
             let reader = AppServerConnection::new(f.host.clone());
             initialize(&reader).await;
-            let mut stale = catalog.clone();
-            stale.revision.clear();
-            assert_eq!(rejected(&reader,Method::ThreadToolsRead {thread_id:thread.id.clone(), offset:0,catalog:stale}).await,ErrorData::InvalidParams);
+            let mut invalid_revision = catalog.clone();
+            invalid_revision.revision.clear();
+            assert_eq!(rejected(&reader,Method::ThreadToolsRead {thread_id:thread.id.clone(), offset:0,catalog:invalid_revision}).await,ErrorData::InvalidParams);
             let mut offset = 0;
             while offset < tools.len() {
                 let MethodResult::ThreadToolsPage {definitions,catalog:revision} = call(&reader,95,Method::ThreadToolsRead {thread_id:thread.id.clone(), offset, catalog:catalog.clone()}).await else {panic!()};
                 assert_eq!(revision,catalog);
-                assert!(!definitions.is_empty());
+                assert_ne!(definitions.len(), 0);
                 assert!(serde_json::to_vec(&definitions).unwrap().len()<1024*1024);
                 assert_eq!(definitions,tools[offset..offset+definitions.len()]);
                 offset+=definitions.len();
