@@ -649,7 +649,9 @@ pub(in crate::local_runtime) fn bound_agent_views(
     for path in catalog
         .files(&endpoint.workspace().join(".agents/agents"))
         .map_err(map)?
+        .iter()
     {
+        let path = path.map_err(SettingsError::Io)?;
         let bytes = catalog
             .read(&path, rustx_bounded_file::MAX_RESOURCE_BYTES)
             .ok();

@@ -143,7 +143,7 @@ mod tests {
             CollectionView::BoundUser,
         )
         .unwrap();
-        let mut outcome = merge_candidates(candidates, diagnostics);
+        let mut outcome = merge_candidates(candidates, diagnostics).unwrap();
         outcome.roots.push(root);
         let visible = Path::new("/client/rustx/.agents/skills");
         outcome

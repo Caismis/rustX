@@ -108,6 +108,7 @@ impl NativeTools {
             &arguments,
             &self.workspace,
             &self.output,
+            &self.artifacts,
             &self.cancellation,
         )
         .await

@@ -9,6 +9,7 @@
 //! Summary generation exposes no tools, dynamic contributors or continuation.
 //! It never enters `AgentExecution` and never commits a canonical message.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
@@ -184,7 +185,9 @@ pub(super) fn write_summary_message(
     #[cfg(test)]
     SUMMARY_RENDERED_MESSAGES.with(|count| count.set(count.get() + 1));
     let mut start = |out: &mut dyn Write| -> io::Result<()> {
-        if separated { out.write_all(b"\n\n")?; }
+        if separated {
+            out.write_all(b"\n\n")?;
+        }
         separated = true;
         Ok(())
     };
@@ -193,40 +196,60 @@ pub(super) fn write_summary_message(
             let mut first = true;
             for block in content {
                 if first {
-                    if matches!(block, UserContentBlock::Text(text) if text.text.is_empty()) { continue; }
+                    if matches!(block, UserContentBlock::Text(text) if text.text.is_empty()) {
+                        continue;
+                    }
                     start(out)?;
                     let label = fragment_source_label(&super::chunks::source_identity(message));
                     write!(out, "[{label}]: ")?;
                     first = false;
-                } else { writeln!(out)?; }
+                } else {
+                    writeln!(out)?;
+                }
                 match block {
                     UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
-                    UserContentBlock::UploadedFile(file) => write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?,
+                    UserContentBlock::UploadedFile(file) => {
+                        write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?
+                    }
                     UserContentBlock::Image(_) => out.write_all(b"[image]")?,
-                    UserContentBlock::File(file) => write!(out, "[file {}]", file.name.as_deref().unwrap_or("attachment"))?,
+                    UserContentBlock::File(file) => write!(
+                        out,
+                        "[file {}]",
+                        file.name.as_deref().unwrap_or("attachment")
+                    )?,
                 }
             }
         }
-        ModelMessageView::Assistant(content) => for block in content {
-            match block {
-                AssistantContentBlock::Text(text) if text.text.is_empty() => continue,
-                AssistantContentBlock::Reasoning(_) => continue,
-                _ => start(out)?,
-            }
-            match block {
-                AssistantContentBlock::Text(text) => write!(out, "[Assistant]: {}", text.text)?,
-                AssistantContentBlock::ToolCall(call) => {
-                    write!(out, "[Tool call {}]: {}(", call.id, call.name)?;
-                    serde_json::to_writer(&mut *out, &call.arguments)?;
-                    out.write_all(b")")?;
+        ModelMessageView::Assistant(content) => {
+            for block in content {
+                match block {
+                    AssistantContentBlock::Text(text) if text.text.is_empty() => continue,
+                    AssistantContentBlock::Reasoning(_) => continue,
+                    _ => start(out)?,
                 }
-                AssistantContentBlock::Refusal(refusal) => write!(out, "[Assistant refusal]: {}", refusal.text)?,
-                AssistantContentBlock::Image(_) => out.write_all(b"[Assistant image]")?,
-                AssistantContentBlock::Reasoning(_) => unreachable!(),
+                match block {
+                    AssistantContentBlock::Text(text) => write!(out, "[Assistant]: {}", text.text)?,
+                    AssistantContentBlock::ToolCall(call) => {
+                        write!(out, "[Tool call {}]: {}(", call.id, call.name)?;
+                        serde_json::to_writer(&mut *out, &call.arguments)?;
+                        out.write_all(b")")?;
+                    }
+                    AssistantContentBlock::Refusal(refusal) => {
+                        write!(out, "[Assistant refusal]: {}", refusal.text)?
+                    }
+                    AssistantContentBlock::Image(_) => out.write_all(b"[Assistant image]")?,
+                    AssistantContentBlock::Reasoning(_) => unreachable!(),
+                }
             }
-        },
-        ModelMessageView::Tool(call, result) => { start(out)?; render_tool(call, result, out)?; }
-        ModelMessageView::RequestOnly(context) => { start(out)?; out.write_all(context.render().as_bytes())?; }
+        }
+        ModelMessageView::Tool(call, result) => {
+            start(out)?;
+            render_tool(call, result, out)?;
+        }
+        ModelMessageView::RequestOnly(context) => {
+            start(out)?;
+            out.write_all(context.render().as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -311,7 +334,11 @@ fn render_tool(
             rendered.write_all(text[offset..end.min(omitted.start)].as_bytes())?;
         }
         if offset <= omitted.start && end > omitted.start {
-            write!(rendered, "\n[summary preview: omitted {} UTF-8 bytes between head and tail]\n", omitted.len())?;
+            write!(
+                rendered,
+                "\n[summary preview: omitted {} UTF-8 bytes between head and tail]\n",
+                omitted.len()
+            )?;
         }
         if end > omitted.end {
             rendered.write_all(text[offset.max(omitted.end)..end].as_bytes())?;
@@ -323,7 +350,11 @@ fn render_tool(
         append_until(rendered, position)?;
         match block {
             ToolMedia::Image(_) => rendered.write_all(b"\n[image]")?,
-            ToolMedia::File(file) => write!(rendered, "\n[file {}]", file.name.as_deref().unwrap_or("attachment"))?,
+            ToolMedia::File(file) => write!(
+                rendered,
+                "\n[file {}]",
+                file.name.as_deref().unwrap_or("attachment")
+            )?,
         }
         if position == 0 && !text.starts_with('\n') && !text.is_empty() {
             writeln!(rendered)?;
@@ -824,8 +855,8 @@ mod tests {
                 managed_output: Some(Box::new(output)),
             };
             let mut rendered = Vec::new();
-            super::render_tool(&ToolCallId::new("read"), &result, &mut rendered);
-            let text = &rendered[0];
+            super::render_tool(&ToolCallId::new("read"), &result, &mut rendered).unwrap();
+            let text = std::str::from_utf8(&rendered).unwrap();
             assert!(text.contains(&format!(
                 "{}\n[summary preview: omitted 15 UTF-8 bytes between head and tail]\n{}\n[image]\n🙂z\n42\n[file build.log]",
                 "中".repeat(1000), "中".repeat(993)
@@ -847,9 +878,14 @@ mod tests {
                 text: "before".into(),
             });
             assert!(short.model_facing_projection().contains_non_text_content());
-            super::render_tool(&ToolCallId::new("read"), &short, &mut rendered);
+            rendered.clear();
+            super::render_tool(&ToolCallId::new("read"), &short, &mut rendered).unwrap();
             assert_media_after_truncated_body(short);
-            assert!(rendered[1].contains("before\n[image]\n🙂z\n42\n[file build.log]"));
+            assert!(
+                std::str::from_utf8(&rendered)
+                    .unwrap()
+                    .contains("before\n[image]\n🙂z\n42\n[file build.log]")
+            );
         }
     }
 
