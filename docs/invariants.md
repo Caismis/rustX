@@ -7738,13 +7738,40 @@ identity. Independent Named Agent profiles and bindings freeze at instance
 admission, and first-bound Code Mode catalogs persist across activations.
 
 
-## Native Trace semantic cut and history continuity (#306)
+## Native Trace semantic cut and history continuity (#306, #668)
 
 - Committed Journal facts are readable at their durable cut. Native callbacks
   publish the display transition and its captured cut together.
 - One host synchronization boundary folds each committed batch and captures native
   state, cursor, durable Trace frontier and lifecycle repair evidence. No Trace
   query samples a later durable maximum for that snapshot.
+- Retained Trajectory detail, page, field, content, and workflow inspection uses
+  one durable read contract across attached, streaming, detached, closed,
+  restarted, loading, and forked session states (`session/traceHistoryDetail`,
+  `session/tracePage`, `session/traceValueRead`, `session/traceContentRead`,
+  `session/workflowTraceNode`, `session/workflowRunSnapshotHeader`, and
+  `session/workflowRunSnapshotChunk`). Child-agent Trajectory inspection resolves
+  the child activation's durable store through `agent/traceDetail` and the
+  immutable domain path of `agent_checkpoint_page`, `agent_checkpoint_value_read`,
+  `agent_workflow_trace_node`, and `agent_content_read`.
+- Durable immutable Trajectory cuts validate ownership, lineage boundaries
+  (`inherited_through`), canonical provenance, and monotonic append-only bounds
+  (`reconstructible_immutable_from`) with pending submission coordinates zeroed.
+  Unrelated publications, replay eviction, trace cache replacement, compaction,
+  pending-queue `mutation_revision` advances, and runtime replacement do not
+  invalidate retained committed records. Viewing history never activates a closed
+  session or alters execution.
+- Mutable pending-inbox reads, turn outlines, and live checkpoint heads keep
+  strict `mutation_revision` equality (`reconstructible_from`). Foreign, future,
+  or provenance-invalid cuts return `ReadCutExpired`, distinct from genuine
+  absence (`UnknownSession`, `UnknownNode`, `ContentSourceUnavailable`,
+  `ObservationUnavailable`).
+- Web Console Trajectory caches completed immutable detail values within its
+  memory budget, classifies errors by typed wire `ErrorData.kind`, drops late
+  replies on selection or authority change, and recovers transient
+  `read_cut_expired` failures by invalidating the expired header, reader, and
+  partial assembly together before restarting from offset 0 on a fresh coherent
+  cut.
 - Trace's browser history is one contiguous server-proven interval. No-overlap
   refresh rebases the interval and paging epoch. One separately retained selected
   entry may receive native lifecycle repairs without becoming a history segment.
