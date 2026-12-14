@@ -383,6 +383,11 @@ function makeTraceCache(currentCut: CheckpointReadCut, epoch: number): TraceCach
 // A real authoring actor and rendered editor coexist with the readonly run view.
 // Tests edit its real inspector; no Run Canvas callback receives this actor.
 const authorSource = statusSource();
+if (params.has('search')) {
+  for (let index = 1; index <= 65; index++) {
+    authorSource.document!.block.nodes[`match_${String(index).padStart(2, '0')}`] = { type: 'template', variables: {}, template: 'result' };
+  }
+}
 let authorWrites = 0;
 const authorPort: WorkflowScopePort = {
   endpoint: 'ws://127.0.0.1:1/', scope: USER_SCOPE,
