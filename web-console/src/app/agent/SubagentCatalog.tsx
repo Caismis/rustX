@@ -11,6 +11,8 @@ import { agentDot, agentRunning, agentStatus, agentDuration } from './subagent-s
 import { formatDuration, formatTokens } from './token-format';
 import { workflowDot, workflowStatus } from './workflow-state';
 import { subagentCatalogCss } from './subagentCatalogCss';
+import { Button } from '@/components/ui/button';
+import type { useAgentCatalog } from './useAgentCatalog';
 import { Popover, PopoverPopup } from '@/components/ui/popover';
 
 function SwitcherIcon() {
@@ -20,9 +22,9 @@ function SwitcherIcon() {
   </svg>;
 }
 /** Durable Agent roots and finite Workflow references share navigation, never controls. */
-export function SubagentMenu({ agents, workflowChildren = [], limited, selected, label, openChild, openTitle }: { agents: RuntimeClientAgent[]; workflowChildren?: readonly WorkflowChild[]; limited?: boolean; selected?: string; label: string; openChild: (id: string) => void; openTitle?: () => void }) {
+export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, selected, label, openChild, openTitle }: { catalog?: ReturnType<typeof useAgentCatalog>; agents: RuntimeClientAgent[]; workflowChildren?: readonly WorkflowChild[]; limited?: boolean; selected?: string; label: string; openChild: (id: string) => void; openTitle?: () => void }) {
   const tx = useTranslation(), scope = useSubagents()!;
-  const inventory = scope.agents.filter(agent => !scope.oneShot?.has(agent.agent_id));
+  const inventory = (catalog?.agents ?? scope.agents).filter(agent => !scope.oneShot?.has(agent.agent_id));
   const [open, setOpen] = useState(false), [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set()), [now, setNow] = useState(Date.now);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null), pinned = useRef(false);
   const hoverOpen = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), hoverClose = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -38,7 +40,8 @@ export function SubagentMenu({ agents, workflowChildren = [], limited, selected,
     if (!open || !pinned.current) return undefined;
     const frame = requestAnimationFrame(() => focusAt(0));
     return () => cancelAnimationFrame(frame);
-  }, [open]);
+  }, [open, catalog?.offset]);
+  useEffect(() => { setExpanded(new Set()); }, [catalog?.offset]);
   useEffect(() => {
     if (!open || !inventory.some(agentRunning)) return;
     setNow(Date.now()); const clock = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(clock);
@@ -89,9 +92,14 @@ export function SubagentMenu({ agents, workflowChildren = [], limited, selected,
       {!selected && (agents.some(agentRunning) || workflowChildren.some(child => child.instance.state.type !== 'settled')) && <span className={subagentCatalogCss.activitySlot}><StateDot state="ongoing"/></span>}<span className={selected ? subagentCatalogCss.switcherTitle : subagentCatalogCss.count}>{label}</span>{selected ? <SwitcherIcon/> : <span aria-hidden="true"><IconChevronDownOutline14 className={open ? subagentCatalogCss.triggerOpen : undefined}/></span>}
     </button>
     {open && <PopoverPopup ref={menu} className={subagentCatalogCss.menu} anchor={trigger} positionMethod="fixed" side="bottom" align="start" sideOffset={5} collisionPadding={16}
-      initialFocus={false} finalFocus={() => false} onMouseEnter={cancelClose} onMouseLeave={scheduleClose} onKeyDownCapture={navigate}><div className={subagentCatalogCss.menuBody} role="tree" aria-label={tx('common:subagents.list')}>{rows(agents)}
+      initialFocus={false} finalFocus={() => false} onMouseEnter={cancelClose} onMouseLeave={scheduleClose} onKeyDownCapture={navigate}><div key={catalog?.offset} className={subagentCatalogCss.menuBody} role="tree" aria-label={tx('common:subagents.list')}>{rows(agents)}
       {workflowChildren.map(child => <WorkflowChildRow key={JSON.stringify([child.agentId, child.activationId])} child={child} selected={selected === child.agentId} close={close}/>)}
-    </div>{limited && <p role="status" className={subagentCatalogCss.notice}>{tx(scope.workflows?.loading ? 'common:activity.loading' : 'common:subagents.workflow-records-limited')}</p>}
+    </div>{catalog && <div className={subagentCatalogCss.notice}>
+      <p role="status">{catalog.status === 'loading' ? tx('common:activity.loading') : tx('common:subagents.range', { start: catalog.offset + Number(!!catalog.agents.length), end: catalog.offset + catalog.agents.length, total: catalog.total })}</p>
+      {catalog.status === 'failed' && <p role="alert">{tx('common:subagents.page-failed')}</p>}
+      {catalog.offset > 0 && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => catalog.load(Math.max(0, catalog.offset - 32))}>{tx('common:subagents.previous')}</Button>}
+      {catalog.next != null && <Button size="sm" variant="ghost" disabled={catalog.status === 'loading'} onClick={() => catalog.load(catalog.next!)}>{tx('common:activity.next-page')}</Button>}
+    </div>}{limited && <p role="status" className={subagentCatalogCss.notice}>{tx(scope.workflows?.loading ? 'common:activity.loading' : 'common:subagents.workflow-records-limited')}</p>}
     {scope.workflows?.error && <p role="alert" className={subagentCatalogCss.notice}>{scope.workflows.error}</p>}</PopoverPopup>}
   </div></Popover>;
 }
