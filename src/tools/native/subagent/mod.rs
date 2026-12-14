@@ -729,7 +729,7 @@ chat_reasoning_replay = "omit"
         let mut digest = Sha256::new();
         for _ in 0..257 {
             writer.write_all(&chunk).unwrap();
-            digest.update(chunk);
+            digest.update(&chunk);
         }
         writer.finish().unwrap();
         let sha = format!("{:x}", digest.finalize());
