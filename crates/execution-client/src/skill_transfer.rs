@@ -994,20 +994,37 @@ pub(super) fn retire_package(
         if !stamp.is_directory || stamp.revision != expected {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        let mut readonly = None;
         if let Some(expected) = instruction_revision {
             let package = collection.child(leaf)?;
             let instructions = package.entry_metadata(Path::new("SKILL.md"))?;
-            if !instructions.is_file || instructions.revision != expected {
+            if !instructions.is_file
+                || instructions.revision != expected
+                || package.entry_metadata(Path::new(""))?.revision != stamp.revision
+            {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
+            // Moving a directory to another parent updates its `..` link on Linux.
+            if stamp.mode & 0o200 == 0 {
+                rustix::fs::fchmod(
+                    package.descriptor(),
+                    Mode::from_raw_mode(stamp.mode | 0o200),
+                )?;
+                readonly = Some(package);
+            }
         }
-        rustix::fs::renameat_with(
+        if let Err(error) = rustix::fs::renameat_with(
             collection.descriptor(),
             leaf,
             retired.descriptor(),
             name.as_str(),
             rustix::fs::RenameFlags::NOREPLACE,
-        )?;
+        ) {
+            if let Some(package) = readonly {
+                rustix::fs::fchmod(package.descriptor(), Mode::from_raw_mode(stamp.mode))?;
+            }
+            return Err(error.into());
+        }
         Ok(())
     });
     if let Err(error) = result {
