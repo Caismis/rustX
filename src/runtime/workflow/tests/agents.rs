@@ -256,8 +256,20 @@ async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
         .materialize(&child.root, &artifacts, &CancellationSignal::new())
         .await
         .unwrap();
-    assert!(
-        matches!(blocks.as_slice(), [crate::message::types::UserContentBlock::Text(text)] if text.text == expected)
+    let [crate::message::types::UserContentBlock::Text(text)] = blocks.as_slice() else {
+        panic!("expected a child-owned text reference")
+    };
+    let path = text
+        .text
+        .split_once("Read from ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    assert_eq!(
+        crate::tools::text_input::read_page(&artifacts, path).unwrap(),
+        expected
     );
     child
         .send_result(ChildResultStatus::Succeeded, Some("reviewed"))
