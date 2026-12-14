@@ -87,7 +87,8 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   await expect(page.getByRole('tab',{name:'Global',exact:true})).toHaveCount(0);
   await expect(form.getByLabel('Command',{exact:true})).toBeVisible();
   await expect(form.getByLabel('Arguments (space-separated)',{exact:true})).toBeVisible();
-  await expect(form.getByLabel('Command',{exact:true})).toHaveCSS('height','36px');
+  // coss inputs size the bordered control wrapper; the text entry inside is inset by the border.
+  await expect(form.getByLabel('Command',{exact:true}).locator('xpath=ancestor::*[@data-slot="input-control"]')).toHaveCSS('height','36px');
   await expect(form.getByLabel('Command',{exact:true})).toHaveCSS('font-size','13px');
   await expect(form.getByRole('button',{name:'Add Arguments'})).toHaveCount(0);
   await expect(form.getByText(/New User definition|Empty list/)).toHaveCount(0);
@@ -203,7 +204,14 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
     await surface.getByRole('button',{name:'Test connection broken',exact:true}).click();
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveAttribute('data-status','reachable');
     await expect(surface.getByRole('listitem',{name:'broken'}).locator('[data-status]')).toHaveAttribute('data-status','connection_failed');
-    await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>getComputedStyle(el).getPropertyValue('--success').trim()));
+    await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>{
+      // Resolve the token through the browser so the expectation uses the same serialization as computed style.
+      const probe=el.appendChild(document.createElement('span'));
+      probe.style.backgroundColor='var(--success)';
+      const color=getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    }));
     await page.getByRole('region',{name:'MCP servers',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.getByRole('region',{name:'MCP servers',exact:true}).getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
     await expect(surface.getByRole('img',{name:'Connection test succeeded.'})).toBeVisible();

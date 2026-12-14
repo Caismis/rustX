@@ -93,7 +93,15 @@ export interface UnitTransactionContext {
   /** Exact submission observed at its committed revision. This may belong to
    * an older intent generation and cannot complete a newer editing flow. */
   completion?: { token: number; generation: number };
+  /** How native refused the last submission, while it stands unconfirmed. The
+   * owning target reports one mutation outcome at a time, and the next unit of
+   * a page save replaces it; this keeps each refusal with its own intent until
+   * that intent is submitted again or discarded. */
+  refusal?: UnitRefusal;
 }
+
+/** A submission that ended without a definitive commit. */
+export type UnitRefusal = { kind: 'conflict' } | { kind: 'rejected'; detail: string } | { kind: 'uncertain' };
 
 export type UnitTransactionEvent =
   | { type: 'EDIT'; value: unknown }
@@ -105,7 +113,7 @@ export type UnitTransactionEvent =
   | { type: 'REVIEW' }
   | { type: 'SUBMIT'; token: number; selector: RevisionSelector }
   | { type: 'COMMITTED'; token: number; revision: string }
-  | { type: 'FAILED'; token: number }
+  | { type: 'FAILED'; token: number; refusal: UnitRefusal }
   /** An authoritative projection carries `revision` for this unit.
    * `postCommit` is true exactly when the read that produced it was issued after
    * every definitive commit the owning target has recorded, so it is evidence
@@ -159,6 +167,7 @@ export const unitTransactionMachine = setup({
     followObservation: assign({ base: ({ context, event }) => event.type === 'OBSERVED' ? event.revision : context.observed }),
     beginSubmission: assign({
       completion: () => undefined,
+      refusal: () => undefined,
       selector: ({ context, event }) => event.type === 'SUBMIT' ? event.selector : context.selector,
       submitted: ({ context, event }) => event.type === 'SUBMIT'
         ? { token: event.token, generation: context.generation }
@@ -171,6 +180,7 @@ export const unitTransactionMachine = setup({
         : context.submitted,
     }),
     retireSubmission: assign({ submitted: () => undefined }),
+    recordRefusal: assign({ refusal: ({ context, event }) => event.type === 'FAILED' ? event.refusal : context.refusal }),
     recordCompletion: assign({ completion: ({ context }) => context.submitted && {
       token: context.submitted.token, generation: context.submitted.generation,
     } }),
@@ -267,7 +277,7 @@ export const unitTransactionMachine = setup({
         submitting: {
           on: {
             COMMITTED: { guard: 'isCurrentSubmission', target: 'acknowledged', actions: 'recordCommit' },
-            FAILED: { guard: 'isCurrentSubmission', target: 'unconfirmed', actions: 'retireSubmission' },
+            FAILED: { guard: 'isCurrentSubmission', target: 'unconfirmed', actions: ['retireSubmission', 'recordRefusal'] },
           },
         },
         /** The native write is definitive and `submitted.committed` names it.

@@ -247,7 +247,7 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
           {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
           <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
-            identity={<label className={`${mcpCss.fieldLabel} ${mcpCss.topIdentity}`}>{tx('settings:mcp.name')}<Input className="text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
+            identity={<label className={`${mcpCss.fieldLabel} ${mcpCss.topIdentity}`}>{tx('settings:mcp.name')}<Input className="text-[13px] sm:text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>
         </fieldset>}
         {unit.override && <div className={mcpCss.notice}><p className={mcpCss.hintCls}>{tx('settings:mcp.inherited')}</p><Button type="button" variant="default" size="sm" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}

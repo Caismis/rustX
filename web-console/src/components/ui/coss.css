@@ -233,6 +233,8 @@
   --primary: #386ce0;
   --primary-foreground: white;
   --link: #2353be;
+  /* Three.js reads the outline on the fixed dark model canvas as sRGB. */
+  --geometry-outline: #f5f5f5;
   --selection: rgb(65 118 230 / 10%);
   --secondary: --alpha(var(--color-black) / 4%);
   --secondary-foreground: var(--color-neutral-800);

@@ -61,8 +61,11 @@ test('one native multi-call compaction survives fallback, inspection, and reconn
     const more = inspector.getByRole('button', { name: 'Load more Calls', exact: true });
     while (await select.locator('option').count() < summaries.length) {
       const before = await select.locator('option').count();
-      await more.click();
-      await expect.poll(() => select.locator('option').count()).toBeGreaterThan(before);
+      // A journal read-cut refresh deliberately resets the frozen Call page family, so retry the user click.
+      await expect(async () => {
+        await more.click({ timeout: 5_000 });
+        await playwrightExpect.poll(() => select.locator('option').count(), { timeout: 5_000 }).toBeGreaterThan(before);
+      }).toPass({ timeout: 60_000 });
     }
     expect(await select.locator('option').count()).toBe(summaries.length);
     await select.selectOption({ index: summaries.length - 1 });

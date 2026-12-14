@@ -14,7 +14,7 @@ export const subagentsCss = {
   promptHelp: 'm-0 text-xs leading-4.5 text-muted-foreground',
   validation: 'block mt-1 text-destructive-foreground text-xs leading-4.5',
   settingRow: 'flex items-center gap-2 min-w-0 justify-between min-h-10 pt-2 text-[13px] text-foreground border-t border-border/70 sa-setting-row',
-  editorTabs: 'mb-2',
+  editorTabs: 'mb-2 max-w-full [@container_subagent-editor_(max-width:320px)]:[&_[role=tab]]:text-sm [@container_subagent-editor_(max-width:320px)]:[&_[role=tab]]:px-1.5',
   editorPanel: 'min-w-0 outline-none pt-2',
   editorIcon: 'w-10.5 h-10.5 rounded-xl disabled:cursor-default',
   panelHint: 'm-0 text-muted-foreground text-xs leading-4.5',

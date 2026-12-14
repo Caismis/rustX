@@ -48,6 +48,7 @@ export interface PendingOperation {
 export interface LibraryContext {
   readonly ports: (scope: WorkflowScope) => WorkflowScopePort;
   scope: WorkflowScope;
+  lastWorkspaceId?: string;
   /** The port of the read in flight; a newer read replaces it. */
   reading?: WorkflowScopePort;
   /** The accepted listing of exactly `scope`. It stays visible while a
@@ -180,7 +181,10 @@ export const workflowLibraryMachine = setup({
       ACTIVATE: 'loading', REFRESH: 'loading',
     } },
     loading: {
-      entry: assign(({ context }) => ({ reading: context.ports(context.scope), listFailure: undefined })),
+      entry: assign(({ context }) => ({
+        reading: context.ports(context.scope), listFailure: undefined,
+        lastWorkspaceId: context.scope.kind === 'workspace' ? context.scope.workspaceId : context.lastWorkspaceId,
+      })),
       invoke: {
         src: 'list', input: ({ context }) => ({ port: context.reading! }),
         onDone: {

@@ -2406,7 +2406,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "deccd5bab8148375f681477149c7164c4e98b4d44a2b10f76762fe76abb9c415"
+      "local_sha256": "95db5d41db2e61dd7157ce0ed8d3ce83856c7120f6d7e46833fa18940e59f30a"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -3885,7 +3885,7 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [],
       "excluded_dependencies": [],
-      "local_sha256": "ad5a5f46defeb64c64241afb4922e883e847157b25817012ef03ff046e4350e7"
+      "local_sha256": "f570eb30314bdf78fafb64e8fe2931f1fa9840e80ff2a29d4932f860002b505d"
     },
     {
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",

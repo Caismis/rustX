@@ -113,9 +113,6 @@ export interface PageUnitHandle {
 }
 
 const PageTransactionContext = createContext<PageTransaction | null>(null);
-/** A Workspace section that follows global settings presents its units'
- * native effective values without admitting any edit until customized. */
-
 
 export function usePageTransaction(): PageTransaction | null {
   return useContext(PageTransactionContext);
@@ -755,7 +752,10 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const admitted = useSelector(actor, target => admitsSourceMutation(target.context));
   // The target reports one outcome at a time; this reads only the one that is
   // about this unit, so two independent sections never borrow each other's.
-  const outcome = useSelector(actor, target => unitOutcome(target, identity), (left, right) => left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right));
+  // Once a later unit's submission replaces it, this unit's own unconfirmed
+  // transaction still carries how native refused it.
+  const targetOutcome = useSelector(actor, target => unitOutcome(target, identity), (left, right) => left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right));
+  const outcome: MutationOutcome = targetOutcome.kind === 'none' && transaction?.refusal ? transaction.refusal : targetOutcome;
   // A settled transaction may already have retired. An unresolved commit
   // cannot retire, so only the absence of a live transaction allows the
   // target's observed outcome to stand for completed settlement.

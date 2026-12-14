@@ -59,6 +59,7 @@ test('Parts search reveals only matching admitted paths, preserves view state an
   await chineseSearch.fill('不存在的部件'); await expect(page.getByRole('status')).toHaveText('没有匹配的部件');
   await chineseSearch.fill('涡轮'); await expect(page.getByRole('list', { name: '部件', exact: true }).getByRole('button', { name: 'Needle ten 涡轮', exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 700 });
+  await page.locator('[data-geometry-format]').scrollIntoViewIfNeeded();
   await expect(chineseSearch).toBeInViewport(); await expect(page.getByRole('button', { name: '清除部件搜索', exact: true })).toBeInViewport();
   await page.locator('[data-geometry-format]').screenshot({ path: info.outputPath('parts-search-zh-dark.png') });
   expect(await observation()).toEqual(initial); expect(await resources(page)).toEqual(owned); await expect(canvas).toHaveAttribute('data-search-owner', 'retained');

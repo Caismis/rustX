@@ -282,7 +282,7 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
       if (!outlines) {
         const { createOutlines } = await import('./outlines');
         if (disposed || !visible || request !== outlineRequest) return 'off';
-        outlines ??= createOutlines(object, () => getComputedStyle(container).getPropertyValue('--color-neutral-100').trim() || '#dbe6f3', options);
+        outlines ??= createOutlines(object, () => getComputedStyle(container).getPropertyValue('--geometry-outline').trim(), options);
         centered.add(outlines.group);
       }
       const status = await outlines.set(enabled);

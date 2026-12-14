@@ -55,14 +55,12 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   useEffect(() => { if (!catalog) void authority.observe().catch(() => {}); }, [catalog, authority]);
   const workspaces = catalog?.workspaces ?? [];
   const [tab, setTab] = useState<'workspace' | 'global'>(scope.kind === 'workspace' ? 'workspace' : 'global');
-  const lastWorkspace = useRef(scope.kind === 'workspace' ? scope.workspaceId : undefined);
-  if (scope.kind === 'workspace') lastWorkspace.current = scope.workspaceId;
   const select = (next: WorkflowScope) => { library.send({ type: 'SCOPE', scope: next }); };
   const chooseTab = (next: 'workspace' | 'global') => {
     setTab(next);
     if (next === 'global') select(USER_SCOPE);
     else {
-      const id = workspaces.find(row => row.id === lastWorkspace.current)?.id;
+      const id = workspaces.find(row => row.id === state.context.lastWorkspaceId)?.id;
       if (id) select({ kind: 'workspace', workspaceId: id });
     }
   };

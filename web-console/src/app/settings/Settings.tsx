@@ -209,7 +209,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
         inspection={inspection}
         repairPresented={observed && targetValid ? receiptId => navigation.send({ type: 'INSPECTED', receiptId, source: scope === 'user' ? { kind: 'user' } : observed.target }) : undefined}
         closed={<MalformedNotice config={config} />}
-        openConnection={connectionReachable ? () => onFocus(connectionFocus) : undefined}
+        openConnection={connectionReachable ? () => guard.guard(() => onFocus(connectionFocus)) : undefined}
         busy={busy} targetValid={targetValid} bodyDisabled={bodyDisabled} />
       : config.state === 'malformed'
         ? <AdvancedPage source={source} scope={scope}

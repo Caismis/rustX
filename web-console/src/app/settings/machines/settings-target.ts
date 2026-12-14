@@ -5,7 +5,7 @@ import type { ConnectionState } from '../../../client/contracts';
 import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { applicationScope, revisionSelector, selectedRevision, separateUnitsInDocument, type RevisionSelector, type SettingsTarget } from '../projection';
 import type { ConfigurationPort, WriteOutcome } from './port';
-import { editingCompletion, unitTransactionMachine } from './unit-transaction';
+import { editingCompletion, unitTransactionMachine, type UnitRefusal } from './unit-transaction';
 
 export type UnitTransactionRef = ActorRefFrom<typeof unitTransactionMachine>;
 
@@ -25,9 +25,7 @@ export type MutationOutcome =
   /** Committed, and the observation that followed it is `observed` or
    * explicitly unavailable. Never "unsaved" and never "applied". */
   | { kind: 'saved'; observed: boolean }
-  | { kind: 'conflict' }
-  | { kind: 'rejected'; detail: string }
-  | { kind: 'uncertain' };
+  | UnitRefusal;
 
 export interface SettingsTargetContext {
   /** The one owner this actor is bound to for its whole lifetime. Session focus
@@ -599,10 +597,13 @@ export const settingsTargetMachine = setup({
      * state the `mutation` region enters. The source may have moved — or, for
      * an unknown outcome, this very mutation may have committed — so the
      * settlement still owes the authoritative read its transition forces. */
-    recordWriteFailure: enqueueActions(({ context, enqueue }) => {
+    recordWriteFailure: enqueueActions(({ context, event, enqueue }) => {
       const submission = context.submission!;
       const unit = context.units[submission.identity];
-      if (unit) enqueue.sendTo(unit, { type: 'FAILED', token: submission.token });
+      const error = (event as unknown as { error: unknown }).error;
+      const kind = classifyWriteFailure(error);
+      const refusal: UnitRefusal = kind === 'rejected' ? { kind, detail: String(error) } : { kind };
+      if (unit) enqueue.sendTo(unit, { type: 'FAILED', token: submission.token, refusal });
       enqueue.assign({
         submission: () => undefined,
         rereadReservation: () => undefined,

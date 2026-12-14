@@ -1,6 +1,6 @@
 export const modelSelectCss = {
  root: 'relative min-w-0 flex items-start',
- trigger: 'flex items-center gap-[4px] min-w-0 max-w-[min(360px,70cqw)] h-[28px] pr-[4px] pl-[8px] border-none rounded-sm outline-none bg-transparent text-foreground text-[13px] leading-[20px] font-normal cursor-pointer hover:not-disabled:bg-accent focus-visible:outline-none focus-visible:not-data-[selection-focus]:shadow-[0_0_0_2px_var(--ring,var(--link))] data-[selection-focus]:focus-visible:shadow-none disabled:text-muted-foreground disabled:cursor-default',
+ trigger: 'flex items-center gap-[4px] min-w-0 max-w-[min(360px,var(--dsh-composer-model-max,360px))] h-[28px] pr-[4px] pl-[8px] border-none rounded-sm outline-none bg-transparent text-foreground text-[13px] leading-[20px] font-normal cursor-pointer hover:not-disabled:bg-accent focus-visible:outline-none focus-visible:not-data-[selection-focus]:shadow-[0_0_0_2px_var(--ring,var(--link))] data-[selection-focus]:focus-visible:shadow-none disabled:text-muted-foreground disabled:cursor-default',
  triggerLabelCls: 'min-w-0 overflow-hidden text-ellipsis whitespace-nowrap [display:var(--dsh-composer-model-text-display,block)]',
  triggerEffort: 'flex-shrink-1000 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-muted-foreground [display:var(--dsh-composer-model-text-display,block)]',
  triggerIcon: '[display:var(--dsh-composer-model-icon-display,none)] flex-none',
