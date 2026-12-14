@@ -608,7 +608,7 @@ mod tests {
                 assert!(super::validate_request(&routed, protocol).is_err());
                 let mut messages = routed.messages.to_vec();
                 let selection = budget
-                    .select(&messages, |key| Ok(routed.images[key].clone()))
+                    .select(messages.iter().map(Ok), |key| Ok(routed.images[key].clone()))
                     .unwrap();
                 crate::model::images::project_with_changes(&mut messages, selection, |_, _| {});
                 routed.messages = messages.into();

@@ -49,8 +49,7 @@ type UploadFiles =
     BTreeMap<crate::message::content::UploadedFileRef, super::uploads::ResolvedUpload>;
 
 impl MediaSnapshot {
-    /// Keep each newest suffix and its first non-fitting candidate so pure
-    /// suffix pricing can reproduce the precise omission reason without I/O.
+    #[cfg(test)]
     pub(crate) fn capture<H, C>(
         previous: Option<&Self>,
         historical: H,
@@ -65,6 +64,36 @@ impl MediaSnapshot {
         C: Clone + IntoIterator,
         H::Item: std::ops::Deref<Target = ModelInputMessage>,
         C::Item: std::ops::Deref<Target = ModelInputMessage>,
+        H::IntoIter: DoubleEndedIterator + Clone,
+        C::IntoIter: DoubleEndedIterator + Clone,
+    {
+        Self::capture_media(
+            previous,
+            historical.into_iter().map(Ok),
+            complete.into_iter().map(Ok),
+            artifacts,
+            budget,
+            owner,
+            signal,
+        )
+    }
+
+    /// Keep each newest suffix and its first non-fitting candidate so pure
+    /// suffix pricing can reproduce the precise omission reason without I/O.
+    fn capture_media<H, C, M, N>(
+        previous: Option<&Self>,
+        historical: H,
+        complete: C,
+        artifacts: Option<&ArtifactStore>,
+        budget: Option<ImageRequestBudget>,
+        owner: Option<&dyn UploadProjectionResolver>,
+        signal: &CancellationSignal,
+    ) -> Result<Self, String>
+    where
+        H: Clone + IntoIterator<Item = std::io::Result<M>>,
+        C: Clone + IntoIterator<Item = std::io::Result<N>>,
+        M: std::ops::Deref<Target = ModelInputMessage>,
+        N: std::ops::Deref<Target = ModelInputMessage>,
         H::IntoIter: DoubleEndedIterator,
         C::IntoIter: DoubleEndedIterator,
     {
@@ -132,7 +161,7 @@ impl MediaSnapshot {
         self.complete_over_budget
     }
 
-    fn capture_suffix<I>(
+    fn capture_suffix<I, M>(
         messages: I,
         available: &mut UploadFiles,
         selected: &mut UploadFiles,
@@ -140,8 +169,8 @@ impl MediaSnapshot {
         signal: &CancellationSignal,
     ) -> Result<bool, String>
     where
-        I: IntoIterator,
-        I::Item: std::ops::Deref<Target = ModelInputMessage>,
+        I: IntoIterator<Item = std::io::Result<M>>,
+        M: std::ops::Deref<Target = ModelInputMessage>,
         I::IntoIter: DoubleEndedIterator,
     {
         let mut remaining = UPLOAD_RENDER_BYTES;
@@ -150,6 +179,7 @@ impl MediaSnapshot {
             let mut batch = Vec::new();
             let mut page = Self::default();
             for message in newest.by_ref() {
+                let message = message.map_err(|e| e.to_string())?;
                 check_cancelled(signal)?;
                 let ModelMessageView::User(content) = message.view() else {
                     continue;
@@ -174,7 +204,7 @@ impl MediaSnapshot {
                     .remove(reference)
                     .or_else(|| selected.get(reference).cloned())
             })?;
-            let fits = page.charge_render(view, &mut remaining)?;
+            let fits = page.charge_render(view.map(Ok), &mut remaining)?;
             for file in page.uploads.files {
                 selected.insert(file.file.clone(), file);
             }
@@ -273,7 +303,7 @@ impl MediaSnapshot {
         messages: impl IntoIterator<Item = &'a ModelInputMessage>,
     ) -> Result<(), String> {
         let mut remaining = UPLOAD_RENDER_BYTES;
-        if !self.charge_render(messages, &mut remaining)? {
+        if !self.charge_render(messages.into_iter().map(Ok), &mut remaining)? {
             return Err("upload rendering exceeds byte budget".into());
         }
         Ok(())
@@ -298,14 +328,15 @@ impl MediaSnapshot {
                 let body = input.try_shared(rank).map_err(|e| e.to_string())?;
                 newer += super::images::image_ids(&body).count();
             }
-            Some(
-                budget.select(input.media_ranks().map(|rank| input.shared(rank)), |id| {
+            Some(budget.select(
+                input.media_ranks().map(|rank| input.try_shared(rank)),
+                |id| {
                     self.images
                         .get(id)
                         .cloned()
                         .ok_or_else(|| "image is outside frozen media resources".to_owned())
-                })?,
-            )
+                },
+            )?)
         } else {
             None
         };
@@ -358,10 +389,10 @@ impl MediaSnapshot {
         )
     }
 
-    fn charge_render<I>(&self, messages: I, budget: &mut usize) -> Result<bool, String>
+    fn charge_render<I, M>(&self, messages: I, budget: &mut usize) -> Result<bool, String>
     where
-        I: IntoIterator,
-        I::Item: std::ops::Deref<Target = ModelInputMessage>,
+        I: IntoIterator<Item = std::io::Result<M>>,
+        M: std::ops::Deref<Target = ModelInputMessage>,
     {
         let files: BTreeMap<_, _> = self
             .uploads
@@ -370,6 +401,7 @@ impl MediaSnapshot {
             .map(|file| (&file.file, file))
             .collect();
         for message in messages {
+            let message = message.map_err(|e| e.to_string())?;
             if let ModelMessageView::User(content) = message.view()
                 && content
                     .iter()
@@ -412,12 +444,14 @@ impl MediaSnapshot {
         signal: &CancellationSignal,
     ) -> Result<Self, String> {
         check_cancelled(signal)?;
-        Self::capture(
+        Self::capture_media(
             previous,
             historical
                 .media_ranks()
-                .map(|index| historical.shared(index)),
-            complete.media_ranks().map(|index| complete.shared(index)),
+                .map(|index| historical.try_shared(index)),
+            complete
+                .media_ranks()
+                .map(|index| complete.try_shared(index)),
             artifacts,
             budget,
             owner,
@@ -435,7 +469,7 @@ impl MediaSnapshot {
         }
         let mut remaining = UPLOAD_RENDER_BYTES;
         if !self.charge_render(
-            messages.media_ranks().rev().map(|i| messages.shared(i)),
+            messages.media_ranks().rev().map(|i| messages.try_shared(i)),
             &mut remaining,
         )? {
             return Err("upload rendering exceeds byte budget".into());
@@ -544,7 +578,7 @@ impl MediaSnapshot {
         mark_transformed(messages, originals, SemanticTransformation::UploadRendering);
         let mut originals = BTreeMap::new();
         if let Some(budget) = self.budget {
-            let selection = budget.select(messages.iter(), |id| {
+            let selection = budget.select(messages.iter().map(Ok), |id| {
                 self.images
                     .get(id)
                     .cloned()

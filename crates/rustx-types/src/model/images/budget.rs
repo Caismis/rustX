@@ -52,14 +52,14 @@ impl ImageRequestBudget {
     /// a previously unread artifact, even for repeated identities.
     /// # Errors
     /// A missing or invalid candidate fails admission before transport.
-    pub fn select<I>(
+    pub fn select<I, M>(
         mut self,
         messages: I,
         mut lookup: impl FnMut(&ArtifactId) -> Result<FrozenImage, String>,
     ) -> Result<ImageSelection, String>
     where
-        I: IntoIterator,
-        I::Item: std::ops::Deref<Target = ModelInputMessage>,
+        I: IntoIterator<Item = std::io::Result<M>>,
+        M: std::ops::Deref<Target = ModelInputMessage>,
         I::IntoIter: DoubleEndedIterator,
     {
         if self == Self::TEXT_ONLY {
@@ -75,6 +75,7 @@ impl ImageRequestBudget {
             reason: Omission::Count,
         };
         for message in messages.into_iter().rev() {
+            let message = message.map_err(|e| e.to_string())?;
             for id in image_ids(&message).rev() {
                 let reason = if self.max_images == 0 {
                     Omission::Count
@@ -121,7 +122,7 @@ impl ImageRequestBudget {
         I::IntoIter: DoubleEndedIterator,
     {
         let mut used = BTreeSet::new();
-        let selection = self.select(messages.clone(), |id| {
+        let selection = self.select(messages.clone().into_iter().map(Ok), |id| {
             used.insert(id.clone());
             images
                 .get(id)
