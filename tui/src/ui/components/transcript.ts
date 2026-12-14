@@ -3,6 +3,8 @@ import type { CodeModeObservation } from '../../../../protocol/app-server/v91.ts
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
+import { liveContinuations, liveDomains } from '../../../../protocol/app-server/live-continuation.ts';
+import { presentationCheckpoint } from '../../presentation/projection.ts';
 import { sameToolOccurrence, statusIdentity } from '../../../../protocol/app-server/projection.ts';
 import { groupedQuantity } from '../../protocol/quantities.ts';
 import { deferredJournalFields } from '../../app-server/journal-fields.ts';
@@ -231,6 +233,12 @@ export function renderTranscript(
     if(execution.result_source)blocks.push({kind:"text",key:`tool-result-source:${execution.result_source.sequence}`,text:`Tool result content deferred · ${execution.result_source.encoded_bytes} bytes; /content loads bounded native source bytes`});
     if(execution.call_id!=null && execution.tool_id!=null)continue;
     blocks.push({kind:"text",key:`tool-occurrence:${JSON.stringify(execution.occurrence)}`,text:`Tool metadata deferred · ${execution.state.type}; /content loads bounded source bytes`});
+  }
+  for (const row of liveContinuations(state.attempt ? presentationCheckpoint(state)?.collections ?? [] : [])) {
+    const calls = row.domain === liveDomains.calls;
+    blocks.push({ kind: 'text', key: row.domain, text: role.meta(
+      `${row.loaded} of ${row.total} ${calls ? 'foreground calls' : 'live blocks'} · /live ${calls ? 'calls' : 'blocks'} ${row.next_offset}`,
+    ) });
   }
   for (const field of deferredJournalFields(state.attempt)) {
     if(field.label === 'Tool result')continue;

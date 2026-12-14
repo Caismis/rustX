@@ -25,6 +25,8 @@ import { emptyPresentationState } from "../src/presentation/projection.ts";
 import { TransientFeedbackSurface } from "../src/ui/components/transient-feedback.ts";
 import { ArgumentError, USAGE, parseArguments } from "../src/cli.ts";
 import {
+  contentAdvance,
+  foreground,
   agentStatus,
   attemptModel,
   attemptView,
@@ -47,6 +49,41 @@ import {
   nextRequest,
 } from "./support/app-server-harness.ts";
 import type { AppServerSession } from "../src/app-server/session.ts";
+
+it('opens both live transcript continuations at the advertised offset', async () => {
+  const calls = Array.from({length:33}, (_,block_index) => ({
+    ...foreground(`call-${block_index}`, 'test', `tool_${block_index}`, {type:'running',arguments:`{"index":${block_index}}`}),
+    block_index, occurrence:{locator:{type:'by_message_id' as const,message_id:'assistant-1'},block_index},
+  }));
+  const blocks = calls.map(call => ({type:'tool_call' as const, block_index:call.block_index, call_id:call.call_id,
+    name:call.name, tool_id:call.tool_id, arguments:call.state.arguments}));
+  const h = await harness(snapshot({attempt: attemptView({attempt_id:'a',in_flight:{message_id:'assistant-1',blocks:blocks.slice(0,32)},foreground:calls.slice(0,32)})}));
+  const delta = blocks[32]!.arguments;
+  const {content_ref} = contentAdvance({attempt_id:'a',message_id:'assistant-1',block_index:32,kind:'tool_call_arguments',delta});
+  const live = h.session.checkpoint!;
+  for (const [kind, domain] of [['blocks','attempt.in_flight.blocks'],['calls','attempt.foreground']] as const) {
+    live.collections.push({domain,revision:'0',loaded:'32',total:'33',next_offset:'32'});
+    const showing = h.dispatcher.submit(`/live ${kind} 32`);
+    const read = await nextRequest(h,'conversation/checkpointPage');
+    const params = paramsOf(read,'conversation/checkpointPage');
+    assert.deepEqual([params.domain,params.offset,params.limit],[domain,32,32]);
+    h.transport.respond(read.id,{type:'checkpoint_page',page:{domain,read_cut:live.read_cut,cursor:'0',total:'33',
+      items:[{offset:'32',identity:'tool_call:32',content:[{path:['payload'],content_ref,deferred:true}],deferred:true}]}});
+    const result = await showing;
+    assert.equal(result.kind,'inspect');
+    assert.match(result.body,/32\. tool_call:32/);
+    const command = `/live ${kind} 32 32 0 0`;
+    assert.ok(result.body.includes(command));
+    const reading = h.dispatcher.submit(command);
+    const request = await nextRequest(h,'conversation/contentRead');
+    assert.deepEqual(paramsOf(request,'conversation/contentRead').content_ref,content_ref);
+    h.transport.respond(request.id,{type:'content_chunk',chunk:{content_ref,offset:0,end_offset:delta.length,
+      readable_end:delta.length,complete:true,data_base64:btoa(delta)}});
+    const body = await reading;
+    assert.equal(body.kind,'inspect');
+    assert.equal(body.body,delta);
+  }
+});
 
 function deferred<T>(): {
   promise: Promise<T>;
@@ -231,7 +268,7 @@ describe("command registry", () => {
         "/show-reasoning",
         "/expand",
         "/cancel",
-        "/observation", "/observation-value", "/agents", "/agent-read", "/send-message", "/wait-agent", "/interrupt-agent",
+        "/live", "/observation", "/observation-value", "/agents", "/agent-read", "/send-message", "/wait-agent", "/interrupt-agent",
         "/jobs", "/job-output", "/job-kill", "/job-status", "/job-wait", "/job-cancel",
         "/files",
         "/quit",

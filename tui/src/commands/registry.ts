@@ -125,6 +125,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     description:
       "Request cancellation of the current attempt.",
   },
+  { name: "/live", description: "Read later live blocks or foreground calls.", argumentHint: "<blocks|calls> <page-offset> [item field byte-offset]" },
   { name: "/observation", description: "Inspect a bounded native domain or finite Trace head.", argumentHint: "[domain [page-offset] | trace <native-record-id>]" },
   { name: "/observation-value", description: "Read one byte range from a selected native domain value." },
   { name: "/agents", description: "Read one bounded Child Agent page; follow its displayed continuation." },

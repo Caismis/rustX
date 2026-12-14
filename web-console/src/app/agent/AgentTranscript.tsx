@@ -11,6 +11,7 @@ import { isUserBubble } from './InboundMessage';
 import { AgentConversationContext } from './subagent-context';
 import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
+import { LiveContinuation } from './LiveContinuation';
 import { useTranslation } from '../../locale/react';
 import { cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { modelRecovery, retryMessageId, stoppedDraft, stoppedTurn } from '../../bindings/model-retry';
@@ -748,6 +749,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     {runningAttempt && requestFeedback?.attempts.get(attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt}))}
     {workflowPanels(runs.filter(run => run.id.origin.type === 'scheduled'))}
     {!!workflows?.omitted_runs && <p>{tx('common:workflow.omitted-runs', { count: workflows.omitted_runs })}</p>}
+    {snapshot.attempt && <LiveContinuation/>}
     {contextActivity}
     {retrying && <RunningStatus/>}
     {runningAttempt && (pause ? <PausedStatus label={pause}/> : <RunningStatus key={attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt})} startTime={startTime !== undefined && Number.isFinite(startTime) ? startTime : undefined}/>)}

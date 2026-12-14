@@ -29,6 +29,36 @@ import {
 } from "./support/fixtures.ts";
 import { blockText, prefs, stateOf, transcriptString } from "./support/render.ts";
 
+import { checkpointSnapshot } from '../../protocol/app-server/projection.ts';
+import { checkpoint } from './support/fixtures.ts';
+
+it('advertises the next live block and foreground page in the transcript', () => {
+  const calls = Array.from({length:33}, (_,index) => toolCallBlock(`call-${index}`, 'test', `test_${index}`, {}));
+  const head = calls.slice(0,32);
+  const live = checkpoint(snapshot({attempt:attemptView({
+    in_flight:{message_id:'assistant-1',blocks:head.map(({id,name,tool_id},block_index) => ({
+      type:'tool_call',call_id:id,tool_id,name,block_index,arguments:'{}',
+    }))},
+    foreground:head.map(({id,name,tool_id},block_index) => ({
+      ...foreground(id,tool_id,name,{type:'running',arguments:'{}'}),block_index,
+      occurrence:{locator:{type:'by_message_id',message_id:'assistant-1'},block_index},
+    })),
+  })}));
+  live.collections = ['attempt.in_flight.blocks','attempt.foreground'].map(domain=>({domain,revision:'0',loaded:'32',total:'33',next_offset:'32'}));
+  const running = replaceFromSnapshot(checkpointSnapshot(live),live.cursor);
+  const text = transcriptString(running);
+  assert.equal(correlateTools(running).byCallId.size,32);
+  assert.match(text,/32 of 33 live blocks.*\/live blocks 32/);
+  assert.match(text,/32 of 33 foreground calls.*\/live calls 32/);
+  const committed = checkpoint(snapshot({messages:[assistantBlocks('assistant-1',calls)]}),'1');
+  const settled = replaceFromSnapshot(checkpointSnapshot(committed),committed.cursor,running);
+  const reconnected = replaceFromSnapshot(checkpointSnapshot(structuredClone(committed)),committed.cursor,settled);
+  for (const state of [settled,reconnected]) {
+    assert.doesNotMatch(transcriptString(state),/\/live /);
+    assert.deepEqual([...correlateTools(state).byCallId.keys()],calls.map(call => call.id));
+  }
+});
+
 describe("correlation identity", () => {
   it("joins call block, execution, and canonical result into one entity", () => {
     const state = stateOf({

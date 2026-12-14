@@ -1,6 +1,7 @@
 import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
+import { liveContinuations, liveDomains, liveItemLabel, validateLivePage } from '../../../protocol/app-server/live-continuation.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { compactDiagnostic } from '../diagnostic-text.ts';
 import { materializeSource } from '../../../protocol/app-server/source-observation.ts';
@@ -70,6 +71,7 @@ export class CommandDispatcher {
   readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
   readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v91.ts').CheckpointReadCut}>();
   #inspectionView = {};
+  #livePage?: { page: import('../../../protocol/app-server/v91.ts').CheckpointPage; view: object; offset: number };
   readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
   readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v91.ts').CheckpointPage>();
   #toolSettings = new ToolSettings();
@@ -101,7 +103,10 @@ export class CommandDispatcher {
   }
 
   setSession(session: AppServerSession | undefined): void {
-    if(this.#context.session!==session)this.#inspectionView={};
+    if (this.#context.session !== session) {
+      this.#inspectionView = {};
+      this.#livePage = undefined;
+    }
     this.#context.session = session;
   }
 
@@ -162,6 +167,41 @@ export class CommandDispatcher {
         }
         case "/help":
           return inspect("Help", renderHelp());
+        case '/live': {
+          const match = /^(blocks|calls) (\d+)(?: (\d+) (\d+) (\d+))?$/.exec(argument);
+          if (!match) return usage('/live <blocks|calls> <page-offset> [item field byte-offset]');
+          const [, kind, start, item, field, at] = match;
+          const domain = kind === 'calls' ? liveDomains.calls : liveDomains.blocks;
+          const checkpoint = session.checkpoint, offset = Number(start);
+          const frontier = liveContinuations(checkpoint?.collections ?? []).find(row => row.domain === domain);
+          if (!checkpoint || !frontier || !session.state.attempt || offset < Number(frontier.next_offset)) throw Error('Live continuation expired.');
+          const operation = {};
+          this.#observationReads.set(session, operation);
+          const current = () => readCurrent() && this.#observationReads.get(session) === operation && session.checkpoint?.read_cut === checkpoint.read_cut;
+          if (item != null) {
+            const selected = this.#livePage;
+            const binding = selected?.page.items.find(row => row.offset === item)?.content[Number(field)];
+            if (!selected || selected.view !== view || selected.offset !== offset || selected.page.domain !== domain ||
+                selected.page.read_cut !== checkpoint.read_cut || !binding) throw Error('Open this live page again.');
+            const identity = contentRefKey(binding.content_ref), prior = this.#contentDecoders.get(session);
+            const position = Number(at);
+            if (position && (prior?.identity !== identity || prior.view !== view || prior.end !== position)) throw Error('Read live bytes in order.');
+            const cache = new ContentCache((ref, from) => session.readContent(ref, from));
+            const range = await cache.read(binding.content_ref, position, current);
+            if (!current()) throw Error('Live continuation expired.');
+            const decoder = position ? prior!.decoder : new TextDecoder();
+            const text = decoder.decode(range.bytes, { stream: range.next != null });
+            this.#contentDecoders.set(session, { identity, view, decoder, end: position + range.bytes.length });
+            return inspect('Live content', text + (range.next == null ? '' : `\n/live ${kind} ${offset} ${item} ${field} ${range.next}`));
+          }
+          const page = await session.observationPage(domain, offset, checkpoint.read_cut, current);
+          validateLivePage(page, checkpoint.read_cut, frontier, offset);
+          this.#livePage = { page: { ...page, read_cut: checkpoint.read_cut }, view, offset };
+          const lines = page.items.flatMap(row => [`${row.offset}. ${liveItemLabel(row)}`,
+            ...row.content.map((binding, index) => `  ${binding.path.join('.')} · ${binding.content_ref.representation} · /live ${kind} ${offset} ${row.offset} ${index} 0`)]);
+          if (page.next_offset != null) lines.push(`/live ${kind} ${page.next_offset}`);
+          return inspect(`Live ${kind} · ${page.total}`, lines.join('\n'));
+        }
         case '/observation': {
           this.#observationReads.set(session,{});
           const [domain,rawOffset='0',...extra]=argument.trim().split(/\s+/);
