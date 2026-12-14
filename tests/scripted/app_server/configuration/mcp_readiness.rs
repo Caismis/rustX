@@ -6,7 +6,7 @@ use rmcp::RoleServer;
 use rmcp::ServerHandler;
 use rmcp::model::{
     DiscoverResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
-    ServerInfo,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
 use std::sync::atomic::AtomicBool;
@@ -113,8 +113,8 @@ struct StartupServer {
 }
 
 impl ServerHandler for StartupServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
 
     fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {

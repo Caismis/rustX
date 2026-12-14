@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use rmcp::ClientHandler;
-use rmcp::model::{ClientCapabilities, ClientInfo, Implementation, ProgressNotificationParam};
+use rmcp::model::{ClientCapabilities, ClientConfig, Implementation, ProgressNotificationParam};
 use rmcp::service::RoleClient;
 
 use super::invalidation::ToolListChangedSink;
@@ -14,7 +14,7 @@ use super::progress::McpProgressRouter;
 
 #[derive(Clone)]
 pub(super) struct McpClientHandler {
-    info: ClientInfo,
+    info: ClientConfig,
     pub(super) progress: Arc<McpProgressRouter>,
     /// The legacy `tools/list_changed` entry point's sink: installed at most
     /// once, and only for a legacy-revision connection.
@@ -26,7 +26,7 @@ pub(super) struct McpClientHandler {
 impl McpClientHandler {
     pub(super) fn new() -> Self {
         Self {
-            info: ClientInfo::new(
+            info: ClientConfig::new(
                 ClientCapabilities::default(),
                 Implementation::new("rustx", env!("CARGO_PKG_VERSION")),
             )
@@ -76,7 +76,7 @@ impl ClientHandler for McpClientHandler {
         self.resource_list_changed.cancel();
     }
 
-    fn get_info(&self) -> ClientInfo {
+    fn get_info(&self) -> ClientConfig {
         self.info.clone()
     }
 }

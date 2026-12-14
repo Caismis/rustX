@@ -3,23 +3,17 @@
 use std::{
     collections::HashMap,
     future::Future,
-    io::{self, Write},
+    io,
     path::{Component, Path},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
-use rmcp::{
-    ClientHandler, ClientLifecycleMode, RoleClient,
-    model::{
-        ClientCapabilities, ClientInfo, ClientJsonRpcMessage, ClientRequest, GetMeta,
-        ProtocolVersion, RequestMetaObject, ServerJsonRpcMessage,
-    },
-    service::{ClientInitializeError, negotiate_client_transport},
-    transport::{Transport, async_rw::AsyncRwTransport},
-};
 use rustx_execution_protocol::{
     MAX_RAW_CHUNK_BYTES,
     mcp::{
@@ -33,15 +27,16 @@ use rustx_process_supervisor::{
     signal::ProcessSignal,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    sync::mpsc,
+};
 
 use crate::{
     managed_python, plugin_packages,
     process::{Operations, WorkerGuard},
 };
 
-const MAX_ADMISSION_BYTES: usize = 64 * 1024;
-const HANDSHAKE_BUDGET: Duration = Duration::from_secs(20);
 const SEND_BUDGET: Duration = Duration::from_secs(5);
 const STARTUP_STDERR_BUDGET: Duration = Duration::from_millis(250);
 
@@ -134,15 +129,17 @@ pub(crate) struct Retired {
 
 impl Retired {
     fn reply(&self) -> Reply {
-        self.failure.map_or(Reply::Closed, Reply::Failed)
+        self.failure
+            .map_or(Reply::Closed { stderr: None }, Reply::Failed)
     }
 }
 
 struct Session {
     fingerprint: [u8; 32],
     signal: ProcessSignal,
+    capture_stderr: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
-    outgoing: mpsc::Sender<ClientJsonRpcMessage>,
+    outgoing: mpsc::Sender<Vec<u8>>,
     incoming: mpsc::Receiver<Vec<u8>>,
     current: Option<Vec<u8>>,
     sequence: u64,
@@ -151,7 +148,7 @@ struct Session {
 
 enum Status {
     Opening,
-    Ready(String),
+    Ready,
     Settled {
         failure: Option<Failure>,
         startup_stderr: Option<StartupStderr>,
@@ -199,11 +196,17 @@ impl Sessions {
             return self.open(key.operation, &source_id, launch, operations, python);
         }
         let id = key.operation;
-        if let Request::Close { .. } = request
-            && let Some(session) = self.entries.get(&id)
-        {
-            session.signal.cancel();
-        }
+        let close_capture_stderr = if let Request::Close { capture_stderr, .. } = request {
+            if let Some(session) = self.entries.get(&id) {
+                if capture_stderr {
+                    session.capture_stderr.store(true, Ordering::Release);
+                }
+                session.signal.cancel();
+            }
+            Some(capture_stderr)
+        } else {
+            None
+        };
         let Some(_worker) = operations.admit_auxiliary() else {
             return Reply::Failed(Failure::SettlementUnconfirmed);
         };
@@ -226,7 +229,9 @@ impl Sessions {
                 Err(()) => Reply::Failed(Failure::IdentityStorageUnavailable),
             };
         }
-        if let Some(reply) = self.retire_closed(id, operations) {
+        if let Some(reply) =
+            self.retire_closed(id, operations, close_capture_stderr.unwrap_or(false))
+        {
             return reply;
         }
         let session = self.entries.get_mut(&id).expect("live MCP session");
@@ -241,16 +246,22 @@ impl Sessions {
         }
     }
 
-    // A Close can lose its receipt or return Closing before the worker exits.
-    // Reap only after explicit abandonment (Close or lane loss) and proof.
-    fn retire_closed(&mut self, id: OperationId, operations: &Operations) -> Option<Reply> {
+    fn retire_closed(
+        &mut self,
+        id: OperationId,
+        operations: &Operations,
+        include_stderr: bool,
+    ) -> Option<Reply> {
         let session = self.entries.get(&id)?;
         if !session.signal.is_cancelled() {
             return None;
         }
-        let Status::Settled { failure, .. } = *session.status.lock().expect("stdio MCP status")
-        else {
-            return None;
+        let (failure, startup_stderr) = match &*session.status.lock().expect("stdio MCP status") {
+            Status::Settled {
+                failure,
+                startup_stderr,
+            } => (*failure, startup_stderr.clone()),
+            _ => return None,
         };
         if failure == Some(Failure::SettlementUnconfirmed) {
             return Some(Reply::Failed(Failure::SettlementUnconfirmed));
@@ -263,6 +274,14 @@ impl Sessions {
             return Some(Reply::Failed(Failure::IdentityStorageUnavailable));
         }
         self.entries.remove(&id);
+        if include_stderr && let Some(stderr) = startup_stderr {
+            return Some(match failure {
+                Some(failure) => Reply::StartupFailed { failure, stderr },
+                None => Reply::Closed {
+                    stderr: Some(stderr),
+                },
+            });
+        }
         Some(retired.reply())
     }
 
@@ -277,14 +296,9 @@ impl Sessions {
                 return Ok(Some(Reply::Failed(Failure::Invalid)));
             }
             return Ok(Some(
-                self.retire_closed(id, operations)
+                self.retire_closed(id, operations, false)
                     .unwrap_or_else(|| self.entries[&id].state(true)),
             ));
-        }
-        // A prior Close may have returned before the physical worker exited.
-        // Sweep the bounded set before any new admission checks capacity.
-        for closed in self.entries.keys().copied().collect::<Vec<_>>() {
-            self.retire_closed(closed, operations);
         }
         let index = operations.identities();
         let Some(mut retired) = index.mcp(id)? else {
@@ -319,6 +333,11 @@ impl Sessions {
         let Some(_worker) = operations.admit_auxiliary() else {
             return Reply::Failed(Failure::Unavailable);
         };
+        for closed in self.entries.keys().copied().collect::<Vec<_>>() {
+            if closed != id {
+                self.retire_closed(closed, operations, false);
+            }
+        }
         match self.replay_open(id, fingerprint, operations) {
             Ok(Some(reply)) => return reply,
             Err(()) => return Reply::Failed(Failure::IdentityStorageUnavailable),
@@ -339,11 +358,10 @@ impl Sessions {
         } else {
             None
         };
-        let (spec, lifecycle, info) =
-            match launch_parameters(launch, operations, python, plugin.as_ref()) {
-                Ok(parameters) => parameters,
-                Err(failure) => return Reply::Failed(failure),
-            };
+        let spec = match launch_parameters(launch, operations, python, plugin.as_ref()) {
+            Ok(spec) => spec,
+            Err(failure) => return Reply::Failed(failure),
+        };
         if operations.identities().reserve_mcp(id).is_err() {
             return Reply::Failed(Failure::IdentityStorageUnavailable);
         }
@@ -352,12 +370,14 @@ impl Sessions {
         let Some((signal, lane_task)) = self.lane.admit() else {
             return Reply::Failed(Failure::Unavailable);
         };
+        let capture_stderr = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status::Opening));
         self.entries.insert(
             id,
             Session {
                 fingerprint,
                 signal: signal.clone(),
+                capture_stderr: capture_stderr.clone(),
                 status: status.clone(),
                 outgoing,
                 incoming,
@@ -369,7 +389,16 @@ impl Sessions {
         if !operations.start_auxiliary_owned(move |worker| async move {
             let _plugin = plugin;
             run(
-                spec, lifecycle, info, signal, status, requests, replies, worker, lane_task,
+                SessionRun {
+                    spec,
+                    signal,
+                    capture_stderr,
+                    status,
+                    requests,
+                    replies,
+                },
+                worker,
+                lane_task,
             )
             .await;
         }) {
@@ -379,7 +408,7 @@ impl Sessions {
                 failure: Some(Failure::Unavailable),
                 startup_stderr: None,
             };
-            self.retire_closed(id, operations);
+            self.retire_closed(id, operations, false);
             return Reply::Failed(Failure::Unavailable);
         }
         Reply::Opening
@@ -395,11 +424,9 @@ impl Drop for Session {
 impl Session {
     fn state(&self, include_startup_stderr: bool) -> Reply {
         match &*self.status.lock().expect("stdio MCP status") {
-            Status::Opening | Status::Ready(_) if self.signal.is_cancelled() => Reply::Closing,
+            Status::Opening | Status::Ready if self.signal.is_cancelled() => Reply::Closing,
             Status::Opening => Reply::Opening,
-            Status::Ready(admission) => Reply::Ready {
-                admission_base64: admission.clone(),
-            },
+            Status::Ready => Reply::Ready,
             Status::Settled {
                 failure: Some(failure),
                 startup_stderr: Some(stderr),
@@ -407,17 +434,20 @@ impl Session {
                 failure: *failure,
                 stderr: stderr.clone(),
             },
-            Status::Settled { failure, .. } => failure.map_or(Reply::Closed, Reply::Failed),
+            Status::Settled { failure, .. } => {
+                failure.map_or(Reply::Closed { stderr: None }, Reply::Failed)
+            }
         }
     }
 
     fn send(&self, encoded: &str) -> Reply {
         let result = if encoded.len() <= MAX_SEND_BYTES.div_ceil(3) * 4 {
-            STANDARD
-                .decode(encoded)
-                .ok()
-                .filter(|bytes| bytes.len() <= MAX_SEND_BYTES)
-                .and_then(|bytes| serde_json::from_slice::<ClientJsonRpcMessage>(&bytes).ok())
+            STANDARD.decode(encoded).ok().filter(|bytes| {
+                bytes.len() <= MAX_SEND_BYTES
+                    && !bytes.contains(&b'\n')
+                    && !bytes.contains(&b'\r')
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
+            })
         } else {
             None
         };
@@ -427,21 +457,10 @@ impl Session {
         if self.signal.is_cancelled()
             || !matches!(
                 *self.status.lock().expect("stdio MCP status"),
-                Status::Ready(_)
+                Status::Ready
             )
         {
             return Reply::Failed(Failure::Unavailable);
-        }
-        // The physical Client negotiated exactly once. Handshake messages
-        // from a logical peer cannot reacquire or renegotiate this connection.
-        if matches!(
-            &message,
-            ClientJsonRpcMessage::Request(request) if matches!(
-                request.request, rmcp::model::ClientRequest::InitializeRequest(_)
-                    | rmcp::model::ClientRequest::DiscoverRequest(_)
-            )
-        ) {
-            return Reply::Failed(Failure::Invalid);
         }
         match self.outgoing.try_send(message) {
             Ok(()) => Reply::Queued,
@@ -483,68 +502,32 @@ impl Session {
     }
 }
 
-fn known_version(value: &str) -> Option<ProtocolVersion> {
-    ProtocolVersion::KNOWN_VERSIONS
-        .iter()
-        .find(|version| version.as_str() == value)
-        .cloned()
-}
-
 fn launch_parameters(
     launch: Launch,
     operations: &Operations,
     python: &managed_python::Catalog,
     plugin: Option<&plugin_packages::LaunchBinding>,
-) -> Result<(InteractiveProcessSpec, ClientLifecycleMode, ClientInfo), Failure> {
-    if launch.versions.is_empty()
-        || launch.versions.len() > ProtocolVersion::KNOWN_VERSIONS.len()
-        || launch.args.len() > 128
+) -> Result<InteractiveProcessSpec, Failure> {
+    if launch.args.len() > 128
         || launch.environment.len() > 128
         || operations.workspace_root().verify().is_err()
     {
         return Err(Failure::Invalid);
-    }
-    let versions = launch
-        .versions
-        .iter()
-        .map(|version| known_version(version))
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Failure::Invalid)?;
-    let legacy = launch.legacy_version.as_deref().map(known_version);
-    let lifecycle = match legacy {
-        Some(Some(version)) => ClientLifecycleMode::Auto {
-            preferred_versions: versions,
-            legacy_version: Some(version),
-        },
-        Some(None) => return Err(Failure::Invalid),
-        None => ClientLifecycleMode::Discover {
-            preferred_versions: versions,
-        },
-    };
-    let mut info = ClientInfo::new(
-        ClientCapabilities::default(),
-        rmcp::model::Implementation::new("rustx", env!("CARGO_PKG_VERSION")),
-    );
-    if let Some(Some(version)) = launch.legacy_version.as_deref().map(known_version) {
-        info = info.with_protocol_version(version);
     }
     if let McpLaunchRoot::ManagedPython(source) = &launch.root {
         if !launch.program.as_os_str().is_empty()
             || !launch.args.is_empty()
             || !launch.environment.is_empty()
             || !launch.cwd.as_os_str().is_empty()
-            || launch.legacy_version.is_some()
         {
             return Err(Failure::Invalid);
         }
-        let spec = python
+        return python
             .prepared_launch(source, operations)
-            .ok_or(Failure::Invalid)?;
-        return Ok((spec, lifecycle, info));
+            .ok_or(Failure::Invalid);
     }
     if matches!(launch.root, McpLaunchRoot::Plugin(_)) {
-        let spec = plugin_packages::launch_spec(plugin.ok_or(Failure::Invalid)?, launch)?;
-        return Ok((spec, lifecycle, info));
+        return plugin_packages::launch_spec(plugin.ok_or(Failure::Invalid)?, launch);
     }
     if launch
         .cwd
@@ -575,16 +558,12 @@ fn launch_parameters(
         launch.program,
     )
     .ok_or(Failure::Invalid)?;
-    Ok((
-        InteractiveProcessSpec {
-            cwd,
-            program,
-            args,
-            environment: launch.environment.into_iter().collect(),
-        },
-        lifecycle,
-        info,
-    ))
+    Ok(InteractiveProcessSpec {
+        cwd,
+        program,
+        args,
+        environment: launch.environment.into_iter().collect(),
+    })
 }
 
 // Path-valued Workspace programs use the same contained resolution as
@@ -800,104 +779,82 @@ fn writable_parent(
         .is_ok()
 }
 
-struct Negotiator(ClientInfo);
-impl ClientHandler for Negotiator {
-    fn get_info(&self) -> ClientInfo {
-        self.0.clone()
-    }
-}
-
-type Stdio = AsyncRwTransport<RoleClient, tokio::process::ChildStdout, tokio::process::ChildStdin>;
-
-struct StartupTransport<T> {
-    pipe: T,
-    sent_initialize: bool,
-}
-
-impl<T: Transport<RoleClient>> Transport<RoleClient> for StartupTransport<T> {
-    type Error = T::Error;
-
-    fn send(
-        &mut self,
-        message: ClientJsonRpcMessage,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.sent_initialize |= matches!(
-            &message,
-            ClientJsonRpcMessage::Request(request)
-                if matches!(request.request, ClientRequest::InitializeRequest(_))
-        );
-        self.pipe.send(message)
-    }
-
-    async fn receive(&mut self) -> Option<ServerJsonRpcMessage> {
-        self.pipe.receive().await
-    }
-
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.pipe.close().await
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // One counted physical-owner transition.
-async fn run(
+struct SessionRun {
     spec: InteractiveProcessSpec,
-    lifecycle: ClientLifecycleMode,
-    info: ClientInfo,
     signal: ProcessSignal,
+    capture_stderr: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
-    requests: mpsc::Receiver<ClientJsonRpcMessage>,
+    requests: mpsc::Receiver<Vec<u8>>,
     replies: mpsc::Sender<Vec<u8>>,
+}
+
+struct PhysicalRun {
+    process: SupervisedInteractiveProcess,
+    failure: Option<Failure>,
+    proven: bool,
+}
+
+async fn run_physical_process(
+    spec: InteractiveProcessSpec,
+    signal: &ProcessSignal,
+    status: &Mutex<Status>,
+    requests: mpsc::Receiver<Vec<u8>>,
+    replies: &mpsc::Sender<Vec<u8>>,
     mut worker: WorkerGuard,
     mut lane_task: LaneTask,
-) {
+) -> Option<PhysicalRun> {
     worker.physical_settlement(false);
     lane_task.proven = false;
     let Ok(mut process) = SupervisedInteractiveProcess::spawn_cancellable(spec, signal.clone())
     else {
         worker.physical_settlement(true);
         lane_task.proven = true;
-        *status.lock().expect("stdio MCP status") = Status::Settled {
+        return None;
+    };
+    let failure = if let (Some(stdout), Some(stdin)) = (process.stdout.take(), process.stdin.take())
+    {
+        *status.lock().expect("stdio MCP status") = Status::Ready;
+        transfer(stdout, stdin, requests, replies, signal).await
+    } else {
+        Some(Failure::Transport)
+    };
+    process.request_shutdown();
+    let proven = process.wait_for_settlement().await.is_ok();
+    worker.physical_settlement(proven);
+    lane_task.proven = proven;
+    Some(PhysicalRun {
+        process,
+        failure,
+        proven,
+    })
+}
+
+async fn run(session: SessionRun, worker: WorkerGuard, lane_task: LaneTask) {
+    let Some(PhysicalRun {
+        process,
+        failure,
+        proven,
+    }) = run_physical_process(
+        session.spec,
+        &session.signal,
+        &session.status,
+        session.requests,
+        &session.replies,
+        worker,
+        lane_task,
+    )
+    .await
+    else {
+        *session.status.lock().expect("stdio MCP status") = Status::Settled {
             failure: Some(Failure::Unavailable),
             startup_stderr: None,
         };
         return;
     };
-    let (failure, startup_failed) =
-        if let (Some(stdout), Some(stdin)) = (process.stdout.take(), process.stdin.take()) {
-            let mut startup = StartupTransport {
-                pipe: AsyncRwTransport::new_client(stdout, stdin)
-                    .with_received_record_limit(MAX_RECORD_BYTES),
-                sent_initialize: false,
-            };
-            let result = negotiate(&mut startup, &info, lifecycle, &signal).await;
-            match result {
-                Ok((admission, request_context)) => {
-                    *status.lock().expect("stdio MCP status") = Status::Ready(admission);
-                    (
-                        transfer(
-                            &mut startup.pipe,
-                            request_context,
-                            requests,
-                            &replies,
-                            &signal,
-                        )
-                        .await,
-                        false,
-                    )
-                }
-                Err(failure) => (failure, failure.is_some()),
-            }
-        } else {
-            (Some(Failure::Transport), true)
-        };
-    process.request_shutdown();
-    let proven = process.wait_for_settlement().await.is_ok();
-    worker.physical_settlement(proven);
-    lane_task.proven = proven;
-    drop(lane_task);
-    // Optional diagnostic capture carries no physical worker responsibility.
-    drop(worker);
-    let startup_stderr = if proven && startup_failed {
+    let spawn_failed = proven && process.spawn_failed();
+    let want_stderr = proven
+        && (spawn_failed || failure.is_some() || session.capture_stderr.load(Ordering::Acquire));
+    let startup_stderr = if want_stderr {
         let cutoff = tokio::time::Instant::now() + STARTUP_STDERR_BUDGET;
         Some(
             process
@@ -911,10 +868,10 @@ async fn run(
     } else {
         None
     };
-    *status.lock().expect("stdio MCP status") = Status::Settled {
+    *session.status.lock().expect("stdio MCP status") = Status::Settled {
         failure: if !proven {
             Some(Failure::SettlementUnconfirmed)
-        } else if startup_failed && process.spawn_failed() {
+        } else if spawn_failed {
             Some(Failure::Spawn)
         } else {
             failure
@@ -923,56 +880,65 @@ async fn run(
     };
 }
 
-async fn negotiate(
-    startup: &mut StartupTransport<Stdio>,
-    info: &ClientInfo,
-    lifecycle: ClientLifecycleMode,
-    signal: &ProcessSignal,
-) -> Result<(String, Option<RequestMetaObject>), Option<Failure>> {
-    let negotiator = Negotiator(info.clone());
-    let admitted = tokio::select! {
-        biased;
-        () = signal.cancelled() => return Err(None),
-        result = tokio::time::timeout(HANDSHAKE_BUDGET, negotiate_client_transport(&negotiator, startup, lifecycle)) => result,
-    };
-    if startup.pipe.invalid_record() {
-        return Err(Some(Failure::InvalidRecord));
-    }
-    let admitted = match admitted {
-        Ok(Ok(admitted)) => admitted,
-        Ok(Err(ClientInitializeError::NoCompatibleProtocolVersion { .. })) => {
-            return Err(Some(Failure::UnsupportedRevision));
+enum LineFrame {
+    Record(Vec<u8>),
+    InvalidRecord,
+    Eof,
+}
+
+async fn read_json_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    line_buf: &mut Vec<u8>,
+    limit: usize,
+) -> LineFrame {
+    loop {
+        let remaining = limit.saturating_add(1).saturating_sub(line_buf.len());
+        let read = (&mut *reader)
+            .take(remaining as u64)
+            .read_until(b'\n', line_buf)
+            .await;
+        match read {
+            Ok(0) | Err(_) => return LineFrame::Eof,
+            Ok(_) => {
+                if line_buf.len() > limit {
+                    return LineFrame::InvalidRecord;
+                }
+                if line_buf.last() != Some(&b'\n') {
+                    return LineFrame::Eof;
+                }
+            }
         }
-        _ => return Err(Some(Failure::Handshake)),
-    };
-    let version = &admitted.peer_info.protocol_version;
-    if known_version(version.as_str()).is_none() {
-        return Err(Some(Failure::UnsupportedRevision));
+        let line = line_buf
+            .strip_suffix(b"\n")
+            .unwrap_or(line_buf)
+            .strip_suffix(b"\r")
+            .unwrap_or_else(|| line_buf.strip_suffix(b"\n").unwrap_or(line_buf));
+        if line.is_empty() {
+            line_buf.clear();
+            continue;
+        }
+        let json = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+        let valid_json = serde_json::from_slice::<serde::de::IgnoredAny>(json).is_ok();
+        if !valid_json {
+            line_buf.clear();
+            continue;
+        }
+        let record = line.to_vec();
+        line_buf.clear();
+        return LineFrame::Record(record);
     }
-    // Discovery can select an older revision and still require context on
-    // every request. The SDK restores context itself for newer revisions.
-    let request_context = (!startup.sent_initialize
-        && version.as_str() < ProtocolVersion::V_2026_07_28.as_str())
-    .then(|| {
-        RequestMetaObject::with_client_context(
-            version.clone(),
-            info.client_info.clone(),
-            info.capabilities.clone(),
-        )
-    });
-    let admission = encode_bounded(&admitted, MAX_ADMISSION_BYTES)
-        .map(|bytes| STANDARD.encode(bytes))
-        .map_err(|_| Some(Failure::InvalidRecord))?;
-    Ok((admission, request_context))
 }
 
 async fn transfer(
-    pipe: &mut Stdio,
-    request_context: Option<RequestMetaObject>,
-    mut requests: mpsc::Receiver<ClientJsonRpcMessage>,
+    stdout: tokio::process::ChildStdout,
+    stdin: tokio::process::ChildStdin,
+    mut requests: mpsc::Receiver<Vec<u8>>,
     replies: &mpsc::Sender<Vec<u8>>,
     signal: &ProcessSignal,
 ) -> Option<Failure> {
+    let mut reader = BufReader::new(stdout);
+    let mut line_buf = Vec::new();
+    let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let mut sending: Option<BoxFuture<'static, Result<(), Option<Failure>>>> = None;
     let mut pending = None;
     loop {
@@ -990,29 +956,25 @@ async fn transfer(
                 capacity.send(pending.take().expect("buffered response"));
             }
             message = requests.recv(), if sending.is_none() => {
-                let mut message = message?;
-                if let (Some(context), ClientJsonRpcMessage::Request(request)) =
-                    (&request_context, &mut message)
-                {
-                    request.request.get_meta_mut().extend(context.clone());
-                }
-                let send = pipe.send(message);
+                let message = message?;
+                let writer = stdin.clone();
                 sending = Some(Box::pin(async move {
-                    match tokio::time::timeout(SEND_BUDGET, send).await {
+                    let write = async {
+                        let mut guard = writer.lock().await;
+                        guard.write_all(&message).await?;
+                        guard.write_all(b"\n").await?;
+                        guard.flush().await
+                    };
+                    match tokio::time::timeout(SEND_BUDGET, write).await {
                         Ok(Ok(())) => Ok(()),
                         _ => Err(Some(Failure::Transport)),
                     }
                 }));
             }
-            message = pipe.receive(), if pending.is_none() => match message {
-                Some(message) => {
-                    pending = match encode_bounded::<ServerJsonRpcMessage>(&message, MAX_RECORD_BYTES) {
-                        Ok(bytes) => Some(bytes),
-                        Err(_) => return Some(Failure::InvalidRecord),
-                    };
-                }
-                None if pipe.invalid_record() => return Some(Failure::InvalidRecord),
-                None => return Some(Failure::Transport),
+            frame = read_json_line(&mut reader, &mut line_buf, MAX_RECORD_BYTES), if pending.is_none() => match frame {
+                LineFrame::Record(bytes) => pending = Some(bytes),
+                LineFrame::InvalidRecord => return Some(Failure::InvalidRecord),
+                LineFrame::Eof => return Some(Failure::Transport),
             },
         }
     }
@@ -1023,25 +985,6 @@ async fn poll_send<F: Future>(sending: Option<F>) -> F::Output {
         Some(sending) => sending.await,
         None => std::future::pending().await,
     }
-}
-
-fn encode_bounded<T: serde::Serialize>(value: &T, limit: usize) -> serde_json::Result<Vec<u8>> {
-    struct Bounded(Vec<u8>, usize);
-    impl Write for Bounded {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if bytes.len() > self.1 - self.0.len() {
-                return Err(io::ErrorKind::FileTooLarge.into());
-            }
-            self.0.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut buffer = Bounded(Vec::new(), limit);
-    serde_json::to_writer(&mut buffer, value)?;
-    Ok(buffer.0)
 }
 
 #[cfg(test)]
@@ -1092,8 +1035,6 @@ mod identity_tests {
                 args: Vec::new(),
                 cwd: std::path::PathBuf::new(),
                 environment: std::collections::BTreeMap::new(),
-                versions: vec![ProtocolVersion::V_2025_06_18.as_str().into()],
-                legacy_version: None,
                 root: McpLaunchRoot::Workspace,
             },
         }
@@ -1115,6 +1056,7 @@ mod identity_tests {
                 fingerprint: Sha256::digest(serde_json::to_vec(&(source_id, launch)).unwrap())
                     .into(),
                 signal: ProcessSignal::new(),
+                capture_stderr: Arc::new(AtomicBool::new(false)),
                 status: status.clone(),
                 outgoing: mpsc::channel(1).0,
                 incoming: mpsc::channel(1).1,
@@ -1134,7 +1076,10 @@ mod identity_tests {
         let exchange =
             |sessions: &mut Sessions, request| sessions.exchange(request, &ops, &python).reply;
         let status = park(&mut sessions, &first);
-        let close = Request::Close { key: first.clone() };
+        let close = Request::Close {
+            key: first.clone(),
+            capture_stderr: false,
+        };
         assert_eq!(exchange(&mut sessions, close.clone()), Reply::Closing);
         assert_eq!(
             exchange(&mut sessions, open(&first, "source")),
@@ -1142,7 +1087,7 @@ mod identity_tests {
         );
         assert!(ops.identities().mcp(first.operation).unwrap().is_none());
         *status.lock().unwrap() = Status::Settled {
-            failure: Some(Failure::Handshake),
+            failure: Some(Failure::Transport),
             startup_stderr: None,
         };
         let mut abandoned = first.clone();
@@ -1151,7 +1096,8 @@ mod identity_tests {
             exchange(
                 &mut sessions,
                 Request::Close {
-                    key: abandoned.clone()
+                    key: abandoned.clone(),
+                    capture_stderr: false,
                 }
             ),
             Reply::Failed(Failure::Unavailable)
@@ -1173,14 +1119,20 @@ mod identity_tests {
                 startup_stderr: None,
             };
             assert_eq!(
-                exchange(&mut sessions, Request::Close { key }),
-                Reply::Closed
+                exchange(
+                    &mut sessions,
+                    Request::Close {
+                        key,
+                        capture_stderr: false,
+                    }
+                ),
+                Reply::Closed { stderr: None }
             );
         }
         sessions.bind_lane(ops.auxiliary_signal());
         assert_eq!(
             exchange(&mut sessions, open(&first, "source")),
-            Reply::Failed(Failure::Handshake)
+            Reply::Failed(Failure::Transport)
         );
         assert_eq!(
             exchange(&mut sessions, open(&first, "other")),
@@ -1188,7 +1140,7 @@ mod identity_tests {
         );
         assert_eq!(
             exchange(&mut sessions, close),
-            Reply::Failed(Failure::Handshake)
+            Reply::Failed(Failure::Transport)
         );
         assert!(sessions.entries.is_empty());
         let mut next = first;
@@ -1207,7 +1159,10 @@ mod identity_tests {
         let (ops, python, key) = fixture(dir.path());
         let mut sessions = Sessions::default();
         let status = park(&mut sessions, &key);
-        let close = || Request::Close { key: key.clone() };
+        let close = || Request::Close {
+            key: key.clone(),
+            capture_stderr: false,
+        };
         *status.lock().unwrap() = Status::Settled {
             failure: Some(Failure::SettlementUnconfirmed),
             startup_stderr: None,
@@ -1226,7 +1181,14 @@ mod identity_tests {
         };
         ops.identities().refuse_writes();
         let failure = sessions
-            .exchange(Request::Close { key: other.clone() }, &ops, &python)
+            .exchange(
+                Request::Close {
+                    key: other.clone(),
+                    capture_stderr: false,
+                },
+                &ops,
+                &python,
+            )
             .reply;
         assert_eq!(failure, Reply::Failed(Failure::IdentityStorageUnavailable));
         assert!(!failure.proves_close());
@@ -1240,6 +1202,30 @@ mod identity_tests {
         );
         assert_eq!(sessions.entries.len(), 2);
         ops.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader_skips_noise_and_rejects_oversized_records() {
+        let input =
+            b"not json noise\n\xEF\xBB\xBF\n\n\xEF\xBB\xBF{\"jsonrpc\":\"2.0\",\"id\":1}\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut line_buf = Vec::new();
+        let LineFrame::Record(record) = read_json_line(&mut reader, &mut line_buf, 64).await else {
+            panic!("expected valid JSON record");
+        };
+        assert_eq!(record, b"\xEF\xBB\xBF{\"jsonrpc\":\"2.0\",\"id\":1}");
+        assert!(matches!(
+            read_json_line(&mut reader, &mut line_buf, 64).await,
+            LineFrame::Eof
+        ));
+
+        let oversized = b"{\"a\":\"1234567890\"}\n";
+        let mut reader = BufReader::new(&oversized[..]);
+        line_buf.clear();
+        assert!(matches!(
+            read_json_line(&mut reader, &mut line_buf, 8).await,
+            LineFrame::InvalidRecord
+        ));
     }
 }
 

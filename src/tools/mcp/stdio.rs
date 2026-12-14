@@ -14,14 +14,15 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rmcp::{
     model::{ClientJsonRpcMessage, ServerJsonRpcMessage},
-    service::{ClientTransportAdmission, RoleClient},
-    transport::Transport,
+    service::RoleClient,
+    transport::{Transport, async_rw::JsonRpcMessageCodec},
 };
 use rustx_execution_protocol::{
     MAX_RAW_CHUNK_BYTES,
     mcp::{Failure, Launch, MAX_RECORD_BYTES, MAX_SEND_BYTES, Reply, Request, StartupStderr},
 };
 use tokio::sync::mpsc;
+use tokio_util::{bytes::BytesMut, codec::Decoder as _};
 
 use crate::{
     local_runtime::session_runtime_manager::{SessionExecutionScope, StdioMcpBinding},
@@ -32,14 +33,13 @@ use crate::{
 };
 
 use super::framing::ProtocolViolationRecorder;
-use super::{McpError, McpServerBinding, McpTransportConfig, handshake_lifecycle};
+use super::{McpError, McpServerBinding, McpTransportConfig};
 
 const POLL: Duration = Duration::from_millis(25);
 const MAX_IDLE_POLL: Duration = Duration::from_millis(250);
 const EXCHANGE: Duration = Duration::from_secs(5);
 const STARTUP: Duration = Duration::from_secs(22);
 const SHUTDOWN: Duration = Duration::from_secs(5);
-const ADMISSION_BYTES: usize = 64 * 1024;
 
 pub(super) struct Session {
     binding: StdioMcpBinding,
@@ -73,11 +73,6 @@ pub(crate) fn launch_spec(
             args: Vec::new(),
             cwd: PathBuf::new(),
             environment: BTreeMap::new(),
-            versions: super::supported_protocol_versions()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            legacy_version: None,
             root: rustx_execution_protocol::mcp::McpLaunchRoot::ManagedPython(Box::new(
                 source.key.clone(),
             )),
@@ -132,21 +127,11 @@ pub(crate) fn launch_spec(
             .iter()
             .map(|(key, value)| (key.clone(), value.expose().to_owned())),
     );
-    let (preferred, legacy) = match handshake_lifecycle(server) {
-        rmcp::ClientLifecycleMode::Discover { preferred_versions } => (preferred_versions, None),
-        rmcp::ClientLifecycleMode::Auto {
-            preferred_versions,
-            legacy_version,
-        } => (preferred_versions, legacy_version),
-        _ => unreachable!("stdio handshake policy"),
-    };
     Ok(Some(Launch {
         program: program.into(),
         args: args.clone(),
         cwd,
         environment: explicit_environment,
-        versions: preferred.iter().map(ToString::to_string).collect(),
-        legacy_version: legacy.map(|version| version.to_string()),
         root,
     }))
 }
@@ -186,7 +171,7 @@ impl Session {
         cancellation: &CancellationSignal,
         violation: Arc<ProtocolViolationRecorder>,
         credentials: &crate::credentials::SourceCredentials,
-    ) -> Result<(Arc<Self>, PeerTransport, ClientTransportAdmission), McpError> {
+    ) -> Result<(Arc<Self>, PeerTransport), McpError> {
         let binding = scope
             .bind_stdio_mcp(workspace)
             .map_err(|error| McpError::Discovery(error.to_string()))?;
@@ -199,9 +184,9 @@ impl Session {
             .await_admission(source_id, launch, cancellation, credentials)
             .await;
         match admitted {
-            Ok(admission) => {
+            Ok(()) => {
                 let transport = PeerTransport::new(owner.clone());
-                Ok((owner, transport, admission))
+                Ok((owner, transport))
             }
             Err(error) => match owner.close().await {
                 Ok(()) => Err(error),
@@ -218,7 +203,7 @@ impl Session {
         launch: Launch,
         signal: &CancellationSignal,
         credentials: &crate::credentials::SourceCredentials,
-    ) -> Result<ClientTransportAdmission, McpError> {
+    ) -> Result<(), McpError> {
         let cancellation = cancellation(signal.clone());
         let deadline = Instant::now() + STARTUP;
         let command = credentials.redact(&launch.program.to_string_lossy());
@@ -242,22 +227,11 @@ impl Session {
                 .await
                 .map_err(|error| McpError::Discovery(error.to_string()))?;
             match reply {
-                Reply::Ready { admission_base64 } => {
-                    let admission = decode(&admission_base64, ADMISSION_BYTES)
-                        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
-                        .map_err(|_| {
-                            McpError::ProtocolViolation("invalid stdio admission receipt".into())
-                        })?;
-                    return Ok(admission);
-                }
+                Reply::Ready => return Ok(()),
                 Reply::Opening => (),
                 Reply::StartupFailed { failure, stderr } => {
                     let error = self.admission_error(failure, &command, plugin);
-                    let preview = match stderr {
-                        StartupStderr::Complete { text } => credentials.redact(&text),
-                        StartupStderr::Incomplete => "<incomplete stderr capture omitted>".into(),
-                    };
-                    return Err(super::connect::append_server_stderr(error, preview.trim()));
+                    return Err(append_startup_stderr(error, &stderr, credentials));
                 }
                 Reply::Failed(failure) => {
                     return Err(self.admission_error(failure, &command, plugin));
@@ -290,9 +264,6 @@ impl Session {
                 }
                 McpError::Discovery(message)
             }
-            Failure::UnsupportedRevision => McpError::ProtocolCompatibility(
-                "Client stdio MCP found no compatible revision".into(),
-            ),
             Failure::InvalidRecord => {
                 self.violation.record_client_rejection();
                 McpError::ProtocolViolation(
@@ -303,13 +274,45 @@ impl Session {
         }
     }
 
+    pub(super) async fn close_for_startup_failure(
+        &self,
+        command: &str,
+        plugin: bool,
+        credentials: &crate::credentials::SourceCredentials,
+        error: McpError,
+    ) -> McpError {
+        match self.close_reply(true).await {
+            Ok(Some(Reply::StartupFailed { failure, stderr })) => {
+                let base = match failure {
+                    Failure::Spawn | Failure::InvalidRecord => {
+                        self.admission_error(failure, command, plugin)
+                    }
+                    _ => error,
+                };
+                append_startup_stderr(base, &stderr, credentials)
+            }
+            Ok(Some(Reply::Closed {
+                stderr: Some(stderr),
+            })) => append_startup_stderr(error, &stderr, credentials),
+            Ok(Some(Reply::Failed(failure @ (Failure::Spawn | Failure::InvalidRecord)))) => {
+                self.admission_error(failure, command, plugin)
+            }
+            Ok(_) => error,
+            Err(settlement) => McpError::PhysicalSettlement(format!("{error}; {settlement}")),
+        }
+    }
+
     pub(super) async fn close(&self) -> Result<(), McpError> {
+        self.close_reply(false).await.map(|_| ())
+    }
+
+    async fn close_reply(&self, capture_stderr: bool) -> Result<Option<Reply>, McpError> {
         if self.closed.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(None);
         }
         if self.binding.seal_unused() {
             self.closed.store(true, Ordering::Release);
-            return Ok(());
+            return Ok(None);
         }
         let signal = CancellationSignal::new();
         let cancellation = cancellation(signal.clone());
@@ -320,20 +323,21 @@ impl Session {
                 .exchange(
                     Request::Close {
                         key: self.binding.key.clone(),
+                        capture_stderr,
                     },
                     deadline,
                     &cancellation,
                 )
                 .await;
             match reply {
-                Ok(reply) if reply.proves_close() => break Ok(()),
+                Ok(reply) if reply.proves_close() => break Ok(Some(reply)),
                 Ok(Reply::Closing) if pause(&signal, deadline, POLL).await => (),
-                _ => break self.binding.settle_binding().await,
+                _ => break self.binding.settle_binding().await.map(|()| None),
             }
         };
-        result.map_err(|error| McpError::PhysicalSettlement(error.to_string()))?;
+        let reply = result.map_err(|error| McpError::PhysicalSettlement(error.to_string()))?;
         self.closed.store(true, Ordering::Release);
-        Ok(())
+        Ok(reply)
     }
 }
 
@@ -448,11 +452,24 @@ impl Session {
                     data.extend(bytes);
                     idle = POLL;
                     if last {
-                        let Ok(message) = serde_json::from_slice(&data) else {
-                            self.violation.record_client_rejection();
-                            return;
-                        };
+                        let mut codec = JsonRpcMessageCodec::<ServerJsonRpcMessage>::new();
+                        let mut frame = BytesMut::from(data.as_slice());
+                        frame.extend_from_slice(b"\n");
                         data.clear();
+                        let message = match codec.decode(&mut frame) {
+                            Ok(Some(message)) => message,
+                            Ok(None) => {
+                                let Some(next) = sequence.checked_add(1) else {
+                                    return;
+                                };
+                                sequence = next;
+                                continue;
+                            }
+                            Err(_) => {
+                                self.violation.record_client_rejection();
+                                return;
+                            }
+                        };
                         let sent = tokio::select! {
                             biased;
                             () = stop.cancelled() => return,
@@ -506,6 +523,18 @@ fn decode(encoded: &str, limit: usize) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     Ok(bytes)
+}
+
+fn append_startup_stderr(
+    error: McpError,
+    stderr: &StartupStderr,
+    credentials: &crate::credentials::SourceCredentials,
+) -> McpError {
+    let preview = match stderr {
+        StartupStderr::Complete { text } => credentials.redact(text),
+        StartupStderr::Incomplete => "<incomplete stderr capture omitted>".into(),
+    };
+    super::connect::append_server_stderr(error, preview.trim())
 }
 
 fn cancellation(signal: CancellationSignal) -> ExecutionCancellation {

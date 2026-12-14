@@ -184,8 +184,8 @@ use futures_util::{Stream, StreamExt as _};
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, RequestId};
 use rmcp::transport::streamable_http_client::{
-    SseError, StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
-    StreamableHttpPostResponse,
+    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use sse_stream::Sse;
 use tokio::sync::Semaphore;
@@ -1404,7 +1404,7 @@ impl McpHttpClient {
         uri: Arc<str>,
         message: ClientJsonRpcMessage,
         headers: CustomHeaders,
-        max_sse_event_size: usize,
+        limits: StreamableHttpResponseLimits,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
         if self.redirected_session.get().is_some() {
             return Err(StreamableHttpError::Io(std::io::Error::other(
@@ -1417,14 +1417,7 @@ impl McpHttpClient {
         let client = Self::build_http_client(Some(&uri), true, Some(redirect.clone()), true)
             .map_err(setup_client_error)?;
         let response = client
-            .post_message_with_max_sse_event_size(
-                uri,
-                message,
-                None,
-                None,
-                headers,
-                max_sse_event_size,
-            )
+            .post_message_with_response_limits(uri, message, None, None, headers, limits)
             .await?;
         let session = match &response {
             StreamableHttpPostResponse::Json(_, session)
@@ -1599,13 +1592,13 @@ impl StreamableHttpClient for McpHttpClient {
         auth_header: Option<String>,
         custom_headers: CustomHeaders,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.post_message_with_max_sse_event_size(
+        self.post_message_with_response_limits(
             uri,
             message,
             session_id,
             auth_header,
             custom_headers,
-            StreamableHttpClientTransportConfig::default().max_sse_event_size,
+            StreamableHttpResponseLimits::default(),
         )
         .await
     }
@@ -1619,6 +1612,28 @@ impl StreamableHttpClient for McpHttpClient {
         custom_headers: CustomHeaders,
         max_sse_event_size: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let mut limits = StreamableHttpResponseLimits::default();
+        limits.max_sse_event_size = max_sse_event_size;
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            limits,
+        )
+        .await
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: CustomHeaders,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         let outbound = message.clone();
         let post = async move {
             if self.anonymous_inner.is_some()
@@ -1629,7 +1644,7 @@ impl StreamableHttpClient for McpHttpClient {
                     if matches!(&request.request, ClientRequest::InitializeRequest(_)))
             {
                 return self
-                    .initialize_workspace_session(uri, outbound, custom_headers, max_sse_event_size)
+                    .initialize_workspace_session(uri, outbound, custom_headers, limits)
                     .await;
             }
             let (client, uri) = self.destination(
@@ -1640,13 +1655,13 @@ impl StreamableHttpClient for McpHttpClient {
                 &custom_headers,
             )?;
             client
-                .post_message_with_max_sse_event_size(
+                .post_message_with_response_limits(
                     uri,
                     outbound,
                     session_id,
                     auth_header,
                     custom_headers,
-                    max_sse_event_size,
+                    limits,
                 )
                 .await
         };

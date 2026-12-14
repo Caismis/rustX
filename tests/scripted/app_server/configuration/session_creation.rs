@@ -1405,8 +1405,6 @@ args = ["--", "server.py"]
                         args: vec!["--".into(), "server.py".into()],
                         cwd: std::path::PathBuf::new(),
                         environment: std::collections::BTreeMap::new(),
-                        versions: vec!["2025-03-26".into()],
-                        legacy_version: None,
                         root: rustx_execution_protocol::mcp::McpLaunchRoot::Workspace,
                     },
                 },

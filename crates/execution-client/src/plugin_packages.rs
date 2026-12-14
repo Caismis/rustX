@@ -369,8 +369,6 @@ mod tests {
             ],
             cwd: "${PLUGIN_DATA}".into(),
             environment: [("MESSAGE".into(), "${PLUGIN_ROOT}${PLUGIN_ROOT}".into())].into(),
-            versions: Vec::new(),
-            legacy_version: None,
             root: McpLaunchRoot::Plugin(Box::new(reference)),
         };
         let spec = launch_spec(&binding, launch.clone()).unwrap();
@@ -434,8 +432,6 @@ mod tests {
                     args: Vec::new(),
                     cwd: PathBuf::new(),
                     environment: std::collections::BTreeMap::new(),
-                    versions: Vec::new(),
-                    legacy_version: None,
                     root: McpLaunchRoot::Plugin(Box::new(reference)),
                 },
             )

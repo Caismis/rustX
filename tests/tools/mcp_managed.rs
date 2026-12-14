@@ -833,11 +833,154 @@ async fn bound_stdio_startup_stderr_is_redacted_or_omitted() {
         .expect("startup failure settles") else {
             panic!("a physically settled startup failure must retain its discovery classification");
         };
-        assert!(diagnostic.contains("(Handshake)"), "{diagnostic}");
+        assert!(diagnostic.contains("connection closed"), "{diagnostic}");
         assert!(diagnostic.contains(expected), "{diagnostic}");
         assert!(!diagnostic.contains(ECHOED));
         assert!(!diagnostic.contains("oversized-marker"));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bound_stdio_bom_prefixed_handshake_and_noise_succeed_and_run_tool() {
+    use rustx::tools::mcp::McpServerBinding;
+
+    let root = tempfile::tempdir().expect("workspace");
+    let path = root.path().canonicalize().unwrap();
+    let execution = crate::common::session_execution::ExecutionFixture::new(&path);
+    let workspace = Workspace::for_session(&path, execution.scope.clone()).unwrap();
+    let peer = path.join("bom_peer.py");
+    std::fs::write(
+        &peer,
+        r#"import json, sys
+
+sys.stdout.write("starting bom stdio peer\n")
+sys.stdout.flush()
+first = True
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    req_id = msg.get("id")
+    if req_id is None:
+        continue
+    method = msg.get("method")
+    if method == "server/discover":
+        reply = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "resultType": "complete",
+                "supportedVersions": ["2025-06-18"],
+                "capabilities": {"tools": {}},
+                "ttlMs": 0,
+                "cacheScope": "private",
+            },
+        }
+    elif method == "tools/list":
+        reply = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "tools": [
+                    {
+                        "name": "ping",
+                        "description": "Echoes pong",
+                        "inputSchema": {"type": "object"},
+                    }
+                ]
+            },
+        }
+    elif method == "tools/call":
+        reply = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "resultType": "complete",
+                "content": [{"type": "text", "text": "pong"}],
+            },
+        }
+    else:
+        continue
+    prefix = "\ufeff" if first else ""
+    first = False
+    sys.stdout.write(prefix + json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .expect("write bom peer");
+
+    let server_id = McpServerId::new("bom-stdio");
+    let binding = McpServerBinding {
+        credentials: rustx::credentials::SourceCredentials::default(),
+        transport: McpTransportConfig::Stdio {
+            program: "python3".into(),
+            args: vec![peer.display().to_string()],
+            cwd: None,
+            environment: std::collections::BTreeMap::new(),
+        },
+        policy: ToolInvocationPolicy::default(),
+        permissions: None,
+        tool_permissions: std::collections::BTreeMap::new(),
+        plugin: None,
+    };
+    let runtime = tokio::time::timeout(
+        LIVENESS,
+        McpServerRuntime::connect_fixture(
+            &server_id,
+            &binding,
+            &workspace,
+            Arc::new(McpInvalidationState::new()),
+        ),
+    )
+    .await
+    .expect("BOM handshake settles")
+    .expect("BOM-prefixed handshake succeeds");
+    let tools = runtime.list_tools().await.expect("tools/list");
+    let definitions = rustx::tools::mcp::definitions(
+        &server_id,
+        ToolInvocationPolicy::default(),
+        &runtime,
+        tools,
+    );
+    let (definition, executor) = definitions
+        .into_iter()
+        .find(|(definition, _)| definition.name == "ping")
+        .expect("ping tool discovered");
+    let artifacts = tempfile::tempdir().expect("artifacts");
+    let bundle = rustx::tools::runtime::ConversationToolRuntime::new(
+        ConversationId::new("conv_0193a8f0-0000-7000-8000-000000000001"),
+        &path,
+        artifacts.path(),
+    )
+    .expect("tool runtime");
+    let outcome = ToolExecutor::start(
+        executor.as_ref(),
+        ToolInvocation {
+            id: rustx::tools::types::ToolInvocationId::Agent {
+                call_id: ToolCallId::new("call-ping"),
+            },
+            tool_id: definition.id.clone(),
+            tool_name: "ping".into(),
+            mode: ToolInvocationMode::Foreground,
+            arguments: serde_json::json!({}),
+        },
+        ToolExecutionContext::new(
+            bundle.conversation_id(),
+            None,
+            rustx::runtime::ExecutionCancellation::detached(
+                rustx::runtime::CancellationSignal::new(),
+                rustx::runtime::types::CancellationReason::UserRequested,
+            ),
+            bundle.workspace(),
+            &NoProgress,
+            bundle.artifacts(),
+            bundle.tool_output(),
+            bundle.environment(),
+        ),
+    )
+    .completion
+    .await;
+    assert_eq!(result_text(&outcome), "pong");
+    runtime.close().await.expect("close bom runtime");
 }
 
 /// Executes one managed tool through a committed capability snapshot's

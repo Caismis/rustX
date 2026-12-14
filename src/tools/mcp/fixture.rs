@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
     JsonObject, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
-    ServerCapabilities, ServerInfo, SubscriptionFilter, Tool,
+    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
@@ -866,7 +866,7 @@ fn record_echo_call(path: Option<&std::path::Path>) -> Result<(), rmcp::ErrorDat
 }
 
 impl ServerHandler for FixtureServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         let mut capabilities = ServerCapabilities::builder().enable_tools();
         if self.task_tools && !self.tasks_unadvertised {
             capabilities = capabilities.enable_tasks();
@@ -880,7 +880,7 @@ impl ServerHandler for FixtureServer {
         if self.resources_supported {
             capabilities.resources = Some(rmcp::model::ResourcesCapability::default());
         }
-        let mut info = ServerInfo::new(capabilities);
+        let mut info = ServerConfig::new(capabilities);
         // The legacy `initialize` fallback echoes this revision whenever the
         // client asks for one the fixture does not serve, so it must be a
         // revision the fixture really serves.

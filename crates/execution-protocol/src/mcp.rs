@@ -1075,11 +1075,6 @@ pub struct Launch {
     pub cwd: PathBuf,
     /// Explicit stdio process environment.
     pub environment: BTreeMap<String, String>,
-    /// The ordered protocol versions authorized for this source.
-    pub versions: Vec<String>,
-    /// The authorized legacy handshake version for an external source.
-    /// A managed package uses discovery only.
-    pub legacy_version: Option<String>,
     /// Resource authorization and interpretation of program, cwd and arguments.
     pub root: McpLaunchRoot,
 }
@@ -1095,8 +1090,6 @@ impl fmt::Debug for Launch {
                 "environment_keys",
                 &self.environment.keys().collect::<Vec<_>>(),
             )
-            .field("versions", &self.versions)
-            .field("legacy_version", &self.legacy_version)
             .field("root", &self.root)
             .finish()
     }
@@ -1106,7 +1099,7 @@ impl fmt::Debug for Launch {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
-    /// Register the identity and enqueue the first and only handshake.
+    /// Register the identity and start the supervised child process.
     Open {
         /// Full binding identity plus a fresh operation ID.
         key: ProcessOperationKey,
@@ -1115,12 +1108,12 @@ pub enum Request {
         /// Frozen Client-side inputs.
         launch: Launch,
     },
-    /// Get the state and, if ready, negotiation evidence.
+    /// Query the physical session state.
     State {
         /// The originally registered operation.
         key: ProcessOperationKey,
     },
-    /// Queue exactly one complete post-handshake MCP message.
+    /// Queue exactly one complete MCP JSON-RPC message.
     Send {
         /// The originally registered operation.
         key: ProcessOperationKey,
@@ -1140,6 +1133,8 @@ pub enum Request {
     Close {
         /// The originally registered operation.
         key: ProcessOperationKey,
+        /// Whether to collect bounded startup stderr after settlement.
+        capture_stderr: bool,
     },
 }
 
@@ -1168,7 +1163,7 @@ impl Request {
             | Self::State { key }
             | Self::Send { key, .. }
             | Self::Receive { key, .. }
-            | Self::Close { key } => key,
+            | Self::Close { key, .. } => key,
         }
     }
 
@@ -1180,7 +1175,7 @@ impl Request {
             | Self::State { key }
             | Self::Send { key, .. }
             | Self::Receive { key, .. }
-            | Self::Close { key } => *key = physical_key,
+            | Self::Close { key, .. } => *key = physical_key,
         }
         self
     }
@@ -1202,10 +1197,6 @@ pub enum Failure {
     IdentityStorageUnavailable,
     /// The executable or its interpreter could not be started.
     Spawn,
-    /// The peer negotiated no compatible revision.
-    UnsupportedRevision,
-    /// The handshake failed or expired.
-    Handshake,
     /// A malformed or oversized MCP record closed the stream.
     InvalidRecord,
     /// A stream operation did not complete.
@@ -1243,11 +1234,8 @@ pub enum StartupStderr {
 pub enum Reply {
     /// An operation was registered. Query State for the outcome.
     Opening,
-    /// The exact negotiated SDK peer information and next unused request ID.
-    Ready {
-        /// JSON-encoded `ClientTransportAdmission` in canonical base64.
-        admission_base64: String,
-    },
+    /// The supervised stdio child is running and ready for JSON-RPC relay.
+    Ready,
     /// Nothing is waiting on this bounded lane.
     Pending,
     /// A complete outbound record entered the private queue.
@@ -1266,7 +1254,10 @@ pub enum Reply {
     /// Shutdown was requested and the physical owner is still settling.
     Closing,
     /// The physical unit is proved terminal.
-    Closed,
+    Closed {
+        /// Bounded startup stderr when requested on close.
+        stderr: Option<StartupStderr>,
+    },
     /// Startup failed and the physical owner has settled.
     StartupFailed {
         /// The original startup failure classification.
@@ -1282,7 +1273,7 @@ impl fmt::Debug for Reply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Opening => formatter.write_str("Opening"),
-            Self::Ready { .. } => formatter.write_str("Ready"),
+            Self::Ready => formatter.write_str("Ready"),
             Self::Pending => formatter.write_str("Pending"),
             Self::Queued => formatter.write_str("Queued"),
             Self::Page {
@@ -1297,7 +1288,10 @@ impl fmt::Debug for Reply {
                 .field("last", last)
                 .finish_non_exhaustive(),
             Self::Closing => formatter.write_str("Closing"),
-            Self::Closed => formatter.write_str("Closed"),
+            Self::Closed { stderr } => formatter
+                .debug_struct("Closed")
+                .field("has_stderr", &stderr.is_some())
+                .finish(),
             Self::StartupFailed { failure, .. } => formatter
                 .debug_struct("StartupFailed")
                 .field("failure", failure)
@@ -1313,12 +1307,11 @@ impl Reply {
     pub const fn proves_close(&self) -> bool {
         matches!(
             self,
-            Self::Closed
+            Self::Closed { .. }
+                | Self::StartupFailed { .. }
                 | Self::Failed(
                     Failure::Unavailable
                         | Failure::Spawn
-                        | Failure::Handshake
-                        | Failure::UnsupportedRevision
                         | Failure::InvalidRecord
                         | Failure::Transport
                 )
