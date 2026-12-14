@@ -6,8 +6,6 @@ import { allowsCustom, boundsSentence, choiceOptions, numberBoundLabel, requeste
 import { markdownTheme, role } from "../theme.ts";
 import type { PopupContent } from "./popup-frame.ts";
 
-const MAX_CUSTOM_ANSWER_CHARS = 4096;
-const MAX_TEXT_ANSWER_CHARS = 4096;
 const PREVIEW_CONTENT_LINES = 12;
 
 const POPUP_FOOTER =
@@ -587,16 +585,7 @@ export class QuestionnaireOverlay implements PopupContent {
       if (!this.#committed[index]) return undefined;
       return scalarValidationError(answer, draft ?? "");
     }
-    if (answer.type === "number" || answer.type === "integer") {
-      // There is no empty number: an empty draft is an unanswered question.
-      if (draft === undefined || draft.length === 0) return undefined;
-      return scalarValidationError(answer, draft);
-    }
-    if (draft !== undefined && draft.length > 0) {
-      return [...draft].length > MAX_CUSTOM_ANSWER_CHARS
-        ? `Enter at most ${MAX_CUSTOM_ANSWER_CHARS} characters.`
-        : undefined;
-    }
+    if (draft) return scalarValidationError(answer, draft);
     if (answer.type === "multi_choice") {
       const count = this.#selected[index]!.size;
       if (count === 0 && !this.#touched[index]) return undefined;
@@ -649,9 +638,10 @@ export class QuestionnaireOverlay implements PopupContent {
       (_, index) => this.#answerError(index) !== undefined,
     );
     if (invalid >= 0) {
-      this.#notice = `Correct ${this.questionnaire.questions[invalid]!.header} before submitting.`;
+      const question = this.questionnaire.questions[invalid]!;
+      this.#notice = `Correct ${question.header} before submitting.`;
       this.#tab = invalid;
-      this.#row = 0;
+      this.#row = this.#draft[invalid] && allowsCustom(question.answer) ? rowsOf(question).length - 1 : 0;
       this.#changed();
       return;
     }
@@ -725,12 +715,7 @@ export class QuestionnaireOverlay implements PopupContent {
     const before = input.getValue();
     input.handleInput(data);
     const value = input.getValue();
-    const bounded = scalarPrefix(
-      value,
-      custom ? MAX_CUSTOM_ANSWER_CHARS : MAX_TEXT_ANSWER_CHARS,
-    );
-    if (bounded !== value) input.setValue(bounded);
-    const next = bounded.length > 0 ? bounded : undefined;
+    const next = value.length > 0 ? value : undefined;
     if (next !== this.#draft[index]) {
       this.#draft[index] = next;
       this.#touched[index] = true;
@@ -813,18 +798,6 @@ export class QuestionnaireOverlay implements PopupContent {
   #changed(): void {
     this.#onChange?.();
   }
-}
-
-function scalarPrefix(value: string, maximum: number): string {
-  if ([...value].length <= maximum) return value;
-  let result = "";
-  let count = 0;
-  for (const scalar of value) {
-    if (count >= maximum) break;
-    result += scalar;
-    count += 1;
-  }
-  return result;
 }
 
 function wrapStyled(value: string, width: number): string[] {
